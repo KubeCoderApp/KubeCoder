@@ -187,7 +187,12 @@ function planRestore(sessions, workspaceFolders, openSessionNames) {
   //    would have provided — it reads no environment variables and is
   //    cwd-independent — and it execs into `tmux attach` in the same process, so
   //    when it exits the terminal's process has exited and VS Code disposes the
-  //    panel. That last property is what the old `exec` prefix was manufacturing.
+  //    panel. That last property is what the old `exec` prefix was manufacturing,
+  //    and it is what keeps the double-open guard honest: no dead pane lingers in
+  //    `vscode.window.terminals` to match a later re-open and suppress it forever.
+  //    Operator-attested on a live env (2026-07-25) — killing a session's tmux
+  //    closes its panel immediately. A VS Code *task* terminal is a different path
+  //    with its own close semantics, and is not what the extension creates.
   return unique.map((session, index) => ({
     name: session.name,
     cwd: session.cwd,
