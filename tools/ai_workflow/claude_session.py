@@ -396,6 +396,64 @@ class TurnTracker:
         return False
 
 
+#: How long to keep draining stdout after the child has already exited. Bounded so a
+#: write end inherited by a lingering grandchild cannot hold the run open.
+_EXIT_DRAIN_GRACE = 5.0
+
+
+class _LineReader:
+    """Line reader over a pipe's RAW fd, with its own buffer.
+
+    Deliberately bypasses the pipe's TextIOWrapper. select() reports readability of
+    the *file descriptor* and knows nothing about bytes already sitting in Python's
+    buffer, while one read routinely delivers several stream-json lines at once. A
+    select()+readline() loop therefore consumes one line and leaves the rest buffered
+    — and if the child then goes quiet (which is exactly what a stdin-open claude does
+    when its turn ends), select() blocks on a silent fd while the terminal `result`
+    line is already in hand. The run only ends when the whole timeout expires, so a
+    finished agent is reported as timed out (R-047).
+
+    Reading the fd here and draining every complete line from our own buffer makes
+    that unreachable: nothing is ever held back across a select().
+    """
+
+    #: One read per readable-fd event; comfortably larger than a pipe buffer, so a
+    #: burst of stream-json lines arrives in a single call.
+    _CHUNK = 1 << 16
+
+    def __init__(self, fd: int):
+        self._fd = fd
+        self._buf = b""
+        self.eof = False
+
+    def wait(self, timeout: float) -> bool:
+        """Block up to `timeout` seconds for the fd to become readable."""
+        ready, _, _ = select.select([self._fd], [], [], timeout)
+        return bool(ready)
+
+    def read_lines(self) -> list[str]:
+        """Every complete line now readable, without blocking. Sets .eof at EOF.
+
+        At EOF a trailing fragment without its newline is still returned, matching
+        what readline() would have handed back.
+        """
+        try:
+            chunk = os.read(self._fd, self._CHUNK)
+        except InterruptedError:
+            return []
+        except OSError:
+            chunk = b""
+        if not chunk:
+            self.eof = True
+            tail, self._buf = self._buf, b""
+            return [tail.decode("utf-8", "replace")] if tail else []
+        self._buf += chunk
+        # Split on newlines; the final element is the (possibly empty) partial line,
+        # which stays buffered until its newline arrives.
+        *complete, self._buf = self._buf.split(b"\n")
+        return [line.decode("utf-8", "replace") + "\n" for line in complete]
+
+
 def _extract_result(obj: dict, result: StreamResult) -> None:
     """Copy session_id / result text / error flag out of a stream-json event."""
     typ = obj.get("type")
@@ -465,6 +523,33 @@ def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
     terminal = False
     session_reported = False
 
+    # Read the raw fd, never proc.stdout itself — see _LineReader for why the
+    # TextIOWrapper must stay unread.
+    reader = _LineReader(proc.stdout.fileno())
+
+    def handle(line: str) -> bool:
+        """Process one stdout line; True if it was the turn's terminal result."""
+        nonlocal session_reported
+        is_terminal = False
+        stripped = line.strip()
+        if stripped:
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError:
+                obj = None
+            if obj is not None:
+                _extract_result(obj, result)
+                if on_session and result.session_id and not session_reported:
+                    session_reported = True
+                    on_session(result.session_id)
+                if tracker.observe(obj):
+                    is_terminal = True
+
+        if progress:
+            for progress_line in processor.process_line(line):
+                progress(progress_line)
+        return is_terminal
+
     try:
         # Read stdout line by line for progress reporting
         while True:
@@ -472,45 +557,24 @@ def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(cmd, timeout)
 
-            ready, _, _ = select.select([proc.stdout], [], [], min(remaining, 1.0))
-            if ready:
-                line = proc.stdout.readline()
-                if not line:
-                    break  # EOF — the process exited on its own
-
-                stripped = line.strip()
-                if stripped:
-                    try:
-                        obj = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        obj = None
-                    if obj is not None:
-                        _extract_result(obj, result)
-                        if on_session and result.session_id and not session_reported:
-                            session_reported = True
-                            on_session(result.session_id)
-                        if tracker.observe(obj):
-                            terminal = True
-
-                if progress:
-                    for progress_line in processor.process_line(line):
-                        progress(progress_line)
-
-                if terminal:
-                    break
+            if reader.wait(min(remaining, 1.0)):
+                for line in reader.read_lines():
+                    if handle(line):
+                        terminal = True
+                        break
+                if terminal or reader.eof:
+                    break  # done, or EOF — the process exited on its own
 
             elif proc.poll() is not None:
-                # Process exited without us closing stdin (e.g. a crash); drain.
-                for line in proc.stdout:
-                    if progress:
-                        for progress_line in processor.process_line(line):
-                            progress(progress_line)
-                    stripped = line.strip()
-                    if stripped:
-                        try:
-                            _extract_result(json.loads(stripped), result)
-                        except json.JSONDecodeError:
-                            pass
+                # Process exited without us closing stdin (e.g. a crash). Whatever it
+                # wrote is in our buffer or still in the pipe, so drain to EOF — but
+                # only briefly: an inherited write end held open by a lingering
+                # grandchild must not spend the caller's whole timeout here.
+                drain_deadline = time.monotonic() + _EXIT_DRAIN_GRACE
+                while not reader.eof and time.monotonic() < drain_deadline:
+                    if reader.wait(0.1):
+                        for line in reader.read_lines():
+                            handle(line)
                 break
     except subprocess.TimeoutExpired:
         _kill_process(proc.pid)
