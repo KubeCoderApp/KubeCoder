@@ -1,0 +1,113 @@
+# The test harness is a shipped module
+
+The fakes, builders and sample data that stand a realistic controller up are **not** test-local.
+They live in `src/kubecoder_controller/testing.py`, an importable module of the installed package;
+`tests/conftest.py` is a re-export shim over it. How the suite that consumes it is organized is
+[testing.md](testing.md).
+
+Shipping in `src` is deliberate: a **sibling subproject can drive the real controller app
+in-process**. The bot does exactly that — it declares `kubecoder-controller` as a *dev-only*
+dependency (never a runtime one; at runtime it only ever talks HTTP) and drives its own real
+`ControllerClient` against the real controller ASGI app over an httpx `ASGITransport`, catching a
+one-sided route, method or status rename that a suite mocking the transport structurally cannot. So
+this module is a public contract: renaming a symbol here breaks another subproject's suite.
+
+## The front door: `build_controller_app`
+
+It returns a `ControllerApp` dataclass bundling everything a driver needs to seed and drive: the
+wired FastAPI `app`, its `context`, the in-memory `core`, the `metadata_store`, and the `config` and
+`settings` the app runs with. Exactly one of two modes must be selected — passing both or neither
+raises `ValueError`:
+
+- **`metadata_store=`** — the caller brings its own store, and usually its own config and settings.
+- **`root=`** — the helper synthesizes a `MetadataStore(root / "zfs")` plus a sample config and
+  settings, so a caller outside the controller needs nothing but a `tmp_path`.
+
+`config`, `settings` and `core_v1` are independent overrides in either mode; anything else forwards
+to `make_context`.
+
+## Building the runtime
+
+- **`make_context(config, settings, metadata_store, …)`** wires a complete `ControllerContext` out
+  of fakes, composed **identically to the production root** — including the single `on_change` hook
+  in its real order (pod-alive observation, departure detection, event reconcile, notification
+  subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
+  storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
+  supplied one. Every optional seam — `core_v1`, `rbac_v1`, `repo_items`, `git`, `watch_factory`,
+  `clock`, `exit_fn`, `notifications_stream`, `recovery_clock`, `executor`, `emitter`,
+  `reclaim_client` — falls through to the production default when omitted, so a test overrides one
+  seam without opting out of the real composition.
+- **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
+  same aligned config, for a projection test that needs no app; **`storage_aligned_config`** is that
+  alignment on its own.
+- **`sample_settings(root)`** is a `Settings` rooted under `root`; its surface-① bearer is
+  `test-token`, so a driver authenticates with `Authorization: Bearer test-token`.
+
+The sample corpus is `SAMPLE_CONFIG` (a `claude-dev` profile, a `postgres`/`minio` service catalog,
+a toolchain, a whitelist, placement, a node cap), `SAMPLE_MANIFEST`, `SAMPLE_CATALOG_KEYS`,
+`CATALOG_SECRET_NAME`, `PLACEMENT_NODE_LABELS` and `SAMPLE_DEPLOYMENT_ID`. Its container `resources`
+blocks deliberately carry **both** shapes the composer's request handling must distinguish —
+limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composition.md)).
+
+## Seeding state
+
+- **`write_env(store, env_id, repo, *, op=, manifest=, created_at=, op_set_at=)`** materialises a
+  full env folder on the temp share: `metadata.json`, plus the on-disk manifest inside the primary
+  repo checkout when one is given. This is how an existing env is seeded for read and lifecycle
+  tests. It writes **no worker detail** — the projection reads session, tunnel and setup from
+  in-memory cache presence, not from disk, so that is a separate seam.
+- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=)`** is
+  that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes
+  worker-derived detail appear in the projection.
+- **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=)`** puts a pod in
+  the fake cluster as the apiserver would hold it — env-id labelled and named after the env — so it
+  is visible to **both** the watch's list and an imperative read. Use it whenever a test needs the
+  pod to be *real* rather than merely cached, since a confirming read against the apiserver is
+  exactly what a cache entry alone must not satisfy.
+- **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
+  ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
+  be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while
+  `keys=()` seeds a readable Secret with no keys, which fails the required-key check instead.
+
+## The fakes
+
+- **`FakeCoreV1`** stands in for `CoreV1Api`: the read paths plus the recording per-env CRUD the
+  lifecycle and tunnel flows exercise. A read of an absent object raises a 404 `ApiException`, so
+  the real `K8sClient`'s create-or-replace and tolerant-delete logic runs against it. Created
+  objects land in `config_maps` / `secrets` / `services_named` / `pods_named` / `service_accounts`;
+  deletions append `(kind, name)` to `deleted`, and each pod delete records its kwargs in
+  `pod_delete_kwargs`. Pods are held as **one collection with two views**, so the fake cannot show
+  the watch a pod an imperative get then 404s on. `linger_delete_polls` opts into modelling the real
+  grace period: the deleted pod stays present and Terminating for that many reads while a recreate
+  hits the "object is being deleted" 409.
+- **`FakeRbacV1`** does the same for the per-env Role and RoleBinding (D077).
+- **`FakeRepoFetcher`** returns a fixed `list[RepoItem]` for repo-discovery tests.
+- **`RecordingGit`** records clone, checkout, sync and gc requests without touching git. Its
+  `absent` set names which sync targets count as a missing checkout (everything else is a present
+  checkout, left untouched), and `materialize=True` makes clone-if-absent create a real `.git`
+  directory so the dedup and no-op paths are exercised.
+- **`RecordingReclaimClient`** records every unregister payload and answers with a configurable
+  verdict — the reclaim sidecar is an external HTTP actuator, so a fake is correct at that boundary.
+
+## Executors: which one you pick is a claim about timing
+
+**`InlineExecutor`** runs submitted work synchronously, so a test can assert on the result of an
+async bring-up or teardown deterministically. It is the default, and it is **not** the production
+shape. **`DeferredExecutor`** queues the work and runs it only on `run_pending()`, which models what
+really happens: the job slot is acquired on the *worker* thread, so between `submit` and a pool
+thread picking the work up there is an unbounded window during which nothing is in flight. An
+argument that some event stays suppressed during that window cannot rest on the slot being held —
+`InlineExecutor` would "prove" it by construction. Submit, assert nothing is in flight, feed the
+events that must stay quiet, *then* `run_pending()`. The slot semantics themselves are
+[lifecycle/gate.md](lifecycle/gate.md).
+
+## What stays test-local, and why
+
+The module holds what a consumer outside the controller could need, or what more than one suite
+depends on. A helper that exists to make one file's assertion possible stays beside it: `conftest.py`
+keeps the three pytest fixtures (`config`, `settings`, `metadata_store`), the store-race harness
+(`SlowReadStore` + `race`), `MovingStore`, `CountingCoreV1`, `CaptureEmitter`, and the opt-in samba
+and toolchain config blocks held out of `SAMPLE_CONFIG` so they don't grow every composed pod a
+sidecar; `WritingGit` and `FakeEmitter` are local to `test_environment_service.py`. The line matters
+in one direction: pulling a single suite's helper into the shipped module hands it a public contract
+and an external consumer it never needed.

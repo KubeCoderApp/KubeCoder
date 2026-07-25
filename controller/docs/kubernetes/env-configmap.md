@@ -1,0 +1,84 @@
+# The env ConfigMap — the worker input contract
+
+One ConfigMap per environment, mounted at `/etc/kubecoder` on the dev container
+([mounts.md](mounts.md)), carrying two data keys: `env.json` — the declarative half of the
+controller→worker contract (D003) — and `tool-activation.json`. The worker reads them at startup and
+fetches nothing; the HTTP control API is the contract's other half
+([worker-client.md](../surfaces/worker-client.md)). The Pod that mounts them is
+[pod-composition.md](pod-composition.md).
+
+## `env.json` is a serialized `WorkerEnvConfig`
+
+`_worker_env` builds the model and `_env_config_map` dumps it by alias, so the wire shape is the
+contracts model's ([wire model conventions](../../../packages/kubecoder-contracts/docs/conventions.md))
+and nothing here re-spells it. What composition resolves rather than copies:
+
+- **`repoDirs`** — the primary repo's directory name followed by each extra's `path`, in clone order;
+  the worker's launch-cwd candidate source. The primary entry comes from `repo_dir_name`, the same
+  single derivation the controller actually clones into, so it cannot drift from the on-disk
+  checkout. The worker still never clones (D045).
+- **`codeTunnel`** — composed on **every** env, with only `autoStart` resolved
+  (`manifest.codeTunnel.autoStart` when the manifest sets one, else the profile's) and the tunnel
+  name shortened to `kubecoder-<6 hex>` to stay under the VS Code tunnel-name length cap. The field
+  stays optional in `WorkerEnvConfig` — the worker's `409 capability-unavailable` answer is still the
+  right one for a config without it — but the controller never composes one; the absence of a profile
+  capability gate is [config-model.md](../config/config-model.md)'s subject (D161).
+- **`claudeCode.autoStart`** — profile-only, never per-manifest, and set explicitly so a profile's
+  `true` reaches the worker instead of riding the contract's suppressed default.
+- **`kubeDevWrite` / `kubePrdWrite`** — the *effective* grants, resolved once and reused for both
+  these present-flags and the kubeconfig file projection, so the worker can never list a file the pod
+  did not mount ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md), D085).
+
+`cwd`, `github.level`, `packages`, `setup` and `controlPort` pass through from the manifest and the
+composition constants.
+
+## The instruction projection (D147)
+
+Free-text guidance reaches the agent as a single "what this environment can do" region of the env
+pod's CLAUDE.md, fed from two fields:
+
+- **`preamble.instructions`** — the env-level blurb, verbatim from `manifest.preamble.instructions`.
+- **`instructionSections`** — one `{name, instructions}` block per **in-use** service or tool whose
+  *resolved* `instructions` is non-empty. A service's and a toolchain's text comes from the shared
+  catalog (`ServiceConfig.instructions` / `ToolchainConfig.instructions`), so the same blurb renders
+  in every env that uses that entry; an inline `ManifestTool` carries its own.
+
+The order is pinned and load-bearing — the worker's CLAUDE.md render and its goldens depend on it:
+**services in manifest order, then tools in `tools` declaration order**, with inline tools and
+toolchain selectors interleaved exactly as authored. A single ordered pass over the composed tool list
+produces it, so a selector naming no catalog toolchain leaves no gap and shifts nothing. Empty (`""`)
+instructions contribute no section at all.
+
+The text is **static** — no parameterization, no templating — and it rides `env.json` on the
+ConfigMap rather than the pod spec, so it participates in no restart-fingerprint member: editing a
+blurb re-renders CLAUDE.md on the next start without re-constituting the pod
+([sync.md](../lifecycle/sync.md)). The catalog's sibling `description` field (D183) is
+operator-facing and is **not** projected — the composer reads only `.instructions`
+([config-model.md](../config/config-model.md)).
+
+The worker reads both feeds back off the mounted `env.json` for **`kc env describe`** (D186), joining
+them with the env self-read to give the agent a full per-env rundown; the order above is the order
+that command lists them in.
+
+## `tool-activation.json` is the second data key
+
+The per-tool activation map the worker's `cexec` reads, delivered as a sibling **raw-JSON** file
+rather than a `WorkerEnvConfig` field (D117/D144) — deliberately, so it stays off the Go-codegen
+closure and the CI contracts drift gate.
+
+It is keyed by the exact Kubernetes container name `cexec` targets: an inline tool by its `.name`, a
+toolchain by its selector's `.use` — the same effective-name convention the tool-sidecars annotation
+uses ([sidecars.md](sidecars.md)). Each value is an **object**, written for **every** inline tool and
+selected toolchain rather than only for wrapper-declaring ones:
+
+- `shell` and `skipParityChecks` are **always** present — the operator-curated run properties,
+  folding to `bash` / `false` for an inline tool, which has no catalog entry to carry them
+  ([build-toolchains.md](build-toolchains.md), D144);
+- `activationWrapper` appears **only** when the tool declares one — omitted entirely otherwise, never
+  `null`, never `[]`.
+
+The key itself is always present, and is `{}` when composition emits no tool sidecar at all: a
+manifest declaring no `tools`, or one whose every entry is a selector dropped for naming no catalog
+toolchain. The dev container finds the file through `KUBECODER_TOOL_ACTIVATION_JSON`, a plain path
+pointer paralleling `KUBECODER_ENV_JSON` ([pod-env.md](pod-env.md)); a tool sidecar does not mount
+`/etc/kubecoder` and gets neither.

@@ -1,0 +1,89 @@
+# The per-env `metadata.json` record
+
+`EnvMetadata` (`metadata.py`) is the durable per-env record: the small amount of state that cannot be
+derived from live Kubernetes objects (D046), persisted as `metadata.json` in the env's folder. The
+folder it sits in is [storage-and-metadata.md](storage-and-metadata.md); the projection that reads it
+is [reconcile-from-cluster.md](reconcile-from-cluster.md).
+
+The env's *shape* is deliberately **not** stored here. Profile, services, ports and ref are read from
+the on-disk manifest on every reconstitution (D045), so the record never has to be kept in step with
+a file the operator edits.
+
+## The fields
+
+| Field | What it carries |
+|---|---|
+| `envId`, `repo` | identity — the env-id and the `owner/Name` it was created from |
+| `createdAt` | set once at create and never re-stamped |
+| `op` | the desired lifecycle operation: `create` \| `start` \| `stop` \| `delete` |
+| `opSetAt` | when the current `op` was recorded (below) |
+| `name` | the optional operator-set display name; `None` falls back to the env-id everywhere |
+| `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
+| `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
+
+`op` plus the live pod is the whole input to [status derivation](status-derivation.md); the record
+stores no status of its own.
+
+The model is `extra="ignore"`, a deliberate divergence from the contracts' `extra="forbid"`: a key the
+model does not declare is dropped rather than raising, so a record the controller did not write the
+whole of still loads. Two read-time normalizations ride on that. A record with no `opSetAt` reads back
+with `createdAt` in its place, so the field is always populated for the readers below; and a record
+carrying a flat `lastError` key reads back as a one-element `issues` list — which
+[issues-channel.md](issues-channel.md) covers, because dropping that key in silence would cost an env
+its explanation.
+
+## `opSetAt` makes an op *instance*
+
+`opSetAt` is refreshed on every `set_op`, so a legitimate `/start` resets the grace window the
+recovery pass measures against ([recovery.md](../lifecycle/recovery.md)). `createdAt` cannot serve:
+it is set once, so it is the wrong anchor for a long-lived env that is later started.
+
+The pair `(op, opSetAt)` is `EnvMetadata.op_instance` — **which recording** of `start` this env is
+running, not merely that it is running one. The op's *value* cannot distinguish them: a `/stop` →
+`/start` returns it to `start`. `set_op` is the sole writer of both halves and writes the file under
+the env lock before returning, so two successive recordings can never share a timestamp.
+
+The instance exists because two writers decide **outside** the store lock and write **inside** it —
+each takes a confirming apiserver read, which the lock is never held across. Both re-validate against
+the instance they decided from, so evidence gathered under one op can never land under another: the
+[pod-alive stamp](pod-alive-marker.md) never records a superseded bring-up's pod, and the
+[departure detector](../lifecycle/departure.md) never records a "your pod was evicted" verdict about
+a pod the operator has already retried past.
+
+## Writes are atomic
+
+Every write goes to a temporary file beside the record and is renamed into place, so a concurrent
+reader always sees a complete file — which is what lets reads stay lock-free.
+
+## Mutations are serialised per env
+
+Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_name` — is a
+**read-modify-write**: `read()` → `model_copy(update=…)` → atomic write, where `model_copy` carries
+the writer's *whole* snapshot of the record. The atomic write makes each **write** atomic; it does
+not serialise the **pair**, so two interleaved mutators lose an update. Four kinds of thread mutate
+this store concurrently — the API thread, the bring-up/teardown pool threads, the recovery thread and
+the watch thread — and the losses are not cosmetic: an `append_issue` that read before a concurrent
+`set_op(stop)` landed writes the old op straight back, and the env then never derives `stopped`; a
+lost `set_op(delete)` defeats the recovery pass's delete-resume.
+
+So each read-modify-write is held under the **env's own lock** (`MetadataStore.locked`), making it one
+indivisible unit against that record:
+
+- **Per env**, through an `EnvGate`-style registry whose own lock guards only find-or-create, never
+  the work — so one env's file IO never serialises another's.
+- **Re-entrant**, because the mutators write through the public `write()`, which takes the same lock:
+  a blind create-path write has to serialise against a concurrent mutator too.
+- Held across **the store's own file IO and nothing else** — never a k8s call, a reconcile or an
+  event emit (the lock-ordering rule in [gate.md](../lifecycle/gate.md)). The one thing that may be
+  *read* under it is a leaf in-memory query that takes no further lock and does no IO.
+- The seam a new in-lock mutation composes through: a check that must happen *inside* the
+  serialisation writes `with store.locked(env_id): …`, as the pod-alive stamp does.
+
+**Reads stay lock-free**, and the reason is structural rather than performance. `EventReconciler`
+reads the record *while holding its own lock*, so locking the read path would introduce a
+reconciler-lock → store-lock ordering edge. No cycle exists today — no store mutator reconciles — so
+it is latent; do not casually lock reads and close it.
+
+The scope is **in-process**, which is the right scope: the controller is a single replica whose other
+coordination (the `LiveCache`, the `EnvGate`) is in-memory too, so an in-process lock covers every
+writer. A second replica would need file locking on the share.

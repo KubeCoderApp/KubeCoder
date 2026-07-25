@@ -1,0 +1,91 @@
+# When an env cannot be rolled
+
+The invariant [the upgrade roll](upgrade-roll.md) leaves behind: **no env is left running a pod
+stamped with an older or absent deployment id.** Every such env has either been driven onto a new
+pod or carries a recorded error under a bring-up op, so it derives `error` and the operator was
+told. Worst case is an env that is **down and loudly reported**, never one quietly running a stale
+worker. The roll is tear-down-first — `stop()` has destroyed the pod by the time `start()` runs — so
+a failure between the two steps must leave the env neither of those things.
+
+## The escalation, and the two recorded failures
+
+| Failure | What it would leave behind | What the roll does |
+| --- | --- | --- |
+| **The graceful delete fails** (a non-404 error out of `stop()`) | `op=stop` recorded and the live pod still there → the env wedges in `stopping` with the stale worker running, and recovery deliberately never re-drives a stuck stop ([recovery.md](recovery.md)) | **Escalate to the force-Kill path** — `EnvironmentService.kill()`, D111's zero-grace escape hatch, which exists for exactly this wedge ([operations.md](operations.md)). If it clears the pod the roll continues to `start()`. If it **also** fails, record the failure |
+| **`start()` is refused or raises** — most plausibly the admission 409, and *the deploy that lowers `maxEnvironments` is exactly the deploy that fires the roll* ([admission.md](admission.md)) | the pod is **gone** and `op=stop` stands → the env derives a silent `stopped`, indistinguishable from an operator `/stop`, with no notification at all | **Record the failure** — never a silent `stopped` |
+
+Both ops record their op before touching the pod, so the escalation is a **commanded** departure
+exactly as the plain stop is ([departure.md](departure.md)).
+
+A cap lowered below the running count therefore produces `running − limit` envs in `error`, chosen
+by iteration order. That is the accepted outcome — down and loud beats stale and silent — and the
+admission 409 carries the node and the counts, so the log says exactly why.
+
+## "Record the failure" means a bring-up op *plus* the error
+
+This is the one trap. `derive_status` consults the recorded error **only** under a bring-up op —
+with `op=stop` it answers `stopping`/`stopped` *before* the error is ever read
+([status-derivation.md](../state/status-derivation.md)), so an error recorded under `op=stop` would
+be invisible and the env would read as a plain, silent `stopped`. The failure path therefore writes
+`op=start` — the honest marker, since the env's *desired* state is running — **and** the error, as
+one unit under the store's per-env lock, then reconciles, so the env derives `error` and the
+reconciler emits the existing loud `environment.error`.
+
+**And it does not reach for `start()` to get to a bring-up op.** `start()` clears the error,
+re-checks admission and submits a bring-up which, against a still-alive stale pod, hits
+`create_pod`'s live-pod no-op and converges the env back to `running` **with the stale worker** —
+precisely the lie this posture forbids. The failure is recorded straight on the store.
+
+The message is honest and actionable: it names the upgrade roll and the cause, and for the
+un-deletable pod it says the escape hatch is **Kill then Start**, because a bare Start cannot
+replace a live same-named pod. **The cause is a summary, never a dump** (`_cause`) — the instruction
+sits *behind* the cause, so a Kubernetes `ApiException`, whose `__str__` is a transport dump of
+headers and body, is reduced to the two parts that identify it (status and reason), collapsed to one
+line and capped (`CAUSE_CAP`). No exception can push the instruction out of view.
+
+Recovery and the departure detector stay quiet on all of it: a recorded error latches the detector's
+error gate, and recovery's stuck predicate requires that the env hold no `error`-severity entry.
+
+## The two bounded conditions, both loud when they fail
+
+**1 — no env had an async job in flight when the pass ran** (gate 3). Such an env is skipped, and if
+its pod was stale it is still running the previous deployment's worker when the pass returns: the
+invariant's single named exception. It is never silent — a per-env **warning** naming the env, its
+stamp, this controller's id and the operator's action (Stop, then Start, once the job finishes), and
+its own `LEFT STALE` term in the summary, deliberately kept **out** of the skipped total so a stale
+skip can never be absorbed into `already current`. As the pass is wired now this is unreachable on a
+stale env — the only job the pre-roll recovery kick can submit is the delete-resume teardown, whose
+envs are `op=delete` and are excluded by gate 2 — so the condition is stated because gate 3 outlives
+that wiring.
+
+**2 — the metadata store is writable.** The invariant is bought with a *recorded* error, and a store
+that cannot be written records nothing, for this pass or any other. Where such a write fails decides
+what is left, because the per-env lock makes the two writes serialised, not atomic: `set_op` landed
+but `append_issue` did not leaves `op=start` with no new error, which the recovery pass rescues if
+the env settles pod-less and holds no older error; `set_op` did not land leaves `op=stop`, which
+nothing ever revisits. The worst cell is the triple fault — graceful delete failed, force-Kill
+failed, store write failed — leaving an env reading `running` on the previous deployment's worker.
+The op is written first precisely so the common pod-gone leg stays rescuable at all.
+
+There is no posture that repairs a broken store, so what the roll owes here is **one loud line**, and
+it emits it — naming the env, that the failure is unrecorded (on no card, firing no notification),
+what the env actually reads, and that Kill + Start is the recovery once the store is healthy.
+
+**That line reads the record back; it never reconstructs it.** `_unrecorded_state` fetches the env's
+`metadata.json` *after* the failed write and runs the same `derive_status(op, pod, errored=…)` every
+other reader answers from, classifying the pod through the one `pod_liveness` predicate — so a pod
+the delete *marked* before the call failed is reported as terminating, not as a worker still serving
+traffic. *Who* will revisit the env is answered the same way, against recovery's actual predicate
+and on where the env **settles** rather than what it holds this instant: a terminating pod settles
+pod-less and that env self-heals; a corpse does not, and neither does an env holding an older error.
+Both directions are lies worth avoiding — promising a rescue that never comes, and telling an
+operator "nothing but you will bring it back" about an env recovery flags minutes later.
+
+## Containment means contained *and* recorded
+
+One env's failure is logged and the pass moves on — a pass-level failure must never take the
+controller's startup down — but the two failures that can leave an env half-rolled are always
+recorded on the env. The pass's catch-all is a **backstop**, not a proof of innocence: most
+exceptions reaching it were thrown before any mutation, but an env can reach it with its pod already
+gone, because the failure recording reconciles outside its own guard. The one leg that leaves an env
+half-rolled with nothing recorded is caught where it happens and says so in its own loud line.

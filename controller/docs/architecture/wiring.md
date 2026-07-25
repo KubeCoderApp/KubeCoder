@@ -1,52 +1,97 @@
-# Wiring & concurrency
+# The composition root
 
-How the controller is assembled and how it keeps blocking work off the event loop. There is one
-composition root and a strict request → service → infrastructure layering; the threading rules below
-are what keep an async FastAPI app safe in front of a synchronous Kubernetes client.
+How the controller is assembled: one function builds every collaborator, one dataclass holds them,
+and everything downstream reads its dependencies off that dataclass. What *runs* those collaborators
+— the lifespan, the daemon threads, the concurrency rules — is
+[startup-and-daemons.md](startup-and-daemons.md). The boundary the API layer presents is
+[api-boundary.md](api-boundary.md).
 
-## The composition root
+## `build_context` is the only place collaborators are constructed
 
-`build_context(settings, config, k8s)` (`context.py`) constructs every collaborator once and returns
-a `ControllerContext` dataclass holding them; `main.py` builds it at startup and `create_app` shares
-it across every request. Tests build the same shape from fakes. The layers it wires:
+`build_context(settings, config, k8s)` (`context.py`) constructs each collaborator exactly once and
+returns a `ControllerContext` dataclass holding them. `main.py` builds it at startup after loading
+and validating config and connecting to the cluster; `create_app` closes over it and shares it
+across every request. Tests build the same shape from fakes
+([test-harness.md](../test-harness.md)).
 
-- **API layer** — `app.py` (routes, status codes, `Location`), `auth.py` (the bearer dependency),
-  `errors.py` (the problem+json handler). Routes do no k8s/disk work directly.
-- **Service layer** — `environment_service.py`, `sync_service.py`, `tunnel.py`, `sessions.py`,
-  `repos.py`, `capacity.py`, `store.py` (the `Environment` projection), `podcomposer.py`,
-  `storage.py`, the event `EventReconciler`, `recovery.py`, `pod_alive.py` (the pod-alive marker),
-  `departure.py` (the uncommanded-departure detector), the `NotificationSubscriptionManager`.
-- **Infrastructure layer** — `k8s.py` (the only place that touches the `kubernetes` client),
-  `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the watch's cache), `watch.py`,
-  the `EventEmitter`.
+To add a dependency, thread it through `build_context` and add a field to `ControllerContext`. Never
+reach for a module-level global or a lazily-initialised singleton: a second instance of the live
+cache, the metadata store or a worker-status cache would silently split state that the design
+assumes is shared. The wiring is explicit about that in one place — the same `WorkerStatusCache`
+instance is handed to the notification manager that writes it and to the store that reads it, so the
+projection reads exactly what the SSE path wrote (D044).
 
-To add a dependency, thread it through `build_context` and the `ControllerContext` dataclass — never
-reach for a global or a singleton.
+`ControllerContext`'s fields fall into five groups, and it is worth recognising the group rather
+than memorising the roster:
 
-## The concurrency model
+- **ambient inputs** — `settings`, `config`, and the `K8sClient`;
+- **state** — the metadata store, the live pod/Service cache, the worker-status cache, and the
+  `EnvironmentStore` projection over them;
+- **services the routes call** — environment, sync, rename, sessions, projects, tunnel, repos, repo
+  cleanup, capacity;
+- **background subsystems and their loops** — the watch, recovery, tunnel reservations, shared-repo
+  GC, the upgrade roll, the pod-alive observer, the departure detector, the event emitter and the
+  notification manager;
+- **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
-The app is async FastAPI + uvicorn, but the `kubernetes` client and disk I/O are **blocking**. The
-rule: run blocking work off the event loop with `anyio.to_thread.run_sync` *at the call site* — every
-route that touches the store/k8s/disk does this (`app.py`), and the per-env worker proxies resolve
-their target off-thread then `await` the async `httpx` call (`tunnel.py`, `sessions.py`). Never call a
-blocking k8s/disk function directly from an `async def` route.
+Everything from the environment service onward defaults to `None`, so a read-only context is
+constructible without the lifecycle half; the lifespan and the routes that need one check for it
+rather than assuming.
 
-The long-lived subsystems run on their own threads or tasks, not the request path:
+## Request → service → infrastructure
 
-- the **watch** and the **event emitter** run on plain daemon threads (see
-  [watch.md](../state/watch.md), [events.md](../surfaces/events.md));
-- the **recovery loop** runs on a plain daemon thread (see [recovery.md](../lifecycle/recovery.md));
-- the **notification subscribers** run as `asyncio` tasks on the lifespan loop (see
-  [notifications.md](../surfaces/notifications.md));
-- the **bring-up/teardown** work runs on a `ThreadPoolExecutor` (see
-  [operations.md](../lifecycle/operations.md)).
+The layering is strict in one direction: a route calls a service, a service calls infrastructure,
+and nothing calls back up.
 
-The lifespan (`create_app`) starts them in a deliberate order — emitter, then the watch (which warms
-the cache), then the one-shot recovery kick (after the cache is warm, so it can't mass-error healthy
-envs) and the recovery loop, then the one-shot [upgrade roll](../lifecycle/upgrade-roll.md) (after the
-warm too, or it would see every env pod-less and roll nothing; and before the subscribers, so they dial
-the pods that will still be there), then the notification subscribers (the running set is now
-derivable) — and tears them down in reverse, closing the shared `httpx` clients last.
+**API layer** — `app.py` (routes, status codes, the `Location` header), `auth.py` (the bearer
+dependency), `errors.py` (the problem+json handlers). Routes touch no cluster and no disk.
 
-`/readyz` reports the truth of this wiring: config loaded, k8s reachable, the env cache rebuilt by the
-watch's initial sync, and the watch threads alive (`ControllerContext.readiness`).
+**Service layer** — the lifecycle and projection logic. `environment_service.py` (create / stop /
+kill / start / delete / reset), `env_gate.py` (the per-env lifecycle gate, D127),
+`sync_service.py`, `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
+the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
+`Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
+periodic services `recovery.py`, `upgrade_roll.py`, `shared_repo_gc.py`, `tunnel_reservations.py`;
+and the outbound `events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
+(`notifications.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
+Kubernetes objects the environment service applies.
+
+**Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;
+`gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
+`watch.py`, `manifest_reader.py`, and the `EventEmitter` in `events.py`. Beside them sit the pure
+derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
+table), `restart_fingerprint.py`, `layout.py` (the single on-disk env-layout derivation, D122),
+`naming.py` (env-id generation and every derived object name), `constants.py` (the labels stamped on
+every per-env object, D046), and `quantity.py` (Kubernetes memory arithmetic).
+
+That last group is where a reinvented helper is most likely to appear. A path under the ZFS root, an
+object name, a label selector or a memory comparison already has exactly one derivation — use it,
+because a second one drifts and the drift only shows up on a live cluster.
+
+## Five `httpx` clients, three timeout regimes
+
+The controller keeps long-lived clients on the context rather than opening one per call, and the
+split between them is **timeouts**, not tidiness. A single shared client cannot serve a 15-second
+request and a ten-minute build.
+
+| Client | Used by | Timeout |
+| --- | --- | --- |
+| `http_client` | the GitHub API, for repo discovery | `GITHUB_TIMEOUT_SECONDS = 15.0` |
+| `worker_http_client` | every buffered worker call — sessions, tunnel, rename push | `WORKER_TIMEOUT_SECONDS = 15.0` |
+| `sessions_stream_http_client` | the headless response SSE passthrough | `STREAM_TIMEOUT` — 5 s connect, **60 s read** |
+| `notifications_http_client` | the per-env worker notification SSE subscriptions | `STREAM_TIMEOUT` |
+| `project_worker_http_client` | `kc project setup/build/test/lint` | `PROJECT_COMMAND_TIMEOUT` — 5 s connect, **600 s read** |
+
+The two long regimes exist for opposite reasons. **`STREAM_TIMEOUT`'s 60 s read** is roughly three
+times the worker's 20-second heartbeat, so a quiet-but-alive stream survives the gap between
+heartbeats while a genuinely stalled one still dies. **`PROJECT_COMMAND_TIMEOUT`'s 600 s read** is
+there because a project command is the one buffered worker op that blocks for the full runtime of a
+user command — a cold-pod `setup` or a real test suite runs for minutes. The worker holds the
+connection idle and returns one buffered JSON body, so this read timeout is the *only* ceiling on a
+command's duration. Both keep a short connect timeout, so an unreachable worker still fails fast to
+a `502` instead of hanging for the read window.
+
+One more client is not on this list: the event emitter posts with a module-level `httpx.post` and a
+10-second timeout of its own, because it runs on its own thread and owns no pool. The tunnel-reclaim
+sidecar actuator holds a **synchronous** client, which is why the lifespan closes it without
+awaiting.

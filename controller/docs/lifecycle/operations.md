@@ -1,71 +1,80 @@
 # Environment operations
 
-`EnvironmentService` (`environment_service.py`) is the mutating half of surface ①. Every operation
-follows one shape: **validate synchronously** (so a bad request gets an immediate 4xx), then run the
-slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its pending state; the
+The mutating half of surface ①: `EnvironmentService` (`environment_service.py`) for the six
+lifecycle ops and `RenameService` (`rename_service.py`) for the display name. Every lifecycle op
+follows one shape — **validate synchronously**, so a bad request gets an immediate 4xx, then run the
+slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its pending state. The
 [watch](../state/watch.md) drives convergence and the [event reconciler](../surfaces/events.md) emits
-the terminal event.
+the terminal event. Bring-up and teardown internals are [provisioning.md](provisioning.md); the
+serialization between the two halves is [gate.md](gate.md).
 
-## The operations
+## The six lifecycle operations
 
-- **create** — validate repo format → namespace whitelist → [admission](admission.md); write
-  `metadata.json` (`op=create`), record the recent, schedule the bring-up.
-- **start** — re-check admission (excluding the env's own slot), clear any recorded error, set
-  `op=start`, schedule the same bring-up, which reuses the env's existing control + self-action tokens
-  (D128, [provisioning.md](provisioning.md)). Idempotent (`running` → 200).
-- **stop** — set `op=stop` and delete the pod; the folder, Service, and LB IP are kept. The watch sees
+- **create** — validate the `owner/Name` repo format → namespace whitelist →
+  [admission](admission.md); write `metadata.json` (`op=create`), record the recent, schedule the
+  bring-up. Answers `202` with a `Location` header.
+- **start** — re-check admission excluding the env's own slot, clear the stored issues, set
+  `op=start`, then schedule the same bring-up (which reuses the env's existing tokens — D128,
+  [provisioning.md](provisioning.md)). Idempotent: an already-`running` env returns `200`. The issue
+  clear is deliberately *after* the admission check, so a refused start leaves the recorded failure
+  intact.
+- **stop** — set `op=stop` and delete the pod; the folder, Service and LB IP are kept. The watch sees
   the pod go and derives `stopped`. Refused while the env is being deleted.
-- **kill** — the force escape hatch: set `op=stop` and **force-delete** the pod (immediate, zero
-  grace) regardless of the env's current state, so a pod wedged in a transitional state
-  (`stopping`/`starting`/`provisioning`) that a graceful stop can't clear is removed and the env
-  converges to `stopped`. Differs from stop only in the forced deletion — only the pod is touched
-  (folder, Service, LB IP, Secret, ConfigMap kept); idempotent (pod-less → 200), refused while the
-  env is being deleted (slice 051, D111).
-- **reset** — permitted **only** on a `stopped` env (every other status, including `error` and
-  `running`, is refused 409). It re-checks admission, clears the error, reuses `op=start`, and
-  schedules the bring-up with `reset=True` so it wipes `work/` first (slice 030). `metadata.json`, the
-  service-data subfolders, and the shared home all survive; the wiped checkout is re-cloned.
-- **delete** — set `op=delete` and schedule the teardown. A `404` (already gone) is treated as success
-  by the bot.
+- **kill** — the forced escape hatch (D111): set `op=stop` and **force-delete** the pod (immediate,
+  zero grace) whatever the env's current state, so a pod wedged in a transitional state
+  (`stopping` / `starting` / `provisioning`) that a graceful stop can't clear is removed and the env
+  converges to `stopped`. It differs from stop only in the forced deletion — only the pod is touched,
+  the stored issues are never cleared, it is idempotent (pod-less → `200`), and it is refused while
+  the env is being deleted.
+- **reset** — permitted **only** on a `stopped` env; every other status, `error` and `running`
+  included, is refused `409`. That single strict guard is the whole gate: it deliberately does not
+  copy start's idempotent early returns, which would weaken the refusal. It re-checks admission,
+  clears the issues, reuses `op=start`, and schedules the bring-up with `reset=True` so it wipes
+  `work/` and the worker's private `state/` first. `metadata.json`, the service-data subfolders and
+  the shared home survive; the wiped checkout is re-cloned.
+- **delete** — set `op=delete` and schedule the teardown, answering `202`. A `404` (already gone) is
+  treated as success by the bot.
 
-The bring-up and teardown internals (clone, manifest, compose, apply order; the reverse teardown) are
-in [provisioning.md](provisioning.md).
+## Rename — the optional display name (D112/D113)
 
-## Rename — the display name (D112/D113)
-
-An environment has an **optional display name**, separate from its immutable `env_id` (the
-Kubernetes object name). It is metadata only, so it lives in `RenameService` (not the lifecycle
-`EnvironmentService`) and `POST /environments/{envId}/rename` is **synchronous** — there is no
-bring-up. When unset the name **falls back to `env_id`** everywhere it is shown; clearing reverts to
-`env_id`.
+An environment has an **optional display name**, separate from its immutable `env_id` (the Kubernetes
+object name). It is metadata only, so it lives in `RenameService` rather than the lifecycle service,
+and `POST /environments/{envId}/rename` is **synchronous** — there is no bring-up. When unset the
+name **falls back to `env_id`** everywhere it is shown; clearing reverts to `env_id`.
 
 - **Set / clear.** The request name is **trimmed** and the trimmed value stored (`" foo "` → `foo`);
-  a blank / whitespace-only result **clears** it (it is never stored as the name). Returns `200` with
+  a blank or whitespace-only result **clears** it and is never stored as the name. Returns `200` with
   the updated `Environment` (its `name` is the set value, or null when cleared).
-- **Validation.** Refused `422` when the trimmed name exceeds **64 characters** or is not
-  `str.isprintable()` (rejects newline / tab / control chars while allowing interior spaces).
+- **Validation.** Refused `422` when the trimmed name exceeds `MAX_NAME_LENGTH` (64) or is not
+  `str.isprintable()` — which rejects newline, tab and control characters while allowing interior
+  spaces.
 - **Uniqueness.** The display label must be unique across environments: a trimmed name that
   case-insensitively matches **another** env's label (its name if set, else its `env_id`) is refused
-  `409` with a **distinct `name-conflict` problem type** (a deliberate controller-local slug, kept
-  out of the `ProblemType` enum so it stays off the worker Go-codegen closure; a future Go-regen can
-  canonicalize it). A self-rename to the env's own current name is a no-op; a clear is always allowed.
-- **Guards.** Refused `409 conflict` (the generic slug) while the env is `deleting`, `404` for an
-  unknown env; otherwise permitted in **any** state (it is metadata only).
-- **Persistence + delivery.** The name persists on `metadata.json` (survives stop / start / reset /
-  pod restart) and is delivered into the pod at bring-up as the `KUBECODER_ENVIRONMENT_NAME` pod env
-  var (**omitted** when unset). The worker writes it to `/run/kubecoder/env-name` — an `emptyDir` the
-  controller mounts on the env dev container — so the in-pod shell prompt can show it, falling back to
-  the pod hostname when the file is absent (D113).
-- **Live push.** Renaming a **running** env best-effort pushes the change to that env's worker (a
-  surface-③ call) so the running pod's prompt updates without a restart. The push is **non-fatal** —
-  the name is durable in metadata regardless — and is skipped when the env is not running.
+  `409 name-conflict`. That is its own `ProblemType` member, distinct from the generic `conflict` the
+  deleting-state guard raises, so the bot can tell the two 409s apart — see
+  [errors.md](../architecture/errors.md). A self-rename to the env's own current name is a persisted
+  no-op; a clear never reaches the check.
+- **Guards.** Refused `409 conflict` while the env is `deleting`, `404` for an unknown env (including
+  a record that races away mid-rename); otherwise permitted in **any** state.
+- **Persistence + delivery.** The name persists on `metadata.json` — surviving stop, start, reset and
+  pod restart — and is delivered into the pod at bring-up as the `KUBECODER_ENVIRONMENT_NAME` env var,
+  omitted when unset. The worker writes it to `/run/kubecoder/env-name`, an `emptyDir` the controller
+  mounts on the dev container, so the in-pod shell prompt can show it and fall back to the pod
+  hostname when the file is absent (D113).
+- **Live push.** Renaming a **running** env pushes the change to that env's worker over surface ③, so
+  the running pod's prompt updates without a restart. The persist is the source of truth and the push
+  is a best-effort cache refresh: it is skipped when the env is not running, has no pod IP or has no
+  readable control token, and **every** push failure is logged and swallowed. It therefore does not
+  reuse the session resolver, which raises on not-running.
 
 ## Failures are recorded, not raised
 
-`create`/`start`/`reset` all share one `_bring_up`, and `delete` runs `_teardown`; both catch
-**everything**. A failure in the async half has no pod to read a Failed phase from, so it is recorded
-on `metadata.json` (status `error`) and emitted as `environment.error`, never left as an uncaught
-worker-thread exception. An invalid manifest is recorded as a `validation_error`; anything else as
-`internal`. The env is retained for the operator to inspect and Retry (which re-runs the idempotent
-bring-up — see [imperative-client.md](../kubernetes/imperative-client.md) and
-[recovery.md](recovery.md)).
+`create`/`start`/`reset` share one `_bring_up` and `delete` runs `_teardown`; both catch
+**everything**. A failure in the async half has no pod to read a Failed phase from, so it is appended
+to the env's stored issue list at `error` severity (status `error`) and emitted as
+`environment.error`, never left as an uncaught worker-thread exception. An unusable secret catalog and
+an invalid manifest each get their own title so the operator is sent to the right file
+([manifest-guards.md](manifest-guards.md)); anything else is recorded as the generic bring-up or
+teardown failure. The env is retained for the operator to inspect and Retry, which re-runs the
+idempotent bring-up — see [imperative-client.md](../kubernetes/imperative-client.md) and
+[recovery.md](recovery.md).

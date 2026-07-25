@@ -1,0 +1,55 @@
+# Operational settings
+
+`Settings` (`config.py`) — the per-deployment values the controller reads from its **pod
+environment** rather than from the config file ([config-model.md](config-model.md)). The split is
+deliberate: versioned, controller-owned definitions belong in the file, while secret-backed and
+per-deployment bits belong in env vars, where ESO and the Downward API can supply them without the
+ConfigMap being re-rendered around them.
+
+`load_settings` reads the whole set once into a frozen dataclass at process start — before the
+config file is parsed, since it supplies that file's path. Every name takes the `KUBECODER_` prefix
+([env-var-naming](../../../docs/conventions/env-var-naming.md)).
+
+| Variable | Carries |
+| --- | --- |
+| `KUBECODER_CONFIG` | Path to the config file. Default `/etc/kubecoder/controller.yaml`. |
+| `KUBECODER_NAMESPACE` | The namespace whose `env-id`-labelled objects the controller reconciles. Default `kubecoder-prd`. |
+| `KUBECODER_NODE_NAME` | Downward API `spec.nodeName` — the node whose environment cap applies ([admission.md](../lifecycle/admission.md)). |
+| `KUBECODER_API_TOKEN` | The surface-① operator bearer ([auth.md](../architecture/auth.md)). |
+| `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |
+| `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
+| `KUBECODER_CALLBACK_URLS` | Comma-separated surface-② fan-out URLs; blanks are stripped, an unset value is no fan-out ([events.md](../surfaces/events.md)). |
+| `KUBECODER_CALLBACK_SECRET` | The bearer the controller sends those callbacks with. |
+| `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
+
+Nothing here refuses startup. The config path, the namespace and the catalog Secret name carry
+literal defaults; every other name resolves to `None` or an empty list when unset, and the surface
+that needs it answers for itself — an absent operator token denies every operator bearer rather than
+opening surface ① ([auth.md](../architecture/auth.md)).
+
+## `KUBECODER_DEPLOYMENT_ID` — the controller's deployment identity
+
+`deployment_id` is *this* deployment's identity, resolved once by `_resolve_deployment_id` at
+settings load and carried as a per-process constant that nothing re-reads. The chart stamps the
+controller pod template with a `deployment` annotation re-rendered on **every** helm deploy, and
+hands it back to the container by Downward API
+(`fieldRef: metadata.annotations['deployment']`) — which is why it is a pod-environment value like
+`KUBECODER_NAMESPACE`, not a config-file key: it changes per render, not per version.
+
+The value is **opaque — compared, never parsed.** It happens to be a UTC helm-render timestamp,
+embedded space and all, and the mechanism must not care. Two processes of the same pod (a
+crash-restarted container) therefore see the same id. What consumes it — the stamp on every composed
+env pod and the boot-time compare that rolls stale envs — is
+[upgrade-roll.md](../lifecycle/upgrade-roll.md).
+
+**Missing or blank yields a fresh per-process id, logged at `warning`.** A `fieldRef` to an
+annotation key that is not there resolves to the *empty string* and the pod still starts, so a
+dropped or renamed chart annotation reaches the controller as a blank value — which, taken at face
+value, would compare equal to every other deployment's blank id and roll nothing, ever. Minting a
+per-process id instead degrades the guarantee to "roll every env on every controller start":
+wasteful, never stale. The warning names the env var and the consequence; a sourced id logs at
+`info` and never warns.
+
+`Settings.deployment_id` has **no dataclass default** for the same reason. There is no safe static
+one — a shared literal would make two different deployments compare equal — so every construction
+site, production and test alike, states an id of its own.

@@ -1,108 +1,215 @@
-# Controller documentation index
+# Controller documentation
 
-Topic-area docs for the KubeCoder controller. This page is a pure fan-out — the design lives in the
-linked files. Plan-writers survey this index to build the required-reading list for each plan.
+Design and conventions for the KubeCoder controller. This page is a pure fan-out: one line per doc,
+naming the subjects and the `DNNN` decisions it holds — read the entries for the area you are
+changing. Plan-writers assemble a slice's required reading from here.
 
 ## Process
 
-- **[code-style.md](code-style.md)** — the ruff ruleset (py313, line 100, E/W/F/I/B/C4/UP),
-  type-hint expectations, and the error-handling + logging patterns. *Required reading for every plan.*
-- **[testing.md](testing.md)** — how `controller/tests/` is organized, the pytest conventions, and the
-  `conftest.py` fixtures / `FakeCoreV1` / TestClient / `InlineExecutor` patterns that stand up the
-  runtime with no cluster.
+- [code-style.md](code-style.md) — the ruff ruleset and why it is the only style gate, what stands in
+  for a type checker, the `ProblemException` raise pattern, and the logging conventions.
+  *Required reading for every plan.*
+- [testing.md](testing.md) — one test module per source module, driving the real app through
+  `TestClient`, what "covered" means, and the settled fake-k8s-vs-live-verification policy.
+- [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
+  test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
+  in-process through it), the builders and seeders, `FakeCoreV1` / `FakeRbacV1`, the two executors
+  and what choosing one asserts about timing, and what deliberately stays test-local.
 
 ## Architecture (`architecture/`)
 
-- **[architecture/api-boundary.md](architecture/api-boundary.md)** — the REST API as the orchestration
-  boundary (D043): the route inventory, the 202-async + `Location` shape, and the two unauthenticated
-  no-leak redirects — `tunnel/open` (D089) and the Headlamp `/logs/{envId}` link (D171).
-- **[architecture/wiring.md](architecture/wiring.md)** — the `ControllerContext` composition root, the
-  request→service→infrastructure layering, and the concurrency model (anyio off-thread + the
-  plain-thread/asyncio subsystems + lifespan ordering).
-- **[architecture/contracts.md](architecture/contracts.md)** — the shared `kubecoder-contracts` wire
-  models vs the controller's own config models; a contract change is a cross-app refactor.
-- **[architecture/auth.md](architecture/auth.md)** — per-hop bearer auth (D004): the constant-time
-  inbound compare and the open routes.
-- **[architecture/errors.md](architecture/errors.md)** — the problem+json error model, the
-  `ProblemType` slug catalog, and validate-synchronously-then-record-async.
-
-## State — the no-DB reconcile family (`state/`)
-
-- **[state/reconcile-from-cluster.md](state/reconcile-from-cluster.md)** — no database (D019/D046): the
-  four sources an `Environment` is rebuilt from, and the env-id label join key.
-- **[state/storage-and-metadata.md](state/storage-and-metadata.md)** — the ZFS pool layout (the env
-  folder's `home/`/`sidecars/`/`work/` tiers, D096), the `metadata.json` record (op / `opSetAt` /
-  the stored `issues` list and its clear rules, atomic writes), and the recents MRU.
-- **[state/status-derivation.md](state/status-derivation.md)** — the pure status truth table (D012), the
-  curated `status_reason` rider, and setup suppression (D092).
-- **[state/watch.md](state/watch.md)** — the k8s watch (D002): list→watch→relist into the cache, the
-  self-heal + crash-only watchdog, and front-Service filtering.
-
-## Lifecycle (`lifecycle/`)
-
-- **[lifecycle/operations.md](lifecycle/operations.md)** — create/start/stop/delete/reset: validate-sync
-  → 202 → async, and record-don't-raise failures.
-- **[lifecycle/provisioning.md](lifecycle/provisioning.md)** — bring-up internals: the controller clones
-  (D045), the default manifest (D060) + `ref:` redirect (D064), compose + apply order, token-stable
-  re-drive (D128).
-- **[lifecycle/gate.md](lifecycle/gate.md)** — the per-env lifecycle gate (D127): generation + short
-  lock + single job slot, the three safe points + compensating delete, stop/kill short-lock-only, and
-  the §6.6 lock-ordering rule.
-- **[lifecycle/sync.md](lifecycle/sync.md)** — light-touch sync (D090, never pull/delete), the restart
-  fingerprint, and the safe/partial/full mode gate.
-- **[lifecycle/recovery.md](lifecycle/recovery.md)** — the pod-alive marker invariant and the two ways
-  an env loses its pod: an **uncommanded departure** (evicted/deleted → `error` in seconds, notify,
-  never auto-re-drive — D154, incl. the rule a future pod delete must obey) and a **stuck bring-up**
-  (interrupted past grace → record an error for the operator to Retry — D2/D131).
-- **[lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md)** — a new KubeCoder version restarts every
-  running env (D156): the deployment-id stamp on each env pod, the boot compare (missing = stale), the
-  four-gate predicate, why the roll goes through `stop`→`start` (D154's pod-delete rule), and the
-  invariant-first failure posture (force-Kill escalation; a failed roll lands in `error`, never a
-  silent `stopped`).
-- **[lifecycle/admission.md](lifecycle/admission.md)** — the per-node environment count cap (D066) and
-  the informational `/capacity` memory view.
-- **[lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md)** — the persisted
-  `code_tunnel.json` ledger and the `maxTunnels` cap, the reclaim sidecar (confirmation-gated
-  unregister), the reaper (10-minute delayed delete + orphan sweep), the on-start recycle with the
-  degrade-over-refuse warning, and the delete-before-wipe ordering (slice 105).
-
-## Kubernetes (`kubernetes/`)
-
-- **[kubernetes/imperative-client.md](kubernetes/imperative-client.md)** — `K8sClient` (D051):
-  imperative per-env CRUD, the per-call timeout, the idempotent applies (terminating-pod wait,
-  already-exists no-op, in-place Service reconcile), and the operation log — one line per mutation,
-  plus the reads that decide a branch.
-- **[kubernetes/pod-composition.md](kubernetes/pod-composition.md)** — composing the per-env objects:
-  the shared home + overlays + ImageVolume, placement, the dev container, and service/tool sidecars
-  (D029/D030/D078).
-- **[kubernetes/build-toolchains.md](kubernetes/build-toolchains.md)** — the `shell`/`skipParityChecks`
-  run properties, the per-tool tool-activation object, and the isolated `/work`-only build-tool
-  (kaniko) shape that replaces D117 parity (D144).
-- **[kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md)** — ESO-projected
-  secrets by reference (D031) and the kubeconfig file projections + write grants (D085).
-- **[kubernetes/exec-rbac.md](kubernetes/exec-rbac.md)** — the per-env exec SA/Role/RoleBinding scoped
-  to the env's own pod (D077), granted via escalate/bind not exec (D080).
-- **[kubernetes/https-offload.md](kubernetes/https-offload.md)** — the per-port HTTP→HTTPS edge-offload
-  front Services (D086): the marker label and the set-reconcile.
-
-## Surfaces (`surfaces/`)
-
-- **[surfaces/events.md](surfaces/events.md)** — surface ② lifecycle events: the reconciler chokepoint
-  (D024) and the at-least-once emitter (D025).
-- **[surfaces/worker-client.md](surfaces/worker-client.md)** — surface ③ outbound: the worker control
-  client (D004/D063) and the 502 mapping.
-- **[surfaces/notifications.md](surfaces/notifications.md)** — surface ③ SSE subscriber (D074): the
-  status-changed poke (D097), agent-notification re-emit, and clear.
+- [architecture/api-boundary.md](architecture/api-boundary.md) — surface ① is the only way anything
+  orchestrates an environment (D043): the three classes of caller (D102), why routes stay thin
+  (validate synchronously → 202 + `Location` → async), and the status-code contract.
+- [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
+  every route with its auth class and whether it answers synchronously or 202s, including the
+  headless-drive and project-command proxies, `kill`, `rename` and `repos/cleanup`.
+- [architecture/auth.md](architecture/auth.md) — the principal model (D102): how a bearer resolves,
+  the default-deny self-action guard, why the open surface is wider than the routes this API
+  declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus the
+  per-hop outbound tokens (D004).
+- [architecture/redirect-routes.md](architecture/redirect-routes.md) — the two open 307s a browser
+  follows from Telegram with no bearer: `tunnel/open` (D089) and the root-level `/logs/{envId}`
+  (D171), why neither may emit problem+json, and why the logs link is derived by the controller and
+  surfaced as `Environment.logsUrl` rather than configured on the bot.
+- [architecture/errors.md](architecture/errors.md) — the problem+json envelope: the full
+  `ProblemType` slug catalog with each slug's status and the condition that raises it, `title` /
+  `detail` as operator-facing copy, and validate-synchronously-then-record-async.
+- [architecture/wiring.md](architecture/wiring.md) — the composition root: `build_context` as the
+  only place collaborators are constructed, the request → service → infrastructure layering with the
+  current module inventory, and the five `httpx` clients across three timeout regimes.
+- [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
+  startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, recovery,
+  upgrade roll, shared-repo GC, notifications), the three kinds of concurrency, the bring-up
+  executor and `BRINGUP_WORKERS`, and the shutdown order.
 
 ## Configuration (`config/`)
 
-- **[config/config-model.md](config/config-model.md)** — the chart-delivered config file (D058/D030),
-  the startup guards, and the operational `Settings` env vars.
-- **[config/repo-discovery.md](config/repo-discovery.md)** — live GitHub enumeration (D047), the fuzzy
-  matcher (D076), private-repo enumeration + the default manifest (D060), and recents.
+- [config/config-model.md](config/config-model.md) — the chart-delivered values ConfigMap (D058):
+  why config models are not wire models, `extra="forbid"` and what it couples, profiles and the
+  raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
+  composition gate (D161), the Samba block (D139), and the startup guards.
+- [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
+  YAML with per-env `dataPath` (D029/D065), toolchains and the manifest's `{use:}` selector (D115),
+  the load-time validators, and `description` (operator-facing) vs `instructions` (agent-facing,
+  D183).
+- [config/settings.md](config/settings.md) — the operational values delivered as environment
+  variables rather than in the config file, including `KUBECODER_DEPLOYMENT_ID` and how the
+  deployment identity reaches the process.
+- [config/repo-discovery.md](config/repo-discovery.md) — live GitHub enumeration with no repo cache
+  (D047), sorting and paging, the deliberately forgiving matcher behind confirm-every-create (D076),
+  and recents.
+
+## Lifecycle (`lifecycle/`)
+
+- [lifecycle/operations.md](lifecycle/operations.md) — the six operations (create / start / stop /
+  delete / reset / kill, D111), rename and the optional display name (D112), and the
+  record-don't-raise failure rule.
+- [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
+  that cancels a bring-up without blocking, the three safe points and the compensating delete, the
+  single job slot, and the lock-ordering rule that makes the gate's short lock a leaf.
+- [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
+  the successor to summed memory D013), refusals as a synchronous 409 (D023), `/capacity` as an
+  informational allocatable view, and the placement failure that surfaces as a 500.
+- [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
+  repo's `.kubecoder/config.yaml`: the two seams that must agree, catalog-backed names that degrade
+  rather than refuse, why a decision sits ahead of the dereference it governs, why an unknown
+  `secrets` value is omitted (and wedges the pod into `error`), and the required catalog keys.
+- [lifecycle/provisioning.md](lifecycle/provisioning.md) — bring-up: the controller clones and
+  reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
+  manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
+  rule (D135), and compose-and-apply order with token-stable re-drive (D128).
+- [lifecycle/sync.md](lifecycle/sync.md) — light-touch sync that never pulls and never deletes
+  (D090), the nine restart-fingerprint members, and the safe / partial / full mode gate.
+- [lifecycle/recovery.md](lifecycle/recovery.md) — a bring-up whose process died: no pod long past
+  grace is detected and **recorded**, never auto-re-driven (D2); why a slow bring-up is not fought
+  and an error never goes sticky; interrupted deletes resumed, durable teardown and the
+  orphan-folder sweep (D131); and the loop.
+- [lifecycle/departure.md](lifecycle/departure.md) — an env whose pod goes away **uncommanded**
+  (D154): driven to `error` within seconds, loudly, never re-driven; the corpse an eviction leaves
+  behind; the rule any controller-initiated pod delete must obey; and writing a verdict back under
+  the lock against the op instance it was decided from.
+- [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
+  running env (D156): the deployment-id stamp and the boot compare (missing = stale), the predicate
+  that picks exactly which envs roll, why the roll goes through `stop` → `start`, the missing-id
+  fail-soft, and the two-controllers caveat during a rolling helm upgrade.
+- [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
+  posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
+  write so the env never lands in a silent `stopped`, and the two bounded conditions.
+- [lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md) — the persisted
+  `code_tunnel.json` files **are** the ledger, capped by `maxTunnels` (D188): the reclaim sidecar as
+  actuator, the reaper owning all timing (delayed delete, orphan sweep), the on-start recycle and
+  its degrade-over-refuse warning, and delete-before-wipe ordering.
+
+## State — the no-DB reconcile family (`state/`)
+
+- [state/reconcile-from-cluster.md](state/reconcile-from-cluster.md) — no database (D019/D046): the
+  four sources an `Environment` is rebuilt from, the samba capability as a deployment-wide mirror
+  (D170), catalog-backed manifest names resolved rather than trusted, and `env-id` as the join key.
+- [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
+  cache, self-healing, and the crash-only watchdog.
+- [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rule
+  that a wedged-Pending pod derives `error`, `LivePod.deleting` consumed elsewhere (D154), the
+  curated `status_reason` rider (D092), how a Failed-phase pod is explained, and why worker-derived
+  detail is **presence**-based with no suppression step (D092/D099).
+- [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
+  (D165): `error` means the environment can't start, the stored and live producers, the
+  `status == error` always-explains-itself invariant, why `errored` does not read the projected
+  channel, and the clear rules.
+- [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
+  nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
+  `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the repo MRU.
+- [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
+  how `opSetAt` turns an op into an op *instance*, the atomic write, and per-env serialization of
+  mutations.
+- [state/pod-alive-marker.md](state/pod-alive-marker.md) — `podAliveAt`: what counts as alive, who
+  stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
+  and nothing else does, and its binding to the op instance — the invariant recovery and departure
+  both rest on.
+- [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
+  into `repos/<repo-slug>/`, what makes a copy dead weight, the project-wide index built once per
+  request that fails safe, bulk cleanup as the only deletion path, and the weekly GC.
+
+## Kubernetes (`kubernetes/`)
+
+- [kubernetes/imperative-client.md](kubernetes/imperative-client.md) — `K8sClient`: why every per-env
+  object is created here and not by the chart (D022/D051), the 30 s per-call deadline, the idempotent
+  applies, `create_pod`'s keep-live / replace-dead rule and its two distinct name-not-free failures,
+  and one log line per mutating operation.
+- [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
+  the profile's raw spec (D030), every container running as the configured home uid (D056) and the
+  three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,
+  `enableServiceLinks: false` D105, D136), the three internal annotations, and the memory-request
+  zeroing that makes the count cap the only scheduling gate (D124).
+- [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
+  input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, the per-in-use instruction
+  projection (D147), and the `tool-activation.json` second key.
+- [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
+  read-only `scratch` ImageVolume at `/opt/kubecoder` with no staging init (D121), and every
+  config-image container declares `imagePullPolicy: Always` (D145).
+- [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's exclusive
+  mounts, shared runtime scratch, service data, the shared-repo overmounts (D122), why the
+  in-cluster credential reaches the dev container alone (D136), and disjoint-by-construction volume
+  names.
+- [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
+  three tiers and which dirs persist (D096/D115), what is rejected and what is a silent dedup, the
+  home-seed init's once-if-absent dotfiles (D116), and the Claude preamble rendered outside the home
+  (D137).
+- [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
+  platform block, plain `env` declared at two levels and merged (D167), the `KUBECODER_*` block
+  projected natively onto tool sidecars and fingerprinted so it self-installs (D181), and the trust
+  boundary that draws.
+- [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
+  sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115),
+  tool-container parity (D117), and the samba sidecar.
+- [kubernetes/build-toolchains.md](kubernetes/build-toolchains.md) — the isolated build tool (D144):
+  the `shell` / `skipParityChecks` run properties, the per-tool activation channel, the stock kaniko
+  sidecar mounting `/work` only, the busybox share-init, the build-script ConfigMap, and reserved
+  names.
+- [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
+  projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
+  per-cluster write grants (D085).
+- [kubernetes/exec-rbac.md](kubernetes/exec-rbac.md) — the per-env SA / Role / RoleBinding trio
+  scoped to the env's own pod (D077), and why the controller can grant exec while holding none
+  (D080).
+- [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
+  front Services (D086): the marker label, and why they are reconciled as a set and never
+  restart-worthy.
+
+## Surfaces (`surfaces/`)
+
+- [surfaces/events.md](surfaces/events.md) — surface ② lifecycle events: the reconciler as the single
+  emit chokepoint (D024), the **four** re-render triggers (status, involuntary restart, setup,
+  `status_reason`), how a re-render rides the current status event and dedupes within a pass,
+  baselining and disappearance, and the at-least-once unordered fan-out (D025).
+- [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
+  client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
+  proxy (D149/D150) and the project-command proxy (D152), and the error mapping.
+- [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
+  (D074): the three forwards, this channel's ownership of the worker-status cache entry (D097/D099),
+  and the per-env subscriber and its manager.
+
+## Design owned by adjacent scopes
+
+Controller-relevant design that deliberately lives outside this scope, because it spans subprojects
+or describes the system as a whole:
+
+- [controller-ingress.md](../../docs/platform/controller-ingress.md) — the nginx sidecar shipped in
+  `controller/ingress/`, whose `proxy_buffering off` carries the SSE relay and whose
+  `proxy_redirect off` lets the tunnel `vscode://` 307 through untouched.
+- [node-placement.md](../../docs/platform/node-placement.md) — the taint, the toleration and the
+  `static-zfs-pv` storage anchor the composed pod stamps (D044).
+- [shared-home.md](../../docs/platform/shared-home.md) and
+  [samba-work-share.md](../../docs/platform/samba-work-share.md) — the shared-home and work-share
+  features end to end; this scope owns only their controller-side composition.
+- [pod-internal-trust.md](../../docs/platform/pod-internal-trust.md) — what a process inside an env
+  pod is trusted with, and what it is not.
+- [kubecoder-contracts](../../packages/kubecoder-contracts/docs/index.md) — the wire models, the
+  `.kubecoder/config.yaml` parse-time rule set, and the surface-③ route fixture.
 
 ## Maintaining this index
 
-When you add a topic-area doc under `docs/`, add a one-line entry here so the survey picks it up. Keep
-entries to a single descriptive line; the detail belongs in the linked file. A doc that isn't linked
-here is a doc that won't be read.
+One line per doc, and nothing that belongs inside the doc itself. An entry has to let the right doc
+surface for a change **without being opened**, so name the actual subjects and decisions, not the
+folder. Add a line when a doc is added, delete it when a doc is removed — no stale links, no
+tombstones. A doc that is not linked here is a doc that will not be read.

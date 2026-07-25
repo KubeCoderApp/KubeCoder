@@ -1,64 +1,98 @@
-# Error model
+# The error model
 
 Every non-2xx the controller returns is an RFC 9457 `application/problem+json` body with a stable
-`type` slug, matching the other KubeCoder surfaces (the cross-surface contract is in
-[`api/README.md`](../../../../KubeCoderSpecs/api/README.md)).
+`type` slug, matching the other KubeCoder surfaces (the cross-surface contract is
+[`api/README.md`](../../../../KubeCoderSpecs/api/README.md)). This doc is the controller's slug
+catalog and the rules for writing a problem; which routes can produce which is implicit in
+[route-inventory.md](route-inventory.md).
 
-## How it works
+## Raising one
 
 Raise `errors.ProblemException(status, ProblemType.<slug>, title, detail=..., extensions=...)`; the
-registered `problem_exception_handler` renders the `Problem` body with the `application/problem+json`
-content type. Never return ad-hoc error dicts or raise FastAPI's `HTTPException`. Extension members
-(e.g. the admission gate's `node`/`runningEnvironments`/`maxEnvironments`) ride along via
-`extensions` — `Problem` allows extras.
+registered `problem_exception_handler` renders it with the `application/problem+json` content type.
+Never return an ad-hoc error dict and never raise FastAPI's `HTTPException` — either one leaves the
+surface answering two different error shapes. Extension members ride along via `extensions`, since
+`Problem` allows extras.
 
-The `type` slug is never stringly-typed: it comes from `kubecoder_contracts.ProblemType`. The slugs
-the controller raises are `unauthenticated` (401), `forbidden`/`namespace_not_whitelisted` (403),
-`not_found` (404), `validation_error` (422), `conflict` (409), `admission_blocked` (409),
-`name_conflict` (409, rename), `restart_required` (409, sync), `worker_unreachable` (502),
-`github_unreachable` (502, repo discovery), and `internal` (500). Pick the existing slug; don't
-invent one.
+FastAPI's own `RequestValidationError` handler is overridden for the same reason: a pydantic
+body/query/path failure renders as problem+json with a top-level `errors` extension instead of the
+framework's `{"detail": [...]}`. That projection carries `loc`, `msg` and `type` only —
+`input`/`ctx`/`url` are dropped so a validation failure never reflects the caller's raw payload back
+onto the wire.
+
+The slug is never stringly-typed: it comes from `kubecoder_contracts.ProblemType`. Pick an existing
+member; a new one is a contract change ([changing-a-model.md](../../../packages/kubecoder-contracts/docs/changing-a-model.md)).
+
+## The catalog
+
+The fourteen slugs the controller raises, with the status each is raised at:
+
+| Slug | Status | Raised when |
+| --- | --- | --- |
+| `unauthenticated` | 401 | no bearer, a malformed `Authorization` header, or a bearer that resolves to no principal |
+| `forbidden` | 403 | a recognized env principal on a non-whitelisted self-action, or on another env's route |
+| `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
+| `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component |
+| `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — or a repo cleanup that could not remove every copy |
+| `admission-blocked` | 409 | the target node already holds `maxEnvironments`; carries `node`, `runningEnvironments` and `maxEnvironments` extensions |
+| `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
+| `restart-required` | 409 | a safe-sync whose manifest deltas need a pod restart; carries a `restartNeeded` extension |
+| `session-busy` | 409 | a headless send while that session has an in-flight turn |
+| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; an invalid `.kubecoder/config.yaml` |
+| `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env that vanished after its own write — or a worker-origin status with no mapping |
+| `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable, or the worker call failed at the transport level |
+| `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
+| `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable or is missing a key the sync needs |
+
+`name-conflict` is a canonical member of the shared enum like any other, raised by the rename path.
+It is deliberately **distinct** from `conflict` so a consumer can tell "that name is taken" — which
+the operator fixes by choosing another — from "the environment is busy", which it cannot.
+`capability-unavailable` is the one enum member the controller never raises — the shared enum spans
+every surface, and that slug is the worker's, answered on surface ③.
+
+Two mappings are worth knowing because they are not one-to-one. A worker `409` on a headless send
+becomes `session-busy`, not the controller's own env-not-running `conflict`, so a driver can tell
+"busy, re-poll" from an internal failure. And an unreadable catalog Secret is `503`, not `422`: it
+is an upstream dependency failure — ESO has not materialised it, or the read failed — so a `422`
+would keep pointing at a request that is fine. It is fleet-wide by construction, hitting every
+running env's next sync, which is why it names the catalog rather than riding the manifest mapping.
 
 ## `title` and `detail` are operator-facing copy
 
-A problem's `title` and `detail` are **written for the operator**, not for whoever reads the pod log:
-the bot renders them straight into the chat message — `render.refusal` prints the `title` in bold and
-then appends the `detail` as its own line (HTML-escaped, wording unchanged). So a raw library
-exception must never be passed into either. A
-`detail=str(exc)` on an `httpx` error reflects the env pod's IP, the internal worker URL and an MDN
-status link into a Telegram message, which is what slice 085 fixed.
+A problem's `title` and `detail` are **written for the operator**, not for whoever reads the pod
+log: the bot renders them straight into the chat message, printing the `title` in bold and appending
+the `detail` as its own line, HTML-escaped and otherwise unchanged. So a raw library exception must
+never be passed into either. A `detail=str(exc)` on an `httpx` error reflects the env pod's IP, the
+internal worker URL and an MDN status link into a Telegram message.
+
+Where there is nothing to tell the operator beyond the title — "worker is unreachable", "worker
+session op failed" — the problem carries **no `detail`** at all, which renders as a clean one-liner.
 
 The raw text is still the pod log's only diagnostic for a worker-origin failure, so it is **logged,
-not dropped**. The worker-proxy mappings (`sessions.py`, `projects.py`, `tunnel.py`) log it and raise
-a problem carrying operator copy only. Where there is nothing to tell the operator beyond the
-`title` — "worker is unreachable", "worker session op failed" — the problem carries **no `detail`**
-at all; `render.refusal` appends `detail` only when it is truthy, so this renders as a clean
-one-liner.
-
-Two things make that log line worth reading:
+not dropped**. Two things make that log line worth reading:
 
 - **The level follows the outcome.** A failure whose operator-facing text was stripped — the `500
   internal` fall-through and the `502 worker-unreachable` — logs at `warning`, above the production
-  `INFO` threshold (`main.py`). A *mapped* `404`/`409` keeps a curated title that already says what
-  happened and lost nothing, so its raw text logs at `debug`: a busy-session `409` is ordinary
-  traffic, and routing it to `warning` would bury the real failures.
-- **The line names the environment.** An `httpx.HTTPStatusError` message embeds the worker URL, but a
-  *transport* error stringifies to bare `"All connection attempts failed"` — no env, no pod IP. Since
-  the operator-facing half is now a generic one-liner, an unattributed log line would leave the pair
-  of surfaces identifying the failing env less well than the leak they replaced. So these lines carry
-  `env=<env-id>` (the house convention, cf. `notifications.py`), and `tunnel.py` — where `start`,
-  `status` and `stop` share one helper — also names the op.
+  `INFO` threshold. A *mapped* `404`/`409` keeps a curated title that already says what happened and
+  lost nothing, so its raw text logs at `debug`: a busy-session `409` is ordinary traffic, and
+  routing it to `warning` would bury the real failures.
+- **The line names the environment.** An `httpx.HTTPStatusError` message embeds the worker URL, but
+  a *transport* error stringifies to a bare "All connection attempts failed" — no env, no pod IP.
+  Since the operator-facing half is a generic one-liner, an unattributed log line would identify the
+  failing env less well than the leak it stands in for. So these lines carry `env=<env-id>`, and the
+  tunnel proxy — where `start`, `status` and `stop` share one helper — also names the op.
 
-`str(exc)` is not itself the smell — surfacing a *library* exception is. An internal exception type
-whose message is already operator-facing prose is fine to pass through: `repos.py` raises
+`str(exc)` is not itself the smell; surfacing a *library* exception is. An internal exception type
+whose message is already operator-facing prose passes through fine: `repos.py` raises
 `GithubUnavailable("all whitelisted namespaces failed to enumerate")` and the `/repos` route puts
 that text in the `github-unreachable` problem's `detail`.
 
 ## Validate synchronously, record async failures
 
 The mutating operations validate **synchronously** in the request path so the caller gets an
-immediate 4xx (`environment_service.create` checks repo format → namespace whitelist → admission, then
-schedules the async bring-up). A failure in the **async** half has no pod to read a Failed phase from,
-so it is not raised — it is *recorded* on the env's `metadata.json` (status `error`) and surfaced as an
-`environment.error` event for the operator to inspect and retry (see
-[operations.md](../lifecycle/operations.md), [status-derivation.md](../state/status-derivation.md)).
+immediate 4xx — `create` checks repo format, then the namespace whitelist, then admission, and only
+then schedules the async bring-up. A failure in the **async** half has no request to answer and no
+pod to read a Failed phase from, so it is not raised: it is *recorded* on the env's `metadata.json`
+with status `error` and surfaced as an `environment.error` event for the operator to inspect and
+retry ([operations.md](../lifecycle/operations.md),
+[status-derivation.md](../state/status-derivation.md)).

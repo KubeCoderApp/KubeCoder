@@ -1,28 +1,28 @@
 # Per-env exec RBAC
 
-Every env gets a per-env RBAC trio — a ServiceAccount, a Role, and a RoleBinding — that lets the dev
-container's `cexec` exec into a sibling tool sidecar **in its own pod, and nowhere else** (D077). It is
-a deliberate, bounded exception to "the controller never execs and orchestration flows through the API
-boundary": the privilege is granted to the *env pod* for in-pod tool use, not held by the controller.
+Every env gets a per-env RBAC trio — a ServiceAccount, a Role and a RoleBinding — that lets the dev
+container's `cexec` exec into a sibling tool sidecar **in its own pod, and nowhere else** (D077). It
+is a deliberate, bounded exception to "the controller never execs and orchestration flows through the
+API boundary": the privilege belongs to the *env pod* for in-pod tool use, and the controller never
+holds it ([imperative-client.md](imperative-client.md)).
 
 ## The trio
 
-`PodComposer` emits all three (always, for every env), and bring-up applies them before the pod
-(which references the SA by name): SA → Role → RoleBinding (teardown deletes them in reverse). The Role
-has exactly **one** rule — `create` on `pods/exec` — scoped via `resourceNames` to the env's **own**
-pod name (the pod name is in the exec request URL, so `resourceNames` genuinely restricts it). The
-RoleBinding binds the env SA to that Role.
+`PodComposer` emits all three for every env, and bring-up applies them before the pod that references
+the ServiceAccount by name: SA → Role → RoleBinding, deleted in reverse at teardown. The Role carries
+exactly **one** rule — `create` on `pods/exec`, scoped through `resourceNames` to the env's **own**
+pod name. `resourceNames` genuinely restricts the subresource here because the pod name is part of the
+exec request URL. The RoleBinding binds the env's ServiceAccount to that Role.
 
-SA-token **automount is off pod-wide** (`automountServiceAccountToken: false` on the pod, D136), so
-the kubelet injects the token into **no** container. The in-cluster credential — token, cluster root
-CA, and namespace — is instead projected into the **dev container alone**, mounted read-only at the
-standard service-account path `cexec` reads, so no service, tool, toolchain, kaniko, or Samba sidecar
-holds a token even though the Role above grants exec on the pod. The RBAC trio and the dev
-container's downward-API `POD_NAME` discovery are unchanged; the projection shape and its rationale
-are in [pod-composition.md](pod-composition.md).
+The credential the env pod actually presents is a projected token mounted into the dev container
+alone, never into a sidecar — see the SA-token projection in
+[pod-composition.md](pod-composition.md).
 
 ## Why the controller can grant exec without holding it
 
-The controller holds the RBAC verbs `escalate` and `bind` (not `pods/exec` itself), which let it mint
-and bind a Role granting exec without ever being able to exec into an env pod (D080) — keeping the
-orchestration boundary intact. The worker-side `cexec` mechanics are in the worker docs.
+The controller's own Role carries the RBAC verbs `escalate` and `bind` rather than `pods/exec` (D080).
+Kubernetes' privilege-escalation gate would otherwise refuse to let it author a Role more powerful
+than its own; `escalate` gates authoring the Role and `bind` gates the RoleBinding that references it,
+and both are checked against the *referenced* role, which is why `bind` sits on `roles`. The result is
+that the controller can mint and bind an exec grant it can never exercise, leaving the orchestration
+boundary intact. The worker-side `cexec` mechanics are in the worker docs.

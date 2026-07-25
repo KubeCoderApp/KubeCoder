@@ -1,43 +1,64 @@
-# Notifications (surface ③, server→client)
+# The worker notification stream (surface ③, server→client)
 
 The controller is a long-lived **SSE subscriber** to each running env's worker `GET /notifications`
 stream (`notifications.py`, D074). It dials in as the SSE *client*, so D002 still holds — no
-worker→controller call is introduced; the worker only pushes on a stream the controller opened.
+worker→controller call is introduced; the worker only pushes on a stream the controller opened. The
+buffered leg of the same surface is [worker-client.md](worker-client.md); where the subscription
+manager sits in the lifespan is
+[startup-and-daemons.md](../architecture/startup-and-daemons.md).
 
-## What the worker pushes
-
-Three forward kinds, each handled by `NotificationSubscriber`:
+## Three forwards
 
 - **`notification`** → re-emit the message verbatim as the surface-② `agent.notification` event,
-  through the [event reconciler](events.md) chokepoint.
-- **`status-changed`** → a payload-less poke that drives a **cache-invalidation + reconcile** (D097):
-  the controller invalidates the env's worker-status cache entry, re-pulls `GET /status` into the
-  cache, then runs `EventReconciler.reconcile` to re-derive and re-render the env detail. This exists
-  because nothing else drives a reconcile for an in-pod worker-status change — the
-  [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync — so the
-  worker pokes over the channel the controller already subscribes to. The worker fires it from every
-  producer of the `/status` document — **session, tunnel, and setup** (D126), each producer firing from
-  its own state-writer — so the whole worker-status projection (session state + `sessionId`, tunnel
-  state + url, advisory setup) stays fresh during normal operation, not just the setup line (#15). The
-  poke carries no payload and is never itself the data source; the controller's worker-status view
-  always comes from the freshly-pulled `/status`. (Renamed from `env-changed` by D126; distinct from
-  the watch-driven `on_env_changed`, which signals a Kubernetes object change.)
-- **`clear`** → drive the session `clear` for the named session
-  ([worker-client.md](worker-client.md)).
+  through the [event reconciler](events.md) chokepoint. A forward with no message is logged and
+  dropped.
+- **`status-changed`** → a payload-less poke that drives a **cache invalidation plus a `/status`
+  re-pull** (D097): the controller re-pulls the worker's `GET /status` into the in-memory
+  `WorkerStatusCache`, then reconciles so the env detail re-renders. The poke is never the data
+  source — the data is always the pull — because the worker's daemon state is private and reachable
+  only through its own endpoints (D099).
+- **`clear`** → drive the session `clear` for the named session. A clear that fails is logged and
+  dropped — a mapped problem at `warning`, anything else with its traceback — and never propagates,
+  because a subscriber that died on it would stop re-rendering the env entirely.
 
-## Lifecycle
+The poke exists because nothing else would notice an in-pod status change: the
+[watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
+worker pokes over the channel the controller already holds open. Every producer of the `/status`
+document — session, tunnel and setup — fires it from its own state writer (D126), so the whole
+worker-status projection stays fresh during normal operation rather than just the setup line.
+
+## This channel owns the worker-status cache entry
+
+The cache entry's presence *is* the projection's rule for worker-derived detail
+([status-derivation.md](../state/status-derivation.md)), so every write and every eviction happens
+here:
+
+- **Seeded on connect** — the subscriber pulls `/status` immediately after the stream establishes,
+  so a setup that completed before the subscriber attached, or a short setup whose pokes were all
+  missed, still projects fresh detail.
+- **Refreshed on every poke**, through the same pull-then-reconcile path, so a re-render that
+  matches the baseline is deduped by the reconciler's change gate rather than emitted twice.
+- **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
+  stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is
+  unconditional, even when no subscriber task exists, so an env that went unreachable before ever
+  establishing a stream leaves nothing behind. Stale worker detail projected as fresh is worse than
+  no detail at all.
+
+## The subscriber, and the manager that owns one per env
+
+`NotificationSubscriber` runs one env: resolve `(pod IP, control token)` off-thread (the read
+touches k8s and disk), open the stream, parse it line by line (`httpx` does not parse SSE), dispatch
+each frame, reconnect with bounded exponential backoff that resets on a successful connect. A frame
+that fails validation is skipped rather than fatal, and no failure kills the task — a subscriber
+that died would silently stop re-rendering its env. Its client's read timeout is finite and set
+above the worker's keepalive interval, so a stalled or half-open stream trips a reconnect instead of
+hanging forever.
 
 `NotificationSubscriptionManager` owns one subscriber `asyncio` task per running env on the lifespan
-event loop. It learns of running-env changes from the watch's single `on_change` hook (composed
-alongside the reconciler in [wiring](../architecture/wiring.md)) via a thread-safe wake onto the loop,
-actively re-dials every already-running env on startup, and cancels + joins all tasks at shutdown under
-a bounded wait. Each subscriber resolves its `(pod IP, token)` off-thread, parses the SSE line-by-line
-(httpx doesn't parse SSE), dispatches each frame, and reconnects with bounded exponential backoff; a
-dedicated streaming client with a finite read timeout (≈3× the worker's keepalive) means a stalled or
-half-open stream trips a reconnect rather than hanging. All collaborators are injected, so it runs with
-no network and no live loop in tests.
+loop. It learns of running-env changes from the watch's single `on_change` hook, which only hops
+onto the loop thread-safely — all task-map mutation and dialing happen on that one loop, so the map
+needs no lock. It actively re-dials every already-running env at startup, and cancels and joins
+every task under a bounded wait at shutdown.
 
-Each subscriber **seeds** the env's worker-status cache entry with a `/status` pull on connect — so a
-setup that completes before the subscriber attaches (or a short setup whose pokes were all dropped)
-still projects fresh detail — and the entry is **evicted** when the env leaves running-and-reachable
-(subscriber teardown / stream-down), so a stopped or unreachable env keeps no stale worker detail.
+Every collaborator (stream source, emit and clear sinks, the blocking resolve, sleep, backoff) is
+injected, so the whole subsystem runs in tests with no network and no live event loop.

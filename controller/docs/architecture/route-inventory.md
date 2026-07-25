@@ -1,0 +1,104 @@
+# The surface-① route table
+
+Every route `create_app` declares — 36 of them — with its authorization class and its success shape.
+The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
+operation shape carries the code it does; the guard that enforces the auth column is
+[auth.md](auth.md); the two open redirects have their own doc,
+[redirect-routes.md](redirect-routes.md).
+
+The **auth** column names the principal class a route admits (D102). *operator* is the global token
+only. *operator · env `<action>`* additionally admits **that** environment's own self-action token.
+*open* declares no guard at all and answers without a bearer.
+
+The contracts package ships a route inventory of its own
+([route-inventory.md](../../../packages/kubecoder-contracts/docs/route-inventory.md)). That one
+covers **surface ③**, the controller→worker contract, and is fixture-checked from both sides.
+Different surface, different table — nothing here is cross-checked against it.
+
+## Health
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /healthz` | liveness; a constant body | open | `200` |
+| `GET /readyz` | the bring-up truth: config, k8s reachable, cache synced, watch threads alive | open | `200`, or `503` when any check fails |
+
+## Environments
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
+| `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
+| `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
+| `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator | `200` if already stopped, else `202` |
+| `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
+| `POST /environments/{envId}/start` | bring the pod back up under the existing folder | operator | `200` if already running, else `202` |
+| `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
+| `POST /environments/{envId}/reset` | wipe `work/` and rebuild it under the same env-id; `stopped` only | operator | `202` |
+| `POST /environments/{envId}/sync` | fast-forward the repos and apply manifest deltas | operator · env `sync` | `200` `SyncResult` |
+| `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
+| `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
+
+## Code tunnel
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `POST /environments/{envId}/tunnel` | start the worker's tunnel | operator | `200` `TunnelStatus` |
+| `GET /environments/{envId}/tunnel` | poll it | operator | `200` `TunnelStatus` |
+| `DELETE /environments/{envId}/tunnel` | stop it | operator | `204` |
+| `GET /environments/{envId}/tunnel/open` | redirect to the worker's `vscode://` deep link (D089) | open | `307`, or a bare `404` |
+
+The three guarded routes are a per-env proxy to the worker; the surfaced `url` is rewritten to the
+open redirect above at this route layer and in the projection, never in the service
+([redirect-routes.md](redirect-routes.md), [worker-client.md](../surfaces/worker-client.md)).
+
+## Sessions
+
+Every route here is a stateless proxy to the worker; `mode` rides through the response models, so
+interactive and headless sessions share the list, status and end operations.
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments/{envId}/sessions` | list the env's sessions | operator | `200` |
+| `GET /environments/{envId}/sessions/cwds` | the launch-cwd candidates | operator | `200` |
+| `POST /environments/{envId}/sessions` | start an interactive session at an optional `cwd` (D104) | operator | `200` `SessionOpResult` |
+| `GET /environments/{envId}/sessions/{name}` | unified status snapshot; optional `waitMs` wake-on-idle | operator | `200` `StatusSnapshot` |
+| `DELETE /environments/{envId}/sessions/{name}` | end it | operator | `204` |
+| `POST /environments/{envId}/sessions/{name}/clear` | clear its scrollback | operator | `200` `SessionOpResult` |
+| `POST /environments/{envId}/sessions/headless` | create a headless session; the create fields forward verbatim | operator | `200` `StatusSnapshot` |
+| `POST /environments/{envId}/sessions/headless/{name}/messages` | send a turn | operator | `202`, no body |
+| `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset` | operator | `200` `text/event-stream` |
+| `GET /environments/{envId}/sessions/headless/{name}/log` | read the session log; `head`, `tail` | operator | `200` `SessionLogResponse` |
+| `POST /environments/{envId}/sessions/headless/{name}/interrupt` | interrupt the in-flight turn | operator | `204` |
+
+## Projects
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments/{envId}/projects` | the env-wide project list | operator | `200` |
+| `POST /environments/{envId}/projects/{verb}` | run `setup`/`build`/`test`/`lint`, optionally for one `project` (D152) | operator | `200` `ProjectCommandResult` |
+
+The `{verb}` is proxied one-for-one rather than validated here, so an unknown verb is the worker's
+404. A command that runs and fails is still a `200` — see [api-boundary.md](api-boundary.md).
+
+## Repos, profiles, capacity, catalog, logs
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /repos` | discover repos; `q` searches, otherwise `sort`/`page`/`perPage` list | operator | `200` |
+| `GET /repos/recent` | the operator's recents MRU | operator | `200` |
+| `GET /profiles` | the configured profiles with their memory limit and tunnel auto-start | operator | `200` |
+| `GET /capacity` | the node's environment count against its limit | operator | `200` `CapacityView` |
+| `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads (D182) | open | `200`, always |
+| `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
+
+Repo discovery's own rules are [repo-discovery.md](../config/repo-discovery.md); the catalog's
+sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) and
+[auth.md](auth.md).
+
+## What the table does not cover
+
+FastAPI serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` on its own, and the
+app factory overrides none of them, so the LAN-exposed unauthenticated surface is larger than the
+five *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
+`test_unauthenticated_surface_is_exactly_the_known_routes` pins both sets by probing every declared
+route without a token.

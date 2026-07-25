@@ -1,0 +1,115 @@
+# Sidecars and init ordering
+
+Every container in an env pod other than the dev container is composed as an **init container**:
+either a native sidecar (`restartPolicy: Always`, started before the pod is Ready and kept running)
+or a run-to-completion init. This doc covers what each kind is built from and the order they are
+emitted in. The dev container is [pod-composition.md](pod-composition.md); the mounts they share are
+[mounts.md](mounts.md) and [home-and-overlays.md](home-and-overlays.md).
+
+## Init order
+
+The composer appends in exactly this sequence, and the pod spec preserves it:
+
+1. **Service sidecars**, one per manifest `services` entry, in manifest order.
+2. **Tool sidecars**, one per composed `tools` entry, in declaration order — with a
+   `<use>-busybox-share` run-to-completion init emitted **immediately before** each isolated build
+   tool's sidecar.
+3. **The samba sidecar**, when `controllerConfig.samba` is set.
+4. **The home-seed init**, always last.
+
+Two of those positions are forced. The share-init must sit *immediately* before the sidecar it feeds,
+because Kubernetes requires each native sidecar to reach *Started* before the next init runs: put the
+share-init after, and the kaniko sidecar can never start (its keep-alive command runs out of the
+`/busybox` tree the init has not populated yet) while the init can never run — a deadlock. And
+home-seed is last because it is run-to-completion: keeping it at the tail means every sidecar has
+already Started when the pod's dotfiles are settled.
+
+## Service sidecars are raw container YAML (D029)
+
+A catalog `ServiceConfig.container` is a raw Kubernetes container spec. The composer copies it,
+defaults `name` to the catalog key, sets `restartPolicy: Always`, and appends the data mount when the
+entry declares a `dataPath` ([mounts.md](mounts.md)). Nothing else is added: a service sidecar gets
+**none** of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, no shared
+`/tmp` or `/run/user`, no `.local`, no `/dev/shm`. The only pod-wide property it shares is
+`shareProcessNamespace`. The catalog's authoring shape is [catalogs.md](../config/catalogs.md).
+
+## Tool sidecars come from two authoring forms (D078/D115)
+
+A manifest `tools` entry is either an inline `ManifestTool` or a `{use: <name>}` **toolchain
+selector**, and both compose to a native sidecar named by the tool's **effective** name — an inline
+tool's `name`, a selector's `use`. Every walk over tools uses that effective name: the reserved-name
+check, the annotation, the Service ports, the activation map, the instruction sections.
+
+- An **inline tool** is built from the typed contract model: image, command, args, tty, resources,
+  and `workingDir` only when present. Its keep-alive defaults (`cat` + a tty) and its required
+  `resources.limits.memory` are applied and enforced at the contract layer, so they pass through
+  verbatim.
+- A **selected toolchain** composes like a service sidecar — copy the catalog's raw `container` dict,
+  overwrite `name`, set `restartPolicy: Always` — and gets **no** `cat`/tty default injected,
+  because the raw dict carries an explicit keep-alive command that controller startup refuses to
+  begin without.
+
+A toolchain's `expose` ports reach the env Service as `<toolchain>-<port>`, exactly as a service's
+do. The composer rejects a tool name that collides with a controller-emitted container name (the
+profile's dev-container name, `home-seed`, `samba` when configured, and each selected isolated build
+tool's derived share-init name — each reserved only when it is actually emitted, so the same tool
+name still composes on a deployment that emits no such container), and rejects colliding emitted
+Service port names, which the manifest schema cannot see because it does not know about the `tcp/udp`
+split or the `<service>-<port>` naming.
+
+A selector naming a toolchain **absent from the catalog is dropped**, not refused
+([admission.md](../lifecycle/admission.md)). Dropped means every walk is filtered at one chokepoint:
+it emits no sidecar, contributes no effective name to the annotation or the reserved-name check, and
+yields no ports, volumes, overlays, activation entry or instruction section. The composition it
+reduces to is byte-for-byte the one the same manifest without that entry produces — including the
+`kubecoder.local/tool-sidecars` annotation, whose emit gate reads the *composed* list, so a manifest
+whose only entry is a dropped selector omits the key rather than announcing a container the pod does
+not carry. That annotation is what lets the restart fingerprint tell tool sidecars from catalog
+service sidecars, since both are non-fixed init containers ([sync.md](../lifecycle/sync.md)).
+
+## Tool-container parity (D117)
+
+A tool sidecar is composed to *look like* the dev container, so a `cexec <tool>` — or a bare `kubectl
+exec` — resolves the same identity, `HOME`, home contents and runtime-socket namespace, differing
+only by which binaries the image ships. Both authoring forms compose the same stack through one
+shared helper, so parity cannot drift between them:
+
+- **The full home stack** — the shared `home` base, the `.local` ImageVolume, every per-env
+  persistent overlay, and the read-only per-file kubeconfig projections
+  ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for both roles, so the tool's
+  home equals the dev container's by construction. The kubeconfig files are still projected by
+  reference from the ESO catalog, so a second read-only consumer changes nothing about the projection
+  posture ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
+- **`/work`, and `/run/kubecoder` read-only** — the same per-pod volume the dev container writes, so
+  the env-name file is readable from a tool prompt and a rename of a running env is live in-tool with
+  no extra machinery ([mounts.md](mounts.md)).
+- **`HOME` plus the `KUBECODER_*` platform block**, merged over the tool's declared env
+  ([pod-env.md](pod-env.md), D181).
+- **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)).
+- **An oversized `/dev/shm`** when the tool or toolchain declares `shmSize`: that sidecar alone
+  mounts a `medium: Memory` `emptyDir` with the declared `sizeLimit`, since Chromium and Playwright
+  outgrow the kubelet's 64 MB default. Never shared with the dev container; unset leaves the default.
+
+The pod's `shareProcessNamespace` completes the likeness ([pod-composition.md](pod-composition.md)).
+The dev-container-exclusive mounts are deliberately not here.
+
+A catalog toolchain declaring both `buildScript` and `busyboxShareImage` is an **isolated build
+tool** and composes a root `/work`-only shape *instead of* this stack — none of the home stack,
+`HOME`, platform block, `/run/kubecoder`, shared `/tmp`, kubeconfig, catalog secret or `/dev/shm`.
+That shape, its share-init and its run properties are [build-toolchains.md](build-toolchains.md)
+(D144).
+
+## The samba sidecar
+
+`_samba_sidecar` composes a native sidecar named `samba` when `controllerConfig.samba` is present. It
+runs as **root** (`runAsUser: 0`, overriding the pod-level env uid), exposes 445, projects its
+dedicated single-key credential Secret by reference through `envFrom`, and mounts **only** `/work`
+read-write plus the chart ConfigMap's two `subPath` files — no home stack, no kubeconfig, no catalog
+secret, no shared `/tmp`, no `state`/`worker`/`env-config`, and no `env` list at all. That
+`/work`-only isolation is what structurally confines an `smbd` compromise. Its `resources` come
+straight from config, limits-only, and the pod-wide zeroing pass books its memory request at 0 like
+every other composed container ([pod-composition.md](pod-composition.md)).
+
+The feature — what the share is for, its wire capability bit, and the operator-facing posture — is
+[samba-work-share.md](../../../docs/platform/samba-work-share.md) (D139); the `SambaConfig` block and
+its startup memory guard are [config-model.md](../config/config-model.md).

@@ -1,99 +1,96 @@
-# Tunnel reservations — the ledger, the reaper, and reclaim
+# Tunnel reservations — the ledger, the reaper, and reclaim (D188)
 
-VS Code allows an account only a small number of tunnel reservations, and it exposes no "list my
-reservations" API — so KubeCoder keeps its own books (slice 105). An env's tunnel identity
-(`code_tunnel.json`) persists in its per-env `.vscode-cli-data` home overlay, and the set of those
-persisted files across all envs **is the ledger**: the authoritative, orphan-tolerant list of the
-reservations KubeCoder holds. The controller owns all reclaim timing (the worker no longer
-unregisters on shutdown — B6 revises D123); everything below lives in `tunnel_reservations.py`,
-hooked into the start/delete funnels by `EnvironmentService`.
+A VS Code account may hold only a small number of tunnel reservations, and VS Code exposes no "list
+my reservations" API — so KubeCoder keeps its own books, and the books are the **persisted identity
+files themselves**. Each env's `code_tunnel.json` lives in its per-env `.vscode-cli-data` home
+overlay on the ZFS share, which the controller reads directly; the set of those files across all
+envs *is* the ledger of the reservations KubeCoder holds, and it is the only orphan-tolerant source
+of truth available. The controller owns **all** reclaim timing. Everything below is
+`tunnel_reservations.py`, hooked into the start and delete funnels by `EnvironmentService`.
 
 ## The ledger and the cap
 
-- One reservation = one persisted file at `<env-dir>/home/.vscode-cli-data/code_tunnel.json`
-  (`CODE_TUNNEL_RELPATH`). The env dirs are enumerated exactly as the recovery pass enumerates
-  them: metadata-backed envs via `MetadataStore.list_env_ids()`, metadata-less remnants via
-  `orphan_env_dirs()` — the two partition the env dirs by `metadata.json` presence, so nothing is
-  counted twice.
-- **Accounting counts orphans** (`_count_ledger`): a leaked file still pins a slot on the account,
-  so skipping the metadata-less ones would over-count free slots.
-- The cap is the `maxTunnels` config key (`ControllerConfig.max_tunnels`, default 10,
-  optional-with-default like `timezone`). It bounds what **KubeCoder** allocates — the operator may
-  use the account's remaining slots for other purposes — and is never a claim about the account's
-  true total. The count-cap *shape* mirrors the admission gate's
-  [`maxEnvironments`](admission.md); the two caps are independent.
-- The reclaim **delay** (10 minutes, `RECLAIM_DELAY`) and the **tick** (`TICK`) are module
-  constants, deliberately not config fields (operator ruling, design §10a) — the same posture as
-  `recovery.GRACE`/`TICK`.
+One reservation = one file at `<zfs>/<slug>/envs/<hash>/home/.vscode-cli-data/code_tunnel.json`
+(`CODE_TUNNEL_RELPATH`). The overlay directory is a per-env persistent home tier
+([home-and-overlays.md](../kubernetes/home-and-overlays.md)); the filename is the VS Code CLI's, not
+KubeCoder's, and its persistence across a stop/start is what lets a restarted env reuse the same
+tunnel id.
+
+Counting walks both halves of the share: metadata-backed envs via `MetadataStore.list_env_ids()`
+and metadata-less remnants via `orphan_env_dirs()`. The two partition the env dirs by
+`metadata.json` presence, so nothing is counted twice — and **orphans count**, because a leaked file
+still pins a slot on the account, so skipping them would over-count free slots.
+
+The cap is the `maxTunnels` config key (`ControllerConfig.max_tunnels`, default 10 —
+[config-model.md](../config/config-model.md)). It bounds what **KubeCoder** allocates; the operator
+may spend the account's remaining slots elsewhere, so it is never a claim about the account's true
+total. The reclaim **delay** (`RECLAIM_DELAY`, 10 minutes) and the loop **tick** (`TICK`, 60 s) are
+module constants rather than config keys, on the same reasoning as `recovery.GRACE`: the delay
+shapes the user experience, so it is a considered, baked-in default.
 
 ## The actuator: the reclaim sidecar
 
-The controller cannot unregister a reservation itself — `code tunnel unregister` takes no target
-and acts only on a local data dir's `code_tunnel.json`. The actuator is the
-`kube-coder-tunnel-reclaim` sidecar in the controller pod: `ReclaimSidecarClient` POSTs a file's
-raw bytes to `POST http://127.0.0.1:8092/unregister` (pod-loopback only, no auth — design §10c)
-and the sidecar runs the CLI against the shared account login, answering `{"ok": bool}`.
+The controller cannot unregister a reservation itself — `code tunnel unregister` takes no target and
+acts only on a local data dir's `code_tunnel.json`. The actuator is the `tunnel-reclaim` sidecar
+container in the controller pod: `ReclaimSidecarClient` POSTs a file's raw bytes to
+`http://127.0.0.1:8092/unregister` (pod loopback only, no auth) and the sidecar runs the CLI against
+the shared account login, answering `{"ok": bool}`. The client's 15 s timeout deliberately outlives
+the sidecar's own cap on the CLI invocation, so a slow unregister is decided by the sidecar's
+verdict rather than by the client giving up. Anything that is not a `200 {"ok": true}` — transport
+error, non-200, `ok: false`, a garbled body — is "not confirmed".
 
-**Every reclaim is confirmation-gated**, and `_reclaim` is the only place a ledger file is
-deleted: the persisted `code_tunnel.json` is removed only after the sidecar confirms the
-unregister. Any other outcome — transport error, timeout, non-200, `ok: false` — leaves the file
-(and the slot) for a later pass, because a deleted file with a live reservation is an orphan the
-account can never shed, while a kept file with a dead reservation costs one redundant unregister.
+**Every reclaim is confirmation-gated**, and `_reclaim` is the only place a ledger file is deleted:
+the file is removed only *after* the sidecar confirms the unregister. Never the other way around — a
+deleted file with a live reservation is an orphan the account can never shed, while a kept file with
+a dead reservation costs one redundant unregister on a later pass.
 
-## The reaper (R2 + the orphan sweep)
+## The reaper owns the timing
 
 `TunnelReservationLoop` is the standard periodic daemon (injected clock, daemon thread on
-`Event.wait`, a directly-callable `_tick_once`, per-item fault isolation — the
-[recovery](recovery.md) shape), wired in the app lifespan as a one-shot startup kick plus the
-periodic loop. Each pass:
+`Event.wait`, a directly-callable tick, per-item fault isolation — the [recovery](recovery.md)
+shape). Where its startup kick sits in the lifespan is
+[startup-and-daemons.md](../architecture/startup-and-daemons.md). Each pass does two things:
 
-- **R2 — delayed delete:** every env with `op == stop` whose `op_set_at` is older than the delay
-  is reclaimed. A stopped env *inside* the window keeps its reservation — that linger is what lets
-  a quick restart reuse the same tunnel id with no client popup churn.
-- **R3 — cancel for free:** there is no timer to cancel. `start` re-stamps `op`/`op_set_at`
-  (`MetadataStore.set_op`), so a restarted env simply no longer matches the reaper's
-  `op == stop && age >= delay` predicate.
-- **The orphan sweep:** any `code_tunnel.json` inside a metadata-less env dir is reclaimed — no
-  other path will ever free that slot. The sweep is the *backstop* for rare teardown remnants, not
-  the primary drain: a killed/grace-0 env stamps `op = stop` (kill records the op before touching
-  the pod) and is drained by R2, and a still-live env still has metadata and is never swept.
+- **the delayed delete** — every env with `op == stop` whose `op_set_at` is older than the delay is
+  reclaimed. A stopped env *inside* the window keeps its reservation, and that linger is what lets a
+  quick restart reuse the same tunnel id with no client popup churn. There is no timer to cancel on
+  restart: `start` re-stamps `op`/`op_set_at`, so a restarted env simply stops matching
+  `op == stop && age >= delay`.
+- **the orphan sweep** — any `code_tunnel.json` inside a metadata-less env dir is reclaimed, with no
+  age gate, because no other path will ever free that slot. It is the *backstop* for rare teardown
+  remnants, not the primary drain: a killed or grace-0 env stamps `op = stop` and is the delayed
+  delete's, and a live env still has its `metadata.json` and is never swept.
 
-**Ordering against recovery.** The recovery pass's orphan-*folder* sweep removes a metadata-less
-remnant once it is past the recovery grace — deleting the only copy of any tunnel identity inside
-it. The lifespan therefore runs the tunnel reaper's startup kick **before** the recovery kick, and
-the sweep itself carries no age gate, so a remnant's reservation is reclaimed before the folder
-goes.
+**The sweep must precede recovery's orphan-folder sweep**, which removes a metadata-less remnant
+outright and with it the only copy of the identity inside — [recovery.md](recovery.md). That is why
+the sweep carries no age gate of its own, and why the lifespan orders the two startup kicks.
 
-## R4 — recycle on start, and the §10b degrade
+## Recycle on start, and the degrade
 
-When an env **starts**, `EnvironmentService.start` calls
-`TunnelReservationService.recycle_for_start` right after the `op = start` stamp (so the starting
-env is never its own candidate):
+`EnvironmentService.start` calls `recycle_for_start` immediately after its `op = start` stamp, so
+the starting env is never its own candidate (only `op == stop` envs are):
 
-1. If the env's own `code_tunnel.json` exists, it needs no slot — a restart reuses its persisted
-   identity (design §4) — and nothing else happens.
-2. If the ledger is below the cap, a free slot exists — done.
+1. If the env's own `code_tunnel.json` exists it already holds its slot — a restart reuses the
+   persisted identity — and the cap needs no headroom for it.
+2. If the ledger is below the cap, a free slot exists.
 3. Otherwise the **shut-down env with the oldest `op_set_at`** that still holds a reservation is
-   reclaimed immediately, freeing its slot for the newcomer. Only `op == stop` envs are
-   candidates — a live env's reservation is never taken. (`op_set_at` is re-stamped under the env
-   lock on every `set_op`, giving a durable per-env total order; a cross-env tie is an accepted
-   coin-flip.)
-4. If nothing is recyclable, the env **still starts normally** — degrade, never refuse (§10b,
-   the D176 posture). `recycle_for_start` returns a `warning` `EnvIssue`, which the bring-up
-   records **after** its own issue-list clear (rule 2 in
-   [storage-and-metadata](../state/storage-and-metadata.md)) — appended at the entry point it
-   would be erased before anyone saw it. As a warning it survives the on-success
-   `clear_error_issues`, so a green env still shows it; `issues` is already on the wire, so no
-   contract changes.
+   reclaimed for the newcomer. A running env's reservation is never taken. (`op_set_at` is
+   re-stamped under the env lock on every `set_op`, giving a durable per-env total order; a
+   cross-env tie is an accepted coin-flip.)
+4. If nothing is recyclable the env **still starts normally** — degrade, never refuse. Only its code
+   tunnel goes short.
 
-`create` and `reset` do not run the recycle hook — the hook is the start funnel's.
+The degrade returns a `warning` issue rather than raising, and the bring-up records it **after** its
+own issue-list clear — appended at the entry point it would be erased before anyone saw it. As a
+warning it survives the on-success error clear, so a green env still shows it
+([issues-channel.md](../state/issues-channel.md)). `create` and `reset` do not run the hook; it is
+the start funnel's.
 
-## Delete ordering (B5)
+## Delete before wipe
 
-`_teardown_locked` reclaims the env's reservation **immediately before** `remove_env` wipes the
-env folder: once the folder is gone there is no file left to ever unregister with. A delete-time
-reclaim failure is the one miss no later pass can repair, so it is logged at ERROR ("the
-reservation stays registered on the account until removed by hand") and the delete still
-proceeds — a rare, accepted residual. `stop` and `kill` never reclaim inline (they only record
-`op = stop` and delete the pod); their reservations are the reaper's, which is what R2's linger
-window is for.
+`_teardown_locked` reclaims the env's reservation **immediately before** `remove_env` wipes the env
+folder: once the folder is gone there is no file left to unregister with, and the sweep has nothing
+to act on. A delete-time reclaim failure is therefore the one miss no later pass can repair — it is
+logged at ERROR (the reservation stays registered on the account until removed by hand) and the
+delete proceeds anyway, a rare accepted residual. `stop` and `kill` never reclaim inline; they only
+record `op = stop` and delete the pod, leaving the reservation to the reaper's linger window.

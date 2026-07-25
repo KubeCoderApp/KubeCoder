@@ -1,0 +1,93 @@
+# The home stack as mounted into the pod
+
+One shared ZFS home is mounted at `/home/<user>` on every env pod (D061) and three overlay tiers are
+layered over it (D096). This doc is the **mount** composition — which volume backs which tier, how
+the overlay list is derived and validated, and what seeds into the home. The same tiers as an
+**on-disk** layout, and the chowning that provisions them, are
+[storage-and-metadata.md](../state/storage-and-metadata.md); why the home is shared at all is
+[shared-home.md](../../../docs/platform/shared-home.md). Every tool sidecar mounts this identical
+stack ([sidecars.md](sidecars.md), D117), so the composition below is consumed twice from one helper.
+
+## The three tiers
+
+- **Shared** — the ZFS home itself, one hostPath volume named `home` mounted at `$HOME`. Anything not
+  overlaid resolves here: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`, and the git identity
+  and credentials, all shared across envs by intent.
+- **Per-pod** — `.local` is a Kubernetes **ImageVolume** mounting the local-home image's root at
+  `$HOME/.local` with no `subPath` (D075), so the kubelet distributes it; `.local/bin/claude` lives
+  there. It is never seeded and never written back.
+- **Per-env persistent** — one hostPath volume per overlay dir, backed by `home/<dir>` under the
+  env's nested storage root ([mounts.md](mounts.md)) and mounted at `$HOME/<dir>`. Each starts empty
+  — never image-seeded — and survives a restart or a stop→start.
+
+An overlay **masks** whatever the image baked at that path, so a dir that is overlaid must not also
+be a dir the image ships content in.
+
+## Which dirs are persistent (D096/D115)
+
+`persistent_overlay_dirs` derives the list from three sources, appending each entry only if its exact
+dirname is not already present, in the order **system → manifest → toolchain**:
+
+1. the controller's system list — `.cache`, `.vscode-cli-servers`, `.vscode-server`,
+   `.vscode-remote-containers`, `.vscode-cli-data`;
+2. `manifest.homeOverlays`;
+3. the `homeOverlays` of every toolchain that is both selected by the manifest and present in the
+   catalog, in selector-declaration order (D115).
+
+The system list holds only what every env benefits from. A tool-specific cache belongs to the
+toolchain that owns the tool and is declared on that catalog entry — the frontend and modern-app
+toolchains declare `.npm`, `.corepack` and `.pnpm` — so a repo need not know what a toolchain
+requires ([catalogs.md](../config/catalogs.md)). There is no inheritance between catalog entries: an
+image built from another toolchain's image declares the same overlays again.
+
+`.vscode-cli-data` earns its system slot: it holds the VS Code CLI's `code_tunnel.json` tunnel
+identity, so persisting it per env means the identity survives the pod, and rooting it at the per-env
+storage root keeps two concurrent envs on distinct tunnel ids (D088).
+
+This one helper is the source of truth for **both** the pod's volumes and mounts and the host-side
+`mkdir` + `chown` in `storage.ensure_env`, so the dirs the pod mounts always equal the dirs storage
+provisioned. It runs on the create path ahead of provisioning, so a selector naming no catalog
+toolchain never gets its overlay dir created either.
+
+## Rejections, and what is a silent dedup
+
+Every check is on the **derived** volume name (`home-<dir stripped of its leading dots>`), because
+that — not the authored string — becomes a Kubernetes object name, and a duplicate makes the pod
+invalid. `validate_home_overlays` runs both inside `_pod` (so the sync path, which provisions
+nothing, surfaces a `422`) and in bring-up before `ensure_env` (so a rejected create leaves no stray
+dir on disk); it raises `ManifestInvalid`, surfacing as sync `422` or create `environment.error`.
+
+An exact-dirname repeat across sources — including a verbatim system-list dir like
+`.vscode-cli-data` — is a **silent dedup**, one volume each. The three rejections are: a
+different-dotting collision, where two different dirnames derive one volume name (manifest `gradle`
+plus toolchain `.gradle`), named with both sources; a collision with a non-persistent tier, so
+`cache` and `local` are refused while the verbatim `.cache` dedups; and a derived name that is not a
+valid DNS-1123 label of 63 characters or fewer. A dropped selector contributes no entry, so none of
+these can be reached through one.
+
+## The home-seed init seeds three dotfiles, once if absent (D116)
+
+Kubernetes cannot mount-overlay a single file, so the three shell dotfiles the dev image owns —
+`.bash_logout`, `.bashrc`, `.profile` — are copied into the shared home by an init container instead.
+It runs the dev image but mounts the shared home **aside** at `/shared-home` rather than over
+`$HOME`, so the image's own originals are not shadowed, and copies each file **only when the shared
+home does not already have it** — a user-edited dotfile is never clobbered. It runs as root so `cp
+-a` can preserve times and ownership onto the mountpoint; the copied files keep the image's
+ownership, which is the env uid. It is the last init container in the pod
+([sidecars.md](sidecars.md)).
+
+It seeds nothing else. No home overlay is a per-pod `emptyDir`, so there is no overlay-copy step, and
+`.local` arrives as an ImageVolume rather than a copy.
+
+## The Claude preamble renders outside the home (D137)
+
+The per-env Claude preamble is rendered by the worker to `/etc/claude-code/CLAUDE.md`, Claude Code's
+system-level memory path, backed by a per-pod ephemeral `emptyDir` mounted on the **dev container
+only** — Claude runs nowhere else, so no service or tool sidecar gets it. The path is outside `$HOME`
+and therefore not routed through the overlay machinery above; it is a standalone `emptyDir` plus a
+fixed-literal mount, the same shape as the `/run/kubecoder` worker scratch.
+
+Being per-pod and unshared is the point: the preamble is per-env and re-created empty every start, so
+it can never leak between environments or persist into the shared home. `/etc` is root-owned and the
+container is non-root, which is why the mount has to be writable at all; the pod's `fsGroup` makes it
+so ([pod-composition.md](pod-composition.md)) without an image change or a `chmod`.

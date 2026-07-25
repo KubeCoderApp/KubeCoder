@@ -1,31 +1,44 @@
 # HTTPS edge offload
 
-A manifest port can opt into HTTPS edge offload (`sslOffload: true`, valid only on an `http` port): the
-home nginx terminates TLS for `<port-name>.<env-id>.home` and forwards plain HTTP to the env, so the
-app absorbs no certificate (D086). The controller realises this with a per-port **front Service**,
-separate from the env's main LoadBalancer Service.
+A manifest port opts into HTTPS edge offload with `sslOffload: true`, valid only on an `http` port
+(`https` already means the app serves its own TLS): the home nginx terminates TLS for
+`<port-name>.<env-id>.home` and forwards plain HTTP to the env, so the app absorbs no certificate
+(D086). The controller realises this with a per-port **front Service**, separate from the env's main
+LoadBalancer Service.
 
-## Front Services
+## Front Services and their marker label
 
-For each offloaded port, `PodComposer` emits a ClusterIP "front" Service that selects the env pod and
-carries exactly three nginx annotations — `server-name: <port-name>.<env-id>.home`, `enable-ssl: yes`,
-and `target-port: <port>` (no `is-public`, so it's intranet-only step-ca; no explicit DNS hostname,
-which nginx derives from `server-name`). The offload host is derived once in `naming.offload_host` and
-reused both for the `server-name` annotation and for the port's read-model `url`, so the cert/routing
-host and the surfaced URL cannot drift.
+For each offloaded port, `PodComposer` emits a ClusterIP front Service that selects the env pod and
+carries exactly three nginx annotations — `server-name: <port-name>.<env-id>.home`, `enable-ssl: yes`
+and `target-port: <port>`. There is deliberately no `is-public` (absent means intranet-only step-ca)
+and no explicit DNS hostname (nginx derives it from `server-name`). The host itself is derived once in
+`naming.offload_host` and reused for both the `server-name` annotation and the port's read-model
+`url`, so the cert/routing host and the surfaced URL cannot drift.
 
-A front Service carries a third **marker label** (`kubecoder.local/front-service`, value = the port
-name) in addition to the two managed labels. The marker is load-bearing: the [watch](../state/watch.md)
-filters marked Services out of the env's main-Service cache slot (they have no LB IP/DNS), and the
-controller enumerates/deletes an env's front Services by the env-id + marker selector.
+Beyond the two managed labels every per-env object carries, a front Service carries a third **marker
+label**, `kubecoder.local/front-service`, whose value is the port name. The marker is load-bearing in
+three places: the [watch](../state/watch.md) skips marked Services in both resync and event handling,
+so a front Service never lands in — and wipes — the env's main-Service cache slot (it shares the env-id
+label but has no LB IP or DNS) and never fires a spurious reconcile; the set-reconcile below
+enumerates an env's front Services by an env-id-plus-marker selector; and teardown deletes them by the
+same selector, which it must, because their object names are generated. That selector is doubly
+scoped, so it can match neither the main Service (no marker) nor a peer env.
+
+Front Service object names are `<env-id prefix>-<16 hex>`, the hex a hash of the domain-separated
+`env-id/port-name`. A plain `<env-id>-<port-name>` can overflow the 63-character limit, and the
+reconcile below is create-if-absent-else-**replace** by name, so the hash is what keeps two different
+envs' names from colliding on one object.
 
 ## Reconciled as a set, never restart-worthy
 
 `reconcile_front_services` converges an env's front Services to exactly the currently-offloaded ports,
-keyed by object name: create when absent, else read-modify-write the annotations + ports in place
-(preserving the allocated `clusterIP`), and delete every existing front Service not in the desired set
-(`desired=[]` removes them all when offload is turned fully off). Front Service object names include a
-64-bit hash of the domain-separated `env-id/port-name` so two different envs' names can never collide
-(the reconcile is create-or-**replace** by name). Front Services are a Service-layer concern only — they
-are **never** a [restart-fingerprint](../lifecycle/sync.md) member, so an offload change never forces a
-pod restart; a non-restarting sync converges them directly.
+keyed by object name: create when absent, else read-modify-write the annotations and ports in place
+(preserving the allocated `clusterIP`), then delete every existing front Service not in the desired
+set. It is a set operation rather than a per-port apply because turning offload off leaves nothing
+behind to key on — the straggler is only discoverable by enumerating what the marker selects, and
+`desired=[]` removes them all. Bring-up and every non-restarting sync call it; a full sync converges
+them through the restart's own bring-up instead, so nothing double-reconciles.
+
+Front Services are a Service-layer concern only. They are **never** a
+[restart-fingerprint](../lifecycle/sync.md) member, so an offload change converges directly and never
+forces a pod restart.

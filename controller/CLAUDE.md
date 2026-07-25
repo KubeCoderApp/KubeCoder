@@ -25,8 +25,12 @@ convention is not done until its doc (and, for a decision, the thin `DNNN` index
 
 Every feature ships with tests — a feature without a test is incomplete. Tests live in
 `controller/tests/` (one `test_<module>.py` per source module) and run with no cluster and no
-network: `FakeCoreV1` stands in for the k8s API, the FastAPI `TestClient` drives routes, and
-`conftest.py` holds the shared fixtures — reuse them. Patterns and the settled k8s
+network: `FakeCoreV1` stands in for the k8s API and the FastAPI `TestClient` drives routes.
+
+The fakes, builders and sample data are **not** test-local — they ship in
+`kubecoder_controller.testing`, an importable module the bot also uses to drive the real controller
+in-process, and `tests/conftest.py` re-exports them. Reuse what is there rather than growing a
+parallel set: [`docs/test-harness.md`](docs/test-harness.md). Suite organization and the settled k8s
 faking-vs-live-verification policy: [`docs/testing.md`](docs/testing.md).
 
 ## Verification commands
