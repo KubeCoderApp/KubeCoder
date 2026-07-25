@@ -131,7 +131,8 @@ Start.
 A `full-sync` restart is exactly the Stop + Start pair described in
 [the lifecycle page](lifecycle.md) — the same pod deletion, the same rebuild:
 
-- Your **working tree survives** untouched. Nothing under `/work` is wiped by a restart.
+- Your **working tree survives** untouched. Nothing under `/work` is wiped by a restart, and neither
+  are the environment's own home caches — [what survives, and what does not](persistence.md).
 - Your **interactive Claude sessions are restored** — the pod comes back and relaunches them (see
   [sessions](sessions.md)).
 - Your **headless sessions do not survive.** They live in the worker's memory, and the restart takes

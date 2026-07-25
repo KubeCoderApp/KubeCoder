@@ -73,19 +73,35 @@ button at the bottom. Tap one to open its **card**.
 
 The card is the environment's home screen:
 
-- a status header (**Running**, **Stopped**, …), with the reason when there is one;
+- a status header (**Creating…**, **Running**, **Stopped**, **Resumed**, **Restarted**, **Failed**,
+  …), with the reason when there is one;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
 - anything the environment is reporting — **errors** when it cannot start, **warnings** for
   everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings));
 - on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
-  serves the file share at all — a `\\host\work` line for mounting its `/work` from your desktop;
-- when a build failed, which setup step failed and the tail of its output.
+  serves the file share at all — a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
+  [mounting its `/work` from your desktop](files.md);
+- when a build failed, which setup step failed and the tail of its output, and (where the
+  controller offers one) an **Open in Headlamp** link to the pod's logs.
+
+A card is a Telegram message, and Telegram messages have a size limit, so **long sections are
+clamped rather than allowed to overflow**: at most **three** port links are listed before a
+`… and N more` tail, the issue and setup-failure sections have their own ceilings with the same
+tail, and a failed step's output is shown as its **last** few hundred characters. Nothing is lost —
+the full picture is inside the environment — but do not read a card as an exhaustive listing.
 
 The card is **live**: as the environment moves through its lifecycle — ready, stopped, resumed,
 failed — the bot edits the card in place rather than flooding the chat. When something happens to
 an environment the chat has no card for (one created by automation, say), the bot posts a fresh
 one.
+
+There is **no Refresh button on the card** — the only one in the bot is on the [Sessions](#sessions)
+view. A card updates itself as events arrive; to force a fresh read, open the environment again from
+**Envs**. And because the bot tracks which message is an environment's card **in memory**, a bot
+restart loses that tracking: the next thing that happens to the environment arrives as a *new* card
+lower down the chat, and the one in your scrollback stops updating. The bottom-most card for an
+environment is always the live one.
 
 ## The controls on the card
 
@@ -138,10 +154,18 @@ message, and there is only one of it.
 folder, last activity — with a **Stop `<name>`** and a **Clear `<name>`** button per session,
 plus **Start new** and **Refresh**.
 
-- **Start new** first asks *where*: a launch-folder picker with one row per candidate folder. Mind
-  that the picker's **« Back** cancels — it is not "start it anyway".
+- **Start new** asks *where* — a **Launch folder** picker with one row per candidate folder. It
+  appears whenever the environment reports at least one candidate, so the ordinary single-repo
+  environment still gets a one-row picker; only an environment with *no* candidate skips it and
+  starts straight away. Mind that the picker's **« Back** cancels — it is not "start it anyway".
 - **Stop** ends the session for good — the slot is not restored. **Clear** abandons the
-  conversation and starts a fresh one under the same name, in the same folder. Both confirm first.
+  conversation and starts a fresh one under the same name, in the same folder. Both confirm first,
+  and the confirm text says exactly that: *This removes the session and its slot; it won't be
+  restored* / *This abandons the conversation and starts a fresh one with a new id.*
+
+Each row shows the session's name, its state, its working directory (written relative to `/work`)
+and how long ago it was last active. The bot shows no transcript and no live output — see
+[what the bot does not do](#what-the-bot-does-not-do).
 
 The full story of sessions — the two kinds, what survives a restart, what VS Code reopens — is
 [the sessions page](../behavior/sessions.md).
@@ -156,9 +180,16 @@ one-time device login, posted as a separate message with the link and the code �
 ### Rename
 
 **Rename** turns the next message you type into the environment's display name — there is no
-confirm, just type it. **Clear** on the prompt resets the name back to the environment id. A name
-already used by another environment is rejected with a note, and the prompt stays open, so the
-next thing you type is a retry.
+confirm, just type it. **Clear** on the prompt resets the name back to the environment id.
+
+Three things get a name rejected, each with a note, and each leaving the prompt open so the next
+thing you type is a retry: a name **longer than 64 characters**; a name carrying a control
+character (a newline or a tab — ordinary spaces are fine); and a name **another environment already
+uses**, compared without regard to case.
+
+Renaming changes the **display name and nothing else**. The environment's id, its address, its port
+hostnames and its storage are all derived from the id and are untouched — so a rename never breaks a
+link, and there is no way to rename an environment's id.
 
 When you send a name, the bot first posts a *Renaming…* line beneath it, and the environment's
 card follows as a new message under that — the bot replies where you were looking, rather than
@@ -182,7 +213,8 @@ Three kinds of message arrive without you asking:
 - **Lifecycle updates** — the in-place card edits described above, or a fresh message when there
   is no card to edit.
 - **Agent notifications** — an agent working inside an environment can ping you; its message is
-  delivered to the chat as it sent it.
+  delivered to the chat as it sent it, under the environment's name, with a single **Open** button
+  that jumps to that environment's card.
 - **An environment's problems** — when an environment starts with leftover repository copies on
   disk (checkouts nothing uses any more), the bot posts a notification listing what that
   environment is reporting, with a single **Clean up** button under it. One tap removes **every**
@@ -190,3 +222,38 @@ Three kinds of message arrive without you asking:
   the message rewrites itself with whatever is still outstanding, or *No outstanding issues.* when
   nothing is. That button lives on this message alone: the environment's card lists the copies
   among its warnings, but acting on them happens here.
+
+**Only a failure buzzes your phone.** A freshly posted lifecycle message is sent *silently* —
+provisioned, ready, started, stopped, restarted all arrive without a notification — with one
+deliberate exception: an environment going to **error** is sent loud. Card *edits* never notify at
+all. So a phone that stays quiet is not a phone that missed something; a phone that buzzes is
+telling you an environment failed.
+
+Nothing is ever deleted from the chat. A prompt you have finished with is rewritten into a plain
+line with its buttons removed, so the history stays readable and only the live screen has controls
+on it.
+
+## What the bot does not do
+
+Worth knowing before you go looking for it:
+
+- **There is no conversation with the agent here.** The bot manages sessions — list, start, stop,
+  clear — and shows you no transcript, no thinking, no tool use and no output. To *talk* to a
+  session, attach to it: the [tunnel](../behavior/tunnel.md) in your editor, or
+  [`kc session`](../behavior/sessions.md) in a pod shell.
+- **No files move through the chat.** The bot uploads and downloads nothing — no logs, no
+  artefacts, no documents. Files come off the environment over [the SMB share](files.md) or the
+  tunnel.
+- **No command takes an argument.** You cannot type an environment id, a repository URL, a branch
+  or a profile at it. Create picks a repository from the controller's own recents-or-search list,
+  so an arbitrary git URL is not something you can paste.
+- **There is no "current environment".** Every action carries its environment with it, from the
+  button you tapped, so there is nothing to select and nothing to switch.
+- **There is no native `/` command menu.** The bot clears it on every start, deliberately — the
+  action bar is the menu, and the handful of typed commands above are the whole rest of it.
+- **The bot answers private chats only**, and only from an allow-listed one. Anything else is
+  dropped without a reply — there is no "not authorised" message to see.
+
+Taps can also go **stale**: a button belonging to a screen the bot no longer has the context for
+answers *That view has expired — open Envs to continue.* and does nothing. That is the safe
+outcome by design — a stale tap never acts on the wrong environment.

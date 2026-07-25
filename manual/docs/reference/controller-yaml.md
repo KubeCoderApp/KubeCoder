@@ -52,11 +52,17 @@ never through this file.
 
 Three properties explain most of the ways an edit here goes wrong.
 
-**Keys are camelCase, and unknown keys are rejected.** Every model in the file declares its keys in
-camelCase (`defaultProfile`, `mainContainer`, `zfsHostPath`, `imagePullPolicy`) and forbids extras.
-So a typo is not ignored and does not fall back to a default — it **refuses startup**, and the
-controller exits rather than coming up with a config it does not fully understand. That strictness is
-why chart and controller must move together.
+**Unknown keys are rejected.** Every model in the file forbids extras, so a typo is not ignored and
+does not fall back to a default — it **refuses startup**, and the controller exits rather than coming
+up with a config it does not fully understand. That strictness is why chart and controller must move
+together.
+
+**Write keys in camelCase.** That is the convention this page documents throughout
+(`defaultProfile`, `mainContainer`, `zfsHostPath`, `headlampLogsUrl`) and what you should author. A
+`snake_case` spelling of the same key (`default_profile`, `max_tunnels`) is *also* accepted — the
+parser takes either — so you may meet both spellings in an existing values file. They mean the same
+thing; do not "fix" one into the other expecting a behaviour change, and do not write **both**
+spellings of one key.
 
 **Container specs are raw Kubernetes YAML, not a KubeCoder schema.** A profile's `mainContainer` and
 every service's and toolchain's `container` are passed through to the pod as-is. Anything valid in a
@@ -69,10 +75,9 @@ of `container`, not its contents.
 declares `imagePullPolicy: Always`.** The catalog's images float on mutable tags, so without it a
 node that already holds a layer keeps serving a stale rebuild indefinitely. It is written on every
 profile `mainContainer` and every service and toolchain `container` — including the ones whose tag
-would already imply it, so that the full set is greppable — and it is an **interim** measure, to be
-removed when the catalog's images are pinned to explicit versions. Add it to any new profile,
-service or toolchain entry. The two [`images`](#images) references are deliberately outside this:
-they are image volumes, not containers, and have no such key.
+would already imply it, so that the full set is greppable. Add it to any new profile, service or
+toolchain entry. The two [`images`](#images) references are deliberately outside this: they are
+image volumes, not containers, and have no such key.
 
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
 start — logging the problem and exiting — when:
@@ -156,6 +161,10 @@ externalBaseUrl: https://kubecoder.home
 # to the pod as KUBECODER_CONTROLLER_URL. REQUIRED; validated like externalBaseUrl.
 internalBaseUrl: http://kubecoder-controller:8080
 
+# Your Headlamp container-logs deep link, carrying a literal {env_id} token. OPTIONAL;
+# unset means an environment carries no logs link at all. Never validated.
+headlampLogsUrl: https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}/logs
+
 # The IANA timezone projected into every dev container as TZ. Never validated.
 timezone: Europe/Amsterdam
 
@@ -194,6 +203,7 @@ services:
     dataPath: /var/lib/postgresql/data   # omit and the sidecar is ephemeral
     ports:
       - { port: 5432, type: tcp }
+    description: PostgreSQL 18.       # the one-line `kc catalog` blurb
     instructions: >-
       PostgreSQL 18, reachable at localhost:5432. Connect as user `postgres` with
       password `postgres`.
@@ -207,6 +217,7 @@ toolchains:
       command: [sleep, infinity]      # REQUIRED on a toolchain — it must idle
       resources:
         limits: { memory: 3Gi }       # REQUIRED
+    description: Node 24 + pnpm + Playwright.   # the one-line `kc catalog` blurb
     instructions: >-
       The frontend toolchain. Reach it with `kc cexec frontend <command>`.
     homeOverlays: [.corepack]         # persistent home dirs this toolchain needs
@@ -311,6 +322,23 @@ controller's Kubernetes Service DNS name.
   is how in-pod commands such as [`kc env sync`](cli/kc-env-sync.md) call the controller for their
   own environment.
 
+### `headlampLogsUrl`
+
+Your Headlamp deep link for an environment pod's **container logs**, written as a template carrying a
+literal `{env_id}` token that the controller substitutes.
+
+- **Optional**, no default.
+- **Deliberately never validated**, like [`timezone`](#timezone) — it is your URL, passed through as
+  written. A template carrying no `{env_id}` token simply redirects to itself.
+- What it buys the operator: an environment gets a short, stable logs link of its own
+  (`<externalBaseUrl>/logs/<env-id>`), which the bot renders as the **Open in Headlamp** control on
+  a card whose build failed. That short link is what consumers see; your real Headlamp URL stays on
+  the controller and is never surfaced.
+- **Unset means no link at all** — the short route answers *not found* and no environment carries a
+  logs link. Nothing else changes.
+- Set it **per stage**: the URL normally embeds the namespace the environment pods run in, which
+  differs between deployments.
+
 ### `timezone`
 
 The IANA timezone projected into every environment's dev container as `TZ` — the dev image does not
@@ -411,7 +439,15 @@ none to select.
 | `subfolder` | the name of this service's data folder inside an environment's own storage. **Required** |
 | `dataPath` | the in-container path that folder is mounted at. Absent = the sidecar is **ephemeral** |
 | `ports` | a list of `{port, type}` records. Default: empty |
+| `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the service to the agent. Default: `""` |
+
+**`description` and `instructions` are different surfaces, and it is worth writing both.**
+`description` is the one-line answer to *"what is this thing?"* that an operator sees when they run
+`kc catalog` to find out what they may select — it never reaches an environment pod.
+`instructions` is the guidance an agent already *inside* an environment reads with
+[`kc env describe`](cli/kc-env-describe.md). An entry with no `description` shows up blank in the
+catalog listing, which is the one thing making a curated catalog hard to shop from.
 
 **`subfolder` and `dataPath` work as a pair.** `subfolder` is always required and the folder is
 always created in the environment's storage, but it is only mounted into the sidecar when `dataPath`
@@ -443,6 +479,7 @@ Like `services`, the block is **optional** and defaults to empty.
 | Key | Meaning |
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory` **and** an explicit `command` |
+| `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the toolchain to the agent. Default: `""` |
 | `homeOverlays` | home directories this toolchain needs persisted. Default: empty |
 | `ports` | a list of `{port, type}` records, as for a service. Default: empty |

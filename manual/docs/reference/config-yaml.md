@@ -626,10 +626,9 @@ clean, successful sync and the environment's Service is left exactly as it was. 
 
 ### `homeOverlays`
 
-Extra directories in the environment's home that are **persisted per environment**, on top of the
-built-in list — which already covers `.cache` and the VS Code server
-directories. Use it for a package manager's cache or toolchain store that would otherwise be
-re-downloaded on every pod start:
+Extra directories in the environment's home that are **persisted per environment** — they survive a
+pod restart and a Stop → Start, start empty, and belong to this environment alone. Use it for a
+package manager's cache or toolchain store that would otherwise be re-downloaded on every pod start:
 
 ```yaml
 homeOverlays:
@@ -637,11 +636,25 @@ homeOverlays:
   - .m2
 ```
 
+**KubeCoder builds in five, and every environment already has them**, so do not declare them:
+
+`.cache`, `.vscode-server`, `.vscode-cli-servers`, `.vscode-remote-containers` and
+`.vscode-cli-data`.
+
+That list is deliberately short — it holds only what *every* environment benefits from. **There is
+no built-in slot for a language's global-install directory or a package manager's store**: if a
+toolchain needs one, the toolchain declares it (below); if your repository needs one, declare it
+here. Nothing is persisted by accident.
+
+Everything else in the home is either the [one shared home](../behavior/persistence.md#the-one-home-every-environment-shares)
+every environment mounts, or `~/.local`, which is image content replaced on every pod build. The
+whole picture — and what a Reset keeps — is [what survives, and what does not](../behavior/persistence.md).
+
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
 `..`. Anything else is rejected. Naming a built-in directory **verbatim** is harmless — the lists are
-merged, not duplicated — but naming one with different dotting (`cache` for the built-in
-`.cache`) is an error, as are two entries that reduce to the same name; see
-[Validation](#validation-and-where-the-errors-show-up).
+merged, not duplicated — but naming one with different dotting (`cache` for the built-in `.cache`,
+or `local` for the image-backed `.local`) is an error, as are two entries that reduce to the same
+name; see [Validation](#validation-and-where-the-errors-show-up).
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
 home directories it needs on its own entry, and the controller merges three lists — the built-in
@@ -739,8 +752,9 @@ collide inside the pod, so a file that parses can still be rejected here:
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
   `.gradle` → `gradle`) is not a valid DNS label, or collides with a built-in one. Naming a built-in
   **verbatim** is a harmless duplicate (`.cache` is fine), but naming it *differently dotted* is
-  an error (`cache` is not). By the same rule, two entries that reduce to the same name — yours
-  `gradle` and a selected toolchain's `.gradle` — cannot coexist.
+  an error (`cache` is not, and neither is `local` — `.local` is the image-backed directory, not a
+  persistent one). By the same rule, two entries that reduce to the same name — yours `gradle` and a
+  selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
   shared repo's. (Two repos landing on the same `path` are caught **earlier**, when the file is
   parsed — see the list above.)

@@ -16,7 +16,8 @@ be undone by doing the opposite.
 
 None of the five touches the **shared home** — the one home every KubeCoder environment mounts, where
 your Claude login, its conversation transcripts and your git identity live. It is not part of any
-environment, so no environment operation can take it from you.
+environment, so no environment operation can take it from you. The full map of what each verb keeps
+and takes is [what survives, and what does not](persistence.md).
 
 ## Stop
 

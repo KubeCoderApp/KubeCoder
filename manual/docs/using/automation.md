@@ -1,6 +1,6 @@
 # Automation — MCP and headless sessions
 
-Machines get their own doors into KubeCoder — two of them:
+Machines get their own doors into KubeCoder — three of them:
 
 - **The MCP adapter** — a network service inside the cluster that exposes KubeCoder's environment,
   project and session operations as MCP tools. This is how an autonomous agent *outside* any
@@ -8,9 +8,18 @@ Machines get their own doors into KubeCoder — two of them:
   Claude conversations with them.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
   session with no terminal, sends it a prompt, and reads the answer from stdout.
+- **The in-pod MCP tools** — two small tools an agent *inside* an environment already has, for
+  reaching you and for resetting itself.
 
-The two compose: an MCP client can itself create and drive headless sessions through the adapter —
-the same headless sessions `kc` drives from within the pod.
+The first two compose: an MCP client can itself create and drive headless sessions through the
+adapter — the same headless sessions `kc` drives from within the pod.
+
+**Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
+point a client at: a service in the cluster, bearer-token gated, twenty-five tools for driving
+environments *from outside*. The **in-pod server** is a loopback service inside each environment,
+wired into that environment's own Claude automatically, carrying exactly two tools. You never
+configure the second, and neither one carries the other's tools — so keep them apart when reading
+anything about "KubeCoder's MCP tools".
 
 The automation surface covers environments, projects and sessions — not everything on
 [the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
@@ -101,7 +110,7 @@ as errors.
 | `start_session` | start an **interactive** session — the kind Telegram and `kc session` show |
 | `start_headless_session` | start a **headless** session — the drivable kind |
 | `list_sessions` | both kinds: `{session_id, cwd, status, mode}` per session |
-| `get_session` | one session's state, with an optional wake-on-idle wait |
+| `get_session` | one session's state, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
 | `end_session` | end either kind; idempotent |
 | `send_session_message` | send a prompt to an idle headless session |
 | `get_session_response` | fetch the turn's answer (a long-poll — see below) |
@@ -115,7 +124,11 @@ Conventions worth knowing before writing a session client:
 - **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
-  launches in the environment's root.
+  launches in the environment's root, and passing both is refused outright.
+- **The start tools take only `env`, `project` and `cwd`.** Unlike
+  [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there is no
+  `resume`, no agent or model selector and no environment-variable pass-through here. A session that
+  needs any of those has to be created from inside the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
   `get_session_log` and `interrupt_session` refuse an interactive session outright.
 - **One message in flight, no queue.** `send_session_message` returns immediately, flips the
@@ -144,8 +157,10 @@ kc session end "$name"
 
 [`create-headless`](../reference/cli/kc-session-create-headless.md) prints the new session's
 **name** — capture it; every later verb takes it. Its flags pick the launch folder (`--cwd`),
-resume an earlier conversation (`--resume <session id>`), select an agent or a model, and pass
-environment variables through to the spawned Claude (`-e NAME=VALUE`, repeatable).
+resume an earlier conversation (`--resume <session id>`), select an agent, a model or a
+reasoning-effort level (`--agent`, `--model`, `--reasoning-effort`), and pass environment variables
+through to the spawned Claude (`-e NAME=VALUE`, repeatable — a malformed pair is rejected before
+anything is created).
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
@@ -191,3 +206,29 @@ Two lifetime rules to design around, both covered in depth on
 (its name freed, its log deleted — activity resets the clock, and a session that is mid-turn is
 never reaped), and **headless sessions do not survive a pod restart** — the conversation does,
 under its session id, which `--resume` picks back up.
+
+## The two tools an agent inside an environment already has
+
+Every Claude session in an environment — interactive or headless — is wired to a small MCP server
+running in that same pod. You do not configure it, point anything at it, or turn it on: it is part
+of the environment. It offers exactly two tools.
+
+| Tool | What it does |
+| --- | --- |
+| `notification` | sends you a push message. Takes one `message` string; Telegram's HTML-style markup is allowed in it |
+| `clear` | resets the calling session's own conversation — the same thing the **Clear** button does in Telegram |
+
+**`notification` is how an agent reaches you.** The message is delivered to your Telegram chat as
+the agent wrote it, under the environment's name, with a button that jumps to that environment's
+card — see [messages the bot sends on its own](telegram.md#messages-the-bot-sends-on-its-own). It is
+the right tool for "this long job finished" and "I am blocked and need you", and the wrong one for
+routine progress.
+
+Two failure modes worth knowing, because they are reported back to the agent rather than swallowed:
+an empty message is refused and nothing is sent, and a notification raised while nothing is
+listening is refused with an explicit *retry* rather than silently dropped.
+
+**`clear` starts the calling session's conversation over**, in the same folder, under the same name.
+It only works for a session that can identify itself, which every KubeCoder-launched session can.
+
+Neither tool appears on the MCP adapter above, and the adapter's twenty-five do not appear here.

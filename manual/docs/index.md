@@ -38,11 +38,14 @@ An environment is configured from files in the repository, not from a control pa
 The navigation on the left is the complete list of what exists today. As the manual fills in, it is
 organised as:
 
-- **Reference** — one page per file you author (`.kubecoder/config.yaml`, `.kubecoder/project.yaml`)
-  and one for the `kc` command line: every key, every command, what it does and what it defaults to.
+- **Reference** — one page per file you author (`.kubecoder/config.yaml`, `.kubecoder/project.yaml`,
+  and the deployment's own `controller.yaml`) and one for the `kc` command line: every key, every
+  command, what it does and what it defaults to.
 - **Behavior** — how an environment behaves once it is running: sync modes, the difference between
-  resetting and deleting, how sessions live and die, how the tunnel comes and goes.
-- **Using KubeCoder** — driving environments from Telegram, and from automation.
+  resetting and deleting, [what survives a restart and what does not](behavior/persistence.md), how
+  sessions live and die, how the tunnel comes and goes.
+- **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,
+  and automation.
 
 ## For agents
 

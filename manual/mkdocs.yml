@@ -109,9 +109,11 @@ nav:
   - Behavior:
       - Syncing an environment: behavior/sync.md
       - Stopping, resetting, deleting: behavior/lifecycle.md
+      - What survives, and what does not: behavior/persistence.md
       - Claude sessions: behavior/sessions.md
       - The VS Code tunnel: behavior/tunnel.md
   - Using KubeCoder:
       - Driving environments from Telegram: using/telegram.md
+      - Reaching an environment's files: using/files.md
       - Automation — MCP and headless sessions: using/automation.md
       - The dev and production instances: using/instances.md

@@ -29,10 +29,12 @@ directory you are standing in**, and it does **not** search upwards:
 ```sh
 cd /work/myapp         && kc project list  # reads /work/myapp/.kubecoder/project.yaml
 cd /work/other-repo    && kc project list  # reads other-repo's file — a different project
-cd /work/myapp/backend && kc project list  # finds nothing: there is no project.yaml here
+cd /work/myapp/backend && kc project list  # FAILS: there is no project.yaml here, and it
+                                           # does not look in the repository above
 ```
 
-So from a shell, **where you stand decides which file runs**.
+So from a shell, **where you stand decides which file runs** — and standing one folder too deep is
+an error, not a quiet fallback. Stand in the repository root.
 
 **2. The remote project surface** — how an agent *outside* the environment (via KubeCoder's MCP
 tools: `list_projects`, `build_project`, `test_project`, `lint_project`, `setup_project`) lists and
@@ -170,10 +172,10 @@ autopatch:
 The auto-patch opt-in, carried **with the repository** so it travels with it. `cycle` is a cadence: a
 positive integer plus a unit — `h`, `d`, `w`, `m`, `y` (`2w` = every two weeks).
 
-**Nothing reads it today.** The block is reserved for the scheduled-patching machinery, so declaring
-it now is safe and means no rename later — but nothing acts on it, and `kc` does **not** check the
-cadence's format: a nonsense `cycle:` value is accepted in silence. Write it in the documented form
-anyway; whatever eventually consumes it will expect that form.
+**Nothing acts on it.** No KubeCoder command reads the value, and `kc` does **not** check the
+cadence's format either: a nonsense `cycle:` value is accepted in silence. Declaring the block is
+harmless — it is a real, strictly-parsed key, not a typo — but it schedules nothing. Write it in the
+documented form regardless.
 
 The block is still parsed strictly, like the rest of the file — an unknown key *inside* `autopatch:`
 is an error.

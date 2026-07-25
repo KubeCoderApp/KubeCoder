@@ -1,0 +1,64 @@
+# Reaching an environment's files from your desktop
+
+An environment's source tree can be mounted as a network drive, so you can browse `/work` in your
+own file manager and drag files in and out without a terminal or an editor session.
+
+This is a **deployment-wide** feature: either your KubeCoder composes the file share into every
+environment, or it composes it into none. There is no per-repository switch, and nothing in
+`.kubecoder/config.yaml` turns it on or off.
+
+## Is it on?
+
+Two ways to tell, neither of which involves guessing:
+
+- **On the environment's Telegram card.** A running environment whose KubeCoder serves the share
+  carries a `Files (SMB):` line with the address on it, ready to copy. No line means no share.
+- **From inside the environment**, [`kc env describe`](../reference/cli/kc-env-describe.md) lists
+  `samba` under `capabilities:`.
+
+## The address
+
+```
+\\<env-id>.home\work
+```
+
+That is the environment's own hostname — the same one its [port links](telegram.md#the-environment-list-and-the-card)
+use — and the share is always named `work`. Copy the line off the card rather than typing it: an
+environment id ends in a short random suffix, and the card has the exact one.
+
+On Windows, paste it into Explorer's address bar or map it as a network drive. On macOS, use
+**Go → Connect to Server** with `smb://<env-id>.home/work`. On Linux, `smb://<env-id>.home/work` in
+a file manager, or mount it with `mount -t cifs`.
+
+You will be asked for a username and password. Those are **your own KubeCoder file-share
+credentials**, set up when this KubeCoder was deployed — they are not your GitHub login and not
+anything the environment generates. If you do not have them, they are the operator's to hand out.
+
+## What you get, and what you do not
+
+- **`/work` only, read-write.** Your checkouts, exactly as the environment sees them — the same files
+  the agent is editing, live. Files you create there are owned by the environment's own user, so the
+  agent can read and write them straight away.
+- **Not the home directory.** `~/.claude`, your git config, the caches — none of it is shared. Only
+  the source tree.
+- **A running environment only.** The share lives in the environment's pod, so a stopped environment
+  has no share. Start it and the share comes back at the same address.
+- **Nothing is copied.** It is the environment's live storage, not a synchronised mirror. A file you
+  delete over the share is deleted in the environment, and a [Reset](../behavior/lifecycle.md#reset)
+  wipes everything you can see through it.
+
+## When to reach for it
+
+It is the right tool for moving *files*: dropping a large fixture into a repository, pulling a build
+artefact or a report off an environment, opening something in a desktop application that has no
+business being in a terminal.
+
+It is the wrong tool for editing code. Use [the VS Code tunnel](../behavior/tunnel.md) for that —
+it attaches your editor to the pod itself, so extensions, the language server and the running
+processes are all the environment's rather than your laptop's.
+
+## A word on exposure
+
+The share is authenticated, and it is reachable to anything that can reach the environment's address
+on your network. It is a plain SMB service in the environment's pod, not a hardened gateway — keep
+it on the LAN, never expose it beyond, and treat access to it as access to the environment.
