@@ -1,93 +1,126 @@
 # KubeCoder documentation index
 
 Cross-cutting and system-level documentation for KubeCoder as a whole — the components and how they
-fit, the wire surfaces, and conventions that span subprojects. Per-subproject design lives under each
-subproject's own `docs/` (start at its `index.md`). This file is a pure fan-out: one line per topic
-doc. Read the entry for the area you're working in.
+fit, the wire surfaces, the conventions that span subprojects, the platform it runs on, and the
+operational procedures. Per-subproject design lives under each subproject's own `docs/` (start at its
+`index.md`). This file is a pure fan-out: one line per topic doc. Read the entry for the area you're
+working in.
 
 - [documentation-model.md](documentation-model.md) — meta: how this documentation set is organized
   and kept current (layout rules, the thin decision index, who maintains it). Skip for normal changes.
 
 ## Architecture (`architecture/`)
 
-- [architecture/topology.md](architecture/topology.md) — the six components, the
-  operator→bot→controller→worker call graph (plus the MCP adapter as a second north client of ①), and
-  the directional/trust rules (the worker never dials out; the bot never touches k8s/OpenBao/worker).
-- [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③),
-  who serves and consumes each, the shared REST conventions, and why the boundary exists; links out to
-  the `api/*.md` contracts.
+- [architecture/topology.md](architecture/topology.md) — the six components, the call graph, and the
+  four directional rules: the worker daemon originates nothing (D002), the `kc` binary calls surface ①
+  for its own env (D101), the daemon's on-disk state is private (D099), the north adapters reach
+  everything through ① alone.
+- [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③)
+  split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
+  channels that are additions to the worker surface rather than new ones.
+
+`architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
+(component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
+archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hints are load-bearing.
 
 ## Cross-cutting conventions (`conventions/`)
 
-- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card
-  exceeds its word limit, park the detail in a card-linked handover doc under
-  `../KubeCoderSpecs/handovers/`; the YAML frontmatter format and the card pointer.
-- [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes, no
-  backwards-compat, no API versioning, no tombstones; deployed as one set.
-- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — planning and executing slice
-  tasks whose change lands in a sibling repo (HelmCharts, DockerImages, Ansible): `project: root`,
-  what the runner's branch/gate/diff machinery does not cover, the `<thing>_change.md` artifact, and
-  the chart render→load and image static-verification recipes.
-- [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars use a
-  single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
-- [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the AI workflow's
-  claim→source ledgers: one-line `G-NNN` entry format, greppable anchors, the `grounding_check.py`
-  drift checker, and the tiered drift handling (repair → scoped re-ground → operator).
-- [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
-  objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
+The development workflow — five docs, start at `task-workflow.md`:
+
+- [conventions/task-workflow.md](conventions/task-workflow.md) — the contract the whole workflow
+  shares: the slice folder layout, the three operator-initiated sessions, the task rules, the verdict
+  schema, and who escalates to whom.
+- [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: how `/plan-slice`'s
+  mechanical half drives fresh plan-writer and plan-reviewer sessions to a reviewed breakdown.
+- [conventions/task-runner.md](conventions/task-runner.md) — `task_runner.py`: the bounded per-task
+  loop, the gates it enforces, and the decision sessions it consults on its own.
+- [conventions/runner-state.md](conventions/runner-state.md) — the runner's run record: `state.json`,
+  `bailout.json` and the exit code are the entire interface a `/run-slice` session reads.
+- [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
+  sessions, which model each role runs on (D177), and the house rule for nested delegation.
+
+Supporting the workflow:
+
+- [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the claim→source ledgers: the
+  `G-NNN` entry format, the greppable anchors, `grounding_check.py`, and the tiered drift handling.
+- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — planning a task whose change
+  lands in HelmCharts, DockerImages or Ansible: what the runner's machinery does not reach, and the
+  verification recipes that replace it.
+- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card exceeds
+  its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
+  frontmatter format and the card pointer.
+
+Code and product conventions:
+
+- [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
+  members, what sits outside it (the Go worker, the extension, the manual, `tools/`), the root-only
+  lint/test config, and the six images CI builds.
+- [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
+  no external consumers: no compat shims, no API versioning, no tombstones; what the external
+  surfaces cost instead.
+- [conventions/no-database.md](conventions/no-database.md) — env state is the labelled Kubernetes
+  objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
+- [conventions/secrets.md](conventions/secrets.md) — ESO materialises every secret from OpenBao and
+  pods take it **by reference** (D031); the one secret-catalog declaration and its degrade rules
+  (D176).
+- [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
+  single `KUBECODER_` prefix (D106); the eight exempt upstream names and why catalog secrets are not
+  among them.
+- [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake only
+  what we don't control: real tmux, real git, real services, with scripted setup/teardown, and the
+  availability rule that follows.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
-  (`manual/`, an MkDocs site at `/help/`): why it is a second scope outside `docs/` and restates
-  freely, the `mkdocs build --strict` gate, the generated `llms.txt`/`llms-full.txt` copies, and the
-  maintenance rule binding a user-visible change to its manual page.
-- [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake
-  only what we don't control: tests use real implementations (tmux, git, our own services) with
-  scripted setup/teardown; the availability rule (make it available, don't work around it) and the
-  per-subproject migration state.
-- [conventions/secrets.md](conventions/secrets.md) — secrets are ESO-backed and projected as named
-  env vars; never hand-roll Secrets; the controller has no OpenBao identity.
-- [conventions/task-workflow.md](conventions/task-workflow.md) — the slice/task development
-  workflow: triage → plan-slice → task runner; folder layout, the verdict contract, bounded loops,
-  the escalation ladder.
-- [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: one uv workspace
-  (contracts + controller + bot), the worker as a standalone Go module, one built image per app.
+  (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, and the
+  rule binding a user-visible change to its manual page.
 
 ## Platform & deployment (`platform/`)
 
-- [platform/controller-ingress.md](platform/controller-ingress.md) — the controller pod's three
-  containers (ingress 8090 / controller 8080 / manual 8081): one door for every caller, the
-  preserved `/help` prefix, the 660s timeout ladder that keeps long `kc project` commands alive, and
-  why the manual sidecar has no readiness probe.
-- [platform/node-placement.md](platform/node-placement.md) — the srvk8s4 dedicated-node taint +
-  tolerations and storage-anchored placement; the bot is unpinned.
-- [platform/shared-home.md](platform/shared-home.md) — one shared durable ZFS home for every env pod,
-  per-pod overlays, where operator skills live, no CephFS and no history archival.
-- [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster gotchas that constrain
-  pod/image authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only the
-  operator's own images (a `cexec` sidecar target must carry its toolchain's declared shell — `bash`
-  by default, `sh` for a near-scratch toolchain).
-- [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba
-  `/work` sidecar (D139): env-pod infrastructure, not a catalog service; runs as root; the
-  shareProcessNamespace + GH_TOKEN/control-token + smbd-pre-auth-RCE exposure and the LAN-narrow
-  mitigation.
-- [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — the env pod's internal trust
-  model (D136): which container holds the SA token / `KUBECODER_*` tokens / secrets, the pod-wide
-  network + PID namespaces that make a loopback bind co-pod-reachable, and the two accepted residuals.
+- [platform/node-placement.md](platform/node-placement.md) — the `srvk8s4` dedicated-node taint
+  (D044), who tolerates what, and why placement anchors on the ZFS PV rather than a `nodeSelector`
+  (D039/D050). The taint contract every controller and env pod must honour.
+- [platform/controller-ingress.md](platform/controller-ingress.md) — the pod's one nginx front door on
+  8090 (D159): the preserved `/help` prefix, the timeout ladder that keeps long `kc project` commands
+  alive, and the routing rules.
+- [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
+  containers in the controller pod, which three sit on the Service path, and the loopback-only
+  tunnel-reclaim actuator.
+- [platform/shared-home.md](platform/shared-home.md) — one durable ZFS home for every env pod (D061),
+  the per-project pool layout (D122), and the three home tiers with what falls through to shared.
+- [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content
+  in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
+- [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
+  with what (D136): SA-token minimization, the shared network + PID namespaces that make a loopback
+  bind co-pod-reachable, and the two accepted residuals.
+- [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
+  exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
+  root + shared-PID exposure the LAN-narrow mitigates.
+- [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster facts that constrain pod
+  and manifest authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only
+  the operator's own images.
 
 ## Operations (`operations/`)
 
-- [operations/deploy-operations.md](operations/deploy-operations.md) — the dev→prd staging pipeline
-  (push rolls dev; the gated `Deploy-PRD` promotes prd), stage-derived ZFS dataset naming, and the
-  recurring deploy failure modes: config↔chart-value atomicity, the two-repo half-deploy crashloop,
-  concurrent-slice dev collisions, and the worker-closure Go regen drift gate. Companion to CLAUDE.md's
-  Deploying section.
-- [operations/live-verification.md](operations/live-verification.md) — how to prove a change against
-  a live KubeCoder instance (dev per-slice, prd for ad-hoc/promotion): the per-instance access matrix,
-  the controller-API spine, throwaway-pod image tests, the worker SSE channel, `/zfs` on-disk
-  inspection, and the wire-proof≠UX-proof caution.
-- [operations/slice-test-plan.md](operations/slice-test-plan.md) — the deploy-verification procedure
-  `/run-slice` runs at close-out: why KubeCoder verifies post-push against `kubecoder@dev`, the single
-  push gate, the devlock lease that serializes dev occupancy, the fetch/rebase/push/CI/live-test steps,
-  and how findings route (fix-in-slice vs defer).
+- [operations/deploy-operations.md](operations/deploy-operations.md) — the three paths that move
+  KubeCoder onto the cluster and the operator gate in front of all of them. Read with CLAUDE.md's
+  HARD RULE.
+- [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: what the derived
+  release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
+- [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds
+  any image, plus the two that ride inside the image builds.
+- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the four recurring deploy failure
+  modes and the one silent no-op, all following from two structural facts.
+- [operations/slice-test-plan.md](operations/slice-test-plan.md) — the deploy verification `/run-slice`
+  closes out with: the push gate, the devlock lease that serializes dev occupancy (D179), the steps,
+  and how findings route.
+- [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
+  change on a running instance: the per-instance matrix, the controller-API path, and the
+  wire-proof ≠ UX-proof caution.
+- [operations/live-state-reads.md](operations/live-state-reads.md) — the two controller-side reads
+  (the ZFS tree, the controller's own read paths) and what each actually proves.
+- [operations/live-event-channels.md](operations/live-event-channels.md) — driving the
+  worker→controller→bot chain from outside: the worker's SSE stream and speaking MCP to it directly.
+- [operations/live-image-checks.md](operations/live-image-checks.md) — proving a worker-binary or
+  env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
 
 ## Maintaining this index
 

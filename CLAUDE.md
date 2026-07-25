@@ -1,10 +1,12 @@
 # KubeCoder
 
-KubeCoder is a controller that runs per-project dev environments in Kubernetes: a **controller**
-(FastAPI control plane — the brain), a **worker** (in-pod agent, Go), and a **bot** (Telegram
-adapter), plus a shared `kubecoder-contracts` package and a small VS Code extension. The chart
-that deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`; the node it runs
-on is provisioned in `/work/Ansible`. The MVP is done; the repo runs in maintenance mode.
+KubeCoder runs per-project dev environments in Kubernetes. Six components live in this repo: the
+**controller** (FastAPI control plane — the brain), the **worker** (in-pod agent, Go — daemon plus
+the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
+bot's twin), the shared **`kubecoder-contracts`** package, and the **vscode-extension** (session
+restore). The chart that deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`;
+the node it runs on is provisioned in `/work/Ansible`. The MVP is done; the repo runs in maintenance
+mode.
 
 **Every code change goes through the slice workflow** —
 `/triage` → `/plan-slice` → `/run-slice` (see
@@ -14,11 +16,12 @@ code ad hoc unless the operator explicitly tells you to.
 ## Specs + layout
 
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_slug/`
-(per-change slices — `slice.md` from triage, `tasks/` from planning; completed slices move under
-`slices/completed/`, deferred/cancelled under `slices/{deferred,cancelled}/`, the MVP docs under
-`slices/archive/`), `api/*.md` (the three wire contracts), `decisions.md` (the thin `DNNN`
-decision index — read before overruling anything). **Transient docs** (handovers, scratch plans)
-live in `../KubeCoderSpecs/handovers/`, never in this repo.
+(per-change slices — `slice.md` from triage, `tasks/` from planning; new slices land in
+`slices/backlog/`, completed ones move under `slices/completed/`, deferred/cancelled under
+`slices/{deferred,cancelled}/`, the MVP component docs under `slices/archive/`), `api/*.md` (the
+three wire contracts), `decisions.md` (the thin `DNNN` decision index — read before overruling
+anything). **Transient docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`,
+never in this repo.
 
 **Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
@@ -29,8 +32,8 @@ accident of the shared tree, not another agent working your change.
 
 **HARD RULE: pushing to a remote and deploying to prd always require the operator's *explicit*
 green light.** "Merge with origin", a finished slice, or a green suite is not that green light —
-parallel sessions share these repos and a push rolls prd. Prepare and propose, then wait for an
-unambiguous "push" / "deploy". Mechanics and hazards:
+parallel sessions share these repos and a push rolls dev, from which prd is promoted. Prepare and
+propose, then wait for an unambiguous "push" / "deploy". Mechanics and hazards:
 [`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md).
 
 ## Documentation
@@ -60,20 +63,27 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 
 ## Conventions
 
-- **uv** for Python; one directory per app (`controller/`, `bot/`) plus the shared
-  `packages/kubecoder-contracts`, all one uv workspace. **The worker is a standalone Go module**
-  under `worker/`.
-- **No database.** Env state lives in Kubernetes objects labelled `env-id`; the controller
-  reconciles from the cluster, the bot from the controller.
+- **uv** for Python: `controller/`, `bot/`, `mcp-server/` and the shared
+  `packages/kubecoder-contracts` are one uv workspace. **The worker is a standalone Go module**
+  under `worker/`, and the **vscode-extension** is its own Node project — both outside the
+  workspace. Layout and build:
+  [`docs/conventions/uv-workspace.md`](docs/conventions/uv-workspace.md).
+- **No database.** Env state lives in Kubernetes objects labelled `homelab.local/env-id` (plus
+  `app.kubernetes.io/managed-by=kubecoder`); the controller reconciles from the cluster, the bot
+  and the MCP adapter from the controller.
 - **Secrets are ESO-backed** (External Secrets Operator → OpenBao). Never hand-roll Secrets.
-- **The controller REST API is the boundary** (D043). The worker exposes a per-env-token REST
-  surface; there is no worker→controller surface.
+- **The controller REST API is the boundary** (D043). The **worker daemon** serves a per-env-token
+  REST surface and originates nothing — it never dials the controller; the controller pulls. The
+  in-pod **`kc` binary** is the one caller the rule allows northward: five verbs (`env sync`,
+  `env rename`, `env describe`, `catalog`, `status`) call surface ① scoped to their own env (D101),
+  four of them bearing the per-env self-action token and `kc catalog` bearing none (D182).
 
 ## srvk8s4 is taint-dedicated — pods must opt in
 
 The node KubeCoder runs on carries a `NoSchedule` taint (`homelab.local/performance=high`; D044).
-Every controller + env pod needs the matching toleration; placement comes from the
-`static-zfs-pv` storage anchor, not a hand-written `nodeSelector`; the bot is unpinned. Detail:
+Env pods carry the exact-match toleration from `placement.tolerations`; the controller Deployment
+tolerates **all** taints (`operator: Exists`, D050). Placement comes from the `static-zfs-pv`
+storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter are unpinned. Detail:
 [`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 
 ## Dogfooding: the dev environment + test repo

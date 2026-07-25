@@ -1,18 +1,43 @@
 # Env-var naming
 
-Every environment variable KubeCoder defines for its own purposes uses one prefix, **`KUBECODER_`**
-(no underscore between `KUBE` and `CODER`) — `KUBECODER_CONTROL_PORT`, `KUBECODER_ENVIRONMENT_ID`,
-`KUBECODER_CONTROLLER_URL`, `KUBECODER_ENV_TOKEN`, and the rest. This is a naming **rule**, not a
-list: any new KubeCoder-owned var takes the prefix (D106).
+Every environment variable KubeCoder defines for its own purposes carries one prefix,
+**`KUBECODER_`** — no underscore between `KUBE` and `CODER` (D106). It is a naming **rule**, not a
+registry: a variable minted tomorrow is KubeCoder-owned the moment it takes the prefix, with no list
+to update. `PLATFORM_ENV_PREFIX` in `packages/kubecoder-contracts/src/kubecoder_contracts/manifest.py`
+is its single definition.
 
-Third-party vars that carry a required upstream name are exempt by definition — they are named by the
-tool that reads them, not by KubeCoder: `GH_TOKEN`, the projected catalog secrets, `VSCODE_*`, `TZ`,
-`HOME`, `PATH`.
+The rule holds at every level the platform sets a variable: the controller's own process settings
+(`KUBECODER_CONFIG`, `KUBECODER_CATALOG_SECRET`, `KUBECODER_NAMESPACE`, `KUBECODER_NODE_NAME`,
+`KUBECODER_DEPLOYMENT_ID`, …), the chart's deployment env for the bot and the MCP adapter
+(`KUBECODER_BOT_TOKEN`, `KUBECODER_ALLOWED_CHAT_IDS`, `KUBECODER_MCP_AUTH_TOKEN`, …), and the block
+the controller projects onto an env pod (`KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_TOKEN`,
+`KUBECODER_ENV_TOKEN`, …).
 
-The env-id var the controller stamps on every env pod (so an in-env agent can introspect which
-environment it is) is `KUBECODER_ENVIRONMENT_ID`. It was originally minted as the underscore-split
-`KUBE_CODER_ENVIRONMENT_ID`; that lone outlier was renamed to the single-prefix form as a clean break
-with no compatibility alias — nothing reads it programmatically (the controller only *sets* it, and
-the worker documents it in the rendered `~/.claude/CLAUDE.md` for the in-env agent), so there was
-nothing to keep alive. The direction (rename the one outlier rather than the ~20 conforming vars)
-followed the ~20:1 majority already on `KUBECODER_`.
+## The eight exempt names
+
+A variable carrying a **required upstream name** is exempt by definition: it is named by the tool that
+reads it, not by KubeCoder, so prefixing it would simply stop it working. Because such names cannot be
+derived from a rule, they are enumerated once, as `PLATFORM_ENV_NAMES` beside the prefix — `HOME`,
+`TZ`, `PATH`, `POD_NAME`, `GH_TOKEN`, and the three VS Code tunnel variables `VSCODE_CLI_DATA_DIR`,
+`VSCODE_CLI_USE_FILE_KEYCHAIN` and `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`.
+
+The set tracks exactly what the controller's `PodComposer._dev_env` projects. Contracts is the lower
+layer and cannot import the controller, so that tie is held by a controller-side test that composes a
+real dev container and asserts every emitted name is either covered by the prefix rule or listed
+here — a platform variable added without being reserved fails the suite rather than becoming
+shadowable.
+
+## The rule is enforced, not merely documented
+
+`is_platform_env_name(name)` — prefix match **or** membership in that set — is the one predicate both
+`env` authoring levels validate against: a repo manifest's `env:` block and the controller profile's
+setup-wide `env:` (D167). Declaring a platform-owned name is refused at both, which is what lets the
+composer concatenate the two sets with no defensive filtering. The match is **exact-case**, because
+environment-variable names are: `home` is not `HOME` and is accepted.
+
+A repo manifest's own `secrets` keys are author-chosen names, not platform-owned, and are deliberately
+absent from the set.
+
+Which names land on which container is
+[pod-env.md](../../controller/docs/kubernetes/pod-env.md); the controller's own process settings are
+[settings.md](../../controller/docs/config/settings.md).

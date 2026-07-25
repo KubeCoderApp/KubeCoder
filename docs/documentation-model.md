@@ -1,7 +1,7 @@
 # KubeCoder documentation model
 
-How KubeCoder's project documentation is organized and kept current. This is the meta-doc: the
-rules every scope's `docs/` follows, and who maintains them. It is not project design itself — for a
+How KubeCoder's project documentation is organized and kept current. This is the meta-doc: the rules
+every scope's `docs/` follows, and who maintains them. It is not project design itself — for a
 change, you want the topic docs, not this file.
 
 ## Why the docs exist
@@ -11,15 +11,11 @@ planned, the docs relevant to it are discovered from the index and handed to who
 reviews it. That single purpose drives every rule below: a doc is useful only if it can be *found*
 and *pulled in* without reading the whole set first.
 
-This is the model KubeCoder is moving to. Historically the design rationale lived in one giant
-append-only `decisions.md` — a do's-and-don'ts log: golden information, unusable format. That content
-becomes ordinary project documentation — small topic docs that state the design as it is.
-
 ## Layout — the same rules in every scope
 
 Every scope has a `docs/` directory: the **root** (`/work/KubeCoder/docs/`, for cross-cutting and
-system-level design) and **each subproject** (`controller/`, `worker/`, `bot/`,
-`packages/kubecoder-contracts/`, `vscode-extension/`). The rules are identical everywhere; only the
+system-level design) and **each subproject** — `controller/`, `worker/`, `bot/`, `mcp-server/`,
+`packages/kubecoder-contracts/`, `vscode-extension/`. The rules are identical everywhere; only the
 *content* differs. There is no rigid per-document template — these are rules, not a format:
 
 - **An index.** `docs/index.md` is a pure fan-out: one entry per topic doc, each a path plus one
@@ -36,13 +32,14 @@ system-level design) and **each subproject** (`controller/`, `worker/`, `bot/`,
 - **Each doc is self-describing.** Its subject is obvious from the title and first lines.
 - **State the design as it is.** A topic doc reads as "how it works and why," not "what we decided on
   date X." Rationale is welcome; a chronological log is not. **No tombstones** — when a convention is
-  superseded, rewrite the doc; don't append a changelog.
+  superseded, rewrite the doc; don't append a changelog. No slice numbers: a slice is the vehicle a
+  change arrived on, not a property of the design.
 - **Ground every claim.** Document what is true in the code and specs, with enough specificity to be
   checkable. Don't document aspirational or invented conventions.
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
-describes the system as a whole (the components, the wire surfaces, shared conventions), lives in the
-**root** `docs/`.
+describes the system as a whole (the components, the wire surfaces, shared conventions, the
+platform), lives in the **root** `docs/`.
 
 ## The manual is the other scope
 
@@ -56,19 +53,25 @@ behavior updates the manual page that covers it.**
 
 ## Decisions
 
-`DNNN` ids stay — they are stable anchors referenced from slices, the API contracts, and code, and
-they remain the unit a slice writer cites. What changes is where the *content* lives:
+`DNNN` ids are stable anchors, referenced from slices, the API contracts, and code, and they remain
+the unit a slice writer cites. The *content* behind an id lives in the docs:
 
 - The **rationale** for a decision lives in the relevant topic doc, as part of the design it shaped.
-- `../KubeCoderSpecs/decisions.md` becomes the **decision index** — a thin table, nothing more:
+- `../KubeCoderSpecs/decisions.md` is the **decision index** — a thin table, nothing more:
 
-  | ID   | Decision                                  | Where                          |
-  | ---- | ----------------------------------------- | ------------------------------ |
-  | D043 | The controller REST API is the boundary   | controller/docs/api-boundary.md |
-  | D094 | Back controls render the word `« Back`     | bot/docs/ux/navigation.md      |
+  | ID   | Decision                                | Where                                       |
+  | ---- | --------------------------------------- | ------------------------------------------- |
+  | D043 | The controller REST API is the boundary | controller/docs/architecture/api-boundary.md |
+  | D094 | Back controls render the word `« Back`  | bot/docs/ux/navigation.md                   |
 
   Keep every line **≤100 characters**: the id, a short description, and a link to the doc that holds
   the rationale. The index is a registry, not a record — depth goes in the doc, never in the table.
+
+Because the index points at doc **paths**, those paths are load-bearing. Before renaming or deleting
+a doc, grep for it across both repos; when a doc is split, the original path stays the home of its
+primary subject and the new doc takes the secondary one. If a decision's target genuinely has to
+move, edit that row's `Where` cell only — `decisions.md` is one working tree shared by parallel
+sessions, so re-read it immediately before editing. Ids are never renumbered and never dropped.
 
 ## Maintenance — it follows authorship
 
@@ -76,11 +79,11 @@ Whoever authors or changes a decision or a design convention owns reflecting it 
 practice:
 
 - **`/plan-slice`** is the primary keeper. The planning session already records the decisions a
-  slice makes; recording one now includes putting its rationale in the right topic doc and adding
-  (or updating) its row in the decision index. Same act, one more output.
+  slice makes; recording one includes putting its rationale in the right topic doc and adding (or
+  updating) its row in the decision index. Same act, one more output.
 - **`/run-slice`** verifies at close-out that the docs match what was actually built, and reconciles
   if the implementation diverged from the authored decision.
 - **`/update-docs`** seeds a scope from nothing and reconciles drift in bulk — on demand, or with a
-  hint to focus. It is how the set was first built and how it is swept for staleness.
+  hint to focus. It is how a scope is swept for staleness.
 
 A change that alters the design or a convention is not done until the docs reflect it.

@@ -1,9 +1,9 @@
 # The operator manual (`manual/`)
 
-KubeCoder's **user-facing** documentation: how to configure an environment, what the `kc` commands
-do, how the bot behaves. It is an MkDocs (Material) site under `manual/`, published at
-<https://kubecoder.home/help/> (D158). How it is served is a separate topic —
-[platform/controller-ingress.md](../platform/controller-ingress.md).
+KubeCoder's **user-facing** documentation: how to configure an environment, what each `kc` command
+does, how the bot behaves, what survives a reset. It is an MkDocs (Material) site under `manual/`,
+served at <https://kubecoder.home/help/> (D158). How it is served is a separate topic —
+[controller-ingress.md](../platform/controller-ingress.md).
 
 ## Why it is not in `docs/`
 
@@ -15,63 +15,68 @@ Two documentation scopes, two rule sets, deliberately kept apart:
 | Rule | state every fact exactly once; link, never restate | **restate freely** — a page is complete on its own |
 | Shape | small topic docs, indexed, grounded in code | task-oriented pages and per-file references |
 
-The [documentation model](../documentation-model.md)'s no-restatement rule is what makes a design
-doc set cheap to load into a reading list. It is exactly the wrong rule for a manual, where the
-reader arrives at one page and must not be sent on a link hunt to understand it. Putting the manual
-under `docs/` would force one of the two rule sets to lose.
+The [documentation model](../documentation-model.md)'s no-restatement rule is what makes a design doc
+set cheap to assemble into a reading list. It is exactly the wrong rule for a manual, where the reader
+arrives on one page and must not be sent on a link hunt to understand it. Putting the manual under
+`docs/` would force one of the two rule sets to lose.
 
-The manual is **not** a design doc and does not replace one: it says what a config key *does for
-you*, not why it exists.
+The manual is **not** a design doc and does not replace one: it says what a config key *does for you*,
+not why it exists.
 
 ## The build is the gate
 
-`manual/Dockerfile`'s builder stage runs `mkdocs build --strict`, so **CI fails the image build**
-on: a broken internal link; a nav entry pointing at a missing page; via
-`validation.nav.omitted_files: warn`, a page that exists but was never added to the nav; and via
-`validation.links.anchors: warn`, a link to a `#fragment` that no heading on the target page
-produces — which is what a renamed heading leaves behind. Nothing else checks the manual: its
-toolchain is the `manual` dependency group in the root `pyproject.toml`, deliberately outside
-`uv sync --all-packages`, so no ruff or pytest run sees it.
+`manual/Dockerfile`'s builder stage runs `mkdocs build --strict`, and that is the manual's **only**
+structural check — its toolchain sits outside every app environment
+([uv-workspace.md](uv-workspace.md)), so no ruff or pytest run ever sees it. `--strict` turns MkDocs'
+warnings into errors, and `mkdocs.yml` promotes four validations to warnings so they become build
+failures:
 
-Run the same gate locally before committing a page (from the repo root):
+- `nav.not_found` — a nav entry pointing at a page that does not exist;
+- `nav.omitted_files` — a page that exists but was never added to the nav, so nothing ships orphaned;
+- `links.anchors` — a link to a `#fragment` no heading on the target page produces, which is what a
+  renamed heading leaves behind, on the same page and across pages;
+- `links.absolute_links` — a root-absolute link such as `/help/…`, which MkDocs cannot validate and
+  which breaks the moment the site moves. Write relative links between pages.
+
+Broken relative links between pages fail regardless. Run the same gate before committing a page, from
+the repo root:
 
 ```sh
 uv run --all-packages --group manual mkdocs build --strict -f manual/mkdocs.yml
 ```
 
-Add a page **and its nav row** in one change, or the build fails either way. Details and the preview
-command: [`manual/README.md`](../../manual/README.md).
+Add a page **and its nav row** in one change, or the build fails either way. The preview command and
+the local output layout are in [`manual/README.md`](../../manual/README.md).
 
 ## One section is generated, not written
 
 `manual/docs/reference/cli/` — the `kc` command reference — is **generated from the worker's cobra
-tree**: one page per command, each the command's own `--help` output captured verbatim. Never
-hand-edit a page there; a `kc` change regenerates them and CI's *CLI reference drift gate* fails on
-any difference. The generator, its one-line regeneration command, and the two gates:
-[worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#the-generated-cli-reference). A new
-`kc` command still needs its **nav row** here, in the same commit, like any other page.
+tree**: one page per command, each the command's own `--help` output captured verbatim, plus the
+section index. Never hand-edit a page there. A `kc` change regenerates them, and CI's *CLI reference
+drift gate* stages the directory and diffs it, so an uncommitted regeneration fails the build before
+the manual image bakes a stale page. The generator and its one-line regeneration command:
+[binary-modes.md](../../worker/docs/binary-modes.md#the-generated-cli-reference). A new `kc` command
+still needs its **nav row** here, in the same commit, like any other page.
 
 ## The machine-readable copies
 
-The [mkdocs-llmstxt](https://pypi.org/project/mkdocs-llmstxt/) plugin emits two files at the site
-root:
+The `mkdocs-llmstxt` plugin emits two files at the site root:
 
-- **`llms.txt`** — an index of absolute page URLs, for external human/LLM consumers.
-- **`llms-full.txt`** — every page's markdown inlined into one file. Nothing in this repo consumes
-  it.
+- **`llms.txt`** — an index of absolute page URLs, for external human or LLM consumers.
+- **`llms-full.txt`** — every page's markdown inlined into one file. Nothing in this repo consumes it.
 
-Both come from the plugin's `sections` globs in `mkdocs.yml`. A page not matched by one is absent
-from both files, silently — the globs feed only this plugin, so the page's HTML still builds and
-ships and no check fires. The config matches every page at any depth; keep it that way.
+Both are driven by the plugin's `sections` globs in `mkdocs.yml`. Those are fnmatch patterns, not
+pathlib globs, so the single `*.md` entry crosses `/` and matches every page at any depth — keep it
+that way. A page not matched by a pattern is absent from both files **silently**: the globs feed only
+this plugin, so the page's HTML still builds and ships and `--strict` stays green.
 
 ## The maintenance rule
 
-**A slice that changes user-visible behavior updates the manual page that covers it, in the same
-slice.** User-visible means: `.kubecoder/config.yaml` or `.kubecoder/project.yaml` keys, bot
-controls and flows, `kc` commands and their output, and sync/lifecycle semantics (what Reset does,
-when an env restarts). Planning, implementation and review all inherit this — a slice that touches
-one of those surfaces and ships no manual change is incomplete, exactly as one that ships no test
-is.
+**A slice that changes user-visible behaviour updates the manual page that covers it, in the same
+slice.** User-visible means `.kubecoder/config.yaml` or `.kubecoder/project.yaml` keys, bot controls
+and flows, `kc` commands and their output, and sync/lifecycle semantics (what Reset does, when an env
+restarts). Planning, implementation and review all inherit this: a change touching one of those
+surfaces that ships no manual update is incomplete, exactly as one that ships no test is.
 
-The rule is about *behavior the operator relies on*, not internals: a refactor, a controller
-implementation change, or a new decision that no user can observe changes nothing here.
+The rule is about *behaviour the operator relies on*, not internals. A refactor, a controller
+implementation change, or a decision no user can observe changes nothing here.

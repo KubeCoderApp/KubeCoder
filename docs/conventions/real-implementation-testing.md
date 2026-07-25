@@ -6,83 +6,77 @@ The operator's standing rule for every test suite in this project:
 > binaries we invoke, the services we own, the infrastructure we run — is exercised for real in
 > tests, with fully scripted setup and teardown.**
 
-## Why this is policy
+A fake encodes the author's *imagination* of a component, so a suite of fakes can only prove the code
+agrees with itself. This project's own escaped defects clustered exactly there: four tmux-class
+defects reached production through faked tmux seams whose fixtures were imagined rather than captured
+from the real binary ([worker/docs/testing.md](../../worker/docs/testing.md)).
 
-Two bodies of evidence, one from outside this project and one from inside it:
+## Controlled — test against the real thing
 
-- The operator's previous project (Python backend + React frontend) started with a fully mocked
-  backend; the suite was killed ~20% into the project as unworkable and rewritten against the real
-  backend with in-spec data setup and transaction rollback. Quality transformed. The lesson
-  generalizes: a mock encodes the author's *imagination* of a component, so a suite of mocks can
-  only ever prove the code agrees with itself.
-- KubeCoder's own escaped-defect history (2026-07-04 audit): **35 defects shipped green through
-  plan-review + code-review + verification and broke in live use, across 55 completed slices** — and
-  in ~20 of the 35, the escape mechanism was a faked seam whose behavior diverged from the real
-  component (tmux ×4, VS Code, Telegram, git, dev-tunnels, bash, Go's `http.Server`, the k8s
-  scheduler). Fakes of things we control were the workflow's single biggest defect source.
+With throwaway instances and scripted setup/teardown:
 
-## What counts as controlled vs external
+- **Binaries we invoke** — tmux (a throwaway server per test, `tmux -L <socket>`), git (scratch repos
+  in `t.TempDir()` / `tmp_path`), shells, the `code` CLI's local behaviour.
+- **Our own components** — the controller app (in-process ASGI for a consumer's tests), the worker's
+  handlers, the MCP server, the contracts package.
+- **Infrastructure we run** — the Kubernetes cluster, filesystems, anything that can be stood up in a
+  container.
 
-**Controlled — test against the real thing** (with throwaway instances + scripted setup/teardown):
+## External — fake the wire, as thin as possible
 
-- Binaries we invoke: **tmux** (throwaway server: `tmux -L <socket>`), **git** (scratch repos in
-  `t.TempDir()`/`tmp_path`), shells, the `code` CLI's local behavior.
-- Our own components: the controller app (in-process ASGI for consumers' tests), the worker binary,
-  the contracts package.
-- Infrastructure we run: the Kubernetes cluster (a real API surface — testing approach is an open
-  architecture decision, see Current state), filesystems, anything we could stand up in a container.
-
-**External — fake at the boundary, as thin as possible:**
-
-- Telegram's Bot API (network transport recorded; PTB pipeline itself runs real — the bot suite
-  already does this correctly).
-- GitHub's API, Microsoft's dev-tunnel relay, Anthropic's API.
-- For these, fake the *wire*, not the client library, and shape recorded/captured payloads from
-  real interactions where they exist.
+Telegram's Bot API, GitHub's API, Microsoft's dev-tunnel relay, Anthropic's API. Fake the **wire**,
+not the client library, and shape recorded payloads from real interactions where they exist. Two
+suites show the intended shape: the bot stubs `telegram.request.BaseRequest` and runs the real
+python-telegram-bot pipeline above it; the MCP adapter stubs only `httpx`'s transport and runs the
+real `ControllerClient` under the real MCP protocol.
 
 ## The availability rule — make it available, don't work around it
 
 A change that cannot be tested against the real controlled component is **not implementable as
-briefed**. The dev agent's duty, in order:
+briefed**. The implementing agent's duty, in order:
 
-1. **Self-serve where the sandbox permits.** Inside KubeCoder-provisioned env pods, `sudo apt` is
-   granted NOPASSWD precisely so an agent installs a missing tool instead of faking around it.
-   (The KubeCoder dev host itself has no sudo — there, step 2 applies.)
-2. **Demand availability.** If self-serve isn't possible (no grant, a daemon, a cluster, a CI image
-   missing the binary), **stop and require the orchestrator/operator to make it available** — in the
-   sandbox and in CI. Getting a tool installed is cheap; an escaped defect re-triggers the whole
-   machine (re-brief → plan → review → live re-test → hotfix → new tickets).
-3. **Refuse the fake.** A brief or test plan that forces a fake of a controlled component is a
-   policy conflict to raise in the questions round, not to comply with. Demand a test plan that
-   allows the real thing.
+1. **Self-serve where the sandbox permits.** Inside a KubeCoder env pod, `kube-coder-dev-base` grants
+   `ubuntu` passwordless sudo for exactly `apt`, `apt-get` and `dpkg` — precisely so an agent installs
+   a missing tool instead of faking around it. (The KubeCoder dev host itself has no `sudo` binary at
+   all; there, step 2 applies.)
+2. **Demand availability.** If self-serve is impossible — no grant, a daemon, a cluster, a CI image
+   missing the binary — **stop and require the orchestrator or operator to make it available**, in
+   the sandbox *and* in CI. Getting a tool installed is cheap; an escaped defect re-triggers the
+   whole machine (re-brief → plan → review → live re-test → hotfix → new cards).
+3. **Refuse the fake.** A brief or test plan that forces a fake of a controlled component is a policy
+   conflict to raise in the questions round, not to comply with.
 
-Only when the real interaction is *genuinely* unobservable pre-deploy (a human-visible rendering, a
-prod-cluster rollout, an image build the sandbox can't run) does the deploy-owed live-verification
-path apply — named at acceptance time, tracked as a Triage card, verified on deploy.
+Only when the real interaction is *genuinely* unobservable before deploy — a human-visible rendering,
+a prd-cluster rollout, an image build the sandbox cannot run — does the deploy-owed path apply
+instead: named at acceptance time and proved against a live instance
+([live-verification.md](../operations/live-verification.md),
+[slice-test-plan.md](../operations/slice-test-plan.md)).
 
-## Current state and migration
+## Where each suite stands
 
-The suites predate this policy; each subproject's `CLAUDE.md`/`docs/testing.md` describes what its
-suite does **today**. Divergences are tracked as Triage cards and close through ordinary slices:
+Four scopes meet the rule as written, and their docs are the pattern to copy:
+[contracts](../../packages/kubecoder-contracts/docs/testing.md) fakes nothing at all;
+[mcp-server](../../mcp-server/docs/testing.md) fakes only the network beneath a real client and a real
+MCP server; [vscode-extension](../../vscode-extension/docs/testing.md) drives a real
+`http.createServer()` on an ephemeral port and real temp directories;
+[bot](../../bot/docs/testing.md) stubs Telegram's transport alone.
 
-- **worker** — subprocess/tmux/git seams are faked (`worker/docs/testing.md`). tmux and git are
-  controlled, installable binaries; the suite should drive them for real (throwaway `tmux -L`
-  servers, scratch repos). CI's `golang:1.24-bookworm` stage must install tmux as part of the same
-  migration. Until that slice lands, the external-surface probe rule (dev-agent definitions) is the
-  interim floor: probe the real binary ad hoc, shape fixtures from captured output.
-- **controller** — the **accepted approach (operator ruling, 2026-07-04)**: `FakeCoreV1` backs the
-  unit suite, and the **real cluster is available to agents and used for live tests** (the
-  kubeconfigs in the sandbox; disruptive actions are fine pre-production — see root `CLAUDE.md`).
-  This compromise is settled policy for now — do not stall controller work on it, and do not
-  re-litigate it per slice. A structured real-k8s suite tier (envtest/kind/vcluster/…) is parked
-  exploration the operator may pick up later (Triage #148); it is explicitly **non-blocking**.
-- **bot** — closest to policy: the real PTB pipeline runs with only the network transport recorded
-  (Telegram is external — correct). Its `FakeController` fakes a component we control; migrating to
-  the real controller app in-process is the remaining gap.
+Three **standing exceptions** remain, each stated in its own scope's testing doc, each deliberate and
+tracked:
 
-**Interaction with the change workflow:** the dev-agent definitions (external-surface probes,
-wiring-pair tracing) and the `/major-change`/`/minor-change` checkpoints enforce this policy at
-plan, implementation, review, and verification time. When a subproject's *current* conventions
-still mandate a fake of a controlled component, agents follow the current conventions for suite
-consistency **and** raise the divergence — silently extending a legacy fake to new surface area is
-how the defect class persists.
+- **controller** ([testing.md](../../controller/docs/testing.md)) — `FakeCoreV1` / `FakeRbacV1` back
+  the unit suite, which therefore needs no cluster and no network. The compensation is explicit: the
+  real cluster is available to agents and is where the behaviour a fake cannot prove — scheduling,
+  deletion timing, admission — is verified. This is a settled operator ruling; do not stall
+  controller work on it or re-litigate it per slice.
+- **worker** ([testing.md](../../worker/docs/testing.md)) — the subprocess, tmux and git seams are
+  faked while CI's `golang:1.24-bookworm` stage still lacks tmux. Until that lands the interim floor
+  holds: any change that composes or parses a real tool's CLI must probe the real binary ad hoc and
+  shape its fixtures from captured output.
+- **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own. The
+  cross-app suite already drives the bot's real `ControllerClient` against the real controller app
+  over `httpx.ASGITransport`, which is where that gap closes.
+
+Extending an existing fake is fine. **Introducing a new fake of a component we control is not** —
+that is a divergence to raise, not to widen quietly. Silently extending a legacy fake to new surface
+area is how the defect class persists.

@@ -1,44 +1,90 @@
 # Repository layout
 
-KubeCoder is one repository holding three deployables plus a shared contracts package (D008). They are
-one product sharing three wire contracts, so co-locating them versions the contract models together
-and keeps the controller, bot, and worker in agreement.
+One repository holds every KubeCoder component plus the shared contracts package (D008). They are one
+product across three wire contracts, so co-locating them versions the contract models together with
+the code on both sides of every hop. The directory shape is **one directory per deployable**,
+mirroring the operator's `/work/DockerImages` convention (D037). What each component *is* —
+[topology.md](../architecture/topology.md).
 
-## The uv workspace — and what's outside it
+## The uv workspace
 
-The Python side is a single **uv workspace** (Python 3.13):
+The Python side is a single **uv workspace** (`requires-python = ">=3.13"`). The root
+`pyproject.toml` is `package = false`: it coordinates members and owns the shared tool config, and is
+not itself installable. `members = ["packages/*", "controller", "bot", "mcp-server"]` resolves to four:
 
-- `controller/` — the FastAPI control plane (`kubecoder` project)
-- `bot/` — the Telegram adapter (`kubecoder-bot` project)
-- `packages/kubecoder-contracts/` — the shared Pydantic wire models, a workspace dependency of both
+| Member | Distribution | What it is |
+| --- | --- | --- |
+| `packages/kubecoder-contracts/` | `kubecoder-contracts` | the shared Pydantic wire models — the only entry under `packages/` |
+| `controller/` | `kubecoder-controller` | the FastAPI control plane |
+| `bot/` | `kubecoder-bot` | the Telegram adapter |
+| `mcp-server/` | `kubecoder-mcp` | the north-facing MCP adapter (D151) |
 
-Lint, format, and type config are set **once at the workspace root** and apply to every member; run
-`uv run ruff check .` from the root.
+The three apps take contracts as a **workspace source**
+(`[tool.uv.sources] kubecoder-contracts = { workspace = true }`), so a model edit is live in all three
+with no publish step.
 
-The **worker is not in the uv workspace** — it is a standalone **Go** module (`worker/`). It consumes
-the contracts not as a Python import but as a Go projection generated from the Pydantic models; that
-codegen and its drift gate are documented in the
-[contracts go-codegen doc](../../packages/kubecoder-contracts/docs/go-codegen.md). The
-**vscode-extension** is likewise its own Node project, outside the uv workspace.
+Because the root is `package = false`, a bare `uv sync` installs only the root `dev` group and **none
+of the members**. Install the real environment with **`uv sync --all-packages --frozen`** — what CI's
+validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync pytest`.
 
-## Build & deploy
+## What is outside the workspace
 
-CI builds **one image per deployable** with kaniko, mirroring the per-deployable Jenkinsfile layout
-of the operator's other projects (D053). Two of the images it builds are **not** apps and have no
-uv-workspace member behind them:
+- **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.24). It
+  consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
+  CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
+- **`vscode-extension/`** — its own Node project.
+- **`manual/`** — not a Python package at all. Its MkDocs toolchain is the `manual` **dependency
+  group** in the root `pyproject.toml`; a workspace member would drag mkdocs into
+  `uv sync --all-packages` and into pytest's `testpaths` for no benefit. It is outside the default
+  groups, so no app venv and no CI validate run installs it — the manual image installs it alone with
+  `uv sync --frozen --only-group manual`. It is still resolved in the **one shared `uv.lock`**,
+  though, and uv pins a single version per package across the whole tree — groups included — so a
+  docs-only dependency's ceiling can move a version every app image gets. Separation, not isolation:
+  a group that will not co-resolve with the apps is a lock conflict, not a private environment.
+- **`tools/`** — repo-root tooling (the contracts codegen, the AI-workflow scripts, code-health). Not
+  a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path` and `testpaths`
+  names `tools/contracts_codegen/tests` and `tools/ai_workflow`, so one `uv run pytest` covers it
+  alongside `packages`, `controller`, `bot` and `mcp-server`.
 
-- `kubecoder-manual` — nginx over the [operator manual](operator-manual.md)'s MkDocs build
-  (`manual/`). Its toolchain is the `manual` **dependency group** in the root `pyproject.toml`, not
-  a workspace member: the manual is not a Python package, and a member would drag mkdocs into
-  `uv sync --all-packages` and into pytest's `testpaths` for no benefit. The group is still resolved
-  in the **one shared `uv.lock`**, though — uv pins a single version per package for the whole
-  workspace, so a docs-only dependency can move a version every app image gets (adding mkdocs pulled
-  `markdown-it-py` back from 4.x to 3.x). It is not isolation, only separation: a group that will
-  not co-resolve with the apps is a lock conflict, not a private environment.
-- `kubecoder-ingress` — the controller pod's pure-routing nginx front door
-  (`controller/Dockerfile.ingress`; see [controller-ingress.md](../platform/controller-ingress.md)).
-  It carries config files only, no application code.
+## Shared config is set once, at the root
 
-Both ride in the controller's pod as sidecars, so both must exist in the registry before the chart
-is rolled. Chart deployment is a separate, deliberate step — building an image does not by itself
-roll the release. The deploy paths are described in the root `CLAUDE.md`.
+There is no per-member ruff or pytest section to keep in sync:
+
+- **ruff** — `target-version = "py313"`, `line-length = 100`,
+  `select = ["E","W","F","I","B","C4","UP"]`, and an isort `known-first-party` naming all four import
+  packages. Run it from the root: `uv run ruff check .`.
+- **pytest** — `--import-mode=importlib`, so identically-named test modules (`test_health.py`) coexist
+  across the per-app test dirs without `__init__.py` shims; plus `-q --tb=short` as the token-lean
+  default for agent sessions — pass `-v` / `--tb=long` explicitly when more is wanted.
+
+## One image per deployable
+
+CI builds **six images** with kaniko, one stage each (D053). Four have a workspace member or the Go
+module behind them:
+
+| Image | Dockerfile | Ships as |
+| --- | --- | --- |
+| `kubecoder-controller` | `controller/Dockerfile` | the `kubecoder-controller` Deployment's main container |
+| `kubecoder-bot` | `bot/Dockerfile` | the `kubecoder-bot` Deployment |
+| `kubecoder-mcp` | `mcp-server/Dockerfile` | the `kubecoder-mcp` Deployment |
+| `kubecoder-worker` | `worker/Dockerfile` | **not** a Deployment — a read-only ImageVolume mounted into every env pod ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md), D121) |
+
+Two carry no application code and have no member behind them:
+
+- **`kubecoder-manual`** — nginx over the MkDocs build of `manual/`, whose `--strict` gate is
+  [operator-manual.md](operator-manual.md).
+- **`kubecoder-ingress`** — the controller pod's pure-routing nginx front door
+  (`controller/Dockerfile.ingress`), config files only; see
+  [controller-ingress.md](../platform/controller-ingress.md).
+
+Both ride *in* the controller's pod as sidecars, so both must be in the registry before the chart
+rolls. So must that pod's fourth container, `kube-coder-tunnel-reclaim` — which is **not** built
+here: it, the env-pod dev image and the toolchain images are built in `/work/DockerImages`.
+
+The **vscode-extension** produces no image of its own. CI packages it to a VSIX
+(`worker/scripts/package-extension.sh`, versioned from the build number) *before* the worker image
+build, and `worker/Dockerfile` `COPY`s it to `/share/extension.vsix` — so it ships inside the worker
+image and reaches an env pod through the same ImageVolume.
+
+Building an image does not by itself roll a release; the deploy paths and their hazards are
+[deploy-operations.md](../operations/deploy-operations.md).

@@ -1,71 +1,95 @@
 # Component topology
 
-What KubeCoder is made of and how the pieces talk. KubeCoder runs per-project dev environments on
-Kubernetes; the parts are deployed together and there are no external consumers.
+What KubeCoder is made of, which component calls which, and the directional rules that keep the call
+graph legible. The surfaces those calls ride are [wire-surfaces.md](wire-surfaces.md).
 
 ## The components
 
 | Component | What it is |
 | --- | --- |
-| **controller** | The FastAPI control plane — "the brain." Owns all orchestration; reconciles env state from the cluster (see [no-database.md](../conventions/no-database.md)). |
-| **worker** | The in-pod agent, one per env pod — a static **Go** binary. Sets the env up and serves a per-env REST surface; it is a pure server (see below). |
-| **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; reconciles env state from the controller and renders a click-first menu UI. |
-| **mcp-server** | The north-facing **MCP adapter** — a Python sibling of the bot (D151). A second client of controller surface ① that exposes environment, project, and Claude-session tools to an autonomous MCP client; it holds no business logic and never dials the worker directly. Not the in-pod loopback MCP forwarder (D074), which faces south. Runs as its own chart Deployment holding the controller operator token, like the bot. |
-| **kubecoder-contracts** | The shared Pydantic wire-contract models — the executable counterpart of the three `api/*.md` contracts; imported by the controller, bot, and MCP adapter. |
-| **vscode-extension** | A KubeCoder-owned VS Code workspace extension; a read-only client of the worker's localhost surface. A peripheral, not part of the control plane. |
+| **controller** | The FastAPI control plane — "the brain." Owns all orchestration and every Kubernetes call; reconciles env state from cluster objects labelled `homelab.local/env-id` ([no-database.md](../conventions/no-database.md)). |
+| **worker** | The in-pod agent, one per env pod, serving the control API ③ (D001) — one static **Go** binary that is three programs selected by its own argv[0] basename: the **daemon** serving surface ③, the operator/agent **`kc`** CLI, and the `cexec` sibling-container shim ([binary-modes.md](../../worker/docs/binary-modes.md)). |
+| **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; renders a click-first menu and reconciles env state from the controller. |
+| **mcp-server** | The north-facing **MCP adapter** (D151) — a Python sibling of the bot that turns an autonomous MCP client's tool calls into the same surface-① calls the bot makes ([adapter-shape.md](../../mcp-server/docs/adapter-shape.md)). Its own chart Deployment. Not the in-pod loopback MCP server (D074), which faces south. |
+| **kubecoder-contracts** | The shared Pydantic wire models — the executable counterpart of the three `api/*.md` contracts. Imported directly by the controller, bot and adapter; projected into Go for the worker ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)). |
+| **vscode-extension** | A KubeCoder-owned VS Code **workspace** extension, read-only over the worker's localhost surface. A peripheral: it carries pod state into the UI and changes nothing. |
 
 ## The call graph
 
 ```
-operator (Telegram)                      autonomous MCP client
-     │  taps menu buttons / repo name           │  MCP tool calls
-     ▼                                           ▼
-   bot ──────① REST──────▶ controller ◀──────① REST────── mcp-server
-       ◀─────② events─────      │
-                              ③ REST  (+ k8s watch of env pods)
-                                ▼
-                             worker (env pod)
+operator (Telegram)                             autonomous MCP client
+      │ taps menu buttons                            │ MCP tool calls
+      ▼                                              ▼
+    bot ──────① REST──────▶ controller ◀─────① REST───── mcp-server
+        ◀─────② events─────   │  ▲
+                              │  └──── ① REST, own env only ──────┐
+             ③ REST + ③ SSE   │                                   │
+                 + k8s watch  ▼                                   │
+        ┌── env pod ──────────┬─────────────────────────────┐     │
+        │  worker daemon ◀─── localhost ─── kc CLI          ┼─────┘
+        │        ▲                                          │
+        │        └───────── localhost ─── vscode-extension  │
+        └───────────────────────────────────────────────────┘
 ```
 
-The operator drives the **bot**; the bot drives the **controller** over the north REST surface ①
-and receives lifecycle events back on its callback sink ②; the controller drives the **worker** over
-the south REST surface ③. An **autonomous MCP client** drives the **mcp-server** adapter the same
-way — a second north client of ① (the bot's twin, D151), but with no ② sink (its caller polls for
-results). The three surfaces are described in [wire-surfaces.md](wire-surfaces.md).
+The bot both calls ① and receives lifecycle events on its `POST /callbacks` sink ②; the mcp-server is
+a second north client of ① with **no** ② sink, its caller polling for outcomes instead. Inside the
+pod, `kc` and the VS Code extension reach the daemon over its unauthenticated loopback listeners.
 
-## The directional / trust rules
+## The daemon originates nothing; the controller pulls (D002)
 
-These constraints are load-bearing — they keep the control plane single-directional and the trust
-boundaries simple:
+Nothing in the worker's serve path imports `internal/controllerclient`, so the long-lived daemon never
+dials the controller and never needs to know where its controller is. The controller pulls instead:
 
-- **The worker *server* never originates a call.** It is a pure server. The controller learns env
-  and pod state from its **Kubernetes watch** (pods labelled `env-id`) and by *calling* the worker
-  over ③: it pulls the worker's `GET /status` into an in-memory cache for a running env's live detail
-  (advisory setup, session, tunnel) — it no longer reads any worker status file off the share, so a
-  running env with a cache entry projects that detail and a stopped/unreachable env (no entry) shows
-  none (D002). "setup complete" is just pod Readiness, not a callback. The controller *subscribes*
-  to a worker SSE notification channel (D074/D097), but even there the controller is the client that
-  dials — so the rule is "the worker *server* never dials out," not "no controller↔worker traffic."
-- **The worker's in-pod CLI may call surface ① — but only for its own env (D101).** The non-serve,
-  operator-invoked CLI modes are separate short-lived client processes acting *as the operator*; they
-  may call the controller's inbound REST API restricted to their **own** env via a per-env
-  self-action token + a controller-side guard (D102, see
-  [controller auth.md](../../controller/docs/architecture/auth.md)). This refines — does not break —
-  the rule above: the long-lived server is still pull-only, and the action still goes through the one
-  orchestration boundary (D043) rather than mutating cluster state directly.
-- **The worker daemon's on-disk state is private (D099).** Its runtime/durable state (the session
-  registry `runtime-state.json`) lives in a per-env directory `<env-id>/state`, mounted into the env
-  pod at `/var/lib/kubecoder-worker`, owned solely by the daemon — no other component reads or writes
-  its contents; cross-component access goes through the worker's documented endpoints (③ + the SSE
-  stream). The controller owns the directory's *lifecycle* (provision + chown at create, preserve on
-  restart, wipe on reset, remove on delete) but never its *contents*.
-- **The bot never touches Kubernetes, OpenBao, or the worker.** Surfaces ① and ② are its whole
-  world; it is a thin adapter over the controller (D040). Operator → bot auth is a Telegram user-id
-  allowlist. The **mcp-server** adapter shares this discipline through surface ① alone (D151): it
-  reaches every env, session, and project only by calling the controller, never the worker or the
-  cluster — and it holds the controller **operator token**, so its own inbound (north) auth is a
-  distinct, deploy-settled boundary rather than the bot's allowlist.
-- **The controller owns all orchestration.** It is the only component that talks to the cluster and
-  to the worker, and the only one that mounts the durable share (see
-  [shared-home.md](../platform/shared-home.md)). The controller is the leading subproject: a wire
-  contract change ripples outward from it to the bot and worker.
+- **Env and pod state** from its Kubernetes **watch** of pods and Services labelled `homelab.local/env-id`
+  ([watch.md](../../controller/docs/state/watch.md)) — never from a worker callback.
+- **Live in-pod detail** (setup progress, sessions, tunnel) by *calling* the worker's `GET /status`
+  on ③ into an in-memory cache, so a running env with a cache entry projects that detail while a
+  stopped or unreachable env has none.
+- **"Setup complete" is pod Readiness**, not a callback: `GET /readyz` answers 503 until setup
+  finishes ([surface-3.md](../../worker/docs/api/surface-3.md)).
+
+The one **server→client** channel — the worker's `GET /notifications` SSE stream (D074/D097) — is
+still a stream the *controller* dials, and its payload-less poke means "re-read `/status`" rather than
+carrying data ([notifications.md](../../controller/docs/surfaces/notifications.md)).
+
+## The `kc` CLI calls surface ① for its own env (D101)
+
+The binary is not the daemon. Five short-lived `kc` verbs — `env sync`, `env rename`, `env describe`,
+`status` and `catalog` — dial the controller's inbound REST API through `internal/controllerclient`,
+reaching three ① routes: `POST /environments/{envId}/sync`, `POST /environments/{envId}/rename` and
+`GET /environments/{envId}` (both introspection verbs) plus `GET /catalog`.
+
+They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, minted per bring-up as
+`"<env-id>.<secret>"` and delivered alongside the controller's base URL — **never** the surface-③
+control token the daemon validates, which is a separate credential travelling the other way.
+`kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
+resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
+self-actions (`sync`, `rename`, `read`) and default-denied everywhere else
+([controller auth.md](../../controller/docs/architecture/auth.md), D102/D184).
+
+This refines the rule above rather than breaking it: the action still crosses the one orchestration
+boundary (D043) instead of mutating cluster state from inside the pod, and the server half stays
+pull-only. A **daemon**-path controller call would be the design change.
+
+## The worker daemon's on-disk state is private (D099)
+
+The daemon's durable state — the session registry `runtime-state.json` — lives under the
+fixed-literal mount `/var/lib/kubecoder-worker`, backed by the per-env `<env-id>/state` directory
+([registry-and-tmux.md](../../worker/docs/sessions/registry-and-tmux.md)). The controller owns that
+directory's *lifecycle* (provision and chown at create, preserve across restarts, wipe on reset,
+remove on delete) and never reads its *contents*: there is no worker status file, and every
+cross-component read goes through the worker's own endpoints.
+
+## The north adapters reach everything through ① alone
+
+Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surfaces ① and ② are its
+whole world (D040) and operator authentication is a Telegram user-id allowlist
+([controller-client.md](../../bot/docs/runtime/controller-client.md)). The **mcp-server** keeps the
+same discipline over ① alone (D151), holding the same unrestricted operator token the bot does — so
+the bearer it enforces on its own inbound `/mcp` requests is the entire boundary in front of that
+credential ([authorization.md](../../mcp-server/docs/authorization.md)).
+
+The controller is correspondingly the only component that talks to the cluster and to a worker, which
+makes it the leading subproject: a wire-contract change ripples outward from it
+([api-boundary.md](../../controller/docs/architecture/api-boundary.md)).

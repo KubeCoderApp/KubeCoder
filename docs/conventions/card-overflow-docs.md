@@ -1,16 +1,18 @@
 # Card-overflow handover docs
 
-Trello card descriptions are capped so the boards stay scannable — Kanban ≤ 60 words, Triage
-≤ 200 (the limits and why live in the shared-host `~/.claude/CLAUDE.md`). Most cards never need
+Trello card descriptions are capped so the boards stay scannable — Kanban ≤ 60 words, Triage ≤ 200
+(the limits and the reasoning are in the shared-host `~/.claude/CLAUDE.md`). Most cards never need
 more. When one genuinely does — a parked idea carrying design rationale, a blocked item whose gate
 needs explaining — the detail goes in a standalone doc under `../KubeCoderSpecs/handovers/`, and
 the card keeps a one-line pointer to it. The depth then lives versioned and searchable in the specs
 repo instead of bloating the card.
 
+`handovers/` is the specs repo's folder for transient docs generally — live-verification reports,
+scratch plans. A card-overflow doc is the kind identified by its frontmatter.
+
 ## The doc
 
-A card-overflow doc is an ordinary Markdown file in `../KubeCoderSpecs/handovers/` opening with a
-YAML frontmatter header that links it back to its card:
+An ordinary Markdown file opening with a YAML frontmatter header that links it back to its card:
 
 ```yaml
 ---
@@ -29,16 +31,16 @@ gate: "blocked until Ubuntu/ZFS upgrade — zfs_bclone_enabled must be 1"
 - `gate` (optional) — for a blocked or parked item, the single condition that unblocks it.
 
 Add other scalar fields only when they carry real signal; keep the header a few lines, not a mirror
-of the card. Below the frontmatter, write plain Markdown — the detail the card can't hold.
+of the card. Below the frontmatter, write plain Markdown — the detail the card cannot hold.
 
 ## The pointer in the card
 
-The card's description stays within its word limit and ends with a one-line pointer to the doc (its
-`handovers/` path or the doc's own link), so a reader on the board knows the depth exists and where
-to find it.
+The card's description stays within its word limit and ends with a one-line pointer to the doc —
+its `handovers/` path, or the doc's own link — so a reader on the board knows the depth exists and
+where to find it.
 
 ## Lifetime
 
-These docs live and die with their card — they are card detail parked out-of-line, not an archive.
-When the card is closed or archived, delete its doc; `../KubeCoderSpecs/handovers/` is not where
+These docs live and die with their card: they are card detail parked out-of-line, not an archive.
+When the card is closed or archived, delete its doc. `../KubeCoderSpecs/handovers/` is not where
 finished detail accumulates.
