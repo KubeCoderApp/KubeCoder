@@ -18,8 +18,11 @@ Three properties follow, and they are why the design is worth stating:
 - **The tab shows Claude Code's live title.** The options carry no `name`.
   `TerminalOptions.name` is documented as "A human-readable string which will be used to represent
   the terminal in the UI" — a *static* title, which would pin the tab to the tmux session name
-  instead of the OSC title Claude Code sets and tmux propagates. The panel's identity travels in the
-  `env` block instead, which is exactly why the dedup guard below cannot read the displayed name.
+  instead of the OSC title Claude Code sets and tmux propagates. That the title actually lands on
+  the tab — rather than only in `${sequence}`, leaving `terminal.integrated.tabs.title`'s default
+  `${process}` to render `kc` — is **operator-attested on a live env** (2026-07-25); the extension
+  pins no such setting, and none needs pinning. The panel's identity travels in the `env` block
+  instead, which is exactly why the dedup guard below cannot read the displayed name.
 - **Nothing reaches `~/.bash_history`.** A launched process has no shell to record it.
 - **The pane dies with the attach.** `kc session attach` `syscall.Exec`s into `tmux attach`
   (`worker/internal/sessioncli/seams.go`), so the pane's process *becomes* the tmux client; when it
