@@ -1,0 +1,88 @@
+# How a panel opens, and how it is identified (D169)
+
+Both the [boot restore](restore-flow.md) and the [live SSE path](open-session-events.md) open a
+panel through a **single** helper, `openPanel(panel)` in `extension.js`. There is literally one
+create path, and it does three things: the identity-keyed dedup re-read, the transient
+`createTerminal`, and the reveal.
+
+## The launch topology
+
+The attach is the terminal's **own process**. Each descriptor carries an executable and an argument
+vector — `shellPath: "kc"`, `shellArgs: ["session", "attach", "<name>"]` — and
+`buildTerminalOptions` hands both to `createTerminal`, so the panel's process is
+`kc session attach <name>` itself. **No shell is created**, and nothing is typed into one. There is
+no step between the create and the reveal: the panel comes up already attached.
+
+Three properties follow, and they are why the design is worth stating:
+
+- **The tab shows Claude Code's live title.** The options carry no `name`.
+  `TerminalOptions.name` is documented as "A human-readable string which will be used to represent
+  the terminal in the UI" — a *static* title, which would pin the tab to the tmux session name
+  instead of the OSC title Claude Code sets and tmux propagates. The panel's identity travels in the
+  `env` block instead, which is exactly why the dedup guard below cannot read the displayed name.
+- **Nothing reaches `~/.bash_history`.** A launched process has no shell to record it.
+- **The pane dies with the attach.** `kc session attach` `syscall.Exec`s into `tmux attach`
+  (`worker/internal/sessioncli/seams.go`), so the pane's process *becomes* the tmux client; when it
+  exits, the terminal's process has exited and VS Code disposes the pane rather than leaving a dead
+  shell behind. This is structural — there is no shell wrapper that could survive the attach, and so
+  nothing for a shell `exec` builtin to do.
+
+`kc session attach` needs nothing a shell would have set up: it reads **no** environment variables,
+it is cwd-independent, and its failure exits (`2` wrong positional count, `3` the session never
+appeared inside its 10s poll window, `1` anything else) reach the pane as the process's own exit
+status with its stderr on the same PTY. The subcommand itself is owned by the worker —
+`worker/docs/sessions/attach.md`.
+
+`kc` is deliberately a **bare name resolved off `PATH`**, not an absolute path. The controller sets
+`PATH` as a pod-spec env entry on the dev container, leading with `/opt/kubecoder/bin`, so the
+kubelet has it in place before any process in the container starts and it is inherited down to the
+VS Code server's terminals. `/opt/kubecoder` is the controller-owned `WORKER_MOUNT_ROOT` whose
+derived uses are kept in one place; hard-coding it here would add a use outside that guarantee.
+
+The session name reaches the process as its **own argv element**, never interpolated into a command
+string, so no word-splitting or quoting layer sits between the planner and tmux.
+
+## The panel identity
+
+Every guard — the per-create re-read and the two dedup steps inside `planRestore` / `planOpen` —
+keys on an **injected identity**, never on the terminal's displayed name. Each panel is created
+carrying `KUBECODER_VSCODE_SESSION_NAME=<session>` in its `env` block (`buildTerminalOptions`), and
+the guards read it straight back off `Terminal.creationOptions` (`sessionNameOfTerminal`).
+
+The typings describe `creationOptions` as "The object used to initialize the terminal", useful "for
+example to detecting … when the terminal was not launched by this extension" — the options **as
+passed**. Nothing that retitles the tab later can move it. `Terminal.name` is the opposite kind of
+value: a display string the UI owns and Claude rewrites, whose stability the typings never promise.
+
+The stake is why this is not cosmetic. A guard that stops matching does not fail loudly — it opens a
+**second** panel onto the same tmux session, attaching a second tmux client, on every later restore
+or open-session signal.
+
+A terminal the extension did **not** create carries no injected name and reads as `''`. A panel
+descriptor's name is always non-empty, so `''` can never collide with a real session: the operator's
+own shell is never mistaken for a session panel, nor a session panel for it.
+
+The identity is in-memory and per-activation, and needs to be nothing more — panels are transient,
+so after a reload there are none of ours left to recognise.
+
+## Two members that are load-bearing by their absence
+
+- **No `name`**, per the launch topology above.
+- **No `strictEnv`.** The `env` block is deliberately **additive**. Setting `strictEnv` would make
+  the terminal use the object exactly as given and so suppress the `KUBECODER_VSCODE_WINDOW_ID` that
+  routing injects through the extension's `EnvironmentVariableCollection` — silently undoing the
+  routing for precisely the terminals this identity is added to.
+
+## Transience and focus
+
+Each panel is created **transient** (`isTransient: true`). This opts the terminal out of VS Code's
+own terminal persistence, so VS Code does not revive it as a dead shell across a window reload. That
+makes the extension the **sole opener** of session panels: it reopens exactly the currently-live
+sessions, freshly attached, by construction.
+
+`openPanel` re-reads the live `vscode.window.terminals` set immediately before each create and skips
+(and logs) a session already open — a cheap complement to the restore loop's serialization that also
+catches a terminal the host opened between snapshot and create.
+
+Focus follows the descriptor: `show(false)` focuses, `show(true)` reveals without stealing focus. On
+the restore path only index 0 sets `takeFocus`; on the SSE path it is always false.

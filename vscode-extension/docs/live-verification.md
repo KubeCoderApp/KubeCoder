@@ -1,0 +1,84 @@
+# What only a live env can prove
+
+Some of this extension's behaviour lives inside the VS Code host and **cannot** be asserted under
+`node --test`. It is live-verification only and needs the operator's live-cluster check. Do not
+claim any of it as sandbox-verified.
+
+The general boundary (LV-03): real `createTerminal`, the sparkle icon, focus over the tunnel, the
+`shellPath` launch actually starting `kc session attach`, and the serialization plus per-create
+re-read behaving under a live reload. Below are the four residuals specific enough to be worth
+naming, each with the check that settles it.
+
+## The panel identity
+
+The unit tests pin the builder, the reader and the round trip against terminal-shaped fixtures, but
+one link sits inside the host: that a real `createTerminal` **exposes the injected `env` back
+through `Terminal.creationOptions`**, unchanged. The typings document `creationOptions` as the
+options as originally passed; that the running workbench honours that for the `env` block
+specifically is host behaviour, and no fake `Terminal` can establish it.
+
+**The check:** open a session panel, then re-run `kubecoder.restoreSessions`. Exactly one panel per
+session must remain, with no second panel and no second tmux client attached. A regression is
+visible as the duplicate panel, not as an error.
+
+The re-run exercises the read-back on its own, so it does not depend on the tab having been
+retitled — but it should be run against a **retitled** tab anyway, since that is simply the normal
+state once Claude sets a title.
+
+## The panel launch model
+
+Everything downstream of `createTerminal` belongs to the host. Four things are observation-only:
+
+- the tab **follows Claude Code's live title** and keeps updating as Claude changes it. That a
+  nameless tab renders the OSC title at all is operator-attested, not derivable from this repo — and
+  whether it lands there rather than in `${sequence}` depends on
+  `terminal.integrated.tabs.title` (Triage #278);
+- opening panels leaves **no `kc session attach` line in `~/.bash_history`** — read the file after a
+  panel opens rather than trusting the visible scrollback;
+- what the panel does when attach exits **non-zero**. Exit `3` (the session never appeared inside
+  the 10s poll window) is the reachable one, and its stderr line must still be readable;
+- that a launch failure is **visible**. `kc` failing to resolve off `PATH` should be unreachable
+  since the pod spec sets it, but if the executable cannot be launched the panel must say so rather
+  than sitting there empty.
+
+## The window title
+
+`lib/title.js` pins every rendered string and `lib/envname.js` pins the read and the watch, but
+three things sit entirely inside the host:
+
+- that the workbench **accepts** `registerWindowTitleVariable` at all — an undocumented command with
+  no stability contract, so its continued existence is checked by running it, not by a type;
+- that `${kubecoderRootName}` **resolves** inside a real `window.title` template, rendering the
+  composed value rather than an empty segment or the literal `${kubecoderRootName}`;
+- that a live `kc env rename` **re-renders the title with no window reload** — the reactive half of
+  the context-key mechanism. The unit tests prove the watch fires and the re-read sees the new name;
+  that the workbench then repaints the title bar is the host's.
+
+**The check:** open a window on a named env and on an unnamed one and compare against the rendering
+table in [window-title.md](window-title.md), then `kc env rename` the live env and watch the title
+change without touching the window.
+
+## Window-id routing (LV-01)
+
+The unit tests cover the predicate, the frame projection and the declaration, but **not** the
+premises underneath them: that each window runs its own extension host, and that the
+`KUBECODER_VSCODE_WINDOW_ID` it injects reaches *only* that window's terminals across a shared
+remote tunnel. Nothing in this repo can assert either. The minted id is written to the output
+channel so it can be read back during the check.
+
+**The check has three legs:**
+
+1. **Two windows, one env.** Echo `KUBECODER_VSCODE_WINDOW_ID` in a terminal in each. Two different
+   values is the whole premise; one shared value, or an empty one, refutes it.
+2. **Create and reconnect.** Start a session from one window, and separately reconnect to an
+   existing one (bare `kc session` → Reconnect → Enter). Both must open a panel in that window only.
+   Reconnect is the leg most easily missed and goes through a *different* worker emitter, so a
+   create-only check leaves it unverified.
+3. **Reload one window**, then re-run `kc session` from a terminal that **predates** the reload.
+   `EnvironmentVariableCollection` applies to newly created terminals, so what a revived terminal
+   carries is itself runtime behaviour this repo cannot settle — which is exactly why it belongs
+   here. Both outcomes are benign and which occurs is what this leg establishes: a **stale** id no
+   live window declares reports not-deliverable, so `kc` attaches in place rather than announcing a
+   panel that never appears; **no** id opens in every window. What must *not* happen is a session
+   that opens nowhere while `kc` reports success — the failure routing-aware deliverability exists
+   to remove.

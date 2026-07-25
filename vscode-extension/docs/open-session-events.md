@@ -1,0 +1,65 @@
+# The live open-session consumer (D103)
+
+The [boot restore](restore-flow.md) only covers sessions present at startup. A session created
+**after** it — from Telegram, or from the in-pod connect CLI — opens immediately because activation
+also starts a **long-lived consumer** of the worker's unauthenticated localhost SSE channel
+`GET http://127.0.0.1:44556/local/sessions/events` (D071). It sends **no** bearer token: the
+loopback bind excludes off-pod callers, not co-pod ones, exactly like the `GET /local/sessions` read.
+
+## Reading the stream
+
+`lib/events.js` (`startOpenSessionConsumer`) consumes the byte stream over `node:http` with no SSE
+dependency:
+
+- It buffers across TCP chunks and splits on `\n`, so a `data:` frame split mid-line is reassembled;
+  a blank line dispatches the accumulated payload.
+- It **ignores `:`-prefixed comment lines**. The worker sends a `: keepalive` comment every 20s, and
+  a keepalive-only idle stream is a healthy state, not a drop.
+- Each `data:` frame is a JSON object carrying `name`, `cwd`, and an optional `windowId`. A
+  malformed, non-JSON, or missing-`name`/`cwd` frame is dropped quietly with a single
+  `console.warn` and the stream keeps running.
+
+The projection out of `dispatchEvent` is **explicit**, which is the line that would silently drop
+`windowId` if it regressed. A non-string or empty `windowId` is dropped rather than coerced —
+coercing is what would let a stringified `42` match a window that minted `"42"`.
+
+## The decision — `planOpen`
+
+For each well-formed signal, `extension.js` reads the session names the live panels are attached to
+and calls the pure `planOpen`, then `openPanel` on its result. `planOpen` reuses the restore flow's
+well-formed check, identity-keyed dedup, and descriptor shape, but deliberately differs on two
+points:
+
+- **No focus.** `takeFocus` is **always** false here — no index-0 exception. An async
+  Telegram-created session must not yank focus from whatever the operator is doing; revealing the
+  panel still makes it appear immediately.
+- **No folder scoping.** `planRestore` drops a session not owned by a window folder; `planOpen` does
+  not apply that step at all, so a cross-folder open from the picker's Reconnect tab — whose cwd may
+  be outside every window folder — opens in the carried cwd. `planOpen` is never even handed
+  `workspaceFolders`.
+
+The [window-id routing](window-routing.md) check **composes** with both rather than replacing them:
+a malformed signal is still skipped, and an accepted signal is still deduped by name.
+
+The startup restore and this consumer are complementary, and a session present right at boot is
+**not** double-opened: `planOpen` dedupes on the injected identity and `openPanel` re-reads the live
+terminal set before creating.
+
+**No `mode` filter is needed here.** The signal is emitted only by the interactive session manager's
+start/open path — the headless engine emits no open-session signal at all — so a headless session
+can never arrive, and the frame carries no `mode` field by design.
+
+## Resilience and teardown
+
+The consumer is long-lived and starts during pod bring-up, so it tolerates the worker not being
+ready yet and the stream ending:
+
+- It **never throws** to the caller. If the worker is not yet serving (ECONNREFUSED) at start, or
+  the stream ends or errors later, it **reconnects indefinitely with capped exponential backoff** —
+  floor 500ms, doubling to a 5s cap. "Capped" is the interval, not a give-up: it keeps trying for
+  the life of the window. A successful 200 counts as connected (the worker flushes headers before
+  any data) and **resets the backoff to the floor**.
+- It is **cancellable.** `startOpenSessionConsumer` returns a disposable whose `stop()` halts the
+  reconnect timer and aborts/destroys the in-flight request and socket. `extension.js` registers it
+  in `context.subscriptions` **and** stops it in `deactivate`, so it is torn down cleanly even if
+  the host skips one of the two — nothing leaks and no late callback fires after stop.

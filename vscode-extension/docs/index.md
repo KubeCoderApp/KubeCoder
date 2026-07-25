@@ -1,34 +1,50 @@
-# VS Code extension documentation index
+# VS Code extension documentation
 
-Topic-area docs for the KubeCoder session-restore VS Code extension. Each link below points
-at one focused area.
+Design and conventions for the KubeCoder session-restore extension. This page is a pure fan-out:
+one line per doc — read the entry for the area you are changing.
 
-- [conventions.md](conventions.md) — what the extension is and does (reopen panels, never
-  recreate sessions; D095), the `vscode`-free testability split, and the
-  workspace-extension kind.
-- [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
-  idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, the shared
-  `openPanel` create path, the transient-terminal + `kc session attach`-as-the-panel-process
-  model (D169),
-  the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
-  reconnect resilience, teardown), and the window-id routing that decides which window opens
-  an incoming panel.
-- [window-title.md](window-title.md) — the single `${kubecoderRootName}` window-title variable
-  (D175): what it renders, its two inputs, the context-key + directory-watch mechanism behind
-  live rename tracking, and why the `registerWindowTitleVariable` call is unguarded.
-- [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
-  rules, and the worker-owned embed → `--install-extension` → `kc session attach` contract this
-  artifact plugs into.
-- [code-style.md](code-style.md) — the JS/Node code-style baseline: CommonJS + strictness, the
-  zero-runtime-dependency rule, quiet-failure logging, error handling, and verbatim path
-  compares.
-- [testing.md](testing.md) — the `node --test` layout, the pure-module and localhost-http
-  fixture patterns, and what "covered" means here (the LV-03 host-bound behaviour is out of
-  automated scope).
+## What it is
+
+- [conventions.md](conventions.md) — the remit (carry pod state into the UI, never change it), the
+  two features under it, why this is a companion to D073 rather than a breach, and why the
+  workspace extension kind is load-bearing.
+- [module-split.md](module-split.md) — the rule that decides where every function lives: only
+  `extension.js` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
+
+## Opening panels
+
+- [restore-flow.md](restore-flow.md) — the boot path: activation and its never-throw posture, the
+  in-flight serialization, the `planRestore` scoping/ordering/dedupe pipeline, and the
+  interactive-only `mode` filter.
+- [panel-lifecycle.md](panel-lifecycle.md) — the shared `openPanel` create path (D169): the attach
+  as the pane's own process with no shell, the injected identity the double-open guard keys on, the
+  two options members that are load-bearing by their absence, and transience.
+- [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): frame
+  parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the
+  reconnect/teardown behaviour.
+- [window-routing.md](window-routing.md) — which of several windows opens an incoming panel (D143):
+  the mint/inject/declare/decide chain, why both empty cases open, and why the discriminator is an
+  extension-minted id rather than the session's cwd.
+
+## The window title
+
+- [window-title.md](window-title.md) — the single contributed `${kubecoderRootName}` variable
+  (D175): what it renders, its two inputs, the context-key plus directory-watch mechanism behind
+  live rename tracking, and why the registration call is unguarded.
+
+## Build and verification
+
+- [packaging.md](packaging.md) — building the `.vsix`, why it is never committed, the version field
+  CI overrides, the zero-runtime-dep and devDep-pin rules, and the four hops that carry the artifact
+  into an env pod.
+- [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
+  logging, the `KUBECODER_VSCODE_` env prefix, error handling, and verbatim compares.
+- [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns
+  (pure-module, localhost-http, real-directory) with what each suite actually pins.
+- [live-verification.md](live-verification.md) — the four residuals only a live env can prove, and
+  the operator check that settles each.
 
 ## Maintaining this index
 
-This file is a pure fan-out index — it only links to the topic docs above, with a one-line
-description each. When you add a new topic-area doc under `docs/`, add a line here; when you
-remove one, delete its line. Keep the descriptions to a single line and put the actual
-content in the topic file, not here.
+One line per doc, and nothing that belongs inside the doc itself. Add a line when a doc is added,
+delete it when a doc is removed — no stale links, no tombstones.

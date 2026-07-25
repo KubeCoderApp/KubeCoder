@@ -1,81 +1,46 @@
-# Conventions — module layout & scope
+# What the extension is (D095)
 
-What this extension is, how its modules are split, and the testability rule that drives the
-split.
+The env pod knows things the VS Code window connected to it does not: which sessions are alive,
+what the environment is called. That state exists pod-side already; what is missing is any path by
+which the reconnecting window learns it. This extension is that path, and only that path. It
+carries state **into** the UI and never changes the state itself.
 
-## What it is, and what it is not
+## The two things under that remit
 
-The extension's remit is to make the env pod's state **visible in the VS Code window connected
-to it**. Everything the pod knows — which sessions are alive, what the environment is called —
-already exists pod-side; what is missing is any path by which the reconnecting window learns
-it. The extension is that path, and only that path. It carries state **into** the UI; it never
-changes the state itself.
+- **Session panels.** The worker revives the tmux sessions themselves on a pod restart, but that
+  revival is pod-side — VS Code's reconnecting window has no idea those sessions exist, so the
+  panels are gone. The extension reads the live session list and reopens one freshly-attached panel
+  per session. It never starts, stops, or recreates a session:
+  [restore-flow.md](restore-flow.md).
+- **The window title.** It contributes a single window-title variable carrying the environment's
+  identity, so two env windows are tellable apart at a glance. It contributes the variable and
+  nothing more — the `window.title` template stays the operator's:
+  [window-title.md](window-title.md).
 
-Two things live under that remit today:
+Both halves are **reads**, of two pod-local sources: the worker's unauthenticated localhost surface
+(`GET http://127.0.0.1:44556/local/sessions` and its `…/events` SSE channel, D071) and the per-pod
+env-name file `/run/kubecoder/env-name`. Neither touches a wire contract.
 
-- **Session panels** (D095). The worker already revives the sessions themselves on a pod
-  restart (`RestoreAll`, D069), but that revival is pod-side and VS Code's reconnecting window
-  has no idea those sessions exist, so the panels are gone. The extension reads the live
-  sessions and reopens a panel per session, freshly attached. It never starts, stops, or
-  recreates a session.
-- **The window title** (D175). The extension contributes a single window-title variable
-  carrying the environment's identity, so the operator can tell two env windows apart at a
-  glance. It contributes the variable and nothing more — the `window.title` template is the
-  operator's. See [window-title.md](window-title.md).
+## Why this is not a D073 violation
 
-Both halves are **reads**: the worker's unauthenticated localhost surface
-`GET http://127.0.0.1:44556/local/sessions` (D071) and the per-pod env-name file. Neither
-changes a wire contract.
+D073 bars the worker from delivering VS Code config or task files into operator `/work/<repo>`
+trees. This extension is a companion to that rule rather than a breach of it: it is installed
+**programmatically** into KubeCoder-owned VS Code server infrastructure, honours no VS Code config
+file, and touches no operator tree. A future reader should not delete it as a D073 violation.
 
-It is a **companion to D073, not a reversal of it.** D073 bars the worker from delivering VS
-Code config/task files into operator `/work/<repo>` trees; this extension is installed
-*programmatically* into KubeCoder-owned VS Code server infrastructure (D095), honours no
-VS-Code config file, and touches no operator tree — so a future reader should not delete it as
-a D073 violation. The window title holds that line rather than crossing it: the value is
-**contributed** through a workbench command, so the extension writes no settings file
-anywhere, and the operator's own `window.title` stays the only place a template lives.
-
-## The vscode-free testability split
-
-The central constraint: decision logic must be unit-testable with **no live VS Code host**
-(`node --test`). So only `extension.js` may import `vscode`; everything in `lib/` is
-`vscode`-free. There are two flavours of `vscode`-free:
-
-- **Pure — imports nothing, no I/O:** `lib/plan.js` (`planRestore`, the boot-restore
-  ordering/scoping/dedupe logic; `planOpen`, the live open-on-event decision — well-formed +
-  window-id + name-dedup + descriptor, no folder scoping, never takes focus; and
-  `acceptsSignal`, the window-id routing predicate `planOpen` composes), `lib/terminal.js`
-  (`buildTerminalOptions`, the `createTerminal` options object, and `sessionNameOfTerminal`,
-  the read-back of the panel identity those options inject — the double-open guard's key) and
-  `lib/title.js`
-  (`composeWindowTitle`, the rendered `${kubecoderRootName}` value). Fully unit-assertable.
-- **`vscode`-free but does Node I/O:** `lib/sessions.js` (`fetchSessions`, the quiet-failure
-  one-shot HTTP read over `node:http`, never assuming a global `fetch`) and `lib/events.js`
-  (`startOpenSessionConsumer`, the long-lived open-session SSE consumer over `node:http` — same
-  loopback surface, no token, never throws, reconnects with capped backoff, cancellable).
-- **`vscode`-free, `node:crypto` only:** `lib/window.js` (`mintWindowId`, this window's opaque
-  per-activation token; `declaredEventsPath`, the SSE subscribe path that declares it). The
-  *injection* of that token needs `vscode`, so it stays in `extension.js`; minting and declaring
-  do not, so they are unit-assertable.
-- **`vscode`-free, `node:fs` only:** `lib/envname.js` (`readEnvName`, the quiet-failure read of
-  the per-pod display-name file; `watchEnvName`, the directory watch that signals a rename;
-  `isEnvNameEvent`, the `.tmp` filter that watch applies). Driven in tests against a real
-  `mkdtemp` directory, so both the read semantics and the filter are assertable.
-
-`extension.js` holds only the host glue that cannot run under `node --test`: `activate` /
-`deactivate`, the command registration, the output channel, the shared `openPanel` create path,
-the window-id injection onto `context.environmentVariableCollection`, the SSE-consumer wiring,
-and the title-variable registration.
-
-The seam discipline for `vscode` *values*: the sparkle `ThemeIcon` is constructed in
-`extension.js` and passed **into** the pure `buildTerminalOptions` as `iconPath`, so the
-terminal-options shape (including the persistence opt-out) stays unit-assertable without
-`vscode`. Logic that needs coverage belongs in a `lib/` module; if you reach for `vscode`
-inside `lib/`, the split is being broken.
+The window title holds the same line rather than crossing it. The value is **contributed** through a
+workbench command, so the extension writes no settings file anywhere and the operator's own
+`window.title` stays the only place a template lives.
 
 ## Workspace extension kind
 
-`package.json` declares `extensionKind: ["workspace"]` and `capabilities.untrustedWorkspaces.
-supported: true`. The workspace kind is load-bearing: the extension must run **pod/remote-side**
-to reach `127.0.0.1:44556` inside the env pod, not on the operator's local UI host. Declaring
-untrusted-workspace support means it needs no workspace-trust seeding to activate (D095).
+`package.json` declares `extensionKind: ["workspace"]` and
+`capabilities.untrustedWorkspaces.supported: true`.
+
+The workspace kind is load-bearing: the extension must run **pod/remote-side** to reach
+`127.0.0.1:44556` inside the env pod, not on the operator's local UI host. Declaring
+untrusted-workspace support is what lets it activate with no workspace-trust seeding.
+
+Activation is `onStartupFinished`, and the single contributed command is
+`kubecoder.restoreSessions` ("KubeCoder: Restore Session Terminals"), which re-runs the restore on
+demand.

@@ -1,47 +1,65 @@
-# Packaging & provisioning
+# Packaging the .vsix
 
-How this subproject becomes a `.vsix` and how that artifact reaches a running env pod. The
-build is owned here; the embed/install and the `kc session attach` subcommand are owned by the
-**worker** — this doc records the extension's side of that contract and points at the worker
-for the rest.
+How this subproject becomes a `.vsix`, and where the boundary sits between this scope and the
+worker's. The build rules are owned here; everything that happens to the artifact after it is built
+— staging, image layout, resolution, install — is the **worker's**, documented in
+[`worker/docs/vscode-extension.md`](../../worker/docs/vscode-extension.md). Do not restate it here.
 
-## Building the .vsix
+## Building
 
 ```bash
+npm ci            # install the two devDependencies from the committed lockfile
 npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
 ```
 
-The packaging rules that keep the artifact small and predictable:
+`npm run package` is the local, hand-run form. **CI does not call it** — it runs the worker's
+`scripts/package-extension.sh`, which does the `npm ci` and drives `vsce` itself so there is a single
+producer. That script is the only thing the image build reads from.
 
-- **Zero runtime dependencies** — only the host-provided `vscode` module is available at
-  runtime; do not add one.
-- **`devDependencies` are exactly** `@vscode/vsce` (packaging) and `@types/vscode` (editor
-  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.93`), **not** a floating
-  `^` that would resolve up to the deployed server version. No gate reads it — nothing in this
-  subproject typechecks — so the pin's effect is on what an **editor's** language service
-  resolves. **When the floor moves, the pin moves with it.** The floor is `^1.93.0` because the
-  `registerWindowTitleVariable` workbench command the extension calls first shipped in VS Code
-  1.93.0 (D175).
-- `package.json` + `package-lock.json` are committed so CI can `npm ci`; `.vscodeignore`
-  excludes `test/`, `docs/`, and `CLAUDE.md` from the package.
+**A built `.vsix` is never committed.** `.gitignore` lists `*.vsix`, and the artifact is a build
+output with no source value: the source is this subproject.
 
-A built `.vsix` is committed at the subproject root. The worker build regenerates it on its own
-during the image build, so treat the committed copy as a convenience artifact, not the source
-of truth — the source is this subproject.
+## The version field
 
-## The provisioning contract (worker-owned)
+`package.json` pins `version` at `0.0.1`, and that value is deliberately never bumped by hand. CI
+packages with an explicit `0.0.<build-number>` plus `--no-update-package-json` /
+`--no-git-tag-version`, so the committed manifest stays clean while every image carries a distinct
+version.
 
-The artifact plugs into a worker-side chain; the worker is the owner of each step, documented
-in the worker docs:
+That distinctness is what drives the install: VS Code's extension scanner is authoritative and
+version-keyed, so a new build number is an upgrade and a repeat install of the same version is a
+no-op. There is no separate idempotency gate anywhere.
 
-1. The worker **Go-embeds** the `.vsix` and builds it at image time
-   (`scripts/package-extension.sh`).
-2. On every `code tunnel` start the worker installs it via `code tunnel --install-extension`,
-   gated on the actual write (D095). VS Code's extension scanner is authoritative, so the
-   install is correct-by-construction and idempotent/version-keyed.
-3. The panels the extension opens **are** a `kc session attach <name>` process — the worker's
-   non-interactive attach subcommand (exit codes 1/2/3, poll-then-attach, never creates a
-   session), launched as the terminal's own process with no shell in between.
+## Packaging rules
 
-Do not re-document the worker internals here; when the embed or attach behaviour changes, the
-owning doc is in `worker/docs/`.
+- **Zero runtime dependencies.** Only the host-provided `vscode` module is available at runtime; do
+  not add one. This is also what lets the test gate run with no install step
+  ([testing.md](testing.md)).
+- **`devDependencies` are exactly** `@vscode/vsce` (packaging) and `@types/vscode` (editor types).
+  `@types/vscode` is pinned to the `engines.vscode` floor as `~1.93` — **not** a floating `^` that
+  would resolve up to the deployed server version. No gate reads it (nothing here typechecks: no
+  `tsconfig.json`, no `jsconfig.json`, no `// @ts-check`), so the pin's whole effect is on what an
+  **editor's** language service resolves — it shows the author the API surface the extension
+  actually declares support for. **When the floor moves, the pin moves with it.**
+- The floor is `^1.93.0` because of the `registerWindowTitleVariable` workbench command, which first
+  shipped in VS Code 1.93.0 ([window-title.md](window-title.md)).
+- `package.json` and `package-lock.json` are committed so CI can `npm ci`.
+- `.vscodeignore` keeps the artifact to just the shipped code: it excludes `test/`, `docs/`,
+  `CLAUDE.md`, both ignore files, `package-lock.json`, and any stray `*.vsix`.
+
+## How the artifact reaches an env pod
+
+One line per hop, so the shape is visible without opening the worker docs; the mechanics of each hop
+belong to the scopes named:
+
+1. CI packages the extension to a gitignored staging path under `worker/`, before the worker image
+   builds. A build with no prior packaging run hard-fails at the image `COPY`.
+2. The worker's `scratch` image carries it as a **plain file** alongside the binaries — there is no
+   Go embed and nothing is written at runtime.
+3. The controller mounts that image into the env pod as a read-only **ImageVolume** at
+   `/opt/kubecoder` (D121, `controller/docs/kubernetes/pod-composition.md`).
+4. On every `code tunnel` start the worker resolves the file relative to its own executable and
+   passes `--install-extension` when it is present (D095).
+
+The same mount is why the extension can launch `kc` as a bare `PATH` name
+([panel-lifecycle.md](panel-lifecycle.md)).
