@@ -1,0 +1,119 @@
+# The env-detail card body
+
+What `env_detail(env)` assembles, in order, and the rules that decide whether each section appears.
+The header line and the display label are in [status-formatting.md](status-formatting.md); the
+keyboard is in [button-rows.md](button-rows.md).
+
+The card is composed from **the snapshot alone**. It takes no extra arguments beyond the optional
+header word, so every call site is identical and there is nothing to configure per view.
+
+1. **The status header**, plus the `status_reason` rider when present.
+2. **The bold display label**, and the `env_id` on a secondary line when a name is set.
+3. **The meta line** — `repo · ref · profile`, each field clamped, the `ref` omitted when unset.
+4. **The issues section** — always, when non-empty.
+5. **The setup section** — when the snapshot carries a `setup` block.
+6. **The port links** — on a `running` env only.
+7. **The samba share line** — under three gates.
+
+## The issues section — one renderer for every problem
+
+Everything the card says is *wrong* with an env comes from one place: `Environment.issues`, the env's
+single error/warning channel, rendered by `_issues_section`. There is no per-mechanism block, and the
+bot reads no per-mechanism field.
+
+An entry is **pure prose** — a severity, a title, an optional detail, an optional time. It carries no
+`kind`, no id, and no machine-readable discriminator, so **the renderer never branches on issue
+identity**; there is nothing to switch on, and reconstructing one by string-matching titles would
+defeat the point of the channel. The only branches are on `severity` (the enum) and on the presence of
+the two optional fields. Each entry is one line:
+
+```
+<b>{Error|Warning}:</b> {title} — {detail} (YYYY-MM-DD HH:MM UTC)
+```
+
+The severity is a **bold word, not a glyph** — the body carries no decorative emoji, the status header
+being the one place an icon appears, and a warning still has to be scannable on a card whose header
+reads ✅ Running. `detail` is dropped when absent (a title-only entry is normal), and `time` is set
+only for an entry *recorded* when it happened — a warning re-derived on every read has none, where a
+detection stamp of "now" would be noise. A present `time` is converted to UTC before formatting, so
+the `UTC` in the stamp is true whatever offset arrived on the wire.
+
+Two properties are worth stating outright:
+
+- **The section is not gated on `status`.** Dead weight and pod restarts are warnings on a perfectly
+  *running* env, so a healthy env with a warning must show it.
+- **`issues == []` renders nothing** — no section, no header, no empty-state line. That is the normal
+  case, not an edge one.
+
+Ordering is the controller's (every error precedes every warning), so the operator reads the fatal
+thing first, and a card truncated by [length-budgets.md](length-budgets.md) drops only the least severe
+entries.
+
+## The setup section
+
+`_setup_section` renders the worker's advisory setup status as body text, in one of three forms:
+
+- **`Setup running: <command>`** whenever **any step is `running`**. The branch keys off per-step
+  status, *not* `overall`: the worker continues through failures, so `overall` flips to `failed` the
+  instant one step fails while later steps are still going.
+- **`Setup succeeded`** once nothing is running and `overall` succeeded.
+- **`Setup failed:`** followed by each failed step's command and, when present, its output tail as a
+  `<pre>` block keeping the **end** (where the error lands).
+
+On the **failed branch only**, and independent of `env.status` — an advisory-setup failure does not
+kill the pod, so a *running* env can carry one — the block ends with one `<a href>` body line,
+**Open in Headlamp**, deep-linking to the env pod's container logs. It is a **body line, not a
+button**, so the keyboard shape is unchanged across every status.
+
+**The bot holds no URL and builds none.** `Environment.logsUrl` is the controller's own short redirect
+link, which 307s to the operator's real Headlamp deep link; the bot takes it verbatim and HTML-escapes
+it, performs no `{env_id}` substitution, and has no config knob for it. That is what makes the link
+unmisconfigurable from here: the controller nulls `logsUrl` exactly when its own route would 404, and
+a null means no line at all. This is the adapter rule in its strict form — the bot renders what it is
+handed.
+
+The link is still an unvalidated string off the wire, so a rendered line longer than
+`_HEADLAMP_LINK_BUDGET` is **dropped whole** rather than clamped: a truncated `href` would be a dead
+link, not a shorter one.
+
+## The port links
+
+`_port_links` lists the env's exposed ports — the app ports plus each service's exposed ports. A URL
+with an `http`/`https` scheme renders as an anchor; a bare `host:port` (the non-URL L4 types) prints as
+`<code>` text, because it is not a tappable Telegram URL. A port with no URL at all prints its bare
+`:port`.
+
+The section renders on a **`running` env only** — the ports are reachable only while the pod is up.
+Each line's label and url are clamped and the list is capped, with the remainder summarised as a single
+`… and N more`.
+
+## The samba `/work` share line
+
+One copyable `<code>` line in the Windows UNC form `Files (SMB): \\<dns_name>\work`, built from the
+env's existing `endpoints.dns_name`. Like the non-URL port links it is **body text, not a button** — a
+UNC path is not a tappable Telegram URL. It carries **no username**: the share is authenticated, but
+the client prompts for the account, so baking one operator's name into a copyable path only makes it
+wrong for everyone else. The share name `work` is hard-coded and the default `:445` is omitted.
+
+Three gates, all required:
+
+1. **`capabilities.samba.enabled`** — the deployment-wide signal that the controller composed the
+   Samba sidecar into env pods at all. With samba absent fleet-wide the line is *absent*, not dead.
+2. **The env is `running`** — the share is reachable only while the pod is up.
+3. **`dns_name` is populated** — a just-started env whose DNS name is not yet set would otherwise
+   print a broken path.
+
+The capability bit means *composed*, not *up*, which is why gates 2 and 3 sit on top of it rather than
+being folded into it.
+
+## The standalone issues notification
+
+`issues_notification(env)` reuses `_issues_section` under the env's display label, in the same
+`<b>{label}</b>` + body shape the agent notification uses. There is no bespoke per-mechanism copy, so
+an issue's own prose is the operator's only route to what is wrong and what to do about it; an env with
+nothing left to report renders `No outstanding issues.` rather than a bare label.
+
+It carries exactly **one** control, `Clean up`, and only while `cleanup_pending` — so the post-cleanup
+re-render is a terminal, button-less line. When it is posted and why it stays untracked are in
+[../runtime/event-rendering.md](../runtime/event-rendering.md); why it has no confirm dialog is in
+[confirmations.md](confirmations.md).

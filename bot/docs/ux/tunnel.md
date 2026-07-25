@@ -1,29 +1,36 @@
-# Tunnel control
+# The tunnel control
 
 How the VS Code tunnel is presented on a running env. There is **no standalone tunnel screen** and no
 Stop-tunnel control — the whole feature collapses into one dynamic button on the env-detail keyboard,
-plus a one-off message for the rare device-login step (D089, clause e).
+plus a one-off message for the rare device-login step.
 
-## The dynamic control
+## The dynamic button
 
-`_tunnel_control(env)` (`render.py`) returns a single button whose identity depends on the live
-tunnel state in the env snapshot. It is unconditional on a running env (it does not gate on whether
-the tunnel capability is enabled — only on its state):
+`_tunnel_control(env)` returns a single button whose identity depends on the live tunnel state in the
+env snapshot. It is unconditional on a running env — it gates on the tunnel's **state**, not on
+whether the capability is enabled:
 
-- **Active, with a surfaced https `url`** → an **`Open tunnel`** URL button (`url_button`) that opens
-  that link directly — no callback, no sub-screen.
-- **Otherwise** → a **`Start tunnel`** callback button (`CB_TUNNEL`) that starts the tunnel and
-  re-renders the detail in place.
+- **`active` with a surfaced https `url`** → an **`Open tunnel`** URL button that opens that link
+  directly, client-side. No callback, no sub-screen.
+- **Otherwise** → a **`Start tunnel`** callback button.
 
-A Telegram inline URL button accepts only `http(s)` / `tg` schemes, so `Open tunnel` is only possible
-because the surfaced URL is an https link (the controller offloads a tokenless redirect to the
-`vscode://` deep link, D088/D089). The bot stays a pure renderer of the URL it is handed — it does not
-construct the link. (Acceptance BT-01/BT-02, slice 027.)
+A Telegram inline URL button accepts only `http(s)` and `tg` schemes, so `Open tunnel` is possible only
+because the surfaced URL is an https link: the controller offloads a tokenless redirect to the
+`vscode://` deep link. The bot is a pure renderer of the URL it is handed — it constructs nothing.
+
+## Starting one
+
+The `Start tunnel` tap starts the tunnel, then **GETs the env and re-renders the detail in place**.
+That second call is not redundant: `start_tunnel` returns a `TunnelStatus`, not an `Environment`, so
+there is no snapshot to render from — the same op → GET → render shape the sync flows use.
 
 ## Device login
 
-Starting a tunnel can report `login_required` (a one-time device login shared across all envs). The
-bot posts this as a **one-off message** (`tunnel_login_message`), not a navigable screen: the live
-`TunnelStatus` carries the device `verification_uri`, the `user_code`, and an optional expiry, which
-the env snapshot does not. The message is button-less — after logging in, the operator taps
-`Start tunnel` again. Operator-facing values are HTML-escaped. (Acceptance BT-04, slice 027.)
+Starting a tunnel can report `login_required` — a one-time device login shared across all envs. The
+detail card still shows `Start tunnel` at that point (the tunnel is not active yet), so the bot
+**additionally** posts a one-off message, not a navigable screen: only the live `TunnelStatus` carries
+the device `verification_uri`, the `user_code` and an optional expiry, none of which is on the env
+snapshot.
+
+The message is **button-less** — there is no Refresh. After logging in the operator taps `Start
+tunnel` again. Every operator-facing value in it is HTML-escaped.

@@ -1,37 +1,57 @@
 # KubeCoder — Bot
 
-This is the bot of KubeCoder — a Telegram menu adapter (built on **python-telegram-bot /
-PTB**, D062) that fronts the controller's REST API for the operator. It holds no business
-logic: it reconciles env state *from the controller* (surface ①), renders a click-first
-menu/callback UI, and consumes lifecycle push events on its `/callbacks` sink (surface ②).
-It never talks to the worker.
+The Telegram menu adapter (**python-telegram-bot**, D062) that fronts the controller's REST API for
+the operator. It holds no business logic and no env state: it calls surface ① outbound, receives
+lifecycle events on its `POST /callbacks` sink (surface ②), and renders a click-first menu UI. It
+never talks to the worker.
 
 ## Environment
 
-- This app lives under `bot/` (uv project `kubecoder-bot`) in the `/work/KubeCoder` monorepo —
-  one uv workspace (Python 3.13); shared wire models come from `packages/kubecoder-contracts`.
-  The root `CLAUDE.md` and root `docs/` apply here.
+- This app lives under `bot/` (uv project `kubecoder-bot`) in the `/work/KubeCoder` monorepo — one uv
+  workspace, Python 3.13; shared wire models come from `packages/kubecoder-contracts`. The root
+  `CLAUDE.md` and root `docs/` apply here.
 - Work scoped to `bot/`, commit to the single shared repository.
 
 ## Specs + docs
 
-Slice artifacts and prior design live in `../KubeCoderSpecs` (requirements + acceptance:
-`slices/archive/bot.md`; consumed contracts: `api/controller-api.md` ① and
-`api/controller-events.md` ②). This subproject's design lives in `docs/`, indexed by
-[`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done until
-its doc (and, for a decision, the thin `DNNN` index) reflects it.
+Consumed contracts: `../KubeCoderSpecs/api/controller-api.md` (①) and `controller-events.md` (②).
+This subproject's design lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that
+alters a design or convention is not done until its doc (and, for a decision, the thin `DNNN` index)
+reflects it.
+
+## Invariants that break quietly if you miss them
+
+- **Everything outbound goes through `messaging.send_or_edit`; everything to the controller goes
+  through `ControllerClient`.** Do not add a second path of either.
+- **`render.py` is pure** — data in, a `RenderedMessage` out. No I/O and no state, ever.
+- **A token-less boot must still start.** `context.application` and `context.events` are `None` then;
+  guard for it.
+- **`callback_data` is capped at 64 bytes** and an over-limit value raises at construction. Address an
+  env sub-item through the token-keyed stash, never by inlining the env id
+  ([`docs/runtime/callback-data.md`](docs/runtime/callback-data.md)).
+- **Move message tracking before retiring a superseded message**
+  ([`docs/ux/typed-input.md`](docs/ux/typed-input.md)) — surface-② events interleave with every
+  `await`.
+- **Never log a token-bearing URL** ([`docs/code-style.md`](docs/code-style.md)).
 
 ## Testing
 
-Every feature ships with tests — a feature without a test is incomplete. Tests live in
-`bot/tests/`; the Telegram boundary runs **in-process** (a real `telegram.Update` through the real
-handler pipeline, outbound payloads captured by a recording transport). Fixtures, patterns, and
-the settled faking policy: [`docs/testing.md`](docs/testing.md).
+Every feature ships with a test — a feature without one is incomplete. Tests live in `bot/tests/`; the
+Telegram boundary runs **in-process** (a real `telegram.Update` through the real handler pipeline,
+outbound payloads captured by a recording transport). Which suite a change belongs in:
+[`docs/testing.md`](docs/testing.md); the fixtures and the two mid-round-trip hooks:
+[`docs/test-harness.md`](docs/test-harness.md).
+
+The cross-app suite (`tests/test_controller_app_crossapp.py`) drives the **real controller ASGI app**
+in-process via `kubecoder_controller.testing.build_controller_app`, behind the bot's own
+`ControllerClient` over `httpx.ASGITransport`, to pin every surface-① route, verb and status against
+the actual handler. That is why `kubecoder-controller` is a **dev-group** dependency in
+`bot/pyproject.toml` — it is never a runtime one; the bot only ever reaches the controller over HTTP.
 
 ## Verification commands
 
 ```bash
-uv run ruff check .   # lint/format pipeline — must be clean before committing
+uv run ruff check .   # must be clean before committing
 uv run pytest bot     # this app's tests
 uv run pytest         # the full workspace suite
 ```

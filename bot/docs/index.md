@@ -1,38 +1,80 @@
-# Bot documentation index
+# Bot documentation
 
-Topic-area documentation for the KubeCoder bot. This file is a pure fan-out: each entry
-links a topic area with a one-line description. Read the file for the area you're working in.
+Design and conventions for the Telegram adapter. This page is a pure fan-out: one line per doc — read
+the entry for the area you are changing.
 
-- [code-style.md](code-style.md) — ruff ruleset (py313, line 100, E/W/F/I/B/C4/UP), type
-  hints, async/error-handling conventions, and the logging-hygiene rule (never leak the
-  Telegram token into logs).
-- [testing.md](testing.md) — how the bot is tested: the in-process PTB integration pattern,
-  the `conftest.py` fixtures (recording transport, `FakeController`, in-process `Driver`),
-  the contract test for the controller client, and what "covered" means.
-- [conventions.md](conventions.md) — the bot's structural conventions: the PTB
-  Application/handler topology, the dispatcher/callback-data pattern, the `ControllerClient`
-  (httpx) usage, render/state separation, the reconcile-from-controller model, config +
-  Telegram chat-id gating, and the offline-boot rule.
+## Start here
 
-### Telegram UX language (`ux/`)
+- [conventions.md](conventions.md) — the two rules everything else follows: the bot holds no business
+  config and no env state (D017/D062), plus the module map, the `BotContext` wiring, the token-less
+  offline boot, and the six environment variables including the chat-id allow-list.
 
-The rules that govern how messages and buttons read to the operator (the *language*, as opposed
-to the structural mechanics in `conventions.md`).
+## The runtime (`runtime/`)
 
-- [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface
-  (slash-command menu + inline intro), and the `« Back` control (D094) with its routing table.
-- [ux/button-rows.md](ux/button-rows.md) — inline-keyboard shaping: the per-status env-detail
-  keyboards, the ≤1-single-button-row + back-pairing rules, no-Refresh-on-detail, and the
-  minimal-emoji button-glyph rule.
-- [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps, the single
-  header line, event-driven word overrides, the status_reason rider, and length budgets.
-- [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` confirm dialogs and their
-  body copy, confirm-every-create (D076), the three-choice sync dialog, and inline refusals.
-- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel control and the one-off
-  device-login message (D089).
+The structural mechanics — what claims an update, what leaves for Telegram, what talks to the
+controller.
+
+- [runtime/handler-topology.md](runtime/handler-topology.md) — the registration order and why it is
+  load-bearing: the group `-1` auth gate, the single merged create+rename `ConversationHandler`, the
+  callback dispatcher's three verb shapes, and the ack / refuse / last-resort-error trio.
+- [runtime/callback-data.md](runtime/callback-data.md) — the three `callback_data` addressing forms
+  under Telegram's 64-byte cap (D146): the env id inline, the `envtok`-keyed stash for env sub-items,
+  and the `/create` picker's per-render generation token — plus how each one degrades on a miss.
+- [runtime/message-path.md](runtime/message-path.md) — `send_or_edit`, the single outbound path: edit
+  vs. fresh send, the one-`reply_markup` rule, and why a bar-carrying message can never be edited.
+- [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models, the
+  three sources of a `ControllerError` including a synthesised `controller-unreachable`, and the two
+  deliberate status special cases.
+- [runtime/http-service.md](runtime/http-service.md) — the FastAPI app: the startup sequence and what
+  the startup controller call does *not* rebuild, what a restart actually costs, the health probes, and
+  the four-step `/callbacks` sink.
+- [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
+  broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
+  (D107), and the two untracked standalone broadcasts.
+- [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
+  why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
+  `_ACTIVE` is a process-lifetime flag whose release has to be structural.
+
+## Telegram UX (`ux/`)
+
+How messages and buttons read to the operator.
+
+- [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface — persistent
+  reply-keyboard action bar plus guidance-only intro, and **no** native slash-command menu (D093) —
+  and the `« Back` word standard with its per-view routing table (D094).
+- [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder
+  sent before the controller call, and the consume-vs-keep-navigation rule for the message it
+  supersedes, including why the tracking must move first.
+- [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards, the two row-shaping
+  rules and who is exempt, no-Refresh-on-detail, the other keyboards, and the minimal-emoji rule.
+- [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
+  line, event-driven word overrides, the display-label fallback and where it is resolved, and the value
+  formatters (relative age, `/work`-relative cwd D087, capacity `Gi`).
+- [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
+  three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
+  three gates.
+- [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`,
+  the per-field caps, the two budget-driven sections, and the charging rule that makes failed setup
+  steps give way rather than the message.
+- [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
+  create, the two selection steps that are not gates (D104), the three-choice sync dialog, and the one
+  destructive action deliberately left ungated.
+- [ux/refusals.md](ux/refusals.md) — how a `problem+json` refusal renders inline, the three
+  special-cased types including the `internal` detail suppression, and the leak that suppression does
+  **not** cover.
+- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel button and the one-off device-login
+  message.
+
+## Style and testing
+
+- [code-style.md](code-style.md) — ruff config, typing, the single-path async rule, where a blanket
+  `except` is allowed, and the never-log-the-token rule.
+- [testing.md](testing.md) — the eight suites, which one a change belongs in, and the three different
+  controller boundaries (fake, mocked transport, real app in process).
+- [test-harness.md](test-harness.md) — `conftest.py`: the recording transport, the `Driver`, the canned
+  builders, the two mid-round-trip hooks, and the yields-nothing-by-default trap.
 
 ## Maintaining this index
 
-When you add a new topic-area doc under `docs/`, add a one-line entry here. Keep this file a
-pure fan-out — descriptions only, no prose that belongs in the topic files themselves. When a
-convention changes, update the topic file, not this index.
+One line per doc, and nothing that belongs inside the doc itself. Add a line when a doc is added,
+delete it when a doc is removed — no stale links, no tombstones.

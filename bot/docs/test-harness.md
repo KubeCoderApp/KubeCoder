@@ -1,0 +1,97 @@
+# The test harness
+
+Everything in `bot/tests/conftest.py`. Read this before writing a bot test — most of what a test needs
+already exists here, and the two mid-flight hooks at the end are the only way to assert some of the
+orderings this bot depends on.
+
+## Driving Telegram in process
+
+- **`RecordingRequest`** is a `telegram.request.BaseRequest` double and the **only** thing stubbed.
+  It records every outbound Bot API call as `(endpoint, payload)` — `payload` is the *decoded*
+  request parameters, so a `reply_markup` is already a nested dict of `{text, callback_data}` — and
+  answers with the minimal canned envelope PTB needs to parse a result (`getMe`, `sendMessage`,
+  `editMessageText`, else `True`). It can be constructed to raise on named endpoints, or to raise a
+  PTB `BadRequest` under a predicate, which is how the degrade paths are exercised.
+- **`build_application(..., request=rec)`** injects it. In production that slot holds PTB's HTTPX
+  transport plus `AIORateLimiter`; the test path skips both, and *everything else* — routing, the auth
+  gate, `ConversationHandler` state — runs for real.
+- **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
+  `BotState`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
+  real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
+  PTB's command filter fires) and feed it through `app.process_update`. `event(envelope)` calls
+  `EventRenderer.handle_event` directly — the surface-② renderer is not a PTB handler, so it is driven
+  on its own.
+- **`bot_app(controller, …)`** is the async context manager that builds and initialises all of that;
+  **`drive(controller, body, …)`** is the synchronous entry point that runs an `async def body(d)`
+  inside `asyncio.run` against a fresh app. Almost every dispatcher test is a nested `async def body`
+  plus a `drive(...)` call.
+- **`make_sink_context(...)`** builds a `BotContext` for the `/callbacks` and health tests, with
+  `enable_polling=False` so the lifespan initialises the bot (events can render) but never starts
+  long-polling. Driving it through FastAPI's `TestClient` runs the real auth, de-dup and ack path, and
+  the post-response background render completes before the client returns, so the outbound payload is
+  captured.
+
+Assertion helpers on the transport: `.sends` (every `sendMessage` + `editMessageText`, in order),
+`.of(endpoint)`, `.answers`, `.endpoints`, `.last_text()`, `.last_callback_data()`,
+`.last_button_text()`, `.buttons_of()`, and the reply-keyboard accessors. Assert on what the operator
+would see — text and buttons — and on which `message_id` was edited in place. **Every** endpoint is
+recorded by name, so a non-message call is assertable the same way: `.of("sendChatAction")` is how the
+typing indicator is pinned, with no harness change.
+
+## `FakeController`
+
+Per-method canned attributes (`recents`, `matches`, `list_result`, `by_id`, `create_result`, `tunnel`,
+`sessions`, `cwds`, `session_op`, `capacity_view`, `delete_returns`, `sync_result`, `cleanup_returns`,
+`rename_returns`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a refusal.
+The `controller` pytest fixture supplies a fresh one per test.
+
+## Canned contract objects
+
+Builders for the wire models keep tests readable: `make_env`, `ready_env`, `restarted_env`,
+`failed_setup_env`, `env_issue`, `make_session`, `make_sync_result`, `synced_repo`, `repo_item`,
+`scored`, `event`, `deleted_event`, `agent_notification_event`, and the prebuilt errors
+(`admission_error`, `controller_down_error`, `name_conflict_error`, `restart_required_error`,
+`repo_cleanup_conflict_error`). Extend these rather than hand-building pydantic models inline.
+
+## Observing a flow *mid*-round-trip
+
+Two hooks exist for the assertions that source order cannot make. Both fire **before** the answer
+returns, so they observe the world as it was *during* the call.
+
+- **`RecordingRequest.on_request`** — an async `(endpoint, payload) -> None` awaited after a Telegram
+  call is recorded and before its canned answer. It models the one thing the harness otherwise hides:
+  another coroutine running while a Telegram round-trip is in flight, exactly as the `/callbacks`
+  sink's `background.add_task` lets a surface-② event interleave with any handler `await`.
+  `_interleave_event` in `test_dispatcher.py` wraps it to deliver an event from inside a chosen
+  request, which is how the send → track → consume ordering is pinned.
+- **`FakeController.on_call`** — a sync observer fired at the instant a controller call is made.
+  Snapshotting the transport from inside it proves what had *already* gone to Telegram when the
+  controller was called: the typed-input placeholder and the typing indicator both have to be up
+  **before** the call, which final ordering alone cannot show. Every fake method records through
+  `FakeController._record`, so a per-test override — one that adds an `await asyncio.sleep(...)` to
+  fake a slow call, say — must call `self._record((...))` or it silently bypasses the observer.
+
+A test that needs the typing indicator's *timing* shortens `TYPING_START_DELAY_SECONDS` and
+`TYPING_INTERVAL_SECONDS` with `monkeypatch.setattr` (the `_fast_forward` helper) rather than sleeping
+for real seconds.
+
+## The trap: the default harness never yields
+
+`RecordingRequest.do_request` awaits nothing unless `on_request` is set, so a default-harness flow runs
+to completion **without ever yielding to the event loop**. Any assertion about a *background* task —
+does it get scheduled? does it fire? — is therefore vacuous by default: the task simply never runs.
+Give the transport an `on_request` that sleeps whenever the property under test depends on the loop
+actually turning. That is what makes the "a fast action raises no typing action at all" test
+discriminate the start delay rather than pass for free.
+
+## The controller app, in process
+
+`test_controller_app_crossapp.py` builds the real controller with
+`kubecoder_controller.testing.build_controller_app(root=tmp_path)` and wraps it in
+`httpx.ASGITransport` behind the bot's real `ControllerClient`. That module ships in the controller's
+`src/`, not its `tests/`, specifically so a sibling subproject can import it; it needs **no cluster and
+no network**, standing in-memory fakes in for the Kubernetes clients, the executor, git and the reclaim
+sidecar. The returned `ControllerApp` bundle exposes `app`, `context`, `core`, `metadata_store`,
+`config` and `settings`, so a test seeds envs through the metadata store and stubs the
+**worker-proxied** services (tunnel, sessions) at `built.context.<service>.<method>` — a targeted
+seam, never a new fake class.

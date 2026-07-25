@@ -1,0 +1,89 @@
+# Message length budgets
+
+Telegram rejects a message over ~4096 rendered characters. Almost every string the bot renders comes
+off the wire and is bounded by nothing in the contract — an operator's setup hooks, a repo path, an
+agent's notification, an exception text embedded in an issue detail. So the render layer bounds them
+itself, and the arithmetic below is what keeps the longest possible env card sendable.
+
+## `_clamp_escaped` — the one clamping primitive
+
+Every free string goes through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
+so the **escaped** result fits `budget`, marking the cut with a literal `…`.
+
+Two details are load-bearing. It slices the **raw** string and re-escapes, never the escaped HTML —
+cutting escaped text could split an entity like `&amp;` into garbage. And it shrinks by scaling the
+overshoot back through the current expansion ratio rather than by one character at a time, so a
+wide-expanding payload (all `<` → `&lt;`) is not over-trimmed to almost nothing; it converges in one
+or two passes. `keep_end=True` keeps the tail's end — where an error lands — and `keep_end=False`
+keeps the start, which is how a command reads.
+
+## Per-field caps
+
+| Field                                   | Budget |
+| --------------------------------------- | ------ |
+| `status_reason` rider                    | 200    |
+| Each `repo` / `ref` / `profile` meta field | 100  |
+| Each issue title                         | 120    |
+| Each issue detail                        | 400    |
+| Each setup step's command                | 200    |
+| Each failed step's output tail           | 600    |
+| Each port link's label                   | 30     |
+| Each port link's url                     | 90     |
+| Each sync repo path                      | 80     |
+| A degraded agent notification's body     | 3900   |
+
+Two lists are additionally capped by **count**, with the remainder summarised as one `… and N more`
+line: at most 3 port links, and at most 15 sync repo outcomes. The sync cap and clamp live in the one
+shared `_repo_outcome_lines` helper, so the in-place result view and the post-restart outcomes report
+are byte-identical.
+
+## Two sections have a ceiling instead of a count cap
+
+The failed-setup steps and the issues list are the **elastic** contributors: the number of setup hooks
+is uncapped by the contract and continue-through-failure lets every one of them fail, and
+`Environment.issues` is a list with no length bound. Per-entry clamping alone would still scale without
+limit, so both sections are **budget-driven**:
+
+- The first entry always renders — each entry's own fields are individually bounded, so one alone can
+  never exceed the ceiling.
+- Each further entry is added only while the running total stays under the ceiling.
+- Whatever is left becomes one `… and N more` tail.
+
+The running total counts **each line plus the `"\n"` the join adds**. Without that, a section of many
+tiny failed steps overshoots by roughly one character per step; counting the join is what makes the
+ceiling a *true rendered-length* ceiling that everything else can rely on.
+
+The issues ceiling is `_ISSUES_BUDGET` (800). The setup step ceiling is `_SETUP_BUDGET` (2400) **minus
+what is charged to it**.
+
+## The charging rule
+
+The setup section pays for two things that are not its own steps: the *Open in Headlamp* link, and the
+whole issues section above it. Both costs are **subtracted from the step ceiling** rather than added on
+top of it.
+
+This is not tidiness. A per-section budget only adds up while the sections are **mutually exclusive** —
+the port links render under `running` only, so they never share a card with an error-only section. The
+issues channel is not gated on status at all, which is the entire point of it, so the running branch
+carries the port links, the samba line *and* the issues at once. Add the issues on top of the setup
+ceiling and that branch measures **4188** rendered characters; do the same with the Headlamp link and
+the error branch measures **4205**. Both are unsendable.
+
+Charging both against the setup ceiling inverts what gives way: however long the surfaced link and the
+env's issues run, it is the **failed steps** that get summarised, never the 4096 limit. The steps are
+the elastic contributor; the issues are the operator's actual signal.
+
+## The measured guards
+
+Worst-case tests sweep every setup-step shape (tiny steps pack the newline overhead hardest) and every
+issue-list shape against every per-field cap maxed simultaneously, across all three link shapes the
+renderer can produce: a link sized exactly at `_HEADLAMP_LINK_BUDGET` (the longest one that can be
+emitted, since anything past it is dropped whole), the realistic ~85-character link the controller
+mints, and no link at all.
+
+The branch maxima are **3087** (error) and **3613** (running), reachable with a link and without one
+alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
+one is passed.
+
+The remaining sections are bounded by construction and need no arithmetic — the sync report's own
+worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
