@@ -36,6 +36,17 @@ Each level handles what the level below cannot; nothing skips a level.
 Agents never work around environmental problems (a broken tool, a failing harness, missing
 credentials). They stop and report `blocked` — screaming early is correct behavior.
 
+## Nested delegation
+
+Every agent — including one a script spawned — can dispatch sub-agents of its own. The working
+rule: **delegate the reading, keep the judgment.** Mechanical, independent, per-item work —
+verifying a ledger's citations, hunting the evidence for one verification entry, surveying one
+axis of a subsystem — fans out to parallel sub-agents that return conclusions; every verdict,
+severity call, and write-back stays with the dispatching agent. Sub-agents hand back **receipts
+and conclusions, never evidence** — evidence handed upward sits in the caller's context for the
+rest of its session. `Explore` is the leaf: it cannot dispatch agents, so it is the terminal
+reader of every fan-out tree.
+
 ## Slice folder layout
 
 `/triage` writes a new slice to `slices/backlog/NNN_slug/` holding only `slice.md`; `/plan-slice`

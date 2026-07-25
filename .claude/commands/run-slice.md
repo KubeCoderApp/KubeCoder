@@ -70,8 +70,9 @@ session when one was in flight); `--dry-run` lists the tasks without running.
    (below) — author a fix task and relaunch — or escalate to the operator if you disagree with the
    verifier. (The verifier is on probation; note in your report whether it produced consequential
    dissent.)
-3. Reconcile docs scoped to what the slice changed (drift between authored intent and what was
-   built → fix the owning `docs/` topic or run `/update-docs` with a hint).
+3. Reconcile docs scoped to what the slice changed: dispatch a sub-agent per `/update-docs` with
+   a hint naming what the slice touched. It fixes grounded drift itself and returns the calls it
+   could not settle — carry those to the operator in your report.
 4. Run `python3 tools/ai_workflow/close_slice.py <slice_dir>` (moves the README slice entry
    Pending → Completed and `git mv`s the folder to `slices/completed/`, staging by name); commit
    with the slice artifacts, **including `state.json` and `log.txt`** (they name every agent

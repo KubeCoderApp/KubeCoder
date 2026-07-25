@@ -11,12 +11,12 @@ them, you reconcile drift. An optional **hint** narrows the focus: a subproject 
 (`the bot's Telegram UX`), or a decision to absorb (`absorb D094`). With no hint, the whole set is in
 scope.
 
-## Why this is a skill, not an agent
+## Where it runs
 
-Seeding or sweeping a scope means surveying it whole — best done by fanning out several **Explore
-sub-agents in parallel**, keeping their conclusions and not the file dumps. A sub-agent can't spawn
-sub-agents, so this can't live in an agent; it runs in the **main conversation**, where it can fan
-out. Run it from the main loop.
+Interactively by default — the operator settles step 3's judgment calls in-session. It also runs
+wholesale in a dispatched sub-agent (the survey fan-out below nests fine) — `/run-slice`'s
+close-out uses this. Without an operator present, step 3's non-obvious calls are not yours to
+settle: leave those docs untouched and return the open questions in your hand-back.
 
 ## Read first
 
