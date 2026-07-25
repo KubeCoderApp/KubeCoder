@@ -1,55 +1,42 @@
-# Authorization + the env-var contract
+# The two authorization legs
 
-The MCP adapter sits between an **autonomous MCP client** and the controller REST boundary, so it has
-**two** authorization legs. This doc states both, and the full env-var contract the chart's deployment
-tail provides (identically to the bot).
+The adapter sits between an autonomous MCP client and the controller REST boundary, so it
+authenticates in two directions and the two are asymmetric. It **holds** a very powerful credential
+southbound, and it **checks** a much narrower one northbound.
 
-## The two legs
+## South — adapter → controller
 
-### South — adapter → controller (surface ①)
+The adapter authenticates to the controller with the **operator token**, the same unrestricted
+credential the Telegram bot holds. There is no scoped or per-client token: ① recognises the operator
+principal, and the adapter is an operator-level client of it.
 
-The adapter authenticates to the controller with the **operator token** (`KUBECODER_API_TOKEN`, from
-the `kubecoder-api-token` Secret — the *same* token the bot holds). That token is **unrestricted**:
-it can create/delete **any** environment and, via sessions, **push to origin** (which rolls a deploy).
+Behind that token the adapter can create and delete **any** environment, and through sessions it can
+run arbitrary commands in an env pod — including pushing to origin, which rolls a deploy. That is a
+wide blast radius for an unattended consumer, and it is a deliberate homelab trade-off rather than an
+oversight: the alternative is a second principal model in the controller, which is a much larger
+change than the adapter itself.
 
-That is a **powerful principal for an unattended consumer** (the slice security note). It is the
-established scheme — no new token is minted here; grounded in `api/controller-api.md`
-(operator-token authentication). The blast radius is a deliberate, operator-accepted homelab tradeoff;
-the **north** leg is what bounds *who* can wield it.
+Because the south credential is not narrowed, **the north leg is the whole boundary.** Anything that
+can reach the adapter's `/mcp` path with the right bearer wields the operator token.
 
-### North — MCP client → adapter (the flagged boundary)
+## North — MCP client → adapter
 
-The adapter's Streamable-HTTP surface needs an authorization boundary because its client is a
-**different pod** (the out-of-scope Ansible patch-scheduler's Claude session). The in-pod MCP server's
-**loopback-bind** boundary (127.0.0.1, same pod) therefore does **not** apply here.
+The client is a *different pod*. The in-pod worker MCP server can rely on a **loopback bind**,
+because its client is the Claude process in the same pod; nothing equivalent is available here, so
+the adapter enforces an inbound bearer of its own.
 
-This is **flagged, not hard-designed** — the operator settles it at deploy. The adapter provides only
-the **config knob**: an optional inbound bearer (`KUBECODER_MCP_AUTH_TOKEN`). When set,
-`BearerAuthMiddleware` (`auth.py`) enforces `Authorization: Bearer <token>` on every request; when
-unset, no inbound bearer is enforced. Recommended full schemes (operator's choice, at deploy):
+It is a static shared token read from `KUBECODER_MCP_AUTH_TOKEN`
+([configuration](configuration.md)), compared on every request by the gate described in
+[transport](transport.md). The deployed chart always provides it, from an ESO-backed Secret carrying
+its own leaf — so on a running KubeCoder the gate is always on, and there is no NetworkPolicy doing
+the job instead. The chart is in `/work/HelmCharts/charts/kubecoder/`; the general secret rule is
+[secrets.md](../../docs/conventions/secrets.md).
 
-- a **bearer token via a new ESO leaf** (mirror `kubecoder-api-token`), materialised into
-  `KUBECODER_MCP_AUTH_TOKEN`; and/or
-- an **in-cluster NetworkPolicy** restricting ingress to the adapter's Service to the scheduler pod
-  (in which case the bearer may be left unset).
+The code still tolerates the token being **unset**, in which case the gate is simply not installed.
+That path exists for running the adapter locally against a throwaway controller. It is not a
+deployment posture: unset in a cluster means the operator token is reachable by anything that can
+resolve the Service.
 
-Do not expand this into a full auth framework in the adapter without an operator decision.
-
-## The env-var contract (provided by the deployment tail)
-
-The chart's new Deployment for the adapter provides these (state them identically in the HelmCharts
-deployment tail's docs — clone the bot's Deployment + Service):
-
-| Env var | Meaning | Default |
-| --- | --- | --- |
-| `KUBECODER_CONTROLLER_URL` | Controller REST base URL (surface ①). | `http://kubecoder-controller:8080` |
-| `KUBECODER_API_TOKEN` | Surface ① **operator** bearer (ESO leaf `kubecoder-api-token`, same as the bot). **Required** — `main` fails fast if unset. | — |
-| `KUBECODER_MCP_HOST` | Streamable-HTTP bind host (the north surface). | `0.0.0.0` |
-| `KUBECODER_MCP_PORT` | Streamable-HTTP bind port. | `8080` |
-| `KUBECODER_MCP_AUTH_TOKEN` | **Optional** inbound bearer for the north leg (the flagged auth knob). Unset ⇒ no inbound bearer enforced. | — (unset) |
-
-The MCP tool endpoint is served at the `/mcp` path on the bind host/port.
-
-The Deployment itself (a new `kubecoder-mcp` Deployment + Service, the optional new ESO leaf, and any
-NetworkPolicy) is **cross-repo** (`/work/HelmCharts`) and is an **operator-gated deployment tail**,
-sequenced after the adapter code lands — not part of this in-repo task (CT-22).
+The token is a single static string with no rotation, no per-client identity and no audit trail. Do
+not grow one inside the adapter — a real principal model belongs behind ①, in the controller, where
+the credential's authority is actually defined.

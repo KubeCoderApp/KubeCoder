@@ -1,22 +1,51 @@
-# MCP server documentation index
+# MCP server documentation
 
-Topic-area documentation for the KubeCoder north-facing MCP adapter (`mcp-server/`). This file is a
-pure fan-out: each entry links a topic area with a one-line description. Read the file for the area
-you're working in.
+Design and conventions for the north-facing MCP adapter. This page is a pure fan-out: one line per
+doc — read the entry for the area you are changing.
 
-- [conventions.md](conventions.md) — the adapter's structural conventions: the pure-adapter
-  discipline (bot's twin, D043/D151), the `ControllerClient` (surface ①) usage, the tool-family
-  registration structure (env + project + the session lifecycle/headless-drive family with its
-  identity, status/mode, start-cwd, and headless-guard bridges), the response long-poll's dedicated
-  streaming client, the Streamable-HTTP transport shape, and the config the pod environment provides.
-- [authorization.md](authorization.md) — the two-leg authorization story: the **south** leg (adapter
-  → ① operator token) and the flagged **north** leg (MCP client → adapter inbound auth), plus the
-  full env-var contract the chart's deployment tail provides.
-- [testing.md](testing.md) — how the adapter is tested: the real-MCP-protocol harnesses (in-memory
-  + real Streamable-HTTP), the `httpx.MockTransport` controller boundary, and what "covered" means.
+## The adapter
+
+- [adapter-shape.md](adapter-shape.md) — what it is and what it must never become: a second client
+  of controller surface ① (D151), the no-logic/no-state/no-worker rules, the polling-only promise,
+  and the four-constructor startup graph.
+- [controller-client.md](controller-client.md) — the one place HTTP-to-controller logic lives: wire
+  models passed through verbatim, the three paths that produce a `ControllerError`, the SSE
+  response consumer, and why it is a copy of the bot's rather than a shared one.
+- [http-timeouts.md](http-timeouts.md) — the three `httpx` clients and why riding the wrong one is a
+  correctness bug: 15s buffered, 630s for the project run verbs, and a 60s read with no ceiling for
+  the response stream.
+
+## The tool surface
+
+- [tool-surface.md](tool-surface.md) — how a tool is declared: schemas derived from the contracts
+  models and never re-declared, docstrings as the model-facing interface, the shared argument
+  annotations, the explicit `env` rule (D153), and the two deliberate output shapings.
+- [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
+  handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
+  headless-only guard, and the long-poll that delivers a turn.
+- [error-mapping.md](error-mapping.md) — every attributable failure reaches the caller as a tool
+  error carrying the problem `type` slug; what is deliberately *not* an error; where a tool refuses
+  before calling ①.
+
+## Serving and running it
+
+- [transport.md](transport.md) — the Streamable-HTTP surface at `/mcp`: why stateless plus JSON
+  responses, why DNS-rebinding protection is off, and the inbound bearer gate's mechanics.
+- [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted operator token
+  the adapter holds southbound, the inbound bearer it checks northbound, and why the north leg is
+  the whole boundary.
+- [configuration.md](configuration.md) — the five environment variables, their defaults, and the
+  two that behave unusually.
+- [deployment.md](deployment.md) — the image (built from the workspace root), the ClusterIP Service,
+  and why the pod's probes are TCP rather than HTTP.
+
+## Testing
+
+- [testing.md](testing.md) — the two faithful boundaries, the harnesses that prove which controller
+  client a tool used, what "covered" means per change type, and the assertions that exist to pin
+  design.
 
 ## Maintaining this index
 
-When you add a new topic-area doc under `docs/`, add a one-line entry here. Keep this file a pure
-fan-out — descriptions only, no prose that belongs in the topic files themselves. When a convention
-changes, update the topic file, not this index.
+One line per doc, and nothing that belongs inside the doc itself. Add a line when a doc is added,
+delete it when a doc is removed — no stale links, no tombstones.

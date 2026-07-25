@@ -1,0 +1,57 @@
+# What the adapter is
+
+The MCP server is a **second client of controller surface ①** — the Telegram bot's structural twin
+(D151). The bot turns operator taps into ① calls; this turns an autonomous MCP client's tool calls
+into the same ① calls. Everything it exposes already exists on ①, so adding a tool is wiring, never
+new behaviour.
+
+Do not confuse it with the **in-pod** MCP server under `worker/internal/mcp` (D074), which faces
+south on loopback inside an env pod and serves the Claude running *in* that pod. This one faces
+north, runs as its own Deployment, and serves a client *outside* every environment. See
+[the worker's in-pod surface](../../worker/docs/api/mcp-server.md).
+
+## The three rules that keep it thin
+
+- **No business logic.** A tool body resolves its arguments, makes one ① call, and shapes the
+  reply. Any judgement about what an operation *means* belongs in the controller, behind ①.
+- **No state.** There is no event sink, no cache and no in-memory view. Two consecutive tool calls
+  share nothing but the HTTP clients, so nothing has to be reconciled or invalidated.
+- **No worker.** The adapter reaches environments, projects and sessions only through ①; it never
+  dials an env pod, and it holds no worker token. The controller stays the single enforcement point
+  (D043).
+
+It also never imports `kubecoder_bot`. The two apps are siblings, not layers: the adapter carries its
+own [controller client](controller-client.md), which grows project and session methods the bot never
+gets.
+
+## Polling only
+
+The surface has no server→client channel. There is no notification, subscribe or watch tool, and
+nothing is pushed — a caller learns an outcome by calling a tool for it, which is why the headless
+turn result arrives through a [long-poll](session-tools.md) rather than a push. This is a promise to
+the client, not an implementation detail, so the test suite asserts that no registered tool name
+looks like a push (`tests/test_session_tools.py:181-187`).
+
+That promise is what lets the transport be [stateless](transport.md), which in turn is what lets the
+Deployment scale and sit behind an ordinary Service.
+
+## The object graph
+
+Startup is four constructors, each taking the previous one's product
+(`main.py`, `context.py`, `server.py`):
+
+1. `load_settings()` reads the whole [configuration](configuration.md) from the pod environment.
+2. `build_context(settings)` builds `AdapterContext` — the settings plus the three controller
+   clients and the list of raw `httpx` clients backing them
+   ([why three](http-timeouts.md)). `aclose()` tears down every registered client.
+3. `build_server(context)` creates the one `FastMCP` and registers every
+   [tool family](tool-surface.md) onto it.
+4. `build_app(context)` wraps that in the Streamable-HTTP ASGI app and installs the inbound
+   [auth gate](transport.md); `uvicorn.run` serves it.
+
+`main` **fails fast** when `KUBECODER_API_TOKEN` is unset (`main.py:31-33`) rather than starting a
+server whose every tool call would fail: the adapter is nothing without the ① bearer, and a startup
+error names the missing Secret while a first-tool-call error would not.
+
+Tests construct an `AdapterContext` directly, which is why the wiring lives in `build_context`
+rather than in `main`.

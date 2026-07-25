@@ -1,0 +1,92 @@
+# The session tools
+
+The session family is the one place the adapter does real translation. The controller's session
+surface serves two kinds of session and several callers; the MCP client wants one uniform handle and
+one uniform status. `tools/session.py` bridges the two, and the four bridges below are where the
+family's bugs would live.
+
+The family is **layered**:
+
+- **Shared lifecycle**, valid for both kinds — `start_session` (interactive) and
+  `start_headless_session`, `list_sessions`, `get_session`, `end_session`.
+- **Headless-only drive** — `send_session_message`, `get_session_response`, `get_session_log`,
+  `interrupt_session`.
+
+The two start verbs are deliberately **two verbs, not one with an `interactive` flag**: they produce
+sessions with different capabilities, so a boolean would hide the branch that actually matters. The
+suite pins this by asserting the start tools' argument schema is exactly `{env, project, cwd}`
+(`tests/test_session_tools.py:189-196`).
+
+## The handle is the name, never a UUID
+
+The MCP `session_id` **is** the ① session `name` — the stable `claude`, `claude-2` key. It is never
+a Claude conversation UUID. Every returned handle is a name and every incoming `session_id` goes
+straight into the ① `{name}` path segment.
+
+Both start verbs have to reach past the obvious field to honour this: `start_session` returns
+`SessionOpResult.name` and **not** its `session_id` field (which holds the interactive UUID), and
+`start_headless_session` returns the create snapshot's `name` because its `session_id` is empty
+until the first turn completes. A handle that was the UUID would be unusable on the very next call.
+
+## `status` means two different things, and never `None`
+
+`mode` passes straight through — `interactive` or `headless`. `status` is derived:
+
+- **`list_sessions`** reports the **coarse** liveness `running` / `stopped`. The unified list does
+  not carry the fine enum at all.
+- **`get_session`** reports the **fine** `HeadlessStatus` — `starting | idle | busy | interrupting |
+  ended | error` — for a headless session. For an interactive one the snapshot's `status` is `None`,
+  because the fine enum is a headless concept, so the tool reports the coarse `running`: the
+  snapshot exists, therefore the session is live. The raw `None` is never emitted
+  (`_snapshot_status`).
+
+`project` is **omitted** from every session output. The ① shapes carry `cwd` but no launch-project
+field, and recovering one from a cwd is lossy — a cwd may be a sub-path of a component, or shared by
+several. Omitting it is honest; a fabricated null would not be.
+
+## `project` or `cwd`, collapsed to one `cwd`
+
+The ① start bodies accept only `cwd`, so the start verbs collapse their two optional arguments
+(`_resolve_cwd`):
+
+| Given | Sent to ① |
+| --- | --- |
+| neither | no `cwd` — the worker launches in the env's configured root |
+| `cwd` only | verbatim; the worker resolves it (D091) |
+| `project` only | resolved against `list_projects` — exactly one match ⇒ its `cwd` |
+| both | refused: they both designate the launch directory |
+
+A `project` matching nothing is refused as unknown, with a pointer to `list_projects`. A `project`
+matching **more than one** component is refused as ambiguous with a request for an explicit `cwd` —
+this is not a corner case, since a multi-repo environment normally has one `root` per repo.
+
+## The drive tools check the kind first
+
+Each of the four drive tools calls `_require_headless` before doing anything: it fetches the status
+snapshot and refuses an interactive session with a message naming the four tools and pointing at
+`start_headless_session`. This costs one extra ① round-trip per drive call, bought deliberately —
+forwarding a drive call to a tmux-backed session produces a confusing failure deep in the worker,
+and the client cannot tell the kind without asking either.
+
+## Getting the answer back
+
+`get_session_response` is the **sole** delivery path; nothing is pushed
+([polling only](adapter-shape.md)). It long-polls, defaulting `wait_ms` to `RESPONSE_WAIT_MS` — ten
+minutes. The default is large on purpose: one call then covers a whole turn, and a headless client
+burns the fewest round-trips and tokens. It is safe because the [streaming client](http-timeouts.md)
+has no total ceiling. A caller that would rather stay responsive passes a small `wait_ms` and
+re-polls.
+
+The terminal `ResultEvent` maps to `{turn, state, text}`:
+
+| `state` | Meaning |
+| --- | --- |
+| `done` | the turn finished |
+| `error` | the result is flagged `is_error` |
+| `interrupted` | the turn was interrupted |
+| `running` | no terminal result within `wait_ms` — re-poll; `turn` and `text` are null |
+
+`get_session_log` is the forensic path, returning the condensed lines joined into one blob. Its two
+arguments do not mean what their names suggest independently: **`head` is the line count** and
+**`tail` is a direction flag**. `head=50, tail=false` reads the first fifty lines; `head=50,
+tail=true` reads the last fifty; `head` absent reads everything. There is no raw-JSON option.

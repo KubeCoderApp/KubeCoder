@@ -1,0 +1,64 @@
+# The controller client
+
+`controller_client.py` is the **only** place that knows how to talk HTTP to the controller. Every
+tool action is one method call on it; nothing else in the adapter constructs a URL, sets a header or
+reads a status code. The surface it speaks is specified in
+[`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md).
+
+`ControllerClient` wraps one `httpx.AsyncClient`, prefixes the configured base URL, and sends
+`Authorization: Bearer <api_token>` on every request. Three instances exist, differing only in the
+client they wrap — see [timeouts](http-timeouts.md).
+
+## Wire models pass through verbatim
+
+Every method returns the shared `kubecoder_contracts` model unchanged — `Environment`, `SyncResult`,
+`ProjectCommandResult`, `SessionListResponse`, … The adapter does no remodelling on the way in. That
+is what makes the tool return schemas free: FastMCP derives them from the same models
+([tool surface](tool-surface.md)).
+
+Request bodies are built the same way, from the contracts request models via
+`model_dump(by_alias=True)`, never hand-written dicts. A body is omitted entirely rather than sent
+with nulls when the ① call takes no arguments — `start_session` sends no body when there is no
+`cwd`, and the bodyless POSTs (`stop`, `kill`, `start`, `reset`, `repos/cleanup`, `interrupt`) send
+none at all.
+
+## Every failure becomes one exception type
+
+`ControllerError(status, problem)` carries the parsed `Problem`, so the tool layer can present a
+stable `type` slug to the caller ([error mapping](error-mapping.md)). Three paths produce it:
+
+- **A non-2xx with a problem+json body** — parsed into `Problem` and re-raised.
+- **A non-2xx with something else** (a proxy error page, say) — a `Problem` is *synthesised* with
+  `type="internal"` and the response's reason phrase, so a caller never sees a parse failure
+  instead of the error that actually happened.
+- **A transport failure** — connection refused, DNS failure, a client-side read timeout. These
+  never produced an HTTP status, so they cannot go through the response path at all; `_request`
+  wraps them into a synthesised `503 controller-unreachable` `Problem`. A controller that is down
+  therefore surfaces as a clean refusal rather than an `httpx` traceback.
+
+One status is swallowed: `delete_environment` treats **404 as success** and returns `None`, because
+an environment that is already gone satisfies the request.
+
+## The response stream
+
+`stream_session_response` is the one method that does not buffer. It opens the ① headless response
+SSE with `client.stream(...)`, checks the status before reading any frame (a non-200 is read and
+raised as an ordinary `ControllerError`, exactly like the buffered methods), then walks
+`aiter_lines()` to a single outcome:
+
+- `event: result` → the terminal `ResultEvent`, returned.
+- `event: incomplete` → `None` — the bounded wait expired with the turn still running.
+- a stream that ends with no terminal frame → `None`.
+- `event: log` frames are **skipped**; `get_session_log` is the forensic path, so the streaming
+  consumer does not accumulate them.
+- `: keepalive` comment lines are ignored — they exist only to hold the stream open.
+
+It must ride the dedicated streaming client. [Timeouts](http-timeouts.md) explains why.
+
+## It is the bot's client, copied — not shared
+
+The bot has a file of the same name and shape. They are deliberately **separate**: the adapter must
+not import `kubecoder_bot` ([adapter shape](adapter-shape.md)), and its client carries nine session
+methods and two project methods the bot has no use for. When ① changes in a way both consumers see,
+both files change; that duplication is the price of two independently evolving north clients, and it
+is smaller than a shared package neither owns.
