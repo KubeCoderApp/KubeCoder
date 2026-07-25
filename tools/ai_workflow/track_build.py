@@ -241,22 +241,41 @@ def find_downstream_build(
         "items[task[url],executable[number],actions[causes[upstreamProject,upstreamBuild]]]"
     )
     deadline = time.monotonic() + trigger_timeout
-    pending_logged = False
+    was_queued = False
     while True:
         for build in jk.get_json(ds_url, tree=builds_tree).get("builds", []):
             if want in _upstream_causes(build):
                 return build["number"]
+
         # Not a build yet — it may be waiting in the queue.
+        queued = False
         for item in jk.get_queue(queue_tree).get("items", []):
             if want in _upstream_causes(item):
                 executable = item.get("executable") or {}
                 if executable.get("number"):
                     return executable["number"]
-                if not pending_logged:
-                    log(f"{ds_name} (triggered by #{upstream_number}) is pending in queue…")
-                    pending_logged = True
+                queued = True
                 break
+
+        if queued:
+            # --trigger-timeout bounds DISCOVERY only. A build sitting in the queue has
+            # demonstrably been triggered, and how long it then waits for a free executor is
+            # the controller's business — on a busy Jenkins that is routinely longer than the
+            # timeout, and killing the tracker there reports a perfectly healthy build as
+            # never-triggered. So push the deadline out for as long as we can still see it
+            # queued — and no longer, so a CANCELLED queue item still fails below instead of
+            # polling forever.
+            if not was_queued:
+                log(f"{ds_name} (triggered by #{upstream_number}) is pending in queue…")
+                was_queued = True
+            deadline = time.monotonic() + trigger_timeout
+
         if time.monotonic() >= deadline:
+            if was_queued:
+                raise JenkinsError(
+                    f"the {ds_name} build triggered by {upstream} #{upstream_number} left the "
+                    f"queue without starting — cancelled?"
+                )
             raise JenkinsError(
                 f"no build triggered by {upstream} #{upstream_number} appeared in "
                 f"{ds_name} within {trigger_timeout:g}s"
@@ -355,7 +374,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=120.0,
         metavar="SECONDS",
-        help="how long to wait for a triggered downstream build to appear (default: 120)",
+        help="how long to wait for a triggered downstream build to be FOUND — as a build or "
+        "as a queue item (default: 120). Once found in the queue it is tracked however "
+        "long it waits for an executor.",
     )
     parser.add_argument(
         "--log-dir",
