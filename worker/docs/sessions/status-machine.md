@@ -30,6 +30,19 @@ way to tell the two apart once tmux is gone (D069), and it is what makes restore
   (an idle reaper in a not-Ready, being-recreated pod is acceptable; its registry was never
   restore-seeded, so nothing accumulates).
 
+## `reapDead` has a second caller
+
+The in-lock re-check above is not the reaper's alone. The **optimistic create** path (D157) returns as
+soon as tmux has spawned and watches survival on a background goroutine
+([../setup/claude-launch.md](../setup/claude-launch.md)); when that watch sees a non-survival it calls
+the **same** `reapDead`, and for the same reason — a session that went live in the gap, or one already
+flipped by SIGTERM, must not be removed.
+
+That is why `reapDead` returns a **`reaped` bool** rather than just an error. The launch watch keys its
+loud "session died right after launch" error log off that flag, so a deliberate `Stop`, `Clear` or
+SIGTERM landing inside the settle window logs nothing. The monitor discards the flag deliberately: an
+autonomous reap is routine, not an event.
+
 ## How status surfaces
 
 The persisted `was-running` is an internal restore signal — it is **never surfaced** in a session

@@ -1,99 +1,127 @@
 # Worker documentation index
 
-Topic-area documentation for the KubeCoder worker (a static Go binary). This file is a pure fan-out:
-one line per topic doc. Cross-cutting and system-level design lives in the root
-[`docs/`](../../docs/index.md); read the entry for the area you're working in.
+Design and conventions for the KubeCoder worker — one static Go binary that is the env pod's daemon,
+the in-pod `kc` CLI and the `cexec` transport. This page is a pure fan-out: one line per doc. Read the
+entry for the area you are changing; cross-cutting and system-level design lives in the root
+[`docs/`](../../docs/index.md).
 
-## Foundations
+## The binary and its modes
 
-- [startup-and-lifecycle.md](startup-and-lifecycle.md) — what the worker does on boot, the background
-  goroutines, the three listeners, and the SIGTERM graceful-shutdown order (no preStop).
-- [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (worker → daemon, kc → the connect/exec
-  CLI, cexec → cexec), the `kc` cobra tree (session[--new|--ui]·attach·list·create-headless·send·
-  interrupt·status·end / env / cexec), the help model + exit-code convention, the cexec symlink form,
-  packaging, and no-tasks-file.
-- [config-input.md](config-input.md) — the declarative input contract: the strict `env.json` decode +
-  the pod-env overlay; the worker fetches nothing.
-- [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join cwd rule at both
-  seams, and the missing-dir launch fallback.
+- [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → daemon, `kc` → CLI,
+  `cexec` → the short-circuit), why the daemon match is an exact `==`, the daemon-only slog channel
+  (D155), the generated `kc` reference and its two drift gates, the `scratch` ImageVolume layout at
+  `/opt/kubecoder` (D068/D121), and the no-VS-Code-tasks rule (D073).
+- [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `catalog` /
+  `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), and **which five verbs dial
+  the controller** while the daemon dials nothing.
+- [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
+  why none is silent, and the per-command code map.
+- [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
+  pod-env overlay, why required-ness is a per-command precondition, and the two path seams.
+- [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call
+  sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
-  the worker's own in-process structs.
-- [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
-  the env mirror (ambient minus `KUBECODER_*` minus a denylist), the per-tool login shell +
-  skip-parity, and the on-connect preflight.
-- [project.md](project.md) — the pure-local `kc project` build/test/lint/setup runner over
-  `.kubecoder/project.yaml`; the manifest + hand-written Go mirror, fail-fast terse output, `--project`
-  selection, and the config.yaml↔project.yaml boundary.
-- [vscode-extension.md](vscode-extension.md) — shipping the session-restore extension as an image
-  file, resolving it relative to the executable, and `--install-extension`-ing it to reopen session panels.
+  the three families of shape deliberately kept worker-local.
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the four background
+  goroutines, the three listeners, and the SIGTERM shutdown order (no preStop).
+
+## The tools it runs
+
+- [cexec.md](cexec.md) — exec into a sibling container via the k8s API: the two-phase grammar, the
+  ssh-style argument flattening, the cwd mirror, and terminal/signal handling (D079).
+- [cexec-env-mirror.md](cexec-env-mirror.md) — the **denylist** boundary (ambient − `KUBECODER_*` −
+  the curated list) and the ruling that secrets **do** cross into a tool sidecar (D118).
+- [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool shell, activation wrapper and
+  skip-parity flag, their off-codegen delivery channel, and the on-connect preflight (D117/D144).
+- [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
+  hand-written Go mirror, fail-fast terse output, `--project` selection, and the config.yaml boundary.
+- [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
+  the JSON shape, and how they diverge on an absent manifest.
+- [env-describe.md](env-describe.md) — `kc env describe`: the local D147 instruction feeds joined with
+  the controller env self-read (D186).
+- [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
+  executable (never Go-embedded), the install gating, and the packaging script the image build needs.
 
 ## HTTP surfaces (`api/`)
 
-- [api/surface-3.md](api/surface-3.md) — the control API (surface ③): the route inventory and the
-  thin-route→capability conventions.
-- [api/auth.md](api/auth.md) — the per-env bearer-token check (constant-time); the localhost listeners
-  carry none.
-- [api/problem-json.md](api/problem-json.md) — RFC 9457 errors and the five worker slugs
-  (401/404/409 not-found·session-busy·capability-unavailable/500).
-- [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556` session
-  sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, and the SessionStart-hook report route.
+- [api/surface-3.md](api/surface-3.md) — the control API: the route inventory (the shared fixture is
+  authoritative), the thin-route convention, and forgiving decodes.
+- [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
+  and why it is not the self-action token.
+- [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
+  non-2xx paths that are plain text because the worker never renders them.
+- [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
+  sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
+  report route, and the open-session push channel with its window-id routing (D071/D082/D103/D143).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, and the `status-changed` poke fired from each `/status` producer's sole state-writer
-  (session/tunnel/setup), no longer setup-only.
-- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server, its two forward-only tools, and the
-  calling-session header.
+  best-effort hub, and the `status-changed` poke fired from each `/status` producer's sole
+  state-writer (D074/D126).
+- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
+  forward-only tools, the calling-session header, and honest delivery reporting.
 
 ## Setup (`setup/`)
 
-- [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps that drive `/readyz`.
-- [setup/advisory.md](setup/advisory.md) — the advisory apt + `setup:` phase that never gates readiness.
-- [setup/github-auth.md](setup/github-auth.md) — git identity + the token-gated credential store.
+- [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps driving `/readyz`, the
+  first-failure-stops rule, and what sits deliberately outside the machine.
+- [setup/advisory.md](setup/advisory.md) — the apt + `setup:` phase that returns no error and so
+  cannot gate readiness, its 4 KiB tails and the framed pod-log relay (D108).
+- [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
+  the read-before-write rule that keeps steady state lock-free (D109).
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
-  that POSTs a started-session report, the resume→survival→fresh launch dance, and the optimistic
-  create path (D157).
-- [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded CLAUDE.md template
-  and its byte-stable goldens.
-- [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked-atomic
+  and its report, the resume→survival→fresh dance, and the optimistic create path (D157).
+- [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
+  its five rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
+- [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
   merge-preserving `~/.claude.json` writes that interoperate with Claude Code's directory lock (D138).
 
 ## Sessions (`sessions/`)
 
-- [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry under the
-  private state dir, the hook-report fold, naming, the manager primitives, and exact-match tmux targeting.
-- [sessions/headless-engine.md](sessions/headless-engine.md) — the headless (programmatic) `claude`
-  session kind: the queue-less status machine, the replayable on-disk condensed log + offset response
-  stream, the R-047 reader, the 1h reaper, pod-restart non-survival + boot sweep, and the single
-  cross-kind name authority (D149/D150).
+- [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry and its
+  two state-dir occupants, the hook-report fold, naming and the cross-kind authority, the manager
+  primitives, and exact-match tmux targeting (D069/D070).
+- [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
+  message **records** and never the file mtime, the measured discriminator, and the read cost (D164).
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
-  SIGTERM flip and the reaper's in-lock re-check.
+  SIGTERM flip, the reaper's in-lock re-check, and its second caller, the launch-survival watch.
+- [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
+  queue-less status machine, the replayable on-disk log with its offset stream, the idle reaper,
+  pod-restart non-survival and the boot sweep (D149/D150).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
-  `--new` / `--ui`), the two-tab `New | Reconnect` Bubble Tea picker and its frame budget, `--cwd`,
-  `kc session list`, real-terminal TTY detection + the no-TTY create rule, and hiding
-  already-attached / headless sessions.
-- [sessions/headless-cli.md](sessions/headless-cli.md) — the `kc session` headless-drive verbs
-  (create-headless / send / interrupt / status / end): the synchronous `send` I/O contract, the M-R3
-  dedicated-streaming-client invariant, the `status` render, and the shared exit-code map.
-- [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` mode the
+  `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
+  the two tabs' row rules (D072/D163/D172).
+- [sessions/picker-frame.md](sessions/picker-frame.md) — the picker's tab bar, full keymap, and the
+  frame budget that decides how many rows a short terminal shows.
+- [sessions/open-transport.md](sessions/open-transport.md) — `--attach` / `--no-attach` / auto: where
+  a session opens, routing-aware deliverability, and the two not-deliverable causes (D103).
+- [sessions/session-list-cli.md](sessions/session-list-cli.md) — the read-only cross-kind
+  `kc session list` and why it filters nothing.
+- [sessions/cwd-flag.md](sessions/cwd-flag.md) — `kc session --cwd`: local not persistent, resolved
+  against the caller's pwd, and the deliberate `--cwd ""` asymmetry.
+- [sessions/headless-cli.md](sessions/headless-cli.md) — the headless-drive verbs
+  (create-headless / send / interrupt / status / end): the synchronous `send` contract, the dedicated
+  streaming client, and the reconnect ceiling.
+- [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` the
   extension runs (poll-then-attach, never creates).
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
-  launch-cwd candidates across the configured repos, the per-folder HEAD-keyed cache, and the two
-  candidate endpoints.
+  launch-cwd candidates across the configured repos, the HEAD-keyed per-folder cache, and the two
+  endpoints (D104).
 
 ## Capabilities (`capabilities/`)
 
-- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only claude-code status
-  derivation.
+- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only status derivation, a
+  `Status()`-only interface surfaced on `/status` alone.
 - [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
-  deep-link URL, shared-auth/per-env-id, and server retention.
+  enablement-vs-autostart split, the deep-link URL, shared auth and server retention.
 
 ## Process docs
 
-- [code-style.md](code-style.md) — Go formatting/vet, package layout, types, error handling, logging.
-- [testing.md](testing.md) — the seam-and-fake test model, `httptest` for the API, and what "covered"
-  means.
+- [code-style.md](code-style.md) — package layout and the dependency directions worth protecting,
+  the map-merge carve-out, the single error path, and the mode-decided logging rule.
+- [testing.md](testing.md) — the seam-and-fake model, the `internaltest` factories, `httptest` for the
+  API, the three golden families, and what "covered" means.
 
 ## Maintaining this index
 
-Add a one-line entry when a topic doc is added; keep this a pure fan-out (descriptions only). When a
-convention changes, update its topic doc, not this index. The set is built and swept per the
+Add a one-line entry when a doc is added and delete it when one is removed; keep this a pure fan-out.
+When a convention changes, update its topic doc, not this index. The set is built and swept per the
 [documentation model](../../docs/documentation-model.md).

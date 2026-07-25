@@ -1,25 +1,46 @@
-# Wire contracts
+# Wire contracts and worker-local shapes
 
 The worker's wire types are **not** hand-written. `internal/contracts` is a generated, normalized
 projection of the Python `kubecoder-contracts` package (D067) — the executable counterpart of the
 `api/*.md` surfaces. Treat it as read-only output.
 
-- **Never hand-edit anything under `internal/contracts/`.** It is regenerated from the Pydantic
-  source and drift-gated in CI; a manual edit is overwritten and fails the gate.
+- **Never hand-edit anything under `internal/contracts/`.** It is regenerated from the Pydantic source
+  and drift-gated in CI; a manual edit is overwritten and fails the gate.
 - The projection is **parse-compatible, not byte-identical** with the Python models: Go `omitempty`
-  drops a zero leaf the Python side serialises as present-but-null. This is why the worker's tests
-  decode-and-assert against the contract type rather than comparing raw JSON bytes (see
-  [testing.md](testing.md)).
-- The full codegen pipeline, the worker-closure rule, and the CI drift gate live with the source in
-  the [contracts go-codegen doc](../../packages/kubecoder-contracts/docs/go-codegen.md). Read that
-  before adding a field or enum value the worker consumes.
+  drops a zero leaf the Python side serialises as present-but-null. That is why the worker's tests
+  decode-and-assert against the contract type rather than comparing raw JSON bytes
+  ([testing.md](testing.md)).
+- The package is not purely Go types — it also embeds the MCP tool-definition artifact the loopback
+  server serves verbatim ([api/mcp-server.md](api/mcp-server.md)).
+- The codegen pipeline, the worker-closure rule and the CI drift gate live with the source in the
+  [contracts go-codegen doc](../../packages/kubecoder-contracts/docs/go-codegen.md). Read that before
+  adding a field or enum value the worker consumes.
 
-The worker's **own** structs — `config.Config`, `runtime.Runtime`, `claudemd.Context`,
-`setupstate.Step`, the `session.Report` (the SessionStart-hook started-session report) and its
-`runtime.SessionReport` interface form, the `localclient.StartRequest` / `OpenRequest` — are
-*in-process* state, not wire types, and stay local. Some are deliberately non-wire shapes precisely
-so they need no contract change (e.g. the localhost `StartRequest` and the started-session report,
-D082). That is what let the VS Code window id be threaded onto both localhost create/open bodies and
-onto the open-session signal with **no** contract change and **no** Go regeneration — while the
-surface-③ `contracts.SessionStartRequest` gained nothing, because the bot has no window to name.
+## What is deliberately worker-local
+
+Not every shape the worker exchanges is a wire contract. Three families stay local, and each stays
+local for a reason.
+
+**In-process state** — `config.Config`, `runtime.Runtime`, `claudemd.Context`, `setupstate.Step`,
+`projectcli.Manifest`. These never cross a wire at all.
+
+**Loopback shapes.** The localhost sub-path's `StartRequest` / `StartResponse`, `OpenRequest` /
+`OpenResponse` and the SessionStart-hook `session.Report` are deliberately non-wire (D082). Because
+they are worker-private on both ends, a field can be added to them with no contract change and no Go
+regeneration — which is exactly how the VS Code window id reached both create and open bodies while
+the surface-③ request gained nothing, the bot having no window to name. The response halves carry
+`deliverable`, the field surface ③ deliberately strips.
+
+**Tolerant projections of somebody else's document.** `controllerclient` decodes the controller's
+surface-① responses into its own subset types — the sync and rename results, the catalog view, and an
+`Environment` subset that reads only the fields `kc` renders. They are explicitly *not* contracts: the
+worker is a client here, and a tolerant subset means a controller field addition cannot break `kc`.
+`envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
+kc's view rather than the raw controller document. The catalog subset's json tags double as
+`kc catalog --output=json`'s render shape, deliberately mirroring the controller's projection verbatim.
+
+`projectcli.Manifest` is the one hand-written **mirror** of a contracts model — `.kubecoder/project.yaml`
+— kept outside the codegen closure because its `str | list[str]` union has no faithful Go projection.
+No gate covers it; see [project.md](project.md).
+
 Never redefine a wire shape or hand-roll its JSON.

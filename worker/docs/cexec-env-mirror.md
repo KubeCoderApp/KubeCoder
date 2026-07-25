@@ -1,0 +1,71 @@
+# The cexec environment mirror
+
+`cexec` mirrors the dev container's **ambient environment** into the tool container. The rule, in full
+(D118):
+
+> **the ambient environment, minus `KUBECODER_*`, minus a curated denylist.**
+
+It is a **denylist**, not an allowlist: a variable crosses unless something removes it. The
+`pods/exec` subresource cannot set remote environment variables, so the surviving set is `export`ed
+into the remote login shell's command body, each value single-quote-escaped so a value carrying spaces
+or metacharacters is passed literally.
+
+## Secrets cross, deliberately
+
+`GH_TOKEN`, catalog variables and arbitrary user variables **do** reach the tool container. This is a
+ruling, not an oversight: a tool sidecar is a first-class part of the same env pod and is trusted with
+the same secrets the dev container holds, so the earlier env-isolation posture (D031) does not apply
+to tool sidecars. Anyone reasoning about the pod's blast radius should read this alongside the
+[pod-internal trust model](../../docs/platform/pod-internal-trust.md).
+
+## The three tests, in order
+
+The order is the whole point: the two exclusions are separate layers, not one flat list.
+
+1. **The POSIX-name guard**, over every key first. A key that is not `^[A-Za-z_][A-Za-z0-9_]*$` is
+   dropped. This is the **anti-injection guard on the `export` clause**, not a policy rule — a
+   malformed key written raw into `export KEY=…` would inject shell. Every later test therefore sees
+   only keys it has already accepted.
+2. **The `KUBECODER_` prefix exclusion.** The whole platform block is dropped, because the controller
+   projects it onto every tool sidecar **natively**: the kubelet-set value is authoritative and
+   unspoofable, and a mirrored copy would only `export`-shadow it. This is a **prefix** rule, so
+   `MY_KUBECODER_THING` still crosses, and it sits **above** the denylist — the denylist governs the
+   carried-over ambient layer, not the platform layer.
+3. **The curated denylist**, exact names plus three patterns.
+
+`HOME` is deliberately never denied and always crosses — a minimal image otherwise has nowhere to
+write.
+
+## What the denylist holds
+
+Four exact-name groups:
+
+- **shell and runtime bookkeeping** — `PATH`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `HOSTNAME`, so the tool
+  image's own login-shell `PATH` wins rather than the dev container's;
+- **toolchain poisoners** — `LD_LIBRARY_PATH`, `LD_PRELOAD`, and the per-language module and library
+  paths (`PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `NODE_OPTIONS`, `NODE_PATH`,
+  `GEM_HOME`, `GEM_PATH`, `PERL5LIB`, `CLASSPATH`, `PKG_CONFIG_PATH`);
+- **language homes** — `GOROOT`, `GOPATH`, `JAVA_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `MAVEN_HOME`. A
+  dev-container value would point a *different* tool image's toolchain at a root that does not exist
+  there;
+- **CA-bundle overrides** — `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+  `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`.
+
+These are **exact** matches, so `MY_JAVA_HOME` and `GOROOT_HINT` still cross.
+
+Three pattern rules cover the Kubernetes service-link family: the `KUBERNETES_` prefix and the
+`_SERVICE_` and `_PORT` substrings. They are largely moot now that service links are disabled on the
+pod, and are retained for completeness. The substring rules can over-match a legitimate `MY_APP_PORT`;
+that is accepted, and the list is operator-tunable.
+
+## `KUBECODER_SESSION_NAME` is the one that behaves differently
+
+It is the only `KUBECODER_*` variable that lives **only** in the ambient environment and never in a pod
+spec: the worker exports it into each Claude session's shell at launch, so it crossed whenever `cexec`
+ran from inside a session — the normal path. The prefix exclusion drops it, and unlike the rest of the
+block it has **no container-side value to shadow**, because it cannot join the platform block: that is
+pod-spec env, and this variable is per-session.
+
+A tool container therefore simply loses a variable it never read — its only consumers are
+dev-container paths, the Claude session-start hook and the MCP calling-session header. A tool that
+needs it is a separate change.

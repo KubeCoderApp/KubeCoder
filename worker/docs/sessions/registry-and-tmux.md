@@ -5,16 +5,24 @@ registry is the durable record; tmux is where the sessions actually run.
 
 ## Where state lives — the private state dir
 
-The registry is the **sole durable occupant** of the worker's private state directory, a **fixed
-literal path** `/var/lib/kubecoder-worker` (`session.RegistryPath`) — **not** under the shared `/work`
-workspace and **not** read from any env var. The controller provisions, chowns, and mounts the per-env
-`<env-id>/state` directory there; the worker treats the path as a fixed cross-half contract. Keeping
-the state daemon-private means it is reachable by other components only through the worker's documented
-endpoints (`GET /status`), never by an off-disk read.
+The registry lives in the worker's private state directory, a **fixed literal path**
+`/var/lib/kubecoder-worker` — **not** under the shared `/work` workspace and **not** read from any env
+var. The controller provisions, chowns and mounts the per-env `<env-id>/state` directory there; the
+worker treats the path as a fixed cross-half contract. Keeping the state daemon-private means other
+components reach it only through the worker's HTTP surfaces, never by an off-disk read.
 
-- **`runtime-state.json`** — the registry of `SessionEntry`s (name, session id, cwd, last-activity,
-  status). The **worker is the sole reader/writer**, persisting it atomically (temp + rename) so a
-  reader or the monitor never sees a partial file; a missing/malformed file reads as "no sessions yet."
+Two occupants, and only one is durable:
+
+- **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
+  last-activity, status). The **worker is the sole reader and writer**, persisting it atomically with
+  2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the monitor never sees
+  a partial file. Reads are forgiving: a missing or malformed file decodes as "no sessions yet".
+- **`headless-logs/`**, a subdirectory holding one append-only condensed log per headless session.
+  Those are process-lifetime state, not durable record: the boot sweep deletes every file in that
+  subdirectory and only that subdirectory ([headless-engine.md](headless-engine.md)).
+
+A row carries no `mode` and no `resumedFrom` field. Mode is synthesised as `interactive` at view time,
+and `resumedFrom` lives only in the in-memory report holder.
 
 The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore
 and overwritten by the `SessionStart` hook's report, which carries the hook script's wall-clock at
@@ -93,85 +101,13 @@ step's record, not a second log of the write, and it stays.
 
 ## The last-activity derivation
 
-`lastActivityAt` means **when the session's last message landed** — the semantics
-[`api/worker-api.md`](../../../../KubeCoderSpecs/api/worker-api.md) documents for the field. For an
-interactive session the worker derives it from the **message records inside that session's
-transcript** (`session.DeriveLastActivity`, `internal/session/lastactivity.go`): the **newest
-`timestamp` carried by a record** in the file's bounded tail window. The transcript is read through
-the **same** `scanTranscriptTail` the summarizer uses (`internal/session/summary.go`) — one reader,
-one parse, one D041 resolution + cwd-encoding site, so the two can never disagree about where a
-transcript lives or what is in it.
+`lastActivityAt` is derived from the **message records** in the session's transcript, never the file's
+mtime, and every interactive surface runs the same derivation off the manager mutex. The rules, the
+measured evidence behind them and the accepted read cost: [last-activity.md](last-activity.md).
 
-**Not the file's mtime — that was tried, deployed, and falsified (D164).** Claude Code writes its own
-**untimestamped bookkeeping** records to the same transcript, so the file's mtime tracks those writes
-as well as real turns. Live against prd, a resume with *no new message at all* appended a
-`bridge-session` line and moved the field 58s forward, twice
-([`handovers/087_live_findings.md`](../../../../KubeCoderSpecs/handovers/087_live_findings.md) §3) —
-and **a deploy resumes every session**, so every session reported last-activity ≈ deploy time, which
-is the very symptom the derivation exists to remove. It is not merely resume-fragile: sampling the
-live session transcripts, **~92% end on an untimestamped bookkeeping line** rather than a message —
-mtime is structurally the wrong signal, and worst on an idle session, which is exactly the session an
-operator asks "when was this last active?" about.
-
-- **The discriminator is the `timestamp` field, not a list of type names.** Measured over the
-  **2,157 live session transcripts** (the files `transcriptPath` resolves to; 355,544 timestamped
-  records) the split is total and clean: every message-ish record (`assistant`, `user`, `attachment`,
-  `queue-operation`, `system`, `progress`, `pr-link`) carries a `timestamp`; all **10** bookkeeping
-  types (`last-prompt`, `ai-title`, `mode`, `permission-mode`, `bridge-session`, `agent-setting`,
-  `agent-name`, `custom-title`, `agent-color`, `worktree-state`) carry none; and **no type ever
-  appears both ways**. The same clean split holds across the wider corpus including subagent files
-  (13 bookkeeping types there). An allow/deny-list of type names would go stale the next time Claude
-  Code adds a type — and the findings doc happened to show only 2 of them.
-- **Subagent (sidechain) turns never reach this derivation.** Claude writes them to **separate**
-  files — `<encoded-cwd>/<session-uuid>/subagents/agent-*.jsonl` — which `transcriptPath` never
-  resolves to (0 inline `isSidechain` records across 300 sampled session transcripts). The field
-  tracks the session's **main-thread** conversation.
-- **It takes the newest timestamp in the window, not the last record's.** Records are not ordered by
-  timestamp on disk (328/386 sampled transcripts are non-monotonic; in 4 the final timestamped record
-  is not the newest). Scanning for the max costs nothing over a scan already being run.
-- **It is a bounded on-demand read** of the last ~128 KB (`summaryTailBytes`) — nothing is watched,
-  polled, retried, or cached. There is no fsnotify in the worker. **The cost, stated plainly and
-  accepted:** `List` and `Status` previously paid only an `os.Stat` and now pay one bounded tail read
-  per session. **`ListLocal` now reads the same tail TWICE per session** — once for `lastActivityAt`,
-  once for the summarizer's hint — where it previously paid one tail read plus a stat; its transcript
-  I/O doubled. Both reads are bounded and off-lock. They are left separate because the two seams are
-  injected and consumed independently: `List`/`Status` want the derivation without a summary, and
-  `/status.claudeCode` calls `session.DeriveLastActivity` with no manager at all — folding them would
-  build one combined seam for callers that each want half of it. The price of a correct field;
-  measure before folding.
-- **It never errors and never panics** (the summarizer's forgiving contract): no resolvable
-  last-message instant → the registry row's stored timestamp. That covers an empty session id, an
-  absent/unreadable file, malformed or half-written records (Claude may be appending as the worker
-  reads), **and a read window holding no timestamped record** — reachable, not theoretical: 73% of
-  live transcripts exceed the window, and a window can contain only bookkeeping.
-- **An older last-message instant is not clamped.** A resumed session whose hook just fired but whose
-  last message predates the resume reports that message's instant — the field means the last message,
-  and a `max()` against the row would silently substitute the resume time for it. (This rule survived
-  the mtime mechanism that once justified it: under mtime the resume rewrote the file, so the case
-  could not actually arise; reading the records is what makes it real.)
-- **Every interactive surface runs the same derivation**, so the field cannot mean one thing on the
-  bot's list and another in `kc session status`: the surface-③ list, the localhost list, and the
-  status snapshot all enrich through `Manager.withLastActivity` / `Manager.Status`, and
-  `/status.claudeCode` — which reads the registry directly, without the manager — calls the shared
-  `session.DeriveLastActivity` (see [../capabilities/claude-code.md](../capabilities/claude-code.md)).
-- **Headless sessions are not part of this.** They are not in the registry and have no transcript;
-  the engine keeps its own per-message clock (see [headless-engine.md](headless-engine.md)), and the
-  cross-kind merge leaves a headless view's `lastActivityAt` exactly as the engine produced it.
-
-**The read runs OFF the manager mutex, on every surface.** `List`, `ListLocal` and `Status` are all
-**snapshot-then-enrich**: the registry read plus the tmux liveness/attach sample happen under `m.mu`,
-the lock is released, and only then is the transcript read (WK-08 — the property
-[../api/localhost-subpath.md](../api/localhost-subpath.md) asserts for the summary, now held for the
-last-activity read too). It matters more since the derivation became a bounded record read rather
-than a stat: holding the lock across it is a worse regression than it already was. `liveView` already
-forks a tmux call per session under the lock, which makes "just read it in `liveView`" look cheap by
-comparison — but it would put transcript I/O back under
-`m.mu` on both list paths and on `Status`, so the enrich stays outside. `ListLocal`'s
-most-recently-active-first **sort runs off the lock as well and keys on the derived value**: a list
-must be ordered by what it displays, not by the stored timestamp some of its rows fell back to.
 
 ## Exact-match tmux targeting
 
-Every tmux `-t` site (has-session, kill, attach) uses `TmuxTarget(name)` = `"=" + name`. The leading
-`=` disables tmux's prefix matching, so an op on `claude` never accidentally crosses `claude-2` (#39).
-This single helper is shared by the manager and the attach CLI.
+Every tmux `-t` site — has-session, kill, attach — uses `TmuxTarget(name)` = `"=" + name`. The leading
+`=` disables tmux's prefix matching, so an op on `claude` never accidentally crosses `claude-2`. This
+single helper is shared by the manager and the attach CLI.

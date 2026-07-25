@@ -1,74 +1,76 @@
 # Working-directory resolution
 
-There is **one** rule for turning a requested cwd into the absolute directory a Claude session
-launches in, applied at both resolution seams (D081, refined by D091). Getting this wrong has bricked
-env bring-up twice, so the rule is deliberately singular and explicit.
+There is **one** rule for turning a requested cwd into an absolute directory (D081, refined by D091).
+Getting this wrong has bricked env bring-up twice, so the rule is deliberately singular and explicit.
 
 ## The single rule
 
-`config.ResolveLaunchCwd(workRoot, cwd)` (`internal/config`) is the one normaliser:
+`config.ResolveLaunchCwd(workRoot, cwd)`:
 
-- an **absolute** cwd is returned **verbatim** — the explicit `filepath.IsAbs` check is what stops a
-  `/work` + `/work/proj` double-join into `/work/work/proj`;
-- any **other** cwd (relative, or the empty string) is joined onto the work root **exactly once**.
+- an **absolute** cwd is returned **verbatim** — the explicit `IsAbs` check is what stops a `/work` +
+  `/work/proj` double-join into `/work/work/proj`;
+- any **other** cwd, relative or the empty string, is joined onto the work root **exactly once**.
 
-It has no special-case for the empty string — each seam decides what it *feeds* the rule.
+It has no special case for the empty string; each caller decides what it *feeds* the rule.
 
-## The two seams
+## Where it is applied
 
-- `Config.LaunchCwd()` is the **default** launch cwd: the relative `env.cwd` joined onto `/work`
-  once. It is no longer a single fixed cwd — a session may launch in any caller-chosen absolute cwd,
-  used verbatim.
-- `session.Manager.resolveCwd(requested)` is the **per-session** seam: an empty request defaults to
-  `Config.LaunchCwd()`; a non-empty request goes through `ResolveLaunchCwd`. The one resolved string
-  feeds **both** the seeded registry cwd and the tmux launch target, so seed-form, match-form, and
-  launch-target are identical (the connect CLI's absolute pwd is recorded exactly as it will be
-  matched).
+Five call sites, in two families.
 
-Both create paths feed this per-session seam a caller-chosen cwd: the localhost `POST /local/sessions`
-carries the connect CLI's chosen launch cwd, and surface-③ `POST /sessions` now carries an
-**optional** chosen launch cwd (D104 — no longer always cwd-less; an absent cwd still defaults to
-`env.cwd`). The candidates the operator picks from come from the
-[launch-cwd discovery routine](sessions/launch-cwd-discovery.md).
+**Launch cwds** — what a session starts in:
 
-## What the in-pod CLI sends (D104)
+- `Config.LaunchCwd()` — the default: `env.json`'s `cwd` joined onto the work root once.
+- `session.Manager.resolveCwd` — the **per-session tmux seam**: an empty request falls back to
+  `LaunchCwd()`, anything else goes through the rule. The one resolved string feeds **both** the
+  seeded registry cwd and the tmux launch target, so seed-form, match-form and launch-target are
+  identical.
+- `headless.Engine.Create` — the **headless seam**, with the same semantics in a separate
+  implementation: the default unless the request carries a non-empty cwd.
 
-The connect CLI (see [sessions/connect-cli.md](sessions/connect-cli.md)) resolves a launch cwd for
-every create and sends it as that localhost create cwd, so it round-trips through the **same single
-rule**. It comes from one of three places — the caller's pwd on a create with no interactive step, a
-row picked on the picker's New tab, or `--cwd`:
+**Repo roots** — the same rule applied to each configured repo dir rather than to a launch cwd, by the
+[launch-cwd discoverer](sessions/launch-cwd-discovery.md) and by the `kc project` env-wide fan-out.
 
-- the caller's **pwd**, sent **absolute**, so `ResolveLaunchCwd` returns it verbatim and the recorded
-  cwd matches future pwd filters (D082);
-- a chosen **candidate** row is its own `/work`-relative string (e.g. `KubeCoder/worker`), sent
-  verbatim → `ResolveLaunchCwd` re-roots the relative string onto `/work` once
-  (`/work/KubeCoder/worker`);
-- the New tab's **target row** (`Current folder (…)` / `Requested folder (…)`) sends the **absolute**
-  target path, not the display label, for the same reason the pwd is sent absolute;
-- `--cwd <path>` is the one value the CLI resolves itself, because a relative one is
-  **caller-cwd-relative** while the New tab's relative candidates are `/work`-relative by design —
-  the two would otherwise collide on this single rule. `Deps.resolvedLaunchCwd`
-  (`internal/sessioncli`) makes a **relative** `<path>` absolute against the calling process's
-  working directory before it is sent, so `kc session --cwd sub` run in `/work/Repo` launches in
-  `/work/Repo/sub` rather than `/work/sub`. An **absolute** `<path>` and the **empty string** pass
-  through unchanged — the empty string is how `--cwd ""` forces the `env.cwd` default, so it must
-  not become the caller's pwd. The transform is pure: it still performs **no existence check**, and
-  a missing dir degrades via the launch-time existence fallback below (D091), not a CLI error.
+Three create paths feed a caller-chosen cwd into the launch family: the localhost `POST /local/sessions`
+carries the connect CLI's chosen cwd, surface-③ `POST /sessions` carries an optional one (D104; absent
+falls back to the default), and the headless create carries its own.
 
-Matching (pre-highlight) and rendering happen in **display** space; only the canonical
-candidate/absolute form is ever sent, so a chosen folder round-trips to the exact directory the operator
-picked.
+`kc project` has a **second, different** cwd rule of its own — a component's explicit `cwd` wins,
+otherwise the component key names a subfolder and the reserved `root` key means the repo root itself.
+That one resolves against the repo root, not the work root; see [project.md](project.md).
+
+## What the CLI sends (D104)
+
+The connect CLI resolves a launch cwd for every create and sends it on the localhost create, so it
+round-trips through the same single rule. It comes from one of three places:
+
+- the caller's **pwd**, sent **absolute**, so the rule returns it verbatim and the recorded cwd matches
+  future pwd filters (D082);
+- a **candidate row** picked on the New tab, which is its own work-root-relative string (e.g.
+  `KubeCoder/worker`), sent verbatim so the rule re-roots it once. The New tab's *target* row sends the
+  **absolute** target path rather than its display label, for the same reason the pwd is absolute;
+- **`--cwd <path>`** — the one value the CLI resolves itself. A relative `--cwd` is
+  **caller-cwd-relative** while the picker's relative candidates are work-root-relative, and the two
+  would otherwise collide on this single rule. So the CLI makes a relative `--cwd` absolute against the
+  calling process's working directory before sending: `kc session --cwd sub` run in `/work/Repo`
+  launches in `/work/Repo/sub`, not `/work/sub`. An absolute path and the **empty string** pass through
+  unchanged — the empty string is how `--cwd ""` forces the default, so it must not become the caller's
+  pwd. The transform performs **no existence check**.
+
+Matching and rendering happen in **display** space; only the canonical candidate or absolute form is
+ever sent, so a chosen folder round-trips to the exact directory the operator picked.
 
 ## Launch-time existence fallback
 
-The resolved directory may be stale or deleted (a renamed manifest cwd, a removed project). Rather
-than brick the env at the launch-claude step, the launcher's shared `prepareLaunchDir` — reached by
-**both** launch halves, `SpawnSession` (create) and `LaunchSession` (clear/restore) — degrades a
-**missing** dir to a fallback — the work root if it exists, else `$HOME` — and launches there with a
-loud `slog.Warn` (D091). The fallback is strictly local: it changes only the tmux `cd` target, never
-the registry's seeded/recorded cwd, which stays the original resolved value (D081). A bad cwd makes
-the env come up with a warning, not fail.
+The resolved directory may be stale — a renamed manifest cwd, a removed project. Rather than brick the
+env at the launch step, the tmux launcher's shared `prepareLaunchDir`, reached by **both** launch
+halves, degrades a **missing** directory to the work root if it exists, else the home, and launches
+there with a loud warning (D091). The fallback is strictly local: it changes only the tmux `cd` target,
+never the registry's recorded cwd, which stays the original resolved value. A bad cwd makes the env
+come up with a warning rather than fail.
 
-The operator-facing *display* of a cwd (relative-under-`/work`) is a separate render-layer concern
-(D087); the canonical recorded form is always the absolute path. The session picker's display side is
-in [sessions/connect-cli.md](sessions/connect-cli.md).
+**The headless kind has no such fallback** — the resolved cwd goes straight onto the subprocess, so a
+missing directory fails the spawn.
+
+The operator-facing *display* of a cwd, relative under the work root, is a separate render-layer
+concern (D087); the canonical recorded form is always absolute. The display side is in
+[sessions/connect-cli.md](sessions/connect-cli.md).

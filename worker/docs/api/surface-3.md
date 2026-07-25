@@ -5,7 +5,17 @@ controller (south). It is a plain `net/http` mux bound on the control port (`0.0
 Routes hold **no logic**: each delegates to the runtime's capability, setup, or session seam and
 serialises the result. The contract is `api/worker-api.md`.
 
+Two conventions bind every route here. Write bodies are decoded **forgivingly** everywhere, so a
+malformed body is never a 4xx — it falls back to defaults. And the bearer wrap is applied **per
+route**, not as mux middleware, so a newly added route is unauthenticated until its author wraps it
+([auth.md](auth.md)).
+
 ## The routes
+
+The table below is a reading aid. The **authoritative** list is the shared route fixture
+(`contracts_fixtures/surface3_routes.json`), asserted against the live mux by the server suite with a
+negative self-check so one-sided path or status drift fails; the controller's worker-client test reads
+the same fixture. Add a route there, not only here.
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
@@ -20,7 +30,7 @@ serialises the result. The contract is `api/worker-api.md`.
 | `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
 | `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`); see below |
-| `GET /sessions/headless/{name}/log` | bearer | condensed-log head/tail (MCP `get_log`; condensed lines only) |
+| `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |
 | `GET /projects` | bearer | the **env-wide** project list (fan-out over the env's repos); see below |
@@ -44,7 +54,9 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   `SessionStartRequest{Cwd}` **forgivingly** — a present `cwd` launches (and records, D081) the
   session in that directory through the single rule (D091); an absent/empty/malformed/extra-field
   body defaults to the env's cwd and never 4xxs (D104). The candidate cwds come from the
-  [launch-cwd discovery routine](../sessions/launch-cwd-discovery.md).
+  [launch-cwd discovery routine](../sessions/launch-cwd-discovery.md). Its **response** is the pure
+  session result with `deliverable` stripped — that field belongs to the localhost create, whose caller
+  has a window to route to ([localhost-subpath.md](localhost-subpath.md)); the controller has none.
 - **The live-rename push (`POST /env-name`).** The controller pushes the env's new display name here
   on a rename so the running pod's `/run/kubecoder/env-name` file (which feeds the in-pod shell
   prompt) reflects it without a restart. The body is the inline `{"name": "<trimmed>"}` — **not** a
@@ -55,7 +67,8 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   problem+json, but that 500 is **worker-internal best-effort** — the controller treats the push as
   best-effort and swallows any failure (CT-07), so it is an honest internal-failure code we report,
   **not** a controller-relied-on contract guarantee (the wire contract lists `[204, 401]`).
-## The headless session drive (surface z, slice 075)
+
+## The headless session drive
 
 The worker exposes **one drive primitive** for the [headless engine](../sessions/headless-engine.md)
 that serves two consumers (the MCP toolset and the `kc session` CLI) — not one toolset mirrored. Both
@@ -94,7 +107,7 @@ with no SSE body.
 
 - **Errors** are RFC 9457 problem+json (see [problem-json.md](problem-json.md)).
 
-## The remote project-command surface (slice 076)
+## The remote project-command surface
 
 Two routes expose the [`kc project`](../project.md) runner **remotely**, so the north MCP adapter (a
 controller ① client) can list an env's projects and run its curated automation without an interactive

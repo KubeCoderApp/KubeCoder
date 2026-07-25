@@ -17,8 +17,9 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
 
 ## The session model — queue-less, one message in flight
 
-- **Status** ∈ `starting | idle | busy | interrupting | ended | error`. `Create` registers a session
-  `starting → idle` with no subprocess spawned yet (it allocates the empty on-disk log and returns a
+- **Status** ∈ `idle | busy | interrupting | ended | error`. (The contracts enum also carries
+  `starting`, which the worker never assigns — no snapshot ever reports it.) `Create` registers a
+  session **directly as `idle`** with no subprocess spawned yet (it allocates the empty on-disk log and returns a
   status snapshot; `sessionId` is empty until the first turn).
 - **`Send` has no queue.** A `send` to a session that is not `idle`/`error` returns `ErrBusy` (the
   HTTP layer maps it to **409 `session-busy`**) — never an enqueue. `send` flips status to `busy`

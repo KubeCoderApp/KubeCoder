@@ -1,66 +1,88 @@
 # Startup & lifecycle
 
-What the worker does when it boots, what runs in the background, and how it shuts down. The worker
-is the in-pod agent — one per env pod — that sets the environment up and serves a small REST surface
-to the controller; it is a pure consumer of the controller and never originates a call to it (D002,
-D033). Its job is narrow: wire GitHub auth, render Claude's config, launch/resume Claude in tmux, and
-run the VS Code tunnel on request (D033). The controller clones the repos and delivers config
-declaratively, so the worker never clones (D045).
+What the daemon does on boot, what runs in the background, and how it shuts down. The worker is the
+in-pod agent — one per env pod — that sets the environment up and serves surface ③ to the controller.
+Its job is narrow: wire GitHub auth, render Claude's config, launch or resume Claude in tmux, and run
+the VS Code tunnel on request (D033). The controller clones the repos and delivers config
+declaratively, so the worker never clones (D045), and the **serve path originates no controller call**
+(D002) — the CLI modes that do are a separate arm of the binary
+([cli-tree.md](cli-tree.md)).
 
 ## The wiring chain
 
-`run()` (`cmd/worker/main.go`) builds the runtime in a fixed order: `config.Load` reads the input
-(see [config-input.md](config-input.md)) → it establishes the per-pod `/run/kubecoder/env-name` file
-from `cfg.EnvName` (`establishEnvName`: a name writes it, an unset name removes it — non-fatal, on
-**every** startup since `/run` is per-pod, and **not** a gating `BuildSteps` step) → `session.NewManager`
-over a `setup.Launcher` → `notify.New` hub → `runtime.New` ties together the config, the claude-code
-and code-tunnel capabilities, the session manager, and the hub. `setup.BuildSteps` then derives the
-ordered gating steps and seeds the `setupstate.SetupState` from their names (see
-[setup/state-machine.md](setup/state-machine.md)). The surface-③ `POST /env-name` route keeps the
-env-name file live when the controller renames the env (see [api/surface-3.md](api/surface-3.md)).
+`run()` builds the runtime in a fixed order:
+
+1. `config.Load` reads the input ([config-input.md](config-input.md)).
+2. `establishEnvName` writes or removes `/run/kubecoder/env-name` — non-fatal, on **every** startup
+   since `/run` is per-pod, and deliberately **not** a gating step.
+3. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
+   every consumer that needs them — the holder into both the session manager and the claude-code
+   capability, the authority into the manager, the headless engine and the drive coordinator. One
+   instance each is what makes them authoritative.
+4. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
+   failed sweep warns and never gates startup.
+5. The session manager, the headless engine, the two capabilities, the launch-cwd discoverer and the
+   project service are constructed and tied together by `runtime.New`, with the drive coordinator and
+   the project service injected after.
+6. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
+   ([api/notifications.md](api/notifications.md)).
+7. One shared payload-less `status-changed` closure is built and injected into the **three** `/status`
+   producers — the session registry writer, the tunnel status setters and the setup-status holder.
+8. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
+   ([setup/state-machine.md](setup/state-machine.md)).
+
+The MCP handler is built before any listener binds, and a failure there **returns from `run()`** — a
+bad tool definition kills the process at startup rather than surfacing as a broken tool later.
 
 ## The background goroutines
 
-Three things run off the request path, sharing one `context.Context` cancelled on shutdown:
+Four things run off the request path:
 
-- **The gating setup run** (`setupstate.RunSetup`) — shells out to git/tmux/the VS Code CLI; it
-  drives `/readyz` to ready (see [setup/state-machine.md](setup/state-machine.md)).
-- **The advisory setup sequence** (`setup.RunAdvisorySetup`) — apt + the manifest's `setup:`
-  commands; decoupled from readiness (see [setup/advisory.md](setup/advisory.md)).
-- **The session reaper** (`Manager.RunMonitor`) — see [sessions/status-machine.md](sessions/status-machine.md).
+- **The gating setup run** — drives `/readyz` to ready
+  ([setup/state-machine.md](setup/state-machine.md)). It takes no context; it is bounded by its own
+  step list.
+- **The advisory setup sequence** — apt plus the manifest's `setup:` commands, decoupled from
+  readiness ([setup/advisory.md](setup/advisory.md)).
+- **The session reaper** ([sessions/status-machine.md](sessions/status-machine.md)).
+- **The headless idle reaper** ([sessions/headless-engine.md](sessions/headless-engine.md)).
+
+The last three share the one background context cancelled on shutdown.
 
 ## The three listeners
 
-The worker binds three HTTP servers, each on its own error channel (`serveLoop`):
-
 | Port | Bind | Surface |
 | --- | --- | --- |
-| control (44555, D063) | `0.0.0.0` | the token-protected control API, surface ③ ([api/surface-3.md](api/surface-3.md)) |
+| control (44555 default, D063) | `0.0.0.0` | the token-protected control API, surface ③ ([api/surface-3.md](api/surface-3.md)) |
 | 44556 | `127.0.0.1` | the unauthenticated localhost session sub-path ([api/localhost-subpath.md](api/localhost-subpath.md)) |
 | 44557 | `127.0.0.1` | the loopback MCP server ([api/mcp-server.md](api/mcp-server.md)) |
 
-The control port defaults to 44555 but the controller injects the real one (D004); 44556 and 44557
-are fixed, adjacent high ports chosen so they never collide with a catalog or app port in the shared
-pod network namespace (the D063 reasoning). The loopback bind on the latter two excludes **off-pod**
-callers — they carry no bearer token and are unreachable on the pod IP — but deliberately trusts every
-co-pod container (the [pod-internal trust model](../../docs/platform/pod-internal-trust.md)).
+The control port defaults to 44555 but the controller injects the real one (D004); the other two are
+fixed adjacent high ports, chosen so they never collide with a catalog or app port in the shared pod
+network namespace. Each address comes from a named const in the package that owns it, so the listener
+and its client cannot drift.
 
-A non-`ErrServerClosed` error from **any** of the three listeners is fatal and returned (the process
-exits non-zero), symmetric across all three — so a bind/serve failure on the localhost or MCP
+The loopback bind on the latter two excludes **off-pod** callers — they carry no bearer token and are
+unreachable on the pod IP — but deliberately trusts every co-pod container
+([pod-internal trust model](../../docs/platform/pod-internal-trust.md)).
+
+Each listener runs on its own goroutine with its own error channel. A non-`ErrServerClosed` error from
+**any** of the three is fatal and returns from `run()`, so a bind failure on the localhost or MCP
 listener is observed at startup rather than silently swallowed until shutdown.
 
 ## Graceful shutdown — SIGTERM, not preStop
 
-There is **no pod preStop hook**. Teardown is a `signal.Notify` handler on SIGTERM/SIGINT inside
-`serveLoop`. On the signal the worker, in order: stops the background context (so the monitor
-quiesces first, before the flip), flips every running session to `was-running` and persists the
-registry (see [sessions/status-machine.md](sessions/status-machine.md)), **broadcasts a shutdown
-signal on both SSE hubs so the two long-lived stream handlers (`/notifications` and
-`/local/sessions/events`) end promptly** — a plain `http.Server.Shutdown` does **not** cancel their
-in-flight request contexts, so without this drain the first `Shutdown` would block on a parked
-handler for the full grace window — then gracefully `Shutdown`s each of the three servers with **its
-own** `context.WithTimeout` deadline (so the localhost and MCP listeners never inherit an
-already-expired context from the control listener's `Shutdown`), then returns cleanly. The kubelet's
-default 30s grace is ample for the sub-second registry persist and the SSE drain, which is why a
-SIGTERM handler is sufficient and a preStop hook is unnecessary. (A fatal listener bind/serve failure
-returns from `serveLoop` *before* this teardown, so neither the flip nor the drain runs on that path.)
+There is **no pod preStop hook**. Teardown is a signal handler on SIGTERM/SIGINT. On the signal the
+worker, in order:
+
+1. stops the background context, so the monitor quiesces **before** the flip;
+2. flips every running session to `was-running` and persists the registry
+   ([sessions/status-machine.md](sessions/status-machine.md));
+3. **broadcasts a shutdown signal on both SSE hubs** so the long-lived stream handlers end promptly. A
+   plain `Shutdown` does **not** cancel an in-flight request context, so without this drain the first
+   `Shutdown` would block on a parked handler for the whole grace window;
+4. gracefully shuts down each of the three servers with **its own** timeout, so the localhost and MCP
+   listeners never inherit an already-expired context from the control listener's shutdown.
+
+The kubelet's default 30s grace is ample for a sub-second registry persist and the SSE drain, which is
+why a signal handler suffices and a preStop hook is unnecessary. A fatal listener error returns
+*before* this teardown, so on that path neither the flip nor the drain runs.

@@ -27,6 +27,6 @@ misread the multi-value case. A read that errors (git exits 1 because the key is
 
 Because `HOME` is the shared durable home where these values are already set, the step issues **zero**
 `git config --global` writes in steady state — so it never acquires `~/.gitconfig.lock`, and a
-stranded lock from a prior interrupted write no longer bricks the env on every later start. The step
+stranded lock from an interrupted write cannot brick the env on a later start. The step
 does **not** manage the lock file itself (scope boundary). The `~/.git-credentials` write stays
 **unconditional**: it takes no lock, and rewriting it correctly absorbs a rotated token.

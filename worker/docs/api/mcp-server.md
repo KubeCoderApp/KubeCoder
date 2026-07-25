@@ -3,41 +3,58 @@
 A third listener, bound to `127.0.0.1:44557` only, serves an MCP server over Streamable HTTP for the
 in-pod Claude to call (D074). Like the localhost session sub-path, the loopback bind excludes
 **off-pod** callers — it carries no bearer token and is unreachable on the pod IP — while deliberately
-trusting every co-pod container (the [pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
+trusting every co-pod container
+([pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
+
+The MCP handler is the http server's **root handler**; there is no mux on that port, so the server
+answers on any path. The `/mcp` path is a registration convention only — it exists to build the URL
+written into `~/.claude.json` and appears in one log line.
 
 ## Why Streamable HTTP, why loopback
 
-The in-pod Claude is the MCP client and can't tune an SSE transport, so Streamable HTTP is the
+The in-pod Claude is the MCP client and cannot tune an SSE transport, so Streamable HTTP is the
 workable in-pod transport. The server is registered into `~/.claude.json` automatically at setup (see
 [../setup/claude-launch.md](../setup/claude-launch.md)) so a freshly launched Claude discovers it with
-no operator action; the registration URL (`MCPURL`) is byte-identical per pod, keeping the merge
-idempotent on the shared home.
+no operator action, and the registration URL is byte-identical per pod, keeping the merge idempotent
+on the shared home.
+
+A malformed or unhandled tool definition is a **startup** failure: the handler is built before any
+listener binds, so the process exits rather than serving a broken toolset.
 
 ## The two tools
 
-`NewServer` (`internal/mcp`) registers exactly the tools parsed from the tool-definition bytes
-imported from the contracts package — their names, descriptions, and input schemas are served
-**verbatim** from those defs (a def with no matching handler is a build error):
+Names, descriptions and input schemas are served **verbatim** from the tool-definition artifact
+embedded in the generated contracts package ([../contracts.md](../contracts.md)) — no consumer
+re-lists them, and a definition with no matching handler fails startup.
 
-- **`notification`** — forwards an agent notification.
-- **`clear`** — clears the calling session; it reads which session is calling from the per-request
-  `X-Kubecoder-Session-Name` header (`HeaderSessionName` — the same constant the `~/.claude.json`
-  registration writes, so a rename can't silently break it), which Claude expands from
-  `${KUBECODER_SESSION_NAME}` at connect time.
+- **`notification`** — takes a required `message` string and forwards an agent notification.
+- **`clear`** — takes **no arguments**; it clears the calling session, reading which session is calling
+  from the per-request `X-Kubecoder-Session-Name` header. That header name is the same constant the
+  `~/.claude.json` registration writes, so a rename cannot silently break it, and Claude expands its
+  value from `${KUBECODER_SESSION_NAME}` at connect time. A blank or absent header is a tool error and
+  forwards nothing.
+
+The SDK's low-level registration path performs **no argument validation against the served schema**,
+which is why the `notification` handler validates by hand: an empty or missing message is a tool error
+and forwards nothing.
 
 A tool call performs **no local action and decides nothing** — it forwards onto the notification hub
-(see [notifications.md](notifications.md)) for the controller to act on, keeping the worker a pure
-server (D002).
+([notifications.md](notifications.md)) for the controller to act on, keeping the worker a pure server
+(D002).
 
-The tool **result is honest about delivery**. After validating its arguments, each tool reads whether
-a controller subscriber is connected (the **notify** hub's `SubscriberCount() > 0` at emit time — a
-non-atomic read, D103; the open-session channel shares the non-atomicity but **not** the rule, since
-it counts only subscribers that would accept the signal, see
-[localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware-d143)), always attempts the best-effort
-forward, then returns **success** when a subscriber was connected and a **tool error** ("not
-delivered … retry") when none was — so a forward dropped into an empty hub (the controller-reconnect
-window) surfaces to the agent as a retryable failure instead of a false success. The full-channel
-drop (a live subscriber whose buffer is full) is **not** detected, and the tool **schema is
-unchanged** — only the undelivered-path result text/`IsError` differs. Validation errors
-(missing/empty message; no resolvable calling session) still short-circuit before this step and
-forward nothing.
+## Honest delivery
+
+The tool **result is honest about delivery**. After validating its arguments, each handler reads
+whether a controller subscriber is connected — the notify hub's subscriber count at emit time, a
+non-atomic read — always attempts the best-effort forward, then returns **success** when a subscriber
+was connected and a **tool error** ("not delivered … retry") when none was. A forward dropped into an
+empty hub during the controller's reconnect window therefore surfaces to the agent as a retryable
+failure instead of a false success.
+
+The full-channel drop — a live subscriber whose buffer is full — is **not** detected, and the tool
+schema is unchanged: only the undelivered path's result text and error flag differ. Results are
+tool-level errors, never protocol errors.
+
+The open-session channel shares the non-atomicity but **not** the rule: it counts only subscribers that
+would accept the signal (see
+[localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware-d143)).

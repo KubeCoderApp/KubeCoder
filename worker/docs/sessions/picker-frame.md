@@ -1,0 +1,75 @@
+# The picker's chrome, keymap and frame budget
+
+How the two-tab picker paints itself and what it does with a short terminal. The program's role and
+its tabs are in [connect-cli.md](connect-cli.md).
+
+The tab bar renders both labels — `New` and `Reconnect (<count>)`, each space-padded to ` Label ` —
+with the selected one inverted onto a purple background and the other in a light foreground.
+Reconnect carries its row count so an empty list reads `Reconnect (0)` rather than looking broken.
+
+The whole keymap: **←/→** switch tabs, **↑/↓** (with their `k`/`j` aliases) move the *selected* tab's
+cursor, **Enter** chooses, and **Esc**/**Ctrl+C** close. Both pairs **clamp** at their edges rather
+than wrapping — with two tabs a wrap would read as a jump rather than a step — and each tab keeps its
+**own** cursor, so switching away and back leaves the other tab's highlight where the operator left
+it. Every other key falls through inert. There is no vim alias for the tab switch: `k`/`j` were
+already bound before the rework, whereas a tab-switch alias would be a new binding rather than a
+preserved one.
+
+**Enter on an empty list does nothing** — one rule for both tabs, not a guard bolted onto one. In
+practice only Reconnect ever empties; the New tab's builder always yields at least the target row.
+
+**Esc means the same thing on both tabs**: close, having started and opened nothing (exit 0). The two
+tabs share **one** closing outcome, and it is the kind that carries no cwd — only a create outcome
+carries one — so a close can never reach a create.
+
+Both tabs render the **same shape**, assembled in one place:
+
+```
+(blank)   ─┐
+tab bar    ├─ glued to the TOP of the viewport
+(blank)   ─┘
+[↑]        only when rows are hidden above
+rows…      the windowed row block, scrolling between the glued edges
+[↓]        only when rows are hidden below
+(blank)    one filler line, or as many as it takes to push the footer down
+footer     glued to the BOTTOM of the viewport
+```
+
+The footer is the constant `Esc to cancel`, and **there is always at least one blank line above it**:
+the footer is the frame's last line, never the line directly under a row. The two scroll indicators
+sit **inside** the glued edges, because they mark the rows and so travel with the rows rather than
+with the chrome.
+
+**Every frame fits the viewport it knows.** The scroll budget is derived from the frame that is
+actually rendered, rather than from hand-carried constants that drift away from it: one shared
+non-row cost (`tabFrameFixedRows` — the three glued top lines, both scroll indicators, one filler
+line and the footer) plus each tab's real per-row cost (a Reconnect row is two lines with a blank
+separator *between* rows, so v rows cost 3v−1; a New row is one line, so v rows cost v). On any
+terminal height the frame fits and the footer stays visible, down to a viewport too short for even
+one row — which yields an **empty** window rather than forcing a row on screen, because an alternate
+screen has no scrollback and a row past the bottom edge is **lost**, not scrolled. Shorter still and
+the chrome alone stops fitting: the assembly never costs fewer than **five** lines — the three glued
+top lines, one filler and the footer — plus one for each scroll indicator that renders. There the
+frame drops **leading** lines, so the footer — the line the operator needs, and the one an alternate
+screen would otherwise silently eat — always survives. (The exact height at which that bites is a
+property of the frame assembled, not of the reserved fixed cost. The drop can only fire with an
+**empty** row block — a row appears only once the height covers `tabFrameFixedRows` plus that row's
+cost, which already exceeds the floor the drop needs — so the per-tab row costs never reach it. It is
+keyed on the indicator count alone: heights ≤4, ≤5 and ≤6 for zero, one and two indicators, the same
+on **both** tabs and always below `tabFrameFixedRows`.)
+
+Reserving **both** indicators unconditionally is what keeps that arithmetic non-circular (whether
+either appears depends on the very window being computed), at a deliberate one-row over-reservation:
+whenever only one shows, its reserved row becomes an extra filler line. Priced out, the New tab shows
+zero rows at heights 1–7 and its first row at 8; Reconnect shows zero at 1–8 and its first at 9.
+Solving it exactly would need a fixed point to win one row on terminals under nine rows tall — not
+worth the circularity, and the requirement (the frame fits, the footer stays visible, on **any**
+height) holds either way.
+
+The exception is a frame rendered **before the program knows its size**, which has no viewport to fit
+and so renders unbounded. Bubble Tea reports the size only when its **output** is a terminal — while
+the picker gates on **stdin** being one, so `kc session > file` never learns a size at all. Rendering
+nothing until sized would blank that case permanently, so unbounded is the honest answer; it is the
+one frame that may overflow. Where a size *is* coming, the sized re-render normally replaces the
+frame before the renderer's next flush — normally, not always: it is a race with the flush tick, so
+the worst case is a brief flicker rather than lost content.

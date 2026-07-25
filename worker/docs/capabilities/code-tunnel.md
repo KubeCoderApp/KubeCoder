@@ -1,9 +1,19 @@
 # The code-tunnel capability
 
 The worker runs the VS Code CLI `code tunnel` so the operator can attach a local VS Code to the env
-pod (D042). `capability.CodeTunnel` (`internal/capability/codetunnel.go`) is the state machine; the
-tunnel is **always enabled and auto-started by default** (D057), matching the "one box, many shells"
-model, though autoStart is a manifest flag and an inactive tunnel can be started later via the API.
+pod (D042). `capability.CodeTunnel` (`internal/capability/codetunnel.go`) is the state machine.
+
+Two gates, and they are different questions. **Enablement** is purely "does the input carry a
+`codeTunnel` block": with none, the tunnel routes answer `409 capability-unavailable` and neither
+tunnel setup step exists at all. **Auto-start** is that block's own `autoStart` flag, which decides
+only whether the `start-tunnel` step is enabled; an inactive tunnel can always be started later over
+the API ([../setup/state-machine.md](../setup/state-machine.md)). That both are on for a normal env
+(D057, matching the "one box, many shells" model) is a controller-side manifest default, not a worker
+property.
+
+Every status transition fires the `status-changed` poke from inside the setter that writes it — both
+setters, the direct one and the identity-gated one the asynchronous stdout reader uses — so the
+controller re-reads `/status` on each of them ([../api/notifications.md](../api/notifications.md)).
 
 ## Spawn, parse, state
 
@@ -87,5 +97,5 @@ channel/version drifts across. The glob cannot match `code_tunnel.json`, the hos
 sibling `forwarding-*` / `agent-host-*` locks (distinct prefixes), so the tunnel identity and
 host-token are left untouched. A missing lock (fresh env / first start) is a no-op.
 
-The worker no longer unregisters the tunnel on shutdown — a periodic controller reaper now owns all
-reclaim of the durable dev-tunnel registration slot.
+The worker never unregisters the tunnel on shutdown; `Stop` terminates the process and nothing more.
+A periodic controller reaper owns all reclaim of the durable dev-tunnel registration slot.

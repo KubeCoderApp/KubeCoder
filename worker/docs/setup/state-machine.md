@@ -1,34 +1,55 @@
-# The setup state machine
+# The gating setup state machine
 
-Bring-up runs once at pod startup, in order, in a background goroutine (the steps shell out to
-git/tmux/the VS Code CLI), and gates `/readyz` (D033). `internal/setupstate` is the machine;
-`setup.BuildSteps` defines the steps.
+The worker's readiness is a linear run of named steps. `setup.BuildSteps` derives the ordered list,
+`setupstate.New` seeds the state from the step names, and `setupstate.RunSetup` walks it on a
+background goroutine. `/readyz` is 200 iff the run completed; `/status` reports the same phase.
 
-## The gating steps
+## The steps
 
-`BuildSteps` (`internal/setup/steps.go`) is the **single** place that defines the order and which
-steps are enabled:
+| # | Step | Present | Enabled | Body |
+| --- | --- | --- | --- | --- |
+| 1 | `github-auth` | always | always | [github-auth.md](github-auth.md) |
+| 2 | `render-claude-md` | always | always | the preamble, the hook and `settings.json` — [claude-md-template.md](claude-md-template.md), [claude-launch.md](claude-launch.md) |
+| 3 | `launch-claude` | always | always | `Sessions.RestoreAll()` — [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) |
+| 4 | `retain-vscode-server` | iff a `codeTunnel` block exists | always | `CodeTunnel.RetainServer()` |
+| 5 | `start-tunnel` | iff a `codeTunnel` block exists | iff its `autoStart` is set | `CodeTunnel.Start()` |
 
-1. `github-auth` — wire git identity + credentials ([github-auth.md](github-auth.md))
-2. `render-claude-md` — render config + install the hook ([claude-launch.md](claude-launch.md))
-3. `launch-claude` — `Sessions.RestoreAll()`, restoring the whole registry (an empty registry seeds
-   one fresh `claude` **only when `claudeCode.autoStart`**; otherwise the step completes with no
-   session; see [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md))
-4. `retain-vscode-server` *(tunnel only)* — redirect the VS Code server tree onto the persistent
-   shared home; **always enabled when the tunnel capability is present**, independent of autoStart,
-   because an API-triggered start later must still find the redirect in place (D088)
-5. `start-tunnel` *(tunnel only)* — enabled only when `autoStart`; otherwise reported skipped and
-   started later via the API. A `login_required` outcome is not a failure.
+Presence of the two tunnel steps keys off `Config.TunnelEnabled()`, which is exactly
+`cfg.Env.CodeTunnel != nil` — see [../capabilities/code-tunnel.md](../capabilities/code-tunnel.md).
+`retain-vscode-server` is enabled independently of `autoStart`, because a start triggered later over
+the API must still find the server-tree redirect in place.
 
 The worker does **not** clone — the controller does (D045) — so there is no clone step.
 
-## Run + report
+## Phases and failure
 
-`RunSetup` (`setupstate/state.go`) executes the steps in order: a disabled step is reported `skipped`;
-an enabled step goes `in-progress` → `done`. The **first failure stops the run** and records the
-error, leaving the worker not-ready — so the pod never becomes Ready, which is the correct loud
-signal. `SetupState` is thread-safe; `/readyz` and `/status` snapshot it under the lock, reporting the
-phase (`setting-up` / `ready` / `error`) and per-step status.
+Three phase slugs: `setting-up` → `ready`, or `error`.
 
-The apt + `setup:` command sequence is **not** a gating step — it runs separately as an advisory
-background phase that never affects `/readyz` (see [advisory.md](advisory.md)).
+A **disabled** step is recorded as skipped and the run continues. An **enabled** step is started, then
+run. The **first error stops the machine**: the step records the message, the phase flips to `error`,
+and `RunSetup` returns — no retry, no continuation, every later step left pending. Only a clean pass
+through every step flips `ready`. A failed bring-up therefore keeps the pod out of Ready, which is the
+intended loud signal.
+
+`start-tunnel` **can never fail the machine**: its body discards `Start()`'s result and returns `nil`
+unconditionally. Whatever the tunnel does — including coming up needing a device login — is not
+observed here.
+
+Within `render-claude-md` the split matters: the preamble render, the hook script and
+`~/.claude/settings.json` gate the step, but `SeedLauncherConfig` returns nothing and is best-effort,
+so a `~/.claude.json` merge that declines to write (see
+[claude-json-write-discipline.md](claude-json-write-discipline.md)) cannot fail readiness.
+
+## What is deliberately outside the machine
+
+- **The advisory phase** — its own goroutine, returning no error, feeding a different holder.
+  [advisory.md](advisory.md).
+- **`establishEnvName`** — the `/run/kubecoder/env-name` file is cosmetic and non-fatal, written on
+  every startup rather than as a step. [../config-input.md](../config-input.md).
+
+## Reading the state
+
+`Snapshot()` copies the step list under the state's mutex, so a concurrent `/readyz` or `/status`
+never observes a half-written step. `runtime.SetupReport()` is the single accessor, and it answers
+`{ready: false, phase: "setting-up"}` when the state has not been installed yet — a request landing
+before `BuildSteps` finishes gets a truthful not-ready answer rather than a nil dereference.

@@ -5,7 +5,7 @@ today, done right: create a headless (programmatic) session, drive it synchronou
 it. They are flat under `kc session` (no `headless <verb>` nesting) and dial the worker's **localhost
 sub-path** (`127.0.0.1:44556`) through `localclient` — they add **no** worker→controller surface
 (D002). This is the CLI-shaped consumer of the one headless drive primitive (surface z); the MCP-shaped
-consumer (slice 076) is separate, and the MCP-only worker endpoints (the raw response SSE, `log`) have
+consumer is separate, and the MCP-only worker endpoints (the raw response SSE, `log`) have
 **no** CLI command. `internal/sessioncli` holds the decision logic; `internal/localclient` the client.
 
 `create-headless`/`interrupt`/`status`/`end` are ordinary buffered calls; `send` is the flagship

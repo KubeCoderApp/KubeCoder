@@ -77,7 +77,7 @@ no second registry/tmux implementation.
   worker-local `OpenRequest`, carrying only the optional **`windowId`** on exactly the terms
   `StartRequest` does, and decoded just as **forgivingly** — an empty/absent/malformed body yields
   `windowId` `""` and still opens the session, never a 4xx. (The route posted a `nil` body before
-  slice 071; it gained one because it emits the **same** signal a create does, so leaving it bodiless
+  it carries one because it emits the **same** signal a create does, so leaving it bodiless
   would fan every reconnect out to every window.) A known name emits one open-session signal carrying
   the name, the **registry's recorded cwd** (so a cross-folder reconnect opens in the session's own
   directory) and that window id, and returns the worker-local `OpenResponse` =
@@ -114,13 +114,13 @@ no second registry/tmux implementation.
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
   the in-pod client that consumes it is the connect CLI, which fetches the candidates before it
   constructs the picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)).
-- `GET /local/sessions/{name}` — the **unified status snapshot** for either kind (slice 075). It
+- `GET /local/sessions/{name}` — the **unified status snapshot** for either kind. It
   reshaped from the old summary-enriched connect-info `SessionView` to the `StatusSnapshot` the
   cross-kind Drive coordinator returns (interactive `attached` from the daemon-side tmux-attach
   detection; headless status/turn/sessionId/agent/model), with the same optional wake-on-idle `waitMs`
   (10 s ceiling) as ③. An unknown name is 404 `not-found`. `kc session status` (Task 04) is its first
   real in-repo consumer — `localclient.Client` exposed no single-session read before.
-- `DELETE /local/sessions/{name}` — the **unified end** (slice 075), kind-aware (headless teardown or
+- `DELETE /local/sessions/{name}` — the **unified end**, kind-aware (headless teardown or
   tmux stop) and idempotent (an unknown name is a 204 no-op), the same Drive coordinator as ③.
 - **The headless drive ops** — `POST /local/sessions/headless` (create), `POST
   /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` if busy), `GET

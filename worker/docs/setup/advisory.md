@@ -1,45 +1,54 @@
-# Advisory setup
+# The advisory setup phase
 
-The manifest's package installs and `setup:` commands run as an **advisory** background phase,
-decoupled from readiness (D068's slice). The env reaches Ready independent of it, and a setup-command
-failure is recorded but **never gates `/readyz`** — `RunAdvisorySetup` (`internal/setup/advisory.go`)
-runs in its own goroutine and never returns an error.
+`setup.RunAdvisorySetup` runs the env's package installs and the manifest's `setup:` commands on its
+own goroutine. It **returns no error and is not a `setupstate.Step`** — which is exactly why it cannot
+gate readiness: nothing it produces reaches the gating machine. It writes only to
+`setupstatus.Holder`, which `/status` reads and `/readyz` does not.
+
+The split is deliberate. Package installs and project bootstrap commands are slow and frequently
+broken in ways the worker cannot fix; blocking readiness on them would leave a perfectly serviceable
+env unreachable behind a failed apt mirror.
 
 ## The sequence
 
-1. `apt-get update` — always (does not use the launch cwd).
-2. `apt-get install -y <packages>` — skipped (no invocation) when the manifest lists no packages;
-   the elevated `apt-get` runs under the NOPASSWD sudo grant.
-3. each `setup:` command — via a shell in the launch cwd, as the unprivileged user.
+1. **`apt-update`** — `sudo apt-get update`, always, with no cwd.
+2. **`apt-install`** — with no `packages` in the input the step is recorded skipped and **no
+   subprocess runs**; otherwise `sudo apt-get install -y <pkgs…>` under the NOPASSWD sudo grant.
+3. **`setup-1…N`** — one step per `setup:` entry, run through a shell in `Config.LaunchCwd()` with
+   `HOME` overridden to the env's home. That override decides where a `setup:` command's tool caches
+   and configs land; without it they would follow the ambient home instead of the env's.
 
-The sequence **continues through failures**: each step is recorded with its status and a 4 KiB output
-tail; the overall is `failed` if any step failed, `succeeded` if all succeeded/skipped, else `running`
-(an intermediate snapshot). If the launch cwd is missing, each `setup:` command is recorded failed
-(without spawning) rather than bricking the phase.
+If the launch cwd does not exist — the controller's clone never landed — **each** `setup-N` step is
+recorded failed, naming the missing directory, and no subprocess spawns. The context is checked
+between steps, not inside one, so shutdown stops the phase at the next boundary.
 
-## Step output to the container log (D108)
+## Status semantics
 
-In addition to the 4 KiB status tail, each executed step's **full, untruncated** combined
-stdout/stderr is relayed to the worker's **own stdout** — the env pod's `dev` (main) container log,
-so it is findable in `kubectl logs` / Headlamp. The relay goes to an injected `io.Writer` sink
-(`os.Stdout` in production), distinct from the slog stream on stderr, and each block is wrapped in a
-self-describing `===== setup step: <name> (<command>) — output begins/end (status: …) =====` framing
-so it stays attributable regardless of stream interleaving. This is **purely additive**: the 4 KiB
-tail is unchanged, and the relay is a side-effect-only write that does not alter the
-continue-through-failure sequence and never gates readiness. The two no-subprocess paths (the skipped
-`apt-get install` and the missing-cwd record-failed) have no output to relay. The bot deep-links the
-env-detail "Setup failed" block to this log (see the bot's status-formatting doc).
+The phase **continues through failures**: each step records its own status and the run proceeds. The
+overall verdict is `failed` if any step failed, `succeeded` once every step is succeeded-or-skipped,
+and `running` in between.
 
-## Publishing + the poke
+Each step keeps a **4 KiB tail** of its combined output in the status document — enough to see the
+error, bounded so a chatty install cannot bloat `/status`.
 
-Every transition publishes the per-step status to the `setupstatus.Holder`, so `GET /status` observes
-in-progress and final states. The holder's `Replace` — its **single writer** — is also where the
-payload-less **`status-changed` poke** on the notification hub is fired (D097/D126): the store and the
-poke are one operation, so the setup phase never has to remember a separate forward call, and the
-publish-then-fire ordering means the controller always re-reads the just-published status. The signal
-is the freshness poke for the **whole** `GET /status` document (session + tunnel + setup), not setup
-alone — the tunnel status setter and the session-registry writer fire the same signal from their own
-sole writers (see [../api/notifications.md](../api/notifications.md) and
-[../capabilities/code-tunnel.md](../capabilities/code-tunnel.md)). The poke is fire-and-forget and
-best-effort: with no controller subscribed the hub drops it, and it never blocks or alters the
-sequence. Between steps the goroutine honours its context and stops cleanly on shutdown.
+Every transition publishes through `setupstatus.Holder.Replace`, which fires the `status-changed`
+poke from inside the holder, under its own mutex, after the store — see
+[../api/notifications.md](../api/notifications.md). `Snapshot` returns a deep copy including a fresh
+step slice, so a reader can never alias the holder's state.
+
+## The pod-log relay (D108)
+
+Every **executed** step's full, untruncated combined output is relayed to the worker's own stdout —
+the env pod's main container log, so it is findable in `kubectl logs` and Headlamp. The sink is an
+injected `io.Writer`, distinct from the slog stream on stderr, and each block is framed:
+
+```
+===== setup step: <name> (<cmd>) — output begins =====
+…
+===== setup step: <name> — output end (status: <s>) =====
+```
+
+The 4 KiB tail is what the bot and controller can show; the pod log is where the whole transcript
+lives, and the framing is what keeps it attributable when streams interleave. The two paths that
+spawn no subprocess — a skipped `apt-install` and a missing-cwd failure — have nothing to relay. The
+bot deep-links its "Setup failed" block to this log.

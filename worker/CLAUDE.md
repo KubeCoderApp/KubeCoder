@@ -1,48 +1,55 @@
 # KubeCoder — Worker
 
-The worker is an in-pod agent — one instance per environment pod — that exposes a small
-per-env-token REST surface (surface ③) to the controller and sets the environment up: it
-wires GitHub auth, runs the manifest's setup hooks, renders the per-env Claude preamble to
-`/etc/claude-code/CLAUDE.md` (D137), launches/resumes Claude in tmux, and runs the VS Code
-code-tunnel on request. It is a
-consumer of the controller, never the leader — there is **no** worker→controller surface;
-all env config arrives declaratively via a mounted `env.json` plus pod env vars.
-
-It is a **native static Go binary** (`CGO_ENABLED=0`), shipped in a self-contained `scratch`
-image mounted into the env pod as a read-only ImageVolume at `/opt/kubecoder` (D121).
+The worker is the in-pod agent — one per environment pod. One static Go binary that is three things,
+selected by its own argv[0] basename: the **daemon** (`worker`) serving the controller's surface ③,
+the operator/agent **CLI** (`kc`), and the sibling-container exec transport (`cexec`).
 
 ## Environment
 
-- **The worker is a standalone Go module** under `worker/`
-  (`github.com/pvginkel/KubeCoder/worker`, go 1.24) in the `/work/KubeCoder` monorepo (the
-  Python apps are a uv workspace). The root `CLAUDE.md` and root `docs/` apply here.
-- Work scoped to `worker/`, commit to the single shared repository.
-- Wire types come from the generated `worker/internal/contracts/` package. **Never hand-edit
-  anything under `internal/contracts/`** — it is regenerated and drift-gated in CI.
+- **Standalone Go module** under `worker/` (`github.com/pvginkel/KubeCoder/worker`, go 1.24) — it is
+  **not** a uv workspace member, so `uv run pytest` never touches it. The root `CLAUDE.md` and root
+  `docs/` still apply.
+- Work scoped to `worker/`; commit to the single shared repository.
+- **Never hand-edit anything under `internal/contracts/`** — it is generated from
+  `packages/kubecoder-contracts` and drift-gated in CI.
+
+## Invariants to respect
+
+- **The daemon originates no controller call.** Nothing in the serve path imports
+  `internal/controllerclient`. The **CLI** modes are a different matter — `kc env sync`, `env rename`,
+  `env describe`, `catalog` and `status` dial surface ① for their own env as short-lived client
+  processes. Keep that split: a new *server*-path controller call is a design change.
+- **slog belongs to the daemon.** Every `kc` arm runs under a dead handler, so a CLI path with
+  something to say must print it through its injected writer.
+- **Every non-2xx the worker *renders* is problem+json** via `internal/problem` — never `http.Error`.
+- **Surface-③ routes carry the bearer wrap per route**, not as mux middleware: a new route is
+  unauthenticated until you wrap it.
+- Two generated artifacts must be regenerated and committed with the change that moves them: the Go
+  contracts projection and the `kc` CLI reference under `manual/docs/reference/cli/`.
 
 ## Specs + docs
 
-Slice artifacts and prior design live in `../KubeCoderSpecs` (requirements:
-`slices/archive/worker.md`; REST + input contract: `api/worker-api.md`). This subproject's design
-lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that alters a design or
-convention is not done until its doc (and, for a decision, the thin `DNNN` index) reflects it.
-The VS Code extension packaging/install model is
-[`docs/vscode-extension.md`](docs/vscode-extension.md).
+Wire contracts live in `../KubeCoderSpecs/api/`. This subproject's design lives in `docs/`, indexed by
+[`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done until its
+doc (and, for a decision, the thin `DNNN` index) reflects it.
 
 ## Testing
 
-Every feature ships with tests — a feature without a test is incomplete. Tests live beside the
-code as `*_test.go`; surface-③ tests drive the built handler through `net/http/httptest`; the
-setup state machine runs under `-race`. Patterns, seams, and the settled tmux/git
-real-coverage policy: [`docs/testing.md`](docs/testing.md).
+Every feature ships with tests — a feature without a test is incomplete. Tests live beside the code as
+`*_test.go`; surface-③ tests drive the built handler through `net/http/httptest`; fakes and the shared
+factory live in `internal/internaltest`. Patterns and the real-implementation policy:
+[`docs/testing.md`](docs/testing.md).
 
 ## Verification commands
 
-Run all of these from `worker/` and ensure they are clean before committing:
+Run from `worker/` and ensure all four are clean before committing:
 
 ```bash
-gofmt -l .        # must print nothing
+gofmt -l .        # must print nothing — it exits 0 even when files need formatting
 go vet ./...
 go build ./...
 go test ./...
 ```
+
+`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`; it is what
+the task runner executes. There is no `golangci-lint` and no `go generate` in this module.
