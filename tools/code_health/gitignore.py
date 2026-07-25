@@ -24,12 +24,21 @@ def _read_ignore_lines(ignore_path: Path) -> list[str]:
     ]
 
 
-def _prefix_pattern(prefix: str, pattern: str) -> str:
+def _prefix_pattern(prefix: str, pattern: str) -> list[str]:
     """Prefix a gitignore pattern so it matches relative to the project root.
 
-    Root-anchored patterns (starting with /) are turned into prefix-relative.
-    Unanchored patterns keep their glob behavior under the prefix subtree.
-    Negation patterns (!) are preserved.
+    Returns the (0, 1 or 2) root-relative patterns the nested one expands to.
+    Git's anchoring rule decides which:
+
+    - A separator at the START (``/foo``) or in the MIDDLE (``a/foo``) anchors the
+      pattern to the ignore file's own directory, so one prefixed pattern says it all.
+    - No separator (``foo``, or a directory pattern like ``build/``) matches at ANY
+      depth below that directory. Prefixing alone would silently ANCHOR it — the
+      prefix introduces the separator that changes git's reading — so ``sub/foo``
+      would stop matching ``sub/a/foo``. Emit the ``**/`` form alongside it to keep
+      the any-depth reach.
+
+    Negation patterns (!) are preserved on every form.
     """
     negated = pattern.startswith("!")
     if negated:
@@ -37,16 +46,21 @@ def _prefix_pattern(prefix: str, pattern: str) -> str:
 
     pattern = pattern.strip()
     if not pattern:
-        return ""
+        return []
 
     if pattern.startswith("/"):
         # Root-anchored in the sub-directory -> anchor under prefix
-        result = f"{prefix}{pattern}"
+        results = [f"{prefix}{pattern}"]
+    elif "/" in pattern.rstrip("/"):
+        # An interior separator already anchors it to the ignore file's directory.
+        # (A TRAILING slash is a directory marker, not an anchor, so it is stripped
+        # before the test: `build/` is unanchored, `a/build/` is anchored.)
+        results = [f"{prefix}/{pattern}"]
     else:
-        # Unanchored -> match anywhere under the prefix subtree
-        result = f"{prefix}/{pattern}"
+        # Unanchored -> match at every depth under the prefix subtree
+        results = [f"{prefix}/{pattern}", f"{prefix}/**/{pattern}"]
 
-    return f"!{result}" if negated else result
+    return [f"!{result}" if negated else result for result in results]
 
 
 def load_ignore_patterns(project_root: Path) -> pathspec.PathSpec | None:
@@ -70,9 +84,7 @@ def load_ignore_patterns(project_root: Path) -> pathspec.PathSpec | None:
                 continue  # already handled above
             rel_dir = str(gi_path.parent.relative_to(project_root))
             for line in _read_ignore_lines(gi_path):
-                prefixed = _prefix_pattern(rel_dir, line)
-                if prefixed:
-                    all_patterns.append(prefixed)
+                all_patterns.extend(_prefix_pattern(rel_dir, line))
 
     if not all_patterns:
         return None

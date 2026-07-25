@@ -49,7 +49,7 @@ manual = [
 # file:line tracebacks on red. Pass -v / --tb=long explicitly when more is needed.
 addopts = "--import-mode=importlib -q --tb=short"
 testpaths = ["packages", "controller", "bot", "mcp-server", "tools/contracts_codegen/tests",
-             "tools/ai_workflow"]
+             "tools/ai_workflow", "tools/code_health"]
 # Put the workspace root on sys.path so tests can import the root-level `tools` namespace
 # (e.g. the contracts-codegen emitter), which is otherwise only importable from cwd.
 pythonpath = ["."]

@@ -32,10 +32,16 @@ from .python_analyzer import analyze_python
 
 # Python source trees to analyze, relative to the workspace root. Each uv
 # workspace member keeps its code under <member>/src.
+#
+# This grader is PYTHON-ONLY: every analyzer below it (AST checks, radon, complexipy)
+# parses Python. The Go worker is therefore out of scope and deliberately absent —
+# it is not an omission to "fix" by listing worker/, which has no src/ tree at all
+# (its packages live directly under worker/internal, worker/cmd). Grading the worker
+# needs a Go analyzer, which this tool does not have.
 SOURCE_DIRS = (
     "controller/src",
-    "worker/src",
     "bot/src",
+    "mcp-server/src",
     "packages/kubecoder-contracts/src",
 )
 
