@@ -1,0 +1,56 @@
+# Changing a model
+
+Every app reads these models, so a change here ripples. The package follows the repo's
+[change-discipline](../../../docs/conventions/change-discipline.md) without softening: no optional
+parameters that preserve old behaviour, no adapter layers, no shims, no re-exports left at an old
+import path. There are no external consumers, so there is never a reason to keep an old wire shape.
+The number of files touched is not a cost; an incomplete migration is.
+
+## What one change has to move
+
+A field added, renamed, retyped, or removed lands in the same commit as:
+
+1. **The matching markdown contract** — `../../KubeCoderSpecs/api/*.md`. The code and the contract
+   are one unit of change; [module-map.md](module-map.md) says which file mirrors which module.
+2. **The re-export lists** — the module, `__init__.py`, and `__all__`. Add to all three, delete from
+   all three.
+3. **The three Python importers** — `controller/`, `bot/`, `mcp-server/`, including each one's test
+   fixtures. A newly **required** field breaks every hand-written camelCase payload across those
+   suites, which is usually the bulk of the work.
+4. **The Go worker**, if the model is in the worker closure — by regenerating the projection, never
+   by editing the Go. See [go-codegen.md](go-codegen.md).
+
+## What actually proves you found them all
+
+Two languages, two gates. Neither one covers the other.
+
+```bash
+# from the repo root — the Python half
+uv run ruff check .
+uv run pytest
+
+# from worker/ — the Go half
+gofmt -l . && go vet ./... && go build ./... && go test ./...
+```
+
+`uv run pytest` collects `packages`, `controller`, `bot`, `mcp-server` and the codegen tooling's
+tests. **The worker is not in the uv workspace** — it is a standalone Go module — so the Python suite
+cannot see it, and a contract change that breaks the worker passes it green. Running only the Python
+half is the failure mode this section exists to prevent.
+
+When the change touches a worker-closure model, the Go half is preceded by regenerating and
+committing the projection; the CI drift gate re-emits and fails on any difference
+([go-codegen.md](go-codegen.md)).
+
+`tools/run_tests.py` in this package is the task runner's deterministic per-task gate. It runs ruff
+plus `pytest packages/kubecoder-contracts` and **nothing else** — narrower than either command above,
+and not sufficient on its own for a change that reaches a consumer.
+
+## The one consumer no gate covers
+
+`ProjectManifest` is outside the Go codegen closure, and the worker **hand-writes** its own Go mirror
+of the schema (`worker/internal/projectcli/manifest.go`). The two languages agree only by a pinned
+key set: no import crosses the boundary, and the drift gate never looks at it. A key added, renamed,
+or removed on `ProjectManifest` must be mirrored into that Go struct by hand in the same change —
+nothing will tell you if you forget. See [project-manifest.md](project-manifest.md) for why the model
+is kept out of the closure.

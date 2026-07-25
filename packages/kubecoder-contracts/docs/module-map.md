@@ -1,0 +1,59 @@
+# Module → surface map
+
+One module per contract. The three HTTP surfaces are specified in
+`../../KubeCoderSpecs/api/*.md`; this page says which module realizes which, and names the several
+non-HTTP contracts the package also owns. A model that spans more than one surface gets its own
+module rather than being filed under whichever surface came first.
+
+## Surface ① — controller REST
+
+- **`environment.py`** — the central `Environment` resource, used for reads *and* as the surface-②
+  event payload, plus the capability, port, endpoint and issue shapes hanging off it. One schema for
+  both surfaces, so it mirrors **two** markdown contracts.
+- **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
+  requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
+  capacity, the `/catalog` view, and the generic `ListResponse[T]` envelope.
+- **`sync.py`** — the per-env sync request and result: the mode, the per-repo outcomes, and the
+  restart-needed field classes.
+
+## Surface ② — controller events
+
+- **`events.py`** — `EventEnvelope` plus the two payloads that are *not* a full snapshot.
+  `EventEnvelope.data` is a plain **untagged** union of `Environment | EnvironmentDeletedData |
+  AgentNotificationData`; pydantic selects the member by shape, with no discriminator field.
+
+## Surface ③ — worker REST
+
+- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel and Claude-Code status blocks.
+- **`session.py`** — the session shapes, spanning surface ③, the surface-① proxy of it, and the
+  worker-owned persisted registry (`runtime-state.json`). It carries both session kinds: the
+  tmux-backed **interactive** sessions and the queue-less **headless** drive surface (create / send /
+  response stream / log / status), unified by the required `SessionMode` discriminator on
+  `SessionView` and `StatusSnapshot`. The SSE response stream frames two **flat** payloads —
+  `LogEvent` and the terminal `ResultEvent` — named by the SSE `event:` field rather than by a union
+  tag, the same reason `notifications.py` is flat.
+- **`project_command.py`** — the remote project-command pair (D152): listing an env's build units and
+  running `kc project <verb>` in the env pod, proxied on ①. Deliberately flat, so unlike
+  `project.py` these shapes join the worker Go closure.
+- **`setup_status.py`** — the advisory setup progress the worker publishes, surfaced verbatim on
+  `WorkerStatus.setup`, on `Environment.setup`, and in the persisted `worker-status.json`.
+
+## Non-HTTP contracts
+
+- **`worker_input.py`** — `WorkerEnvConfig`, the per-env ConfigMap the controller authors and the
+  worker reads at startup. The worker never fetches it (D003).
+- **`notifications.py`** — the worker→controller SSE forward. Modelled **flat**, with a closed `kind`
+  discriminator field and per-kind optional fields rather than a discriminated union, because it must
+  project cleanly to Go and keep the drift gate green.
+- **`mcp.py`** — the MCP tool definitions the worker serves to the in-pod Claude. Each tool's
+  argument schema is *derived* from its pydantic arg model, so no consumer re-lists a name,
+  description, or schema. The codegen emits it as the Go-embeddable `tooldefs.json` artifact.
+- **`manifest.py`** — parsed `.kubecoder/config.yaml`; see
+  [manifest-validation.md](manifest-validation.md).
+- **`project.py`** — parsed `.kubecoder/project.yaml`; see [project-manifest.md](project-manifest.md).
+
+## Everywhere
+
+- **`problem.py`** — the RFC 9457 problem+json body and the closed `ProblemType` slug set, the error
+  shape for every non-2xx on all three surfaces.
+- **`_base.py`** — `CamelModel`, and nothing else; see [base-classes.md](base-classes.md).

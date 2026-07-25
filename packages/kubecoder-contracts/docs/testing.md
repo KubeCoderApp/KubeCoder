@@ -1,60 +1,69 @@
 # Testing
 
-What "covered" means for the contracts package, and where the tests live. A change that
-touches serialization, aliasing, the event union, a manifest invariant, or an enum closure
-without a corresponding test is incomplete.
+What "covered" means for the contracts package. A change that touches serialization, aliasing, the
+event union, a manifest invariant, or an enum closure without a corresponding test is incomplete.
 
-## Where the tests live
+## The three suites
 
-Three test suites guard the contracts, all wired into the one workspace run (`testpaths`
-includes `packages` and `tools/contracts_codegen/tests`; the Go suite runs under `go test`):
+Three suites guard the contracts, and they do **not** all run from one command:
 
-- **`tests/test_contracts.py`** — the package's own behaviour (this doc's focus).
-- **`tools/contracts_codegen/tests/test_contracts_codegen.py`** — the emitter that projects
-  the models to Go (see [go-codegen.md](go-codegen.md)).
-- **`worker/internal/contracts/contracts_roundtrip_test.go`** — Go wire-fidelity.
+- **`tests/test_contracts.py`** — the package's own behaviour. ~275 test functions; this doc's focus.
+- **`tools/contracts_codegen/tests/`** — the emitter and its schema guards
+  ([go-codegen.md](go-codegen.md)).
+- **`worker/internal/contracts/contracts_roundtrip_test.go`** — Go wire fidelity.
 
-Run them with `uv run pytest packages/kubecoder-contracts` (this package) or `uv run pytest`
-(the full suite); the Go round-trip runs in CI's contracts drift gate.
+The first two are in the root `testpaths` and run under `uv run pytest`. The third is Go, outside the
+uv workspace, and runs under `go test` — see
+[changing-a-model.md](changing-a-model.md#what-actually-proves-you-found-them-all).
 
 ## What `test_contracts.py` asserts
 
-- **camelCase ↔ snake_case round-trips** per model: `model_dump(by_alias=True)` produces the
-  expected wire shape, and `model_validate(wire)` reconstructs the original — including the
-  explicit-alias keys (`loadBalancerIP`, `outputTail`, `sessionId`, `sslOffload`,
-  `workingDir`).
-- **The `EventEnvelope.data` union** is selected by shape across all three members
-  (`Environment`, `EnvironmentDeletedData`, `AgentNotificationData`) and across event types.
-- **Present-but-null** (D083): unset optionals serialize as present `null` keys, never
-  dropped.
-- **`extra="forbid"` rejection** on the closed models (Manifest, WorkerEnvConfig, tool,
-  capabilities).
-- **Manifest invariants:** mixed bare/selector service forms, RFC-1123 name validation +
-  max-length, tool/service/port name uniqueness and cross-namespace collision rules,
-  `sslOffload`-only-on-http, `limits.memory` presence, no-secret-ref env.
-- **Enum closure / disjointness:** the closed value sets and the deliberate removals/splits
-  (e.g. the `github` `ro` removal, `PortType` `other` removed, the setup-vs-readiness step
-  enums being distinct sets, `SessionRegistryStatus.was_running` never valid as a live
-  `SessionState`), plus exact wire-value assertions for the transient `EventType`s and
-  `ProblemType.restart_required` / `ProblemType.secret_catalog_unavailable`, and the full
-  closed `ProblemType` value list — the assertion that fails if a slug is renamed or reordered
-  rather than added.
-- **MCP tool defs:** exactly two tools, no `title` leakage in the derived arg schema, and the
-  empty closed object for `clear`.
+- **Round-trips per model.** `model_dump(by_alias=True)` produces the expected wire shape and
+  `model_validate(wire)` reconstructs the original, including a `mode="json"` hop for the models that
+  are also persisted. Alias-bearing keys are pinned literally (`loadBalancerIP`, `sslOffload`,
+  `workingDir`, `outputTail`, `sessionId`).
+- **Present-but-null (D083).** Unset optionals serialize as present `null` keys. The assertions check
+  key *presence* deliberately — a `.get(...) is None` would pass on a dropped key and test nothing.
+- **`extra="forbid"` rejection** across the closed models, asserting pydantic's `extra_forbidden`
+  error type rather than merely that something raised.
+- **The `EventEnvelope.data` union** is selected by shape — it is untagged — across all three members
+  and several event types, with an assertion that the selection is decisive rather than accidental.
+- **Enum closure and disjointness.** Exact wire-value pins for the slugs consumers match on; the
+  **full** closed `ProblemType` value list, which fails if a slug is renamed or reordered rather than
+  only added; `SessionRegistryStatus.was_running` never validating as a live `SessionState`; and the
+  deliberate removals (`GithubLevel.ro`, `PortType.other`).
+- **Every manifest invariant** in [manifest-validation.md](manifest-validation.md) — the git-clone
+  path derivation and its underivable-url error, the traversal and absolute-path refusals, each
+  uniqueness family, the port range and L4-collision rules, the `shmSize` and `activationWrapper`
+  grammars, `homeOverlays`, and the `env`/`secrets` name rules including a test tying the validator to
+  the exported predicate so the two cannot drift apart.
+- **The session surfaces**, both kinds: the unified list and its required `SessionMode`, the flat
+  `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `ResultEvent` payloads.
+- **The manifests as wire shapes** — `ProjectManifest`'s scalar-or-list verb normalization and the
+  `Autopatch.cycle` grammar, plus the remote project-command views.
+- **Retirement proofs.** When a field is removed it is asserted *absent from the dump*, *rejected on
+  parse*, and gone from `__all__`. This is how the no-tombstones rule is enforced mechanically rather
+  than by review.
+- **MCP tool defs** — exactly two tools, no `title` leaking into the derived argument schema at either
+  the root or the property level, and the closed empty object for `clear`.
 
 ## Fixtures and patterns
 
 Plain module-level `_sample_*()` factory helpers build representative instances
-(`_sample_environment`, `_sample_setup_status`, `_sample_runtime_state`, …);
-`pytest.mark.parametrize` sweeps value sets. There is **no conftest and no network**, and the
-tests are pure in-memory `validate` / `dump` with **one deliberate exception**: the
-`ProblemType` Go-projection assertion reads the committed
-`worker/internal/contracts/contracts_gen.go` as text. It reaches outside the package because
-that is the only placement where a **skipped codegen regen fails inside this package's own
-gate** — `tools/run_tests.py` runs ruff plus `pytest packages/kubecoder-contracts` and nothing
-else, so the codegen guards and the Go round-trip that would otherwise catch the drift both run
-outside it (see [go-codegen.md](go-codegen.md)). Test cases carry their slice-task tags
-(`CN-xx` / `TS-xx`) in comments tying each assertion back to its requirement.
+(`_sample_environment`, `_sample_setup_status`, `_sample_runtime_state`, …) and
+`pytest.mark.parametrize` sweeps value sets. There is **no conftest and no network** — the imports are
+`json`, `datetime`, `pathlib`, `pytest`, `pydantic` and the package itself, and every test is a pure
+in-memory `validate` / `dump`.
 
-The codegen emitter and Go round-trip suites — what they assert and why byte-fidelity
-matters — are documented in [go-codegen.md](go-codegen.md).
+Most tests carry their slice-task tag in a comment (`TS-`, `CT-`, `CN-`, `SC-`, `EN-`, `PM-`) tying
+the assertion back to the requirement that asked for it. Follow it when you add one; a bare assertion
+with no traceable requirement is the one that gets deleted by mistake later.
+
+## The one test that reads outside the package
+
+A single test reads the committed `worker/internal/contracts/contracts_gen.go` as text, to assert a
+`ProblemType` slug reached the Go projection. It reaches outside the package on purpose: this is the
+only placement where a **skipped codegen regen fails inside this package's own gate**. That gate
+(`tools/run_tests.py`) runs ruff plus `pytest packages/kubecoder-contracts` and nothing else, so both
+the codegen guards and the Go round-trip that would otherwise catch the drift run outside it. No other
+test in the file touches the filesystem.

@@ -1,31 +1,52 @@
 # kubecoder-contracts documentation
 
-Topic-area docs for the shared wire-contract package. This page is a pure fan-out index.
+Design and conventions for the shared wire-contract package. This page is a pure fan-out: one line
+per doc — read the entry for the area you are changing.
 
-- [conventions.md](conventions.md) — the package's pydantic conventions: the two base
-  classes (`CamelModel` / `ManifestBase`), field naming and aliasing, optionality/defaults,
-  the enum wire-value rule, present-but-null serialization (D083), when a validation rule is
-  exported for the apps to share rather than kept private, and how the API surfaces and
-  non-HTTP contracts map to modules.
-- [code-style.md](code-style.md) — the mechanical style: workspace-root ruff config, Pydantic
-  v2 + modern typing, the `@model_validator` pattern, the cite-the-spec module docstring, and
-  the re-export discipline.
-- [testing.md](testing.md) — what "covered" means: the round-trip / union / present-but-null /
-  manifest-invariant / enum-closure assertions in `test_contracts.py`, the `_sample_*` fixture
-  pattern, and the codegen + Go round-trip suites.
-- [go-codegen.md](go-codegen.md) — the Go projection of the worker subset (D067): how the
-  emitter + normalization passes work, the CI drift gate, and the worker-closure rule you hit
-  when editing a worker-subset model.
-- [manifest-validation.md](manifest-validation.md) — the `.kubecoder/config.yaml` (`manifest.py`)
-  parse-time validation rule set (D134): what is validated where, the fail-at-parse principle, why
-  the filesystem-landing path rule is multi-segment while `homeOverlays` is single-component, and
-  the exported `port_type_l4_protocols` mapping.
-- [project-manifest.md](project-manifest.md) — the `.kubecoder/project.yaml` build-unit manifest
-  (`project.py`, D148): its `projects`/`autopatch` schema, the `config.yaml`↔`project.yaml`
-  boundary, and why it is the `kc`-parsed schema of record kept outside the Go-codegen closure.
+## Modelling conventions
+
+- [base-classes.md](base-classes.md) — the two bases (`CamelModel` / `ManifestBase`), why `Problem`
+  is neither, the one rule that decides when a field carries an explicit `alias=`, and why nothing
+  is frozen.
+- [conventions.md](conventions.md) — how a model declares optionality and defaults, why every
+  optional serializes as a present `null` key (D083), the `StrEnum` name-vs-slug rule and the closed
+  sets (D084), and the rule that the wire model leads while the projection adapts (D165).
+- [shared-rules.md](shared-rules.md) — a rule more than one layer must agree on is exported from
+  this package rather than copied into each consumer: the two env-var-name predicates and the
+  `PortType` → L4 mapping.
+
+## The surfaces
+
+- [module-map.md](module-map.md) — which module owns which surface, including the non-HTTP
+  contracts: the worker ConfigMap, the MCP tooldefs artifact, the SSE forward, the persisted files.
+- [changing-a-model.md](changing-a-model.md) — the ripple a model change causes across the markdown
+  contract, the three Python importers and the Go worker, and which gates actually prove you found
+  every consumer.
+- [route-inventory.md](route-inventory.md) — the shared surface-③ route fixture each side checks
+  itself against (CN-07), and the drift it does and does not catch.
+
+## The repo-owned manifests
+
+- [manifest-validation.md](manifest-validation.md) — `.kubecoder/config.yaml` (`manifest.py`): the
+  parse-time rule set (D134), the fail-at-parse principle, and why the landing-path rule and the
+  `homeOverlays` rule deliberately differ.
+- [project-manifest.md](project-manifest.md) — `.kubecoder/project.yaml` (`project.py`, D148): the
+  `projects`/`autopatch` schema, its two readers, and why it is kept outside the Go closure.
+
+## The Go projection
+
+- [go-codegen.md](go-codegen.md) — the generated Go projection of the worker subset (D067): the
+  emitter and its two normalization passes, the emitted artifacts, the CI drift gate and the guards
+  riding with it (D133), and what a worker-closure change costs you.
+
+## Style and testing
+
+- [code-style.md](code-style.md) — the mechanical style: workspace-root ruff config, Pydantic v2 and
+  modern typing, the `@model_validator` pattern, and the cite-your-spec module docstring.
+- [testing.md](testing.md) — the three suites that guard the contracts, what `test_contracts.py`
+  asserts, and the fixture patterns it uses.
 
 ## Maintaining this index
 
-Keep this file a thin fan-out: one bullet per topic doc, no prose that belongs in the
-docs themselves. When you add a doc under `docs/`, add a one-line link here. When a doc
-is removed, delete its line — no stale links, no tombstones.
+One line per doc, and nothing that belongs inside the doc itself. Add a line when a doc is added,
+delete it when a doc is removed — no stale links, no tombstones.
