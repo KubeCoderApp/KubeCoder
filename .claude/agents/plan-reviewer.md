@@ -33,7 +33,8 @@ re-derive what a prior round verified and the diff does not touch.
    its stated method (rerun the search when load-bearing — you stay free to distrust one); a
    universal with no method and no anchor on the deciding text is a finding. Derive at least one
    load-bearing expectation independently (from the code or contract, not the plan) and diff it
-   against the plan.
+   against the plan. Citation checks fan out well — parallel sub-agents returning supported /
+   unsupported per claim; the finding is yours to make.
 4. **Grading.** Each `task.json`'s `grade` (mechanical | standard | gnarly) routes the writer's
    first round to Sonnet / Opus / Fable; doubt must resolve to `standard`. Attack under-grades:
    `mechanical` is defensible only when the plan shows a clone-able in-tree precedent (or a fully

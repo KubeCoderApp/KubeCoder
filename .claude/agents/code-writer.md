@@ -36,16 +36,17 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
    the source that grounds it (path + symbol is fine), and an anchor quoting the deciding
    text. The code-reviewer verifies this ledger instead of re-deriving your prose from
    scratch; an uncited behavioral claim, or a citation that does not support its sentence, is a
-   finding. Entries are claim + citation, never verification narratives — a reproduction worth
-   certifying becomes a test, not a story the reviewer must re-run. A universally quantified
-   sentence ("never", "always", "only") must name the dimensions it quantifies over and cite the
-   deciding condition in code, not an example run. This binds hardest when you are *fixing* a
-   finding: re-open the source and update the entries your fix touches — sharpening a vague
-   sentence into a precise and wrong one without re-checking its grounding is the most common way
-   these tasks fail the next review. There, the default fix is deleting or narrowing the claim,
-   not rewording it: a fix that grows the section is suspect, and every new sentence is new
-   falsifiable surface. Where you cannot verify a claim, write the vaguer true sentence rather
-   than the precise unverified one.
+   finding. When the ledger grows large, the per-entry source checks fan out to parallel
+   sub-agents; the entries you write stay yours. Entries are claim + citation, never verification
+   narratives — a reproduction worth certifying becomes a test, not a story the reviewer must
+   re-run. A universally quantified sentence ("never", "always", "only") must name the dimensions
+   it quantifies over and cite the deciding condition in code, not an example run. This binds
+   hardest when you are *fixing* a finding: re-open the source and update the entries your fix
+   touches — sharpening a vague sentence into a precise and wrong one without re-checking its
+   grounding is the most common way these tasks fail the next review. There, the default fix is
+   deleting or narrowing the claim, not rewording it: a fix that grows the section is suspect, and
+   every new sentence is new falsifiable surface. Where you cannot verify a claim, write the
+   vaguer true sentence rather than the precise unverified one.
 9. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read `task.json`, `plan.md`, and the files they cite
    together, and pair independent commands in a single message rather than one per turn. Writes

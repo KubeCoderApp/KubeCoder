@@ -10,7 +10,7 @@ session that must not read the evidence itself — you read it and hand back a c
 Inputs to read: `plan_state.json` (the round history), the review files `plan_review_r*.md` and
 their verdicts, `slice.md`, `qa_log.md`, `grounding.md`, the plan sections a finding names, and the
 code those sections cite. Verify the citations — a finding resting on a wrong code claim is the
-finding you report.
+finding you report. Citation checks fan out to parallel sub-agents; judge what returns yourself.
 
 ## Exit 4 — needs-ruling findings
 
