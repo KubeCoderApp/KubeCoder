@@ -25,7 +25,11 @@ Three properties follow, and they are why the design is worth stating:
   (`worker/internal/sessioncli/seams.go`), so the pane's process *becomes* the tmux client; when it
   exits, the terminal's process has exited and VS Code disposes the pane rather than leaving a dead
   shell behind. This is structural — there is no shell wrapper that could survive the attach, and so
-  nothing for a shell `exec` builtin to do.
+  nothing for a shell `exec` builtin to do. It is also **operator-attested on a live env**
+  (2026-07-25): killing a session's tmux closes its panel immediately. The attestation matters
+  because this is what keeps the dedup guard below honest — no dead pane lingers in
+  `vscode.window.terminals` to match a later re-open and suppress it forever. A VS Code **task**
+  terminal is a different path with its own close semantics, and is not what the extension creates.
 
 `kc session attach` needs nothing a shell would have set up: it reads **no** environment variables,
 it is cwd-independent, and its failure exits (`2` wrong positional count, `3` the session never
