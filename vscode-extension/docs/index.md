@@ -35,8 +35,8 @@ one line per doc — read the entry for the area you are changing.
 ## Build and verification
 
 - [packaging.md](packaging.md) — building the `.vsix`, why it is never committed, the version field
-  CI overrides, the zero-runtime-dep and devDep-pin rules, and the four hops that carry the artifact
-  into an env pod.
+  CI overrides, the zero-runtime-dep and devDep-pin rules, where the `engines.vscode` floor binds
+  and why raising it is free (D189), and the four hops that carry the artifact into an env pod.
 - [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
   logging, the `KUBECODER_VSCODE_` env prefix, error handling, and verbatim compares.
 - [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns

@@ -47,6 +47,25 @@ no-op. There is no separate idempotency gate anywhere.
 - `.vscodeignore` keeps the artifact to just the shipped code: it excludes `test/`, `docs/`,
   `CLAUDE.md`, both ignore files, `package-lock.json`, and any stray `*.vsix`.
 
+## Where the engine floor binds, and why it is free to raise (D189)
+
+`engines.vscode` is evaluated against the **env pod's VS Code Remote server**, never the operator's
+local editor: the extension is `extensionKind: ["workspace"]` ([conventions.md](conventions.md)) and
+the worker installs it with `code tunnel --install-extension`, which hands the vsix to the server to
+preload.
+
+That server is not something the operator picks. The env image fetches the `latest` stable VS Code
+CLI at build time and the CLI downloads the server matching its own commit, so a rebuilt image
+tracks current stable — an env on the 2026-07 image reports `Visual Studio Code Tunnel v1.129.1`,
+some 36 minor versions above the floor. **KubeCoder therefore assumes the server is latest or
+latest-1 and does not defend the floor**: no runtime version check, no operator-facing warning, and
+nothing in the manual. Raising the floor to reach a newer VS Code API is a free move, bounded only
+by that assumption.
+
+What a below-floor server would do to the install — reject the vsix, or install it and never
+activate it — is deliberately unmeasured. Reaching that state needs an image old enough that the
+assumption is already broken, and the answer would change no behaviour on either branch.
+
 ## How the artifact reaches an env pod
 
 One line per hop, so the shape is visible without opening the worker docs; the mechanics of each hop
