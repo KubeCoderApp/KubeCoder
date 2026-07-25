@@ -66,8 +66,14 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // (WK-06). The staged vsix is gitignored but rides into the kaniko context (working tree, not
         // git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is produced, so
         // the image COPY never ships an empty extension.
-        stage('Package vscode-extension') {
+        // The extension's own suite gates the packaging (BLD-01): `node --test` over
+        // test/*.test.js, exercising the vscode-free lib/ modules the extension is factored
+        // into. It runs BEFORE package-extension.sh — which is also what installs
+        // node_modules — because the suite needs none: the tests import node: built-ins and
+        // ../lib only, so a red suite fails here without paying for an npm ci first.
+        stage('Test + package vscode-extension') {
             container('node') {
+                sh 'npm --prefix vscode-extension test'
                 sh "worker/scripts/package-extension.sh 0.0.${currentBuild.number}"
                 sh 'test -s worker/build/extension.vsix'
             }
@@ -79,6 +85,14 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // files → it must be empty. GOFLAGS=-buildvcs=false disables Go's VCS stamping: the
         // workspace is owned by a different uid than the build user, so git refuses (dubious
         // ownership) and `go build` of the cmd/worker main package would otherwise fail.
+        //
+        // The suite runs under -race (R-049): packages across the worker carry tests written to
+        // be run that way — the setup state machine, the notify/opensession hubs, the session
+        // manager's TestStateMachineRaceFree, the cwds cache — and without the flag their race
+        // assertions are compiled but never actually checked. Measured cost is ~3s on the full
+        // module, so this buys real coverage for noise. -race needs cgo, which the golang image
+        // supplies; it applies to the TEST build only and does not touch the shipped binary,
+        // which the worker image still builds CGO_ENABLED=0 (D121).
         stage('Build + test kubecoder-worker (Go)') {
             withEnv(['GOFLAGS=-buildvcs=false']) {
                 container('golang') {
@@ -86,7 +100,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                         sh 'test -z "$(gofmt -l .)"'
                         sh 'go build ./...'
                         sh 'go vet ./...'
-                        sh 'go test ./...'
+                        sh 'go test -race ./...'
                     }
                 }
             }

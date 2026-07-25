@@ -9,12 +9,13 @@ Tests live beside the code as `*_test.go`. Shared fixtures live in `internal/int
 only from test files — the Go analogue of a `conftest.py`.
 
 ```bash
-go test ./...                              # the whole module
-go test -race ./internal/setupstate/...     # the state machine must be clean under -race
+go test -race ./...      # the whole worker module — CI runs exactly this
 ```
 
-CI runs plain `go test ./...`; the `-race` run above is a standing rule the gate does not enforce, so
-run it when touching concurrent state.
+`-race` is not optional here. Race assertions are spread across the module (the setup state
+machine, the `notify`/`opensession` hubs, `session`'s `TestStateMachineRaceFree`, the `cwds`
+cache); without the flag they compile and pass without checking anything. It costs ~3s on the
+full module, so there is no reason to run the plain form.
 
 ## Fixtures (`internal/internaltest`)
 

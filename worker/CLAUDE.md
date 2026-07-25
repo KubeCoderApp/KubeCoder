@@ -37,8 +37,8 @@ doc (and, for a decision, the thin `DNNN` index) reflects it.
 
 Every feature ships with tests — a feature without a test is incomplete. Tests live beside the code as
 `*_test.go`; surface-③ tests drive the built handler through `net/http/httptest`; fakes and the shared
-factory live in `internal/internaltest`. Patterns and the real-implementation policy:
-[`docs/testing.md`](docs/testing.md).
+factory live in `internal/internaltest`; the whole module runs under `-race`, in CI and locally alike.
+Patterns and the real-implementation policy: [`docs/testing.md`](docs/testing.md).
 
 ## Verification commands
 
@@ -48,7 +48,7 @@ Run from `worker/` and ensure all four are clean before committing:
 gofmt -l .        # must print nothing — it exits 0 even when files need formatting
 go vet ./...
 go build ./...
-go test ./...
+go test -race ./...
 ```
 
 `python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`; it is what
