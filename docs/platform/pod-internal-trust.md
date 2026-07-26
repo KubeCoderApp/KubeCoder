@@ -87,7 +87,8 @@ lands.
 
 The `cexec` argv-inlined-secrets residual — `cexec` writes the mirrored env as literal `export`
 text in the command it execs — is a separate open item awaiting a redesign of the `cexec` mechanism;
-its settled analysis is parked at `../KubeCoderSpecs/handovers/065_r6_cexec_redesign.md`. The Samba
+its settled analysis is parked at
+`../KubeCoderSpecs/slices/backlog/125_cexec_exec_daemon/065_r6_cexec_redesign.md`. The Samba
 sidecar's own root plus shared-PID exposure and its LAN-narrow mitigation are
 [samba-work-share.md](samba-work-share.md). The system-level directional rules — which component may
 dial which — are [topology.md](../architecture/topology.md).
