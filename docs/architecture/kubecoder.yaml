@@ -114,9 +114,10 @@ applicationInterfaces:
   - id: if:kubecoder-controller-self-action,b94126e7-cdf6-410b-b3ad-981abb897b60
     label: Controller API — self-action
     summary: >-
-      Env-scoped consumer surface of the controller API: the worker's in-pod CLI
-      calling for its own env only, via a per-env self-action token and a
-      controller-side guard (D101/D102, default-deny).
+      Env-scoped consumer surface of the controller API: in-pod clients (the
+      worker's CLI, the VS Code extension) calling for their own env only, via a
+      per-env self-action token and a controller-side guard (D101/D102,
+      default-deny).
     introduced: 2026-06-17
     lifecycle: active
 

@@ -12,7 +12,7 @@ graph legible. The surfaces those calls ride are [wire-surfaces.md](wire-surface
 | **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; renders a click-first menu and reconciles env state from the controller. |
 | **mcp-server** | The north-facing **MCP adapter** (D151) — a Python sibling of the bot that turns an autonomous MCP client's tool calls into the same surface-① calls the bot makes ([adapter-shape.md](../../mcp-server/docs/adapter-shape.md)). Its own chart Deployment. Not the in-pod loopback MCP server (D074), which faces south. |
 | **kubecoder-contracts** | The shared Pydantic wire models — the executable counterpart of the three `api/*.md` contracts. Imported directly by the controller, bot and adapter; projected into Go for the worker ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)). |
-| **vscode-extension** | A KubeCoder-owned VS Code **workspace** extension, read-only over the worker's localhost surface. A peripheral: it carries pod state into the UI and changes nothing. |
+| **vscode-extension** | A KubeCoder-owned VS Code **workspace** extension. It carries the env pod's state into the window attached to it — the pod's sessions off the worker's localhost surface, this env's warnings off surface ①, which it also calls to run a sync the operator asked for (D101). |
 
 ## The call graph
 
@@ -26,15 +26,16 @@ operator (Telegram)                             autonomous MCP client
              ③ REST + ③ SSE   │                                   │
                  + k8s watch  ▼                                   │
         ┌── env pod ──────────┬─────────────────────────────┐     │
-        │  worker daemon ◀─── localhost ─── kc CLI          ┼─────┘
-        │        ▲                                          │
-        │        └───────── localhost ─── vscode-extension  │
+        │  worker daemon ◀─── localhost ─── kc CLI          ┼─────┤
+        │        ▲                                          │     │
+        │        └───────── localhost ─── vscode-extension  ┼─────┘
         └───────────────────────────────────────────────────┘
 ```
 
 The bot both calls ① and receives lifecycle events on its `POST /callbacks` sink ②; the mcp-server is
 a second north client of ① with **no** ② sink, its caller polling for outcomes instead. Inside the
-pod, `kc` and the VS Code extension reach the daemon over its unauthenticated loopback listeners.
+pod, `kc` and the VS Code extension reach the daemon over its unauthenticated loopback listeners —
+and both also call ① for the environment they run in.
 
 ## The daemon originates nothing; the controller pulls (D002)
 
@@ -53,19 +54,23 @@ The one **server→client** channel — the worker's `GET /notifications` SSE st
 still a stream the *controller* dials, and its payload-less poke means "re-read `/status`" rather than
 carrying data ([notifications.md](../../controller/docs/surfaces/notifications.md)).
 
-## The `kc` CLI calls surface ① for its own env (D101)
+## An in-pod client calls surface ① for its own env (D101)
 
-The binary is not the daemon. Five short-lived `kc` verbs — `env sync`, `env rename`, `env describe`,
-`status` and `catalog` — dial the controller's inbound REST API through `internal/controllerclient`,
-reaching three ① routes: `POST /environments/{envId}/sync`, `POST /environments/{envId}/rename` and
-`GET /environments/{envId}` (both introspection verbs) plus `GET /catalog`.
+The rule is about the **principal**, not about which in-pod binary holds it: a short-lived client
+acting for the environment it runs in dials the controller's inbound REST API, while the long-lived
+daemon does not. Two clients hold that principal: the `kc` verbs `env sync`, `env rename`,
+`env describe`, `status` and `catalog`, through `internal/controllerclient`; and the VS Code
+extension, on its own HTTP client, reading its env's snapshot at activation and syncing when the
+operator asks. Between them they reach `POST /environments/{envId}/sync`,
+`POST /environments/{envId}/rename`, `GET /environments/{envId}` and `GET /catalog`.
 
 They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, minted per bring-up as
 `"<env-id>.<secret>"` and delivered alongside the controller's base URL — **never** the surface-③
 control token the daemon validates, which is a separate credential travelling the other way.
 `kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
 resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
-self-actions (`sync`, `rename`, `read`) and default-denied everywhere else
+self-actions (`sync`, `rename`, `read`) and default-denied everywhere else — so what an in-pod client
+can reach is bounded by that guard rather than by which program it is
 ([controller auth.md](../../controller/docs/architecture/auth.md), D102/D184).
 
 This refines the rule above rather than breaking it: the action still crosses the one orchestration

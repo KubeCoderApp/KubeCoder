@@ -6,13 +6,13 @@ is the map that says what a surface is, who is on each end, and what credential 
 
 | # | Surface | Direction | Producer → Consumer | Contract |
 | --- | --- | --- | --- | --- |
-| ① | Controller REST API | inbound (north) | bot, mcp-server, in-pod `kc` → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
+| ① | Controller REST API | inbound (north) | bot, mcp-server, in-pod clients → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
 | ② | Controller events | outbound (north) | controller → the bot's `POST /callbacks` sink | [`api/controller-events.md`](../../../KubeCoderSpecs/api/controller-events.md) |
 | ③ | Worker REST API | inbound (south) | controller → worker daemon | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
 
-Surface ① has **two classes of caller**: the operator-level north clients, and the in-pod `kc` CLI
-acting for its own environment only (D101). The worker *daemon* originates no call on any surface —
-see [topology.md](topology.md) for that rule and its consequences.
+Surface ① is called by the operator-level north clients and by in-pod clients acting for their own
+environment only (D101) — the `kc` CLI and the VS Code extension. The worker *daemon* originates no
+call on any surface — see [topology.md](topology.md) for that rule and its consequences.
 
 ## The credential on each hop
 
@@ -22,7 +22,7 @@ means, and how it is compared, belongs to the scope that enforces it.
 | Hop | Credential |
 | --- | --- |
 | bot, mcp-server → controller (①) | the global **operator token** — unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
-| in-pod `kc` → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
+| in-pod client → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
 | controller → bot sink (②) | the callback secret, an ESO leaf shared controller↔bot |
 | controller → worker daemon (③) | the **per-env control token**, read back from the env Secret per call ([worker auth.md](../../worker/docs/api/auth.md)) |
 | MCP client → mcp-server | a static inbound bearer gating every HTTP request ([authorization.md](../../mcp-server/docs/authorization.md)) |

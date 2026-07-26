@@ -15,10 +15,11 @@ of the boundary, not its justification. Nothing mutates an environment's cluster
 or its lifecycle except by calling a route here; a component that needs an environment changed calls
 the API rather than reaching for the `kubernetes` client.
 
-That rule is what makes the in-pod half of D101 work. The worker's short-lived `kc` CLI reaches the
-controller over surface ① for its own environment — the action still crosses this boundary instead
-of mutating cluster state from inside the pod — while the long-lived worker *server* never calls the
-controller at all ([topology.md](../../../docs/architecture/topology.md)).
+That rule is what makes the in-pod half of D101 work. A short-lived in-pod client — the worker's `kc`
+CLI, the VS Code extension — reaches the controller over surface ① for its own environment, so the
+action still crosses this boundary instead of mutating cluster state from inside the pod, while the
+long-lived worker *server* never calls the controller at all
+([topology.md](../../../docs/architecture/topology.md)).
 
 ## Three classes of caller (D102)
 

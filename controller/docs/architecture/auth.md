@@ -49,13 +49,14 @@ runs:
 
 Adding a self-action is one whitelist entry plus one route declaration, never a guard rewrite. That
 is how `read` (D184) arrived: it lets an env principal self-read `GET /environments/{env_id}` for
-its own env, so the in-pod `kc status` / `kc env describe` present this env's name, phase and facts
-using the same token they sync with. The route already carries `{env_id}`, so the existing own-env
-check governs it unchanged and the `Environment` response shape is untouched.
+its own env, so an in-pod client (`kc status` / `kc env describe`, the VS Code extension's own read)
+presents this env's name, phase and facts using the same token it syncs with. The route already
+carries `{env_id}`, so the existing own-env check governs it unchanged and the `Environment` response
+shape is untouched.
 
 The controller delivers the token to the pod as the `KUBECODER_ENV_TOKEN` secretKeyRef and its own
-in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var, which is all the in-pod CLI needs
-to call surface ① for its own environment.
+in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var — those two plus the env-id the pod
+already carries are what an in-pod client needs to call surface ① for its own environment.
 
 **Why a distinct token rather than the control token.** Reusing `controlToken` on surface ① would
 put one secret on two hops in two directions, against the per-hop invariant the project treats as

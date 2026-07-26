@@ -12,8 +12,8 @@ working in.
 ## Architecture (`architecture/`)
 
 - [architecture/topology.md](architecture/topology.md) — the six components, the call graph, and the
-  four directional rules: the worker daemon originates nothing (D002), the `kc` binary calls surface ①
-  for its own env (D101), the daemon's on-disk state is private (D099), the north adapters reach
+  four directional rules: the worker daemon originates nothing (D002), an in-pod client calls surface
+  ① for its own env (D101), the daemon's on-disk state is private (D099), the north adapters reach
   everything through ① alone.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
