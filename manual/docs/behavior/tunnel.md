@@ -54,18 +54,25 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   title, plus the detail and the time on the entries that carry them. These are the environment's
   own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings) describes. One
   message appears with it, carrying the first entry and a `(+N more)` tail when there are others.
-  Clicking the indicator, or the **Sync** button on that message, opens the sync dialogs — [where
-  you run it](sync.md#where-you-run-it). An environment reporting nothing gets neither.
+  Clicking the indicator, or the **Sync** button on that message, opens the sync dialog — [where
+  you run it](sync.md#where-you-run-it). An environment reporting nothing gets neither, and there is
+  no menu or command-palette entry that brings them back: the indicator is the only way in, so an
+  environment reporting nothing cannot be synced from VS Code at all.
 
-  **The indicator is a snapshot, not a live readout.** It is built from two reads and no others —
-  one as the window attaches, one after a sync you started from that window — and each rebuilds it
-  from what the environment reports at that moment. Nothing reads in between. So an entry the
+  While a sync you started from that window is running, the indicator turns into *KubeCoder:
+  syncing* with a spinning icon, in place of the counts, and turns back when the sync ends however
+  it ends. It is the only progress you get — nothing announces that a sync finished.
+
+  **The indicator is a snapshot, not a live readout.** It is read when the window attaches, and
+  again after a sync you started from that window **succeeds** — and at no other time. Each read
+  rebuilds it from what the environment reports at that moment; nothing reads in between, and a sync
+  that failed or that you cancelled leaves the previous read's entries standing. So an entry the
   environment picks up after the window attached is not on the indicator until the next read, and an
   indicator whose entries have since stopped being true keeps standing until then too. A sync from
   the window can hand back a longer list than the one you clicked from as easily as a shorter one,
-  and a read that comes back with nothing takes the indicator away. (A **Sync & Restart** takes the
-  pod down with the window, so on that path it is the reconnecting window's own attach read that
-  rebuilds it.)
+  and a read that comes back with nothing takes the indicator away — and with it the way in. (A
+  **Sync & Restart** takes the pod down with the window, so on that path it is the reconnecting
+  window's own attach read that rebuilds it.)
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
   to an environment you have used before does not re-download it.
 - A **restart** — a Stop/Start, or a `full-sync` — takes the tunnel down and brings it back up. Your

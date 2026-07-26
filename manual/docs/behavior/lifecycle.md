@@ -147,9 +147,9 @@ Three warnings are worth naming outright, because each one asks something specif
 
 - **the environment's manifest is invalid** — `.kubecoder/config.yaml` is there on disk, but
   KubeCoder cannot read it, so the environment is reported with **no services and no ports** until
-  it can. The file is read afresh every time you look, so fixing it clears this warning with no
-  restart — but what the card then lists is what the file says now, not what the running pod was
-  built from ([when an edit takes effect](../reference/config-yaml.md#when-an-edit-takes-effect)).
+  it can. The file is read afresh on every read of the environment, so fixing it clears this warning
+  with no restart — but what the card then lists is what the file says now, not what the running
+  pod was built from ([when an edit takes effect](../reference/config-yaml.md#when-an-edit-takes-effect)).
   (A *missing* manifest is not this: it is the supported default, and says nothing.)
 - **ownership was not applied at start-up** — KubeCoder could not hand the environment's own user
   ownership of the worker's private state directory, or of the `/work` checkout. The pod comes up
@@ -172,14 +172,19 @@ They stay until the next Start or Reset clears them, as [above](#kill); a Kill d
 why a stopped environment can still tell you what went wrong.
 
 The rest are **read from the environment as it stands right now** — the leftover copies, a pod
-restart, the unreadable manifest, the outdated worker — and are worked out afresh every time you
-look, so they stop being reported the moment they stop being true — and because the card follows
-them, it drops the entry itself rather than waiting for you to look again. Clean the copies up and
-that warning goes; the manifest warning goes when the file parses again; a restart warning goes when
-the pod is replaced, on the next Stop and Start, or a Reset.
+restart, the unreadable manifest, the outdated worker — and are worked out afresh on every read, so
+they stop being reported the moment they stop being true. Clean the copies up and that warning is
+gone from the next read; the manifest warning goes when the file parses again; a restart warning
+goes when the pod is replaced, on the next Stop and Start, or a Reset.
 
-Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder is working
-out at the moment you read it, whatever its severity — errors included.
+Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder works out at
+the moment the list is read, whatever its severity — errors included.
+
+**How often that read happens is up to the surface you are reading.** The Telegram card follows the
+environment's detail, so it re-reads on its own and drops the entry itself rather than waiting for
+you to look again. VS Code's status-bar indicator does not: it reads when the window attaches and
+again after a sync you started there succeeds, and at no other time, so an entry can linger on it
+after it has stopped being true ([once you are attached](tunnel.md#once-you-are-attached)).
 
 ## The statuses, and where the controls live
 
