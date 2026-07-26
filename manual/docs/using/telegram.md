@@ -73,8 +73,10 @@ button at the bottom. Tap one to open its **card**.
 
 The card is the environment's home screen:
 
-- a status header (**Creating…**, **Running**, **Stopped**, **Resumed**, **Restarted**, **Failed**,
-  …), with the reason when there is one;
+- a status header — normally the environment's own status (**Provisioning**, **Running**,
+  **Stopped**, **Error**, …), with the reason when there is one. A lifecycle moment puts a more
+  specific word there instead — **Creating…**, **Ready**, **Resumed**, **Restarted**, **Failed** —
+  but only until the card next refreshes itself, after which it reads the plain status again;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
 - anything the environment is reporting — **errors** when it cannot start, **warnings** for
@@ -91,15 +93,16 @@ clamped rather than allowed to overflow**: at most **three** port links are list
 tail, and a failed step's output is shown as its **last** few hundred characters. Nothing is lost —
 the full picture is inside the environment — but do not read a card as an exhaustive listing.
 
-The card is **live**: as the environment moves through its lifecycle — ready, stopped, resumed,
-failed — the bot edits the card in place rather than flooding the chat. When something happens to
-an environment the chat has no card for (one created by automation, say), the bot posts a fresh
-one.
+The card is **live**: the bot edits it in place rather than flooding the chat — both as the
+environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever anything the
+card shows changes underneath it: the tunnel coming up, setup progress, the Claude session opening
+or ending, a warning appearing or clearing. When something happens to an environment the chat has no
+card for (one created by automation, say), the bot posts a fresh one.
 
 There is **no Refresh button on the card** — the only one in the bot is on the [Sessions](#sessions)
-view. A card updates itself as events arrive; to force a fresh read, open the environment again from
-**Envs**. And because the bot tracks which message is an environment's card **in memory**, a bot
-restart loses that tracking: the next thing that happens to the environment arrives as a *new* card
+view. A card keeps itself current on its own, so there is nothing to force; re-opening the
+environment from **Envs** just renders it again. And because the bot tracks which message is an
+environment's card **in memory**, a bot restart loses that tracking: the next thing that happens to the environment arrives as a *new* card
 lower down the chat, and the one in your scrollback stops updating. The bottom-most card for an
 environment is always the live one.
 

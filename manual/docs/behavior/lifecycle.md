@@ -172,9 +172,10 @@ why a stopped environment can still tell you what went wrong.
 
 The rest are **read from the environment as it stands right now** — the leftover copies, a pod
 restart, the unreadable manifest, the outdated worker — and are worked out afresh every time you
-look, so they stop being reported the moment they stop being true. Clean the copies up and that
-warning is gone the next time you look; the manifest warning goes when the file parses again; a
-restart warning goes when the pod is replaced, on the next Stop and Start, or a Reset.
+look, so they stop being reported the moment they stop being true — and because the card follows
+them, it drops the entry itself rather than waiting for you to look again. Clean the copies up and
+that warning goes; the manifest warning goes when the file parses again; a restart warning goes when
+the pod is replaced, on the next Stop and Start, or a Reset.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder is working
 out as you read the card, whatever its severity — errors included.

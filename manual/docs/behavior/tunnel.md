@@ -24,7 +24,9 @@ state:
 - **Open tunnel** — the tunnel is up and has a link. Tapping it opens the link, which hands your
   local VS Code a `vscode://` deep link and attaches it to the pod.
 - **Start tunnel** — the tunnel is not up (yet). Tapping it starts it and re-renders the
-  environment; the button becomes *Open tunnel* once the tunnel reports itself active.
+  environment; the button becomes *Open tunnel* once the tunnel reports itself active. You do not
+  have to tap anything or re-open the card to see that: the card follows the tunnel's state on its
+  own, so a tunnel that comes up during a start-up flips the button by itself.
 
 The link opens the environment's working directory — or, when the project root holds exactly one
 `*.code-workspace` file, that workspace file.
