@@ -69,9 +69,12 @@ so the chart release history is not a record of which worker is running. Pull se
 [worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md).
 
 Two things this job depends on are not provable from these repos and were verified by the operator
-at job creation: `crane` must exist on the `Deploy-PRD` agent (it is absent from the main build's
-podTemplate, which carries only kaniko/k8s/python/golang/node), and `cicd.helmDeploy()` called with
-no arguments must target the prd stage through the shared library's job context.
+at job creation: `crane` must exist on the `Deploy-PRD` agent, and `cicd.helmDeploy()` called with
+no arguments must target the prd stage through the shared library's job context. The parenthetical
+that used to sit here — that `crane` is absent from the main build's podTemplate — was checked when
+that podTemplate carried a `python` container; `7389ec1` replaced it with the shared library's
+`modern-app-dev`, so the current list is kaniko/k8s/modern-app-dev/golang/node and nobody has
+re-checked what that image ships.
 
 ## Path 3 — a chart or values change in `/work/HelmCharts`
 
