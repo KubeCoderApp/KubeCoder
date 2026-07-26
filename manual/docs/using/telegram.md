@@ -94,14 +94,16 @@ tail, and a failed step's output is shown as its **last** few hundred characters
 the full picture is inside the environment — but do not read a card as an exhaustive listing.
 
 The card is **live**: the bot edits it in place rather than flooding the chat — both as the
-environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever anything the
-card shows changes underneath it: the tunnel coming up, setup progress, the Claude session opening
-or ending, a warning appearing or clearing. When something happens to an environment the chat has no
+environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever one of the
+moving parts it watches changes underneath it: the tunnel coming up, setup progress, the Claude
+session opening or ending, a warning appearing or clearing. When something happens to an environment the chat has no
 card for (one created by automation, say), the bot posts a fresh one.
 
 There is **no Refresh button on the card** — the only one in the bot is on the [Sessions](#sessions)
-view. A card keeps itself current on its own, so there is nothing to force; re-opening the
-environment from **Envs** just renders it again. And because the bot tracks which message is an
+view. A card keeps itself current for the things it watches, but not for everything on it — a
+rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md), or
+[automation](automation.md)) leaves the old name sitting there. Re-open the environment from
+**Envs** to render it fresh. And because the bot tracks which message is an
 environment's card **in memory**, a bot restart loses that tracking: the next thing that happens to the environment arrives as a *new* card
 lower down the chat, and the one in your scrollback stops updating. The bottom-most card for an
 environment is always the live one.
