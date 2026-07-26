@@ -64,6 +64,6 @@ to an unavailable `metrics.k8s.io` — each tier degrading to `null` independent
 real APIService returns what the parser expects, nor which of 403 / 404 / 503 the cluster actually
 serves; those belong to the live pass.
 
-That compromise is settled; it is not re-argued per slice. Extending an existing fake to cover new
-surface is fine, and a fake for a further **Kubernetes** API group stays inside it. Introducing a
-*new* fake of a component we control is not — that is the divergence to raise, not to quietly widen.
+That compromise is settled; it is not re-argued per slice, and the three fakes above are its whole
+extent. Extending one of them to cover new surface is fine. Introducing a *new* fake of a component
+we control is not — that is the divergence to raise, not to quietly widen.
