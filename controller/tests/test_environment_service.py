@@ -157,7 +157,7 @@ class Harness:
         self.rbac = FakeRbacV1()
         # sleep=no-op so the teardown pod-gone wait (and any create_pod terminating-retry) runs
         # instantly against FakeCoreV1's linger mode — mirrors make_context + every test_k8s test.
-        self.k8s = K8sClient("kubecoder-prd", core, self.rbac, sleep=lambda _s: None)
+        self.k8s = K8sClient("kubecoder-prd", core, self.rbac, None, sleep=lambda _s: None)
         # The composer's admissible-name source rides THIS harness's cluster, exactly as production
         # wires it off the one K8sClient — so a test can make the catalog unreadable (pop it) or
         # incomplete (reseed it) through ``h.core`` and the composer sees the change.

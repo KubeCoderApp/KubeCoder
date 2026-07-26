@@ -591,6 +591,74 @@ class FakeRbacV1:
         self.role_bindings.pop(name, None)
 
 
+class FakeMetricsV1:
+    """A stand-in for ``CustomObjectsApi`` narrowed to the two ``metrics.k8s.io/v1beta1`` reads the
+    capacity view takes (slice 086): the named node's ``NodeMetrics`` and the namespace's
+    ``PodMetrics``. The third API-group fake beside :class:`FakeCoreV1` and :class:`FakeRbacV1`.
+
+    Usage is seeded as k8s **quantity strings** — the ``Ki``-suffixed shape metrics-server actually
+    returns — so the controller's parsing is exercised rather than bypassed. ``pod_usage`` maps a
+    pod name to its **per-container** quantities, because a ``PodMetrics`` object carries no
+    pod-level total; a pod left out of it has no sample, as one the metrics API has not scraped yet.
+    ``node_usage`` defaults to a sample for the node :meth:`FakeCoreV1._default_node` serves, so the
+    two fixtures line up: allocatable on one side, usage on the other.
+
+    ``error`` is the **unavailable** metrics API, which is a first-class case and not an edge: the
+    RBAC grant ships in the chart and 403s until it is deployed, the APIService may be unregistered
+    (404), and this cluster's ``v1beta1.metrics.k8s.io`` flaps (503). Set it and both reads raise
+    it; every one of those must reach the caller as *absent*."""
+
+    def __init__(
+        self,
+        node_usage: dict[str, str] | None = None,
+        pod_usage: dict[str, list[str]] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.node_usage = {"srvk8s4": "2Gi"} if node_usage is None else node_usage
+        self.pod_usage = pod_usage or {}
+        self.error = error
+        # Every read, as (method, positional args, kwargs) — so a test can pin BOTH the
+        # group/version/plural the client asked for and the request deadline it carried.
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def get_cluster_custom_object(
+        self, group: str, version: str, plural: str, name: str, **kwargs: Any
+    ) -> Any:
+        self.calls.append(("get_cluster_custom_object", (group, version, plural, name), kwargs))
+        if self.error is not None:
+            raise self.error
+        if name not in self.node_usage:
+            # A node with no seeded sample reads as a not-found, which the caller must absorb as
+            # *absent* like every other metrics failure.
+            raise _api_exception(404)
+        return {
+            "metadata": {"name": name},
+            "usage": {"cpu": "1500m", "memory": self.node_usage[name]},
+        }
+
+    def list_namespaced_custom_object(
+        self, group: str, version: str, namespace: str, plural: str, **kwargs: Any
+    ) -> Any:
+        self.calls.append(
+            ("list_namespaced_custom_object", (group, version, namespace, plural), kwargs)
+        )
+        if self.error is not None:
+            raise self.error
+        return {
+            "items": [
+                {
+                    "metadata": {"name": name, "namespace": namespace},
+                    "containers": [
+                        {"name": f"c{index}", "usage": {"cpu": "10m", "memory": quantity}}
+                        for index, quantity in enumerate(quantities)
+                    ],
+                }
+                for name, quantities in self.pod_usage.items()
+            ]
+        }
+
+
 def seed_secret_catalog(
     core: FakeCoreV1,
     keys: Any = SAMPLE_CATALOG_KEYS,
@@ -626,7 +694,7 @@ def fake_secret_catalog(
     core = core if core is not None else FakeCoreV1()
     if keys is not None:
         seed_secret_catalog(core, keys, name=name)
-    k8s = K8sClient(namespace, core, FakeRbacV1(), sleep=lambda _seconds: None)
+    k8s = K8sClient(namespace, core, FakeRbacV1(), FakeMetricsV1(), sleep=lambda _seconds: None)
     return SecretCatalog(k8s, name)
 
 
@@ -786,6 +854,7 @@ def make_context(
     *,
     core_v1: FakeCoreV1 | None = None,
     rbac_v1: FakeRbacV1 | None = None,
+    metrics_v1: FakeMetricsV1 | None = None,
     repo_items: list[RepoItem] | None = None,
     git: Any | None = None,
     watch_factory: Any | None = None,
@@ -824,9 +893,10 @@ def make_context(
     config = storage_aligned_config(config, metadata_store.root)
     core = core_v1 or FakeCoreV1()
     rbac = rbac_v1 or FakeRbacV1()
+    metrics = metrics_v1 or FakeMetricsV1()
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
-    k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
+    k8s = K8sClient(settings.namespace, core, rbac, metrics, sleep=lambda _seconds: None)
     # A deployment whose ESO catalog has materialised — the normal state. A test that wants the
     # unreadable-catalog branch pops it back off ``core.secrets``. Seeded only when the caller has
     # not already provided one, so a test can seed a narrower key set through ``core_v1``.

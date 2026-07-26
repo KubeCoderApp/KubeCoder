@@ -642,7 +642,7 @@ def test_expose_delta_clears_after_create_service_reconcile() -> None:
     # Reconcile in place via create_service (the running Service already exists).
     core = FakeCoreV1()
     core.services_named[candidate.service["metadata"]["name"]] = running_service
-    K8sClient("ns", core, None).create_service(candidate.service)
+    K8sClient("ns", core, None, None).create_service(candidate.service)
     reconciled = core.services_named[candidate.service["metadata"]["name"]]
 
     # The reconciled Service carries the new expose port and preserves identity (no recreate).

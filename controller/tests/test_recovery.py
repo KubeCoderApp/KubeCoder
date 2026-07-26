@@ -110,7 +110,9 @@ def _build(
         reconciler,
         storage=storage,
         env_service=env_service,
-        pod_alive=PodAliveObserver(metadata_store, cache, K8sClient("kubecoder-prd", core, None)),
+        pod_alive=PodAliveObserver(
+            metadata_store, cache, K8sClient("kubecoder-prd", core, None, None)
+        ),
         clock=clock,
     )
     return recovery, cache, store, emitter, clock, env_service

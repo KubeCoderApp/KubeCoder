@@ -33,7 +33,8 @@ to `make_context`.
   in its real order (pod-alive observation, departure detection, event reconcile, notification
   subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
-  supplied one. Every optional seam — `core_v1`, `rbac_v1`, `repo_items`, `git`, `watch_factory`,
+  supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
+  `watch_factory`,
   `clock`, `exit_fn`, `notifications_stream`, `recovery_clock`, `executor`, `emitter`,
   `reclaim_client` — falls through to the production default when omitted, so a test overrides one
   seam without opting out of the real composition.
@@ -81,6 +82,16 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   grace period: the deleted pod stays present and Terminating for that many reads while a recreate
   hits the "object is being deleted" 409.
 - **`FakeRbacV1`** does the same for the per-env Role and RoleBinding (D077).
+- **`FakeMetricsV1`** stands in for the `CustomObjectsApi` the two `metrics.k8s.io` reads go through.
+  Usage is seeded as k8s quantity strings, so the controller's parsing runs rather than being
+  bypassed: `node_usage` maps a node name to its memory quantity (defaulted for the node
+  `FakeCoreV1` serves allocatable for), `pod_usage` maps a pod name to its **per-container**
+  quantities, since a `PodMetrics` object carries no pod-level total. A node or pod left out of
+  those has no sample. `error=` makes both reads raise it — the unavailable metrics API, which is
+  the expected state until the chart's RBAC grant is deployed and must surface as *absent* rather
+  than an exception ([kubernetes/imperative-client.md](kubernetes/imperative-client.md)). Each read
+  appends `(method, positional args, kwargs)` to `calls`, so a test can pin the group/version/plural
+  asked for and the request deadline carried.
 - **`FakeRepoFetcher`** returns a fixed `list[RepoItem]` for repo-discovery tests.
 - **`RecordingGit`** records clone, checkout, sync and gc requests without touching git. Its
   `absent` set names which sync targets count as a missing checkout (everything else is a present

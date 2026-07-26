@@ -23,7 +23,7 @@ def _service(config, settings, metadata_store, *, running: int) -> CapacityServi
     # a stopped env never counts against the gate
     write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     # default node srvk8s4 + placement labels
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None, None)
     return CapacityService(config, settings, store, k8s)
 
 
@@ -77,7 +77,7 @@ def test_target_node_unmatched_raises(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     bare = SimpleNamespace(metadata=SimpleNamespace(name="other", labels={}), status=None)
-    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]), None, None)
     service = CapacityService(
         config,
         settings,

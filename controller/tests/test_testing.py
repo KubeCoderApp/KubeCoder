@@ -92,7 +92,7 @@ def test_a_fixture_seeded_pod_is_visible_to_both_the_list_and_the_get() -> None:
 
     core = FakeCoreV1()
     seed_pod(core, "proj-abc123")
-    k8s = K8sClient("kubecoder-prd", core, None)
+    k8s = K8sClient("kubecoder-prd", core, None, None)
 
     listed = [env_id_of(pod) for pod in k8s.list_pods()]
     got = k8s.get_pod("proj-abc123")
@@ -107,7 +107,7 @@ def test_a_pod_created_through_the_write_path_is_listed_too() -> None:
     from kubecoder_controller.k8s import K8sClient
 
     core = FakeCoreV1()
-    k8s = K8sClient("kubecoder-prd", core, None)
+    k8s = K8sClient("kubecoder-prd", core, None, None)
     core.create_namespaced_pod("kubecoder-prd", {"metadata": {"name": "proj-abc123"}})
 
     assert len(k8s.list_pods()) == 1
@@ -120,9 +120,49 @@ def test_deleting_a_fixture_seeded_pod_removes_it_from_both_views() -> None:
 
     core = FakeCoreV1()
     seed_pod(core, "proj-abc123")
-    k8s = K8sClient("kubecoder-prd", core, None)
+    k8s = K8sClient("kubecoder-prd", core, None, None)
 
     k8s.delete_pod("proj-abc123")
 
     assert k8s.list_pods() == []
     assert k8s.get_pod("proj-abc123") is None
+
+
+# --- the metrics fake is reachable through the wiring helpers (slice 086) ----------------
+
+
+def test_seeded_metrics_usage_reaches_the_context_k8s_client(tmp_path: Path) -> None:
+    # A consumer seeds real memory usage the same way it seeds pods: hand make_context a
+    # FakeMetricsV1 and the context's REAL K8sClient reads it back. Without this the metrics seam
+    # would only be drivable by constructing a K8sClient by hand, and no test of the capacity view
+    # could show a usage figure.
+    from kubecoder_controller.config import ControllerConfig
+    from kubecoder_controller.testing import (
+        SAMPLE_CONFIG,
+        FakeMetricsV1,
+        make_context,
+        sample_settings,
+    )
+
+    store = MetadataStore(tmp_path / "zfs")
+    settings = sample_settings(store.root)
+    metrics = FakeMetricsV1(
+        node_usage={"srvk8s4": "4Gi"}, pod_usage={"proj-abc123": ["512Mi", "256Mi"]}
+    )
+
+    context = make_context(
+        ControllerConfig.model_validate(SAMPLE_CONFIG), settings, store, metrics_v1=metrics
+    )
+
+    assert context.k8s.read_node_memory_usage("srvk8s4") == 4 * 1024**3
+    assert context.k8s.list_pod_memory_usage() == {"proj-abc123": 768 * 1024**2}
+
+
+def test_the_default_context_serves_a_metrics_api_that_answers(tmp_path: Path) -> None:
+    # The default fake is the HEALTHY cluster (a node sample beside FakeCoreV1's default node's
+    # allocatable), so a test that does not care about usage is not silently driving the
+    # metrics-unavailable path.
+    built = build_controller_app(root=tmp_path)
+
+    assert built.context.k8s.read_node_memory_usage("srvk8s4") is not None
+    assert built.context.k8s.list_pod_memory_usage() == {}

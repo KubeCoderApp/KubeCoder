@@ -69,7 +69,7 @@ def _service(
     core = core or FakeCoreV1()
     cache = cache or LiveCache()
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
-    k8s = K8sClient("kubecoder-prd", core, None)
+    k8s = K8sClient("kubecoder-prd", core, None, None)
     return RenameService(meta, store, cache, k8s, worker or FakeWorker())
 
 

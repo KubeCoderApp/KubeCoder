@@ -419,7 +419,7 @@ def test_the_confirming_read_classifies_a_model_object_not_just_a_dict() -> None
                 spec=SimpleNamespace(node_name="srvk8s4"),
             )
 
-    k8s = K8sClient("kubecoder-prd", ModelCoreV1(), None)
+    k8s = K8sClient("kubecoder-prd", ModelCoreV1(), None, None)
 
     assert pod_now(k8s, ENV) is PodLiveness.terminating
 

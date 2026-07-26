@@ -13,7 +13,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   `TestClient`, what "covered" means, and the settled fake-k8s-vs-live-verification policy.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
-  in-process through it), the builders and seeders, `FakeCoreV1` / `FakeRbacV1`, the two executors
+  in-process through it), the builders and seeders, the three k8s API-group fakes, the two executors
   and what choosing one asserts about timing, and what deliberately stays test-local.
 
 ## Architecture (`architecture/`)

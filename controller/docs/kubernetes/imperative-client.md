@@ -2,7 +2,9 @@
 
 `K8sClient` (`k8s.py`) is the only code in the controller that touches the `kubernetes` client:
 create/get/list/watch/delete over the pods, Services, Secrets, ConfigMaps, ServiceAccounts, Roles and
-RoleBindings of one namespace, plus cluster-scoped node reads. What those objects contain is
+RoleBindings of one namespace, cluster-scoped node reads for admission, and two reads against the
+aggregated `metrics.k8s.io` API — the named node's `NodeMetrics` (cluster-scoped) and the namespace's
+`PodMetrics` — which serve the capacity view's memory usage. What those objects contain is
 [pod-composition.md](pod-composition.md); the streaming view of the same cluster is
 [watch.md](../state/watch.md); the exec grant this client mints without holding it is
 [exec-rbac.md](exec-rbac.md).
@@ -19,10 +21,16 @@ The controller's Role grants exactly that shape (D051): `create/get/list/watch/d
 `update` — a pod is replaced, not patched), the same plus `update` on services/secrets/configmaps
 because a start re-applies them, `create/get/update/delete` on the per-env
 ServiceAccount/Role/RoleBinding, `escalate`/`bind` on roles, and cluster-scoped `get`/`list` on nodes
-for the [admission gate](../lifecycle/admission.md). It deliberately holds **no** `pods/exec`.
+for the [admission gate](../lifecycle/admission.md). The metrics reads are granted alongside them:
+`get`/`list` on `metrics.k8s.io` `nodes` in the same cluster-scoped role (NodeMetrics is
+cluster-scoped) and on `metrics.k8s.io` `pods` in the namespaced one. It deliberately holds **no**
+`pods/exec`.
 
 Construction is split so tests inject a fake: `connect` loads the in-cluster (or local) config and
-builds the real `CoreV1Api`/`RbacV1Api`, the constructor just holds them. `connect` also disables
+builds the real `CoreV1Api`/`RbacV1Api`/`CustomObjectsApi` over one `ApiClient`, the constructor just
+holds them. (`metrics.k8s.io` has no generated client in the `kubernetes` package, so its two reads
+go through the generic custom-objects surface, naming the group, version and plural themselves.)
+`connect` also disables
 server-certificate verification in-cluster — the microk8s API-server CA cert carries no `keyUsage`
 extension and current Python rejects it, while the connection is pod-network-local and bearer-token
 authenticated; `KUBECODER_K8S_VERIFY_SSL=true` restores it.
@@ -39,6 +47,35 @@ the watch's long poll, so 30 s is comfortably below `WATCH_TIMEOUT_SECONDS` (300
 outstanding at 30 s is wedged, not slow — and it frees the slot roughly twenty times faster than
 `STALENESS_DEADLINE_SECONDS` (600) would have the crash-only watchdog bounce the pod, while still
 absorbing a loaded but live API server.
+
+## The `metrics.k8s.io` reads are the only tolerant ones
+
+Every other read here raises: a failure is an outage its caller has to see. The two aggregated-metrics
+reads invert that — a 403, a 404, a 503, a read timeout, a connection error and a payload the
+controller cannot parse all yield **absent** (`None`), never an exception.
+
+What makes them different is what sits below them. `metrics.k8s.io` is not the API server but an
+aggregated APIService served by metrics-server: its RBAC grant ships in the chart and is deployed
+separately from this code, so a 403 is the ordinary state until that grant lands; the APIService may
+not be registered at all; and on this cluster `v1beta1.metrics.k8s.io` flapping is a known symptom of
+the k8s-dqlite watch-cache freeze rather than a metrics-server fault of its own. Those are states of
+a dependency, not incidents in the controller — and they are read for an interactive operator request
+that has to answer whether or not usage figures exist.
+
+The same reasoning caps the effort spent on them. Each read is issued **once**, inside the same
+`_timeout()` deadline as every other call: no retry-with-sleep, because a flapping APIService may not
+add seconds of latency to a request whose successor re-reads anyway.
+
+`None` is *no reading*, never zero — a node reporting 0 bytes and a metrics API that did not answer
+are different results and stay distinct at this seam. The pod tier carries that distinction twice
+over: an unavailable read is `None` as a whole, while a pod the metrics API holds no sample for is
+simply missing from an otherwise-available mapping. A pod's usage in it is the sum over its
+containers, because a `PodMetrics` object carries no pod-level total.
+
+A failed read leaves **one** WARNING line naming the HTTP status — the part that separates "the grant
+is not deployed" (403) from "the APIService is flapping" (503) — and no traceback: an unavailable
+metrics API is the expected state, so it is a degradation notice an operator can grep for, not an
+incident report restacked on every request.
 
 ## Idempotent applies
 
@@ -124,3 +161,6 @@ pod, since only the caller knows); and the two confirming reads that live elsewh
 stamp's ([pod-alive-marker.md](../state/pod-alive-marker.md)) and the departure detector's
 ([departure.md](../lifecycle/departure.md)). Everything else stays quiet: the watch is the record of
 what *exists*, this seam records what the controller *did*.
+
+The tolerant metrics reads are the one line that follows the opposite rule — they log on **failure**,
+not on a branch, because a failure is the whole of what they report to their caller.

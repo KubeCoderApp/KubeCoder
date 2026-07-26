@@ -1,12 +1,13 @@
 """Thin wrapper over the official (sync) ``kubernetes`` client.
 
 The controller orchestrates k8s imperatively — create/get/list/watch/delete on
-pods/services/secrets/configmaps in its own namespace, plus cluster-scoped node reads for
-the admission gate (D051). It never execs. The sync client's blocking calls are run off
-the event loop via ``anyio.to_thread`` at the call sites in the API layer.
+pods/services/secrets/configmaps in its own namespace, cluster-scoped node reads for the
+admission gate (D051), and two reads against the aggregated ``metrics.k8s.io`` API for the
+capacity view's real memory usage (slice 086). It never execs. The sync client's blocking
+calls are run off the event loop via ``anyio.to_thread`` at the call sites in the API layer.
 
-Construction is split so tests can inject a fake ``CoreV1Api``: :meth:`connect` loads the
-in-cluster (or local) config and builds the real client; the constructor just holds it.
+Construction is split so tests can inject fakes: :meth:`connect` loads the in-cluster (or
+local) config and builds the real clients; the constructor just holds them.
 
 **Every mutating operation leaves exactly one log line** — kind, object name, outcome, from one
 settled vocabulary (:func:`_log_mutation`) — plus the handful of **reads whose result changes the
@@ -27,6 +28,7 @@ from typing import Any
 
 from .constants import MANAGED_SELECTOR, front_service_selector
 from .live import PodLiveness, pod_liveness_from_obj
+from .quantity import parse_quantity
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,12 @@ POD_DELETE_POLL_SECONDS = 0.5
 # faster than the crash-only watchdog's ``STALENESS_DEADLINE_SECONDS`` (600) would bounce the pod,
 # while staying generous enough to absorb a slow-but-live, loaded API server.
 IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0
+
+# The aggregated metrics API the capacity view's usage reads go through (slice 086). The
+# ``kubernetes`` package ships no generated client for it, so both reads name the group, the version
+# and the plural explicitly against the generic ``CustomObjectsApi``.
+METRICS_GROUP = "metrics.k8s.io"
+METRICS_VERSION = "v1beta1"
 
 # The create outcome each already-exists classification ends in (slice 082) — ONE per liveness, so
 # the line reports what actually happened: a pod that read ``absent`` raced away by itself, and
@@ -163,6 +171,33 @@ def _log_name_still_taken(name: str, liveness: PodLiveness | None, *, deleted: b
     )
 
 
+def _metrics_failure(exc: Exception) -> str:
+    """A ONE-LINE reason for :func:`_log_metrics_unavailable`.
+
+    An ``ApiException`` stringifies to its status line, its response headers **and** the raw JSON
+    body — several lines — so the HTTP status is taken from the exception directly: it is the part
+    that separates *the RBAC grant is not deployed* (403) from *no APIService registered* (404) and
+    *the APIService is flapping* (503). Anything else — a read timeout, a connection error, a
+    malformed payload — carries its type and message."""
+    status = getattr(exc, "status", None)
+    if status is not None:
+        return f"HTTP {status}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _log_metrics_unavailable(what: str, exc: Exception) -> None:
+    """The ONE line an unanswered ``metrics.k8s.io`` read leaves: WARNING, no traceback (slice 086).
+
+    An unavailable metrics API is an ordinary state of this dependency, not an incident — the RBAC
+    grant is chart-deployed separately from the controller and this cluster's
+    ``v1beta1.metrics.k8s.io`` flaps under the k8s-dqlite watch-cache freeze — so the line is a
+    degradation notice an operator can grep for, never an ERROR and never a ``logger.exception``
+    traceback for a failure the seam has already absorbed."""
+    logger.warning(
+        "metrics.k8s.io %s unavailable (%s); memory usage omitted", what, _metrics_failure(exc)
+    )
+
+
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -222,6 +257,7 @@ class K8sClient:
         namespace: str,
         core_v1: Any,
         rbac_v1: Any,
+        metrics_v1: Any,
         *,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -229,6 +265,7 @@ class K8sClient:
         self.namespace = namespace
         self.core_v1 = core_v1
         self.rbac_v1 = rbac_v1
+        self.metrics_v1 = metrics_v1
         # Test seam: the create_pod retry loop's wait cap + inter-poll sleep run off these, so
         # tests are instant + deterministic. Defaulted to production values (slice 006 LV-01).
         self._clock = clock
@@ -236,8 +273,8 @@ class K8sClient:
 
     @classmethod
     def connect(cls, namespace: str) -> K8sClient:
-        """Load in-cluster config (falling back to a local kubeconfig) and build the
-        CoreV1Api. Imported lazily so the module is importable without a cluster."""
+        """Load in-cluster config (falling back to a local kubeconfig) and build the three
+        generated API objects. Imported lazily so the module is importable without a cluster."""
         import urllib3
         from kubernetes import client, config
 
@@ -258,13 +295,15 @@ class K8sClient:
             cfg.verify_ssl = False
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             logger.warning("k8s server-cert verification disabled (in-cluster, token-authed)")
-        # CoreV1 (pods/services/secrets/configmaps + the per-env ServiceAccount) and RBAC
-        # (the per-env Role + RoleBinding, D077) share one ApiClient.
+        # CoreV1 (pods/services/secrets/configmaps + the per-env ServiceAccount), RBAC (the per-env
+        # Role + RoleBinding, D077) and CustomObjects (the aggregated metrics.k8s.io reads, which
+        # have no generated client of their own) share one ApiClient.
         api_client = client.ApiClient(cfg)
         return cls(
             namespace,
             client.CoreV1Api(api_client),
             client.RbacAuthorizationV1Api(api_client),
+            client.CustomObjectsApi(api_client),
         )
 
     def _timeout(self) -> dict[str, Any]:
@@ -312,6 +351,54 @@ class K8sClient:
     def ping(self) -> None:
         """Cheap reachability check for ``/readyz`` — lists pods with a small limit."""
         self.core_v1.list_namespaced_pod(self.namespace, limit=1, **self._timeout())
+
+    # --- metrics.k8s.io reads: the only TOLERANT reads here ------------------------------
+    #
+    # Every other read on this class raises: a failure is an outage the caller has to see. These
+    # two invert that — EVERY failure yields ``None`` (*absent*), because what they read is an
+    # aggregated APIService, not the API server: its RBAC grant is chart-deployed separately from
+    # the controller (so a 403 is the expected state until it lands), it may not be registered at
+    # all (404), and on this cluster ``v1beta1.metrics.k8s.io`` flaps under the k8s-dqlite
+    # watch-cache freeze (503). They serve an interactive operator request that must still answer
+    # when usage figures are missing, which is also why neither retries: one attempt inside the
+    # single 30s deadline, since a flapping APIService may not add seconds of latency to a request
+    # the next one re-reads anyway. ``None`` is *no reading* and never zero — the two are different
+    # answers and stay distinct here.
+
+    def read_node_memory_usage(self, name: str) -> int | None:
+        """The named node's memory usage in bytes from ``NodeMetrics`` (cluster-scoped), or ``None``
+        when the metrics API did not answer — a node it reports no sample for included."""
+        try:
+            obj = self.metrics_v1.get_cluster_custom_object(
+                METRICS_GROUP, METRICS_VERSION, "nodes", name, **self._timeout()
+            )
+            return parse_quantity(obj["usage"]["memory"])
+        except Exception as exc:  # noqa: BLE001 — tolerant by design: see the section comment above
+            _log_metrics_unavailable("NodeMetrics", exc)
+            return None
+
+    def list_pod_memory_usage(self) -> dict[str, int] | None:
+        """The namespace's per-pod memory usage in bytes, keyed by pod name, or ``None`` when the
+        metrics API did not answer.
+
+        A ``PodMetrics`` object carries no pod-level total, so a pod's usage is the **sum over its
+        containers**. A pod the metrics API holds no sample for is simply absent from the mapping —
+        which is why a whole unavailable read is ``None`` rather than an empty dict: "no pod has a
+        sample yet" and "there is no metrics API" are different answers."""
+        try:
+            payload = self.metrics_v1.list_namespaced_custom_object(
+                METRICS_GROUP, METRICS_VERSION, self.namespace, "pods", **self._timeout()
+            )
+            return {
+                item["metadata"]["name"]: sum(
+                    parse_quantity(container["usage"]["memory"])
+                    for container in item["containers"]
+                )
+                for item in payload["items"]
+            }
+        except Exception as exc:  # noqa: BLE001 — tolerant by design: see the section comment above
+            _log_metrics_unavailable("PodMetrics", exc)
+            return None
 
     # --- writes (imperative per-env CRUD, no exec) -------------------------------------
 
