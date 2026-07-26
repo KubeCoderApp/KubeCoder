@@ -66,10 +66,9 @@ tracked:
 
 - **controller** ([testing.md](../../controller/docs/testing.md)) — the in-memory k8s fakes
   (`FakeCoreV1` / `FakeRbacV1` / `FakeMetricsV1`) back the unit suite, which therefore needs no
-  cluster and no network. The compensation is explicit: the
-  real cluster is available to agents and is where the behaviour a fake cannot prove — scheduling,
-  deletion timing, admission — is verified. This is a settled operator ruling; do not stall
-  controller work on it or re-litigate it per slice.
+  cluster and no network. The compensation is explicit: the real cluster is available to agents and
+  is where the behaviour a fake cannot prove — scheduling, deletion timing, admission — is verified.
+  This is a settled operator ruling; do not stall controller work on it or re-litigate it per slice.
 - **worker** ([testing.md](../../worker/docs/testing.md)) — the subprocess, tmux and git seams are
   faked while CI's `golang:1.24-bookworm` stage still lacks tmux. Until that lands the interim floor
   holds: any change that composes or parses a real tool's CLI must probe the real binary ad hoc and
