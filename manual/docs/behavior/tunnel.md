@@ -50,12 +50,12 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
 - The same extension carries the environment's **errors and warnings** into the window. When the
   environment reports any as your editor attaches, a **status-bar indicator** appears — *KubeCoder:
-  1 error and 2 warnings* — and hovering it lists the entries in full: each one's severity, its
-  title, its detail, and the time it happened on the entries that carry one. These are the
-  environment's own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings)
-  describes. One message appears with it, carrying the first entry and a `(+2 more)` tail when there
-  are others. Clicking the indicator, or the **Sync** button on that message, opens the sync dialogs
-  — [where you run it](sync.md#where-you-run-it). An environment reporting nothing gets neither.
+  1 error and 2 warnings* — and hovering it lists the entries in full: each one's severity and
+  title, plus the detail and the time on the entries that carry them. These are the environment's
+  own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings) describes. One
+  message appears with it, carrying the first entry and a `(+N more)` tail when there are others.
+  Clicking the indicator, or the **Sync** button on that message, opens the sync dialogs — [where
+  you run it](sync.md#where-you-run-it). An environment reporting nothing gets neither.
 
   **The indicator is a snapshot, not a live readout.** It is built from two reads and no others —
   one as the window attaches, one after a sync you started from that window — and each rebuilds it

@@ -124,9 +124,8 @@ Deleting an environment that is already gone is treated as success, not as an er
 ## Errors and warnings
 
 Alongside its status, an environment reports the problems it knows about — a list you read on its
-card in Telegram, and, from an attached VS Code window, on the [status-bar
-indicator](tunnel.md#once-you-are-attached) there. Every entry is one of two kinds, and the line
-between them is exactly this:
+card in Telegram, and on the [status-bar indicator](tunnel.md#once-you-are-attached) in an attached
+VS Code window. Every entry is one of two kinds, and the line between them is exactly this:
 
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
   for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there

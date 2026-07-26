@@ -314,11 +314,10 @@ with no sessions and waits for you to open one.
 
 The environment ships a small VS Code extension, installed into the tunnel automatically. When your
 editor connects to the pod, it opens **one terminal panel per live interactive session**, freshly
-attached with `kc session attach`. That is the whole of what it restores. The extension does two
-other things that have nothing to do with panels — it contributes the window-title variable, and it
-puts the environment's errors and warnings on a [status-bar
-indicator](tunnel.md#once-you-are-attached) — and the halves of the restore are worth being precise
-about:
+attached with `kc session attach`. That is the whole of what it restores, though not the whole of
+what it does: it also contributes the window-title variable, and puts the environment's errors and
+warnings on a [status-bar indicator](tunnel.md#once-you-are-attached). The halves of the restore
+are worth being precise about:
 
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
   are the ones the environment itself brought back. If there are none, you get no panels; nothing

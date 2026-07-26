@@ -89,8 +89,8 @@ changing and offers the other two:
 when the environment reports errors or warnings ([once you are
 attached](tunnel.md#once-you-are-attached)). Clicking it, or pressing **Sync** on the message shown
 at attach, always opens the same first dialog, whatever the environment needs: it names the
-environment and what it is reporting, quotes the entries, says plainly that a sync will not clear
-them, and offers **Sync** (a `safe-sync`) and **Sync & Restart** (a `full-sync`).
+environment and what it is reporting, quotes the entries, says that clearing them needs the
+environment restarted, and offers **Sync** (a `safe-sync`) and **Sync & Restart** (a `full-sync`).
 
 **Sync** is the one that can be refused, and the refusal *is* the second dialog: it names the kinds
 of change that are waiting and offers **Sync Without Restart** (`partial-sync`), **Sync & Restart**
