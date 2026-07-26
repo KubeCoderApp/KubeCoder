@@ -663,7 +663,13 @@ def test_capacity_view_rejects_the_removed_fields() -> None:
         )
     with pytest.raises(ValidationError):
         CapacityEnvironment.model_validate(
-            {"envId": "e-1", "status": "running", "memoryLimit": "8Gi"}
+            # Every required field present, so `memoryLimit` is the only thing left to reject.
+            {
+                "envId": "e-1",
+                "status": "running",
+                "committedMemory": "8Gi",
+                "memoryLimit": "8Gi",
+            }
         )
 
 

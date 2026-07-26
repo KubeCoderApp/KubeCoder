@@ -136,20 +136,32 @@ def _env_with_pod(
     *,
     containers: list[dict[str, Any]],
     init_containers: list[dict[str, Any]] | None = None,
+    init_key: str = "initContainers",
+    op: EnvOp = EnvOp.create,
+    phase: str = "Running",
+    ready: bool = True,
 ) -> None:
-    write_env(metadata_store, env_id, "pvginkel/A", manifest=SAMPLE_MANIFEST)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    pod = seed_pod(core, env_id)
+    # `op`/`phase`/`ready` are what the env's status derives from (`status.derive_status`), and the
+    # pod has to reach BOTH readers: the live cache drives the status, the fake cluster's pod
+    # object drives the committed sum.
+    write_env(metadata_store, env_id, "pvginkel/A", op=op, manifest=SAMPLE_MANIFEST)
+    cache.set_pod(env_id, LivePod(phase=phase, ready=ready, node_name="srvk8s4"))
+    pod = seed_pod(core, env_id, phase=phase, ready=ready)
     pod["spec"]["containers"] = containers
     if init_containers is not None:
-        pod["spec"]["initContainers"] = init_containers
+        pod["spec"][init_key] = init_containers
 
 
+@pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
 def test_committed_sums_every_container_in_the_live_pod_spec(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, init_key: str
 ) -> None:
     # V20 — the undercount regression: the dev container (8Gi, the profile limit) PLUS the native
     # init/sidecar containers, so the figure is strictly greater than the profile limit alone.
+    # Both spellings are load-bearing, so the regression is pinned against both: `_get` walks
+    # keys/attributes literally with no case conversion, the dict-shaped fake carries the wire's
+    # `initContainers`, and prod reads a `V1PodSpec` model object whose attribute is
+    # `init_containers` — that second spelling is the one the cluster actually exercises.
     service, core, cache = _capacity_service(config, settings, metadata_store)
     _env_with_pod(
         metadata_store,
@@ -158,6 +170,7 @@ def test_committed_sums_every_container_in_the_live_pod_spec(
         "e-1",
         containers=[_container("dev", "8Gi")],
         init_containers=[_container("postgres", "1Gi"), _container("esp-idf", "512Mi")],
+        init_key=init_key,
     )
     view = service.capacity()
     assert view.committed_memory == "9728Mi"  # 8Gi + 1Gi + 512Mi
@@ -230,6 +243,48 @@ def test_an_env_without_a_pod_falls_back_to_the_profile_limit(
     assert rows["e-new"].status.counts_against_admission  # provisioning — and still no pod
     assert rows["e-new"].committed_memory == "8Gi"
     assert rows["e-new"].used_memory is None
+
+
+@pytest.mark.parametrize(
+    ("op", "phase", "ready", "expected_status"),
+    [
+        (EnvOp.create, "Failed", False, "error"),
+        (EnvOp.stop, "Running", True, "stopping"),
+    ],
+)
+def test_a_non_counting_env_with_a_live_pod_stays_out_of_the_header_total(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    op: EnvOp,
+    phase: str,
+    ready: bool,
+    expected_status: str,
+) -> None:
+    # R5, the other half of the fallback above: a non-counting env can still HOLD a pod — a failed
+    # env's corpse is still scheduled, and a stopping env's pod is still being torn down — so it is
+    # the header total's `counts_against_admission` guard, not the absence of a pod, that keeps
+    # those limits out of `committedMemory`. The row itself is per-env and unfiltered: it reports
+    # the pod the env has, whatever its status.
+    service, core, cache = _capacity_service(config, settings, metadata_store)
+    _env_with_pod(metadata_store, cache, core, "e-run", containers=[_container("dev", "8Gi")])
+    _env_with_pod(
+        metadata_store,
+        cache,
+        core,
+        "e-idle",
+        containers=[_container("dev", "8Gi")],
+        init_containers=[_container("postgres", "1Gi")],
+        op=op,
+        phase=phase,
+        ready=ready,
+    )
+    view = service.capacity()
+    assert view.committed_memory == "8Gi"  # only e-run's pod counts
+    rows = {row.env_id: row for row in view.environments}
+    assert rows["e-idle"].status.value == expected_status
+    assert not rows["e-idle"].status.counts_against_admission
+    assert rows["e-idle"].committed_memory == "9Gi"  # its own pod, summed and unfiltered
 
 
 def test_env_usage_comes_from_its_own_pod_sample(
