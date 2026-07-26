@@ -58,7 +58,9 @@ The fire always happens **after** the new state is observable through `/status`.
 That list is not the full set of `/status` contributors. The claude-code block's session state is a
 live tmux liveness probe with no state-writer to fire from; its freshness comes instead from the
 reaper, which samples tracked tmux sessions every few seconds and persists a death through the
-registry writer above.
+registry writer above. Session-state freshness is therefore **sampled, not instantaneous**: a
+`/status` read is live, but the poke that follows a tmux death waits for the reaper's next tick, so
+~3s — roughly one tick — is the system-level freshness floor for session state.
 
 **No transition allowlist.** Firing from a writer unconditionally means the registry's boot-restore
 and its SIGTERM running→was-running flip fire too. Both are harmless: boot-restore runs before any
