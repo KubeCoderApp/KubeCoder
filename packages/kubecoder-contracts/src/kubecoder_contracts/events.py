@@ -26,6 +26,7 @@ class EventType(StrEnum):
     restarted = "environment.restarted"
     deleted = "environment.deleted"
     error = "environment.error"
+    updated = "environment.updated"
     agent_notification = "agent.notification"
 
 

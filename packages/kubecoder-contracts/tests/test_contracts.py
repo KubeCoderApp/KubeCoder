@@ -482,6 +482,22 @@ def test_event_data_union_picks_environment_on_restarted() -> None:
     assert [i.detail for i in parsed.data.issues] == ["OOMKilled (exit 137)"]
 
 
+def test_event_data_union_picks_environment_on_updated() -> None:
+    # 101 CT-01: an environment.updated envelope — the non-lifecycle re-render type — validates
+    # with a full Environment in data, same as every other non-deleted event type.
+    env = _sample_environment()
+    ev = EventEnvelope(
+        id="upd8",
+        type=EventType.updated,
+        time=datetime(2026, 7, 26, 9, 15, 0, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert parsed.type is EventType.updated
+    assert isinstance(parsed.data, Environment)
+
+
 @pytest.mark.parametrize(
     ("event_type", "status"),
     [
