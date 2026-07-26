@@ -181,9 +181,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Surfaces (`surfaces/`)
 
 - [surfaces/events.md](surfaces/events.md) — surface ② lifecycle events: the reconciler as the single
-  emit chokepoint (D024), the **four** re-render triggers (status, involuntary restart, setup,
-  `status_reason`), how a re-render rides the current status event and dedupes within a pass,
-  baselining and disappearance, and the at-least-once unordered fan-out (D025).
+  emit chokepoint (D024), the **three** triggers (status transition, involuntary restart, and the
+  one detail-re-render comparison over the projected env-detail fields, D166), the
+  `environment.updated` snapshot type, the within-pass suppression rule, baselining and
+  disappearance, and the at-least-once unordered fan-out (D025).
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150) and the project-command proxy (D152), and the error mapping.

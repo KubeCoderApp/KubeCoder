@@ -17,11 +17,11 @@ through the reconciler — a service that builds its own envelope escapes every 
 double-announces or announces nothing. Nothing else in the controller remembers an env's *previous*
 value of anything, so "did it change?" has exactly one answer per process.
 
-## The four re-render triggers
+## The three triggers
 
 Each trigger holds its own per-env memory and advances it **only when the trigger resolves** — on an
-emit, or on the within-pass dedup below. Advancing on observation instead would let a change first
-seen in a state that cannot emit be swallowed silently.
+emit, or on the within-pass suppression below. Advancing on observation instead would let a change
+first seen in a state that cannot emit be swallowed silently.
 
 - **Status transition** (`_last`) — the derived status differs from the last emitted one → the event
   that matches the new status: `ready`/`started`/`stopped`/`error`, plus the transients
@@ -35,33 +35,82 @@ seen in a state that cannot emit be swallowed silently.
   at source. The gate is `running` **and** a live pod carrying a restart reason; because the
   fingerprint advances only on an emit, an advanced fingerprint first seen while the env is not
   running stays pending, and the later running reconcile fires it exactly once.
-- **Setup change** (`_last_setup`) — the projected `Environment.setup` changed, e.g. an advancing
-  setup line on a `running`→`running` env → a re-render of the env detail (D097).
-- **`status_reason` change** (`_last_status_reason`) — the projected `Environment.status_reason`
-  changed → a re-render. This is the curated bring-up phrase (`Downloading <image>` → `Starting
-  pod`) or a recorded error's detail, so a long image pull keeps the operator's card moving through
-  a stretch where the status itself is pinned at `provisioning`.
+- **Detail re-render** (`_last_detail`) — one value-comparison over a per-env tuple of the projected
+  env-detail fields: `setup`, `status_reason`, the tunnel state and url, the session state,
+  `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying the full
+  refreshed detail. This is what keeps the card moving where the status is pinned — an advancing
+  setup line on a `running`→`running` env (D097), the curated bring-up phrase (`Downloading
+  <image>` → `Starting pod`) during a long image pull, the tunnel coming up, a session opening or
+  dying, an issue appearing.
 
-`None` is a valid tracked value for setup and for `status_reason` — absence is a state, not a
-missing observation.
+`None` is a valid tracked value throughout the detail tuple — a stopped or unreachable env has no
+worker-status cache entry and projects no setup, session or tunnel detail. Absence is a state, not
+a missing observation.
 
-## A re-render rides the current status event, deduped within the pass
+## One comparison over the projected env-detail fields (D166)
 
-Setup and `status_reason` have no event types of their own: each emits the env's **current** status
-event again, carrying the full refreshed detail. Within one pass the redundant ones are suppressed —
-a status transition already carries fresh setup and `status_reason`, and a setup re-render already
-carries fresh `status_reason`. The remembered values are advanced regardless of the suppression, so
-the next reconcile stays quiet rather than firing the swallowed event late.
+The detail trigger is a **single comparison**, not a per-field trigger enumeration. Each field used
+to earn its own copy-pasted trigger block (D092 added `setup`, then `status_reason`), so a projected
+field with no block of its own was silently undeliverable: D126 widened the worker's *sending* side
+to the whole `/status` document while nothing widened the receive side, leaving the tunnel-active
+transition to freshen the controller's cache and emit nothing — the card kept offering "Start
+tunnel" until a manual re-render (#233). The collapsed gate widens D092 and completes D126 on the
+receive side: **every** projected env-detail field is in the tuple, so the next projected field
+joins a comparison instead of needing a block someone forgets to write.
+
+Name the set accurately — never "the worker-status projection". Four members are
+worker-status-derived (`setup`, tunnel state, tunnel url, session state); `status_reason`, `issues`
+and `cleanupPending` are pod/metadata-derived.
+
+Tracking `issues` and `cleanupPending` **overrules D165's rule that the issues channel adds no
+trigger of its own** ([below](#the-envelope-carries-the-whole-projection)). It also means the gate
+compares assembled **prose**, which stays quiet across repeat reconciles only because an unchanged
+env re-derives an identical list: live entries carry no `time` and the ordering is fixed (CT-34).
+That dependency is pinned both ways — a test that a repeat reconcile of an unchanged env with a
+non-empty `issues` stays quiet, and the comment at the tracked-tuple site — because an entry that
+ever embedded a count, an age or any per-read-varying value would turn the gate into a spammer.
+
+## The detail re-render has a type of its own: `environment.updated`
+
+The detail envelope is typed `environment.updated` — "no lifecycle moment happened, here is a fresh
+snapshot" — never the lifecycle type the env's status and recorded op would derive. The recorded op
+is a latch nothing clears, so a running env that was ever resumed re-derives `started` for its whole
+running life; once the detail gate fires across that whole life rather than only during bring-up, a
+lifecycle-typed re-render would make `environment.started` mean two things: it would re-fire the
+bot's fresh, **untracked** issues broadcast on every tracked-field change of a `cleanupPending` env,
+and re-head the tracked card with the last lifecycle word — a "Restarted" card silently reverting to
+"Resumed", an `op=create` env's to "Ready" — a word that is no longer true. The distinct type is
+also what keeps the tuple safe to extend to a further projected field without re-auditing every
+consumer.
+
+The bot needs **no** behavioural change for the type: an unmapped event type falls back to the
+env's own status word for the card header, renders silently, and skips the issues broadcast. What
+each type does to the header word — including the lifecycle words' transience — is the wire
+catalog's and the bot doc's to state, not this one's.
+
+## The detail envelope is suppressed when any other envelope fired on the pass
+
+The detail envelope is emitted **only when no other envelope was emitted for that env on the same
+pass** — neither a status transition nor an involuntary restart. Every envelope carries the same
+full `Environment`, so a second one delivers nothing new — and, carrying a different type, it would
+overwrite the typed event's header word with the plain status word. The restart term is the
+standard path, not a corner: a pod restart writes its `Pod restarted` warning into the very
+`issues` list the tuple compares, off the same `LivePod` the fingerprint reads, so without the rule
+every first restart would drop the card's "Restarted" word on the same pass that earned it. The
+remembered tuple is advanced regardless of the suppression, so the next reconcile stays quiet
+rather than firing the swallowed re-render late.
 
 Every emit happens after the reconciler's lock is released, in the order restart → transition →
-setup → `status_reason`.
+detail.
 
 ## Baselining, first sight, and disappearance
 
-`baseline()` records the current status and all three riders for every env **without** emitting, so
-a controller restart or a watch resync does not re-announce every running env. A trigger meeting an
-env it has never seen seeds the same way: the first cluster observation is that env's baseline. When
-`reconcile` finds the env gone, all four memories are dropped.
+`baseline()` records the current status, restart fingerprint and detail tuple for every env
+**without** emitting, so a controller restart or a watch resync does not re-announce every running
+env. The fingerprint and the detail tuple meeting an env they have never seen seed the same way —
+the first cluster observation is that env's baseline — while the status transition is what
+announces a brand-new env in the first place. When `reconcile` finds the env gone, all three
+memories are dropped.
 
 ## Deleted and agent-notification are emitted directly
 
@@ -75,11 +124,12 @@ touches no remembered state, and the env still exists, so its name is read from 
 
 Every envelope's `data` is the **full `Environment`** the store projects, so anything the projection
 assembles — the issues channel, `cleanupPending`, worker-derived detail — rides into surface ② with
-no event-side assembly step and no second definition to keep in sync. The consequence is that the
-issues channel adds **no trigger of its own**: an envelope carries whatever it held the moment an
-existing trigger fired. A bring-up failure moves the status and an involuntary restart moves the
-fingerprint, but a change confined to live dead-weight detection moves none, so it reaches a
-consumer on the next event rather than announcing itself.
+no event-side assembly step and no second definition to keep in sync. D165 drew a further
+consequence here — that the issues channel adds **no trigger of its own**, a change confined to
+live dead-weight detection reaching a consumer only on the next event — and D166 overrules it: the
+channel and `cleanupPending` are tracked like any other projected field. That reasoning had stopped
+holding even on its own terms once the broken-manifest and stale-worker warnings joined the
+channel, feeding it off live state that moves no other trigger.
 
 ## The emitter — at-least-once, unordered fan-out
 

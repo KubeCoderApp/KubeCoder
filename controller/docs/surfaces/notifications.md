@@ -24,8 +24,10 @@ manager sits in the lifespan is
 The poke exists because nothing else would notice an in-pod status change: the
 [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
 worker pokes over the channel the controller already holds open. Every producer of the `/status`
-document — session, tunnel and setup — fires it from its own state writer (D126), so the whole
-worker-status projection stays fresh during normal operation rather than just the setup line.
+document fires it from its own state writer (D126 — the producer list is the worker's
+[notifications doc](../../../worker/docs/api/notifications.md) to own), and the reconciler's detail
+comparison turns any resulting projected change into a re-render ([events.md](events.md), D166), so
+the operator's card stays fresh during normal operation rather than just the setup line.
 
 ## This channel owns the worker-status cache entry
 
@@ -36,8 +38,10 @@ here:
 - **Seeded on connect** — the subscriber pulls `/status` immediately after the stream establishes,
   so a setup that completed before the subscriber attached, or a short setup whose pokes were all
   missed, still projects fresh detail.
-- **Refreshed on every poke**, through the same pull-then-reconcile path, so a re-render that
-  matches the baseline is deduped by the reconciler's change gate rather than emitted twice.
+- **Refreshed on every poke**, through the same pull-then-reconcile path. What the poke delivers is
+  decided downstream: the reconciler compares the refreshed projection against its remembered
+  detail tuple and emits `environment.updated` on a difference ([events.md](events.md), D166); a
+  pull that changes nothing emits nothing.
 - **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
   stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is
   unconditional, even when no subscriber task exists, so an env that went unreachable before ever
