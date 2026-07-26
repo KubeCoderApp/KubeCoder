@@ -26,10 +26,14 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    the project service injected after.
 6. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-7. One shared payload-less `status-changed` closure is built and injected into the **three** `/status`
-   producers — the session registry writer, the tunnel status setters and the setup-status holder.
+7. One shared payload-less `status-changed` closure is built and injected into the three `/status`
+   producers that already exist — the session registry writer, the tunnel status setters and the
+   advisory setup-status holder.
 8. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
-   ([setup/state-machine.md](setup/state-machine.md)).
+   ([setup/state-machine.md](setup/state-machine.md)). The machine is the **fourth** `/status`
+   producer, so the same closure is injected here rather than in step 7: `runtime.New` leaves it nil
+   until the step list is known, and it must be wired before setup runs or the first transitions poke
+   nothing.
 
 The MCP handler is built before any listener binds, and a failure there **returns from `run()`** — a
 bad tool definition kills the process at startup rather than surfacing as a broken tool later.

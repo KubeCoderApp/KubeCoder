@@ -60,11 +60,11 @@ live tmux liveness probe with no state-writer to fire from; its freshness comes 
 reaper, which samples tracked tmux sessions every few seconds and persists a death through the
 registry writer above.
 
-**No transition allowlist.** Firing from the sole writer means boot-restore and the SIGTERM
-running→was-running flip fire too. Both are harmless: boot-restore runs before any controller
-subscriber connects, so the best-effort hub drops it, and the SIGTERM flip changes only the registry's
-internal status field, which `/status` does not surface, so the controller's change-gate suppresses the
-no-op re-render.
+**No transition allowlist.** Firing from a writer unconditionally means the registry's boot-restore
+and its SIGTERM running→was-running flip fire too. Both are harmless: boot-restore runs before any
+controller subscriber connects, so the best-effort hub drops it, and the SIGTERM flip changes only
+the registry's internal status field, which `/status` does not surface, so the controller's
+change-gate suppresses the no-op re-render.
 
 The **headless engine fires nothing** — headless state is not part of `WorkerStatus`. The consequence
 is worth knowing: the surface-③ session list can change with no poke behind it.
