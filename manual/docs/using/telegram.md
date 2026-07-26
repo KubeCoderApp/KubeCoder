@@ -201,26 +201,32 @@ has a card on screen already: that card is edited in place, and no new message a
 ## The capacity view
 
 **Capacity** answers one question — how full is the node your environments run on — and opens with
-the answer: the node's name, then its memory usage against the memory the node has to give, as a
-figure and a percentage.
+the answer: the node's name, then a **Memory usage** line giving its memory usage against the memory
+the node has to give, as a figure and a percentage.
 
 That usage is the **whole node's**: everything running on it, not only your environments. It
 therefore sits above what the environment lines further down add up to, and the difference is
 everything else the node is doing rather than anything unaccounted for.
 
 **Committed**, on the line below, is the other half of the picture: the memory limits of the
-environments that are up or coming up, added together. It is what has been promised, not what is
-being used — an environment holding an 8Gi limit and using 2Gi puts 8Gi into it. The `×` beside it
-measures that promise against the node's size, and it can sit above `1.0×` — by design, since
-KubeCoder admits environments by counting them rather than by adding up their memory, so the node
-may be promised more than it has. It is not an alarm, and it is not usage.
+environments that have a pod on the node right now, added together. It is what has been promised,
+not what is being used — an environment holding an 8Gi limit and using 2Gi puts 8Gi into it. An
+environment KubeCoder is still setting up has no pod yet and so puts nothing into it, and one on its
+way out drops back out of it. The `×` beside it measures that promise against the node's size, and
+it can sit above `1.0×` — by design, since KubeCoder admits environments by counting them rather
+than by adding up their memory, so the node may be promised more than it has. It is not an alarm,
+and it is not usage.
 
 Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
 environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.
 Which of the two you get follows the reading rather than the status: a stopped environment has no
-reading, and a running environment KubeCoder has no reading for looks exactly the same. A stopped
-environment's limit counts its dev container alone and is no part of Committed, because nothing is
-holding that memory yet; a running one's counts the sidecars beside it too.
+reading, and a running environment KubeCoder has no reading for looks exactly the same.
+
+The limit on that line is read from the environment's pod, so it counts the dev container **and**
+the sidecars beside it. An environment with no pod — a stopped one, or one still being set up — has
+no pod to read, so its line falls back to the size its profile would give the dev container alone:
+smaller than the figure the same environment shows once it is up, and, having nothing holding that
+memory yet, no part of Committed.
 
 Those readings come from the cluster's own metrics API, and the view carries on without them. When
 that API is unreachable, or KubeCoder is not permitted to read it, the usage line reads

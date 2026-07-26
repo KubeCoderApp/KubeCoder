@@ -20,8 +20,8 @@ deliberately installs **no** alias generator. Its fields are used exactly as dec
 ## `Problem` is neither
 
 `problem.py` subclasses `BaseModel` directly. It needs `extra="allow"`, because RFC 9457 extension
-members — the admission gate's memory quantities, for instance — ride along on the error body, and a
-closed model would drop them. Its four fields are single words, so it gains nothing from an alias
+members — the admission gate's `node` / `runningEnvironments` / `maxEnvironments` counts, for
+instance — ride along on the error body, and a closed model would drop them. Its four fields are single words, so it gains nothing from an alias
 generator either. It is the only model outside the two bases.
 
 ## When a field carries an explicit `alias=`
