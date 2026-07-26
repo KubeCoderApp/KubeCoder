@@ -22,8 +22,8 @@ the primary way in. The bar appears with the bot's intro message and then stays 
 
 - **Create** — make a new environment (the flow below);
 - **Envs** — the environment list;
-- **Capacity** — what the node has room for: allocatable, in-use and available memory, and which
-  environments are taking it.
+- **Capacity** — how full the node is: its memory usage against what it has, what the environments
+  have committed, and a line per environment ([the view below](#the-capacity-view)).
 
 The typed commands do the same jobs, and this is all of them:
 
@@ -197,6 +197,36 @@ editing a card that has scrolled above your own message. The *Renaming…* line 
 prompt above shrinks to a plain *Renamed to …* line with no buttons left on it, so there is only
 ever one live card for an environment. Tapping **Clear** works the other way round, because a tap
 has a card on screen already: that card is edited in place, and no new message appears.
+
+## The capacity view
+
+**Capacity** answers one question — how full is the node your environments run on — and opens with
+the answer: the node's name, then its memory usage against the memory the node has to give, as a
+figure and a percentage.
+
+That usage is the **whole node's**: everything running on it, not only your environments. It
+therefore sits above what the environment lines further down add up to, and the difference is
+everything else the node is doing rather than anything unaccounted for.
+
+**Committed**, on the line below, is the other half of the picture: the memory limits of the
+environments that are up or coming up, added together. It is what has been promised, not what is
+being used — an environment holding an 8Gi limit and using 2Gi puts 8Gi into it. The `×` beside it
+measures that promise against the node's size, and it can sit above `1.0×` — by design, since
+KubeCoder admits environments by counting them rather than by adding up their memory, so the node
+may be promised more than it has. It is not an alarm, and it is not usage.
+
+Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
+environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.
+Which of the two you get follows the reading rather than the status: a stopped environment has no
+reading, and the limit it shows is the size it would come back at — not part of Committed, because
+nothing is holding that memory yet — while a running environment KubeCoder has no reading for looks
+exactly the same.
+
+Those readings come from the cluster's own metrics API, and the view carries on without them. When
+that API is unreachable, or KubeCoder is not permitted to read it, the usage line reads
+**unavailable** and names the node's total instead, there is no percentage, and every environment
+shows its limit alone. Everything that needs no reading — the node and its size, Committed with its
+factor, each environment's limit — is there as usual.
 
 ## When the controller says no
 
