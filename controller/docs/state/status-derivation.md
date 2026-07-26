@@ -79,9 +79,9 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
   Kubernetes token is never surfaced, and a pull reason with no image falls back to the generic
   phrase rather than emit `Downloading None`.
 
-The curated phrase advances **live** during a long image pull, because a `status_reason`-only change
-is itself a re-render trigger — the watch drives it as the pod's waiting condition changes (see
-[events.md](../surfaces/events.md)).
+The curated phrase advances **live** during a long image pull, because `status_reason` sits in the
+tracked detail tuple, so a change to it alone fires a re-render — the watch drives it as the pod's
+waiting condition changes (see [events.md](../surfaces/events.md)).
 
 ### A Failed-phase pod is explained through the recorded-error branch (D154)
 

@@ -63,8 +63,10 @@ keyboard below is exempt, and the sync needs-restart dialog is three single-butt
 ## No Refresh on env-detail
 
 The detail view carries **no manual Refresh button**. It is push-updated in place from surface-②
-lifecycle events ([../runtime/event-rendering.md](../runtime/event-rendering.md)), so a Refresh would
-be redundant chrome. The Sessions list *does* carry one, because it is not push-updated.
+events ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — including
+`environment.updated`, which fires on any projected detail change and so covers exactly what a
+Refresh would have been for — making a Refresh redundant chrome. The Sessions list *does* carry one,
+because it is not push-updated.
 
 ## The other keyboards
 

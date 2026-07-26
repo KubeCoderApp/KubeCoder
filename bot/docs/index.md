@@ -30,7 +30,8 @@ controller.
   the four-step `/callbacks` sink.
 - [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
   broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
-  (D107), and the two untracked standalone broadcasts.
+  (D107), the two untracked standalone broadcasts, and the event-driven header word — including what
+  `environment.updated`'s absence from the map costs the card.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.

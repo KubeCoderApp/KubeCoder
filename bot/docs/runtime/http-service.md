@@ -35,9 +35,9 @@ stateless adapter can: **on demand**, when the operator taps `Envs` or types `/l
 
 A restart therefore loses three things, each with a defined recovery:
 
-- **Env → message tracking.** The first lifecycle event for an env with no tracked message
-  broadcasts a fresh card to every allow-listed chat and tracks *that*, so the env re-attaches on its
-  next event ([event-rendering.md](event-rendering.md)).
+- **Env → message tracking.** The first event for an env with no tracked message broadcasts a fresh
+  card to every allow-listed chat and tracks *that*, so the env re-attaches on its next event
+  ([event-rendering.md](event-rendering.md)).
 - **The seen-event id set.** Surface ② is at-least-once, so an event redelivered across the restart
   can render twice. It renders the same snapshot, so the cost is a duplicate message, not a wrong one.
 - **The per-chat `chat_data` stashes.** A token-addressed tap made before the restart misses and
