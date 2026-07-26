@@ -483,8 +483,9 @@ def test_event_data_union_picks_environment_on_restarted() -> None:
 
 
 def test_event_data_union_picks_environment_on_updated() -> None:
-    # 101 CT-01: an environment.updated envelope — the non-lifecycle re-render type — validates
-    # with a full Environment in data, same as every other non-deleted event type.
+    # 101 CT-21: an environment.updated envelope — the non-lifecycle re-render type — carries the
+    # published wire slug and validates with a full Environment in data, same as every other
+    # non-deleted event type.
     env = _sample_environment()
     ev = EventEnvelope(
         id="upd8",
@@ -493,7 +494,9 @@ def test_event_data_union_picks_environment_on_updated() -> None:
         env_id=env.env_id,
         data=env,
     )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    wire = ev.model_dump(by_alias=True)
+    assert wire["type"] == "environment.updated"
+    parsed = EventEnvelope.model_validate(wire)
     assert parsed.type is EventType.updated
     assert isinstance(parsed.data, Environment)
 
