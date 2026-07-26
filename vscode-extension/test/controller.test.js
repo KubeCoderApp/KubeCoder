@@ -382,6 +382,21 @@ test('fetchEnvironment reports a refused connection as a named failure', async (
   assert.strictEqual(result.reason.includes(TOKEN), false);
 });
 
+// Node's own transport errors all carry a `message`, so the fallback for a value that
+// does not is driven by emitting one on the real ClientRequest. A message-less error
+// still names something in the report rather than resolving an empty cause.
+test('fetchEnvironment names a message-less error value by stringifying it', async () => {
+  const port = await deadPort();
+  await withRequestSpy(async (spy) => {
+    const pending = fetchEnvironment(configFor(port));
+    spy.req.emit('error', { code: 'ECONNRESET' });
+    assert.deepStrictEqual(await pending, {
+      outcome: 'failed',
+      reason: 'request error: [object Object]',
+    });
+  });
+});
+
 // Node throws while the request is being built for an origin it cannot parse and for
 // a scheme it cannot dial. Activation must not throw, so each must come back as a
 // named failure — neither an exception nor a rejection.

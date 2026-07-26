@@ -6,6 +6,7 @@ const {
   warningPresentation,
   syncingPresentation,
   buildNotification,
+  followNotification,
   buildFirstDialog,
   buildSecondDialog,
   modeForFirstChoice,
@@ -136,6 +137,68 @@ test('four issues count (+3 more)', () => {
 
 test('an empty list fires no notification', () => {
   assert.strictEqual(buildNotification([]), null);
+});
+
+// ---------------------------------------------------------------------------
+// The notification's follow-up. The fixtures are shaped like what the host actually
+// hands back — a Thenable with a two-argument `then`, not a native promise — and the
+// rejection arm is asserted here because extension.js does not await the chain, so
+// nothing downstream would catch it.
+// ---------------------------------------------------------------------------
+
+const NOTIFICATION = { message: WARNING_BARE_LINE, button: 'Sync' };
+
+function resolvingThenable(choice) {
+  return { then: (onChoice) => onChoice(choice) };
+}
+
+function rejectingThenable(err) {
+  return { then: (onChoice, onError) => onError(err) };
+}
+
+test('the notification Sync press runs the flow', async () => {
+  const calls = [];
+  await followNotification(
+    resolvingThenable('Sync'),
+    NOTIFICATION,
+    () => {
+      calls.push('flow');
+      return Promise.resolve();
+    },
+    (err) => calls.push(err)
+  );
+  assert.deepStrictEqual(calls, ['flow']);
+});
+
+test('a dismissed notification runs nothing', async () => {
+  const calls = [];
+  for (const choice of [undefined, 'Not the button']) {
+    await followNotification(
+      resolvingThenable(choice),
+      NOTIFICATION,
+      () => calls.push('flow'),
+      (err) => calls.push(err)
+    );
+  }
+  assert.deepStrictEqual(calls, []);
+});
+
+// The await IS the assertion: with no rejection handler this settles as a rejection —
+// the unhandled one a detached chain produces in the extension host.
+test('a rejecting notification thenable is reported, never left unhandled', async () => {
+  const err = new Error('the message host went away');
+  const failures = [];
+  let ran = false;
+  await followNotification(
+    rejectingThenable(err),
+    NOTIFICATION,
+    () => {
+      ran = true;
+    },
+    (cause) => failures.push(cause)
+  );
+  assert.deepStrictEqual(failures, [err]);
+  assert.strictEqual(ran, false);
 });
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,8 @@ moved into `lib/`.
 ## Pure modules — object literals in, values out
 
 `lib/plan.js`, `lib/terminal.js`, `lib/title.js` and `lib/warnings.js` take plain data and return
-plain data, so tests feed literals and assert on the result: no `vscode`, no `http`, no I/O. Each
+plain data, so tests feed literals and assert on the result: no `vscode`, no `http`, no I/O — the
+one function taking more than data is `followNotification`, driven against a stub `then`. Each
 branch documented in the behaviour docs has a case here, success path and skip path both. What is
 worth knowing beyond that is where an assertion is deliberately stricter than it looks:
 
@@ -52,6 +53,10 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
   ruled bounds — no pending-change claim, no restart-needed-or-not claim, no fix/enough promise,
   no headless-session warning — are asserted as absences, so a reworded dialog that drifts into a
   forbidden claim fails even after its exact-string assertion is updated.
+- **`followNotification` is driven with a *rejecting* thenable, not only a resolving one**, and
+  what the case asserts is that awaiting it **resolves**: with no rejection handler that await
+  rejects instead, which is the unhandled rejection the un-awaited chain in `extension.js` would
+  produce. A resolving-thenable case alone cannot fail on it.
 - **The "same issues after a successful sync" case is not a duplicate-input test.** A sync clears
   no issue, so the post-sync re-read routinely returns the identical list; the assertion pins that
   the rebuilt presentation is non-null and identical — the item keeps standing, and that is the

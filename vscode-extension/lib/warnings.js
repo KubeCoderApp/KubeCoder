@@ -129,6 +129,22 @@ function buildNotification(issues) {
   };
 }
 
+// The notification's follow-up: its Sync button runs the flow, and every other choice —
+// a dismissal, an Escape — fires nothing. The host's thenable is handed in rather than
+// consumed in extension.js because extension.js deliberately does not await this chain,
+// so a thenable that REJECTS instead of resolving to a dismissal has nothing downstream
+// to catch it, activation's own wrapper included. That rejection is routed to onFailure,
+// which reports it, rather than left to escape as an unhandled one.
+function followNotification(thenable, notification, onSync, onFailure) {
+  return Promise.resolve(thenable)
+    .then((choice) => {
+      if (choice === notification.button) {
+        return onSync();
+      }
+    })
+    .catch(onFailure);
+}
+
 // The first dialog, always shown on either entry point — there is no pre-sync restart
 // signal, so there is nothing to branch on. Its copy stays inside the ruled bounds
 // (Q16): a lead line from what the extension holds (name, count and severity,
@@ -239,6 +255,7 @@ module.exports = {
   warningPresentation,
   syncingPresentation,
   buildNotification,
+  followNotification,
   buildFirstDialog,
   buildSecondDialog,
   modeForFirstChoice,

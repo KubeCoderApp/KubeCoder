@@ -30,6 +30,7 @@ const {
   warningPresentation,
   syncingPresentation,
   buildNotification,
+  followNotification,
   buildFirstDialog,
   buildSecondDialog,
   modeForFirstChoice,
@@ -406,12 +407,20 @@ async function setupWarningSurface(context) {
   // post-sync re-read. Its thenable resolves once, to the pressed item, and carries no
   // handle to the shown message — which is why the in-flight sync state lives on the
   // status-bar item, a surface that outlives this notification's dismissal.
+  //
+  // The chain is not awaited, so it is detached from the wrapper activation puts around
+  // this function: followNotification owns both of the thenable's arms, which is what
+  // keeps a rejecting host thenable off the unhandled-rejection path and puts the
+  // handler under `node --test`.
   const notification = buildNotification(lastEnvironment.issues);
-  vscode.window.showWarningMessage(notification.message, notification.button).then((choice) => {
-    if (choice === notification.button) {
-      return runWarningFlow();
+  followNotification(
+    vscode.window.showWarningMessage(notification.message, notification.button),
+    notification,
+    runWarningFlow,
+    (err) => {
+      log('warning notification failed: ' + (err && err.message ? err.message : err));
     }
-  });
+  );
 }
 
 async function runRestoreOnce() {

@@ -17,10 +17,11 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
   identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
   value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
-  `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification`, the
-  two sync dialogs' copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync
-  routing, and `failureCause`, the named cause a non-ok controller outcome is reported with). Fully
-  unit-assertable against object literals.
+  `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification` and
+  `followNotification`, the startup notification's copy and its follow-up, the two sync dialogs'
+  copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
+  `failureCause`, the named cause a non-ok controller outcome is reported with). Fully
+  unit-assertable against object literals, `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
@@ -51,3 +52,9 @@ The worked example is the sparkle icon: `extension.js` constructs the `ThemeIcon
 included — stays assertable with no host. The window shape is reduced the same way before it
 crosses into `composeWindowTitle`: `folderName` as a string and `workspaceFile` as a plain
 `{scheme, path}` object, never the `Uri`.
+
+The startup notification's `Thenable` crosses the seam as itself: `extension.js` calls
+`showWarningMessage` and hands what comes back to `followNotification`, which owns both of its arms
+— the Sync press and a host that rejects rather than resolving to a dismissal. `extension.js` does
+not await that chain, so nothing downstream catches it; keeping both arms in `lib/` is what puts
+the rejection one under `node --test`.
