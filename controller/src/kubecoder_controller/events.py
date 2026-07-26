@@ -34,10 +34,13 @@ from kubecoder_contracts import (
     AgentNotificationData,
     Environment,
     EnvironmentDeletedData,
+    EnvIssue,
     EnvStatus,
     EventEnvelope,
     EventType,
+    SessionState,
     SetupStatus,
+    TunnelState,
 )
 
 from .live import LivePod
@@ -152,19 +155,39 @@ def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | No
     return (pod.restart_count, pod.restart_reason, pod.restart_exit_code)
 
 
-def _setup_for(env: Environment) -> SetupStatus | None:
-    """The projected ``Environment.setup`` the setup-change trigger tracks. It is derived purely
-    from worker-status-cache presence (slice 044) — a stopped/unreachable env has no entry and
-    projects ``None`` — not from any status-keyed suppression. ``None`` is a valid tracked value
-    (slice 031, #75)."""
-    return env.setup
+# The projected env-detail fields the detail-re-render trigger compares, in this order: setup,
+# status_reason, tunnel state, tunnel url, session state, issues, cleanup_pending.
+_EnvDetail = tuple[
+    SetupStatus | None,
+    str | None,
+    TunnelState,
+    str | None,
+    SessionState | None,
+    list[EnvIssue],
+    bool,
+]
 
 
-def _status_reason_for(env: Environment) -> str | None:
-    """The projected ``Environment.status_reason`` the status_reason-change trigger tracks: the
-    curated bring-up phrase / recorded-error detail (slice 044, #13). ``None`` (no rider) is a
-    valid tracked value."""
-    return env.status_reason
+def _detail_for(env: Environment) -> _EnvDetail:
+    """The tracked detail tuple (D166): ONE value-comparison over the projected env-detail fields
+    that drive a card re-render — not "the worker-status projection": four members are
+    worker-status-derived (setup, tunnel state/url, session state) and project ``None``/inactive
+    when the env has no cache entry (``None`` is a valid tracked value), while ``status_reason``,
+    ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+
+    ``issues`` is assembled PROSE: the gate stays quiet across repeat reconciles only because an
+    unchanged env re-derives an identical list — live entries carry ``time=None`` and the ordering
+    is fixed (CT-34). An entry that ever embedded a count, an age, or any per-read-varying value
+    would turn this gate into a spammer."""
+    return (
+        env.setup,
+        env.status_reason,
+        env.capabilities.code_tunnel.state,
+        env.capabilities.code_tunnel.url,
+        env.capabilities.claude_code.session_state,
+        env.issues,
+        env.cleanup_pending,
+    )
 
 
 class EventReconciler:
@@ -182,15 +205,11 @@ class EventReconciler:
         # non-clean fingerprint first seen while the env is not-running stays pending and the
         # later running reconcile still fires exactly once (NEW-1).
         self._last_restart: dict[str, tuple[int, str | None, int | None]] = {}
-        # Per-env last *emitted-or-baselined* projected setup (slice 031, #75). Mirrors
-        # _last_restart: advanced ONLY on a change (emit OR within-pass dedup), seeded without
-        # emitting on baseline + first sight, so an advancing setup line re-renders the card
-        # while a steady-state running env stays quiet. ``None`` is a valid tracked value.
-        self._last_setup: dict[str, SetupStatus | None] = {}
-        # Per-env last *emitted-or-baselined* projected status_reason (slice 044, #13). Mirrors
-        # _last_setup exactly: a curated bring-up phrase that advances during a long image pull
-        # re-renders the card, while a steady state stays quiet. ``None`` is a valid tracked value.
-        self._last_status_reason: dict[str, str | None] = {}
+        # Per-env last *emitted-or-baselined* detail tuple (D166): advanced ONLY on a change
+        # (emit OR within-pass suppression), seeded without emitting on baseline + first sight,
+        # so any projected env-detail change re-renders the card while a steady-state running
+        # env stays quiet.
+        self._last_detail: dict[str, _EnvDetail] = {}
         self._lock = threading.Lock()
 
     def baseline(self) -> None:
@@ -203,22 +222,19 @@ class EventReconciler:
                 self._last_restart[env.env_id] = _restart_fingerprint(
                     self._store.live_pod(env.env_id)
                 )
-                self._last_setup[env.env_id] = _setup_for(env)
-                self._last_status_reason[env.env_id] = _status_reason_for(env)
+                self._last_detail[env.env_id] = _detail_for(env)
 
     def reconcile(self, env_id: str) -> None:
         env = self._store.get(env_id)
         live_pod = self._store.live_pod(env_id)
         restart_event: EventEnvelope | None = None
         transition_event: EventEnvelope | None = None
-        setup_event: EventEnvelope | None = None
-        status_reason_event: EventEnvelope | None = None
+        detail_event: EventEnvelope | None = None
         with self._lock:
             if env is None:
                 self._last.pop(env_id, None)
                 self._last_restart.pop(env_id, None)
-                self._last_setup.pop(env_id, None)
-                self._last_status_reason.pop(env_id, None)
+                self._last_detail.pop(env_id, None)
                 return
 
             # --- involuntary-restart trigger (runs every call, independent of the
@@ -238,29 +254,18 @@ class EventReconciler:
                 self._last_restart[env_id] = fp
                 restart_event = self._envelope(EventType.restarted, env)
 
-            # --- setup-change trigger (mirrors the restart trigger: fires on a SetupStatus
-            # value change even when the status is unchanged, e.g. running→running with an
-            # advancing setup line; #75/D097). Advance _last_setup ONLY on a change.
-            setup = _setup_for(env)
-            setup_changed = False
-            if env_id not in self._last_setup:
+            # --- detail-re-render trigger (D166): one comparison over the projected env-detail
+            # fields, firing even when the status is unchanged (running→running with the tunnel
+            # coming up, an advancing setup line or image pull, a fresh issue). Advance
+            # _last_detail ONLY on a change.
+            detail = _detail_for(env)
+            detail_changed = False
+            if env_id not in self._last_detail:
                 # First sight: the env's first observation is its baseline. Seed, no emit.
-                self._last_setup[env_id] = setup
-            elif setup != self._last_setup[env_id]:
-                self._last_setup[env_id] = setup
-                setup_changed = True
-
-            # --- status_reason-change trigger (mirrors the setup trigger exactly: fires on a
-            # curated-phrase change even when the status is unchanged, e.g. an advancing image
-            # pull; slice 044, #13). Advance _last_status_reason ONLY on a change.
-            status_reason = _status_reason_for(env)
-            status_reason_changed = False
-            if env_id not in self._last_status_reason:
-                # First sight: the env's first observation is its baseline. Seed, no emit.
-                self._last_status_reason[env_id] = status_reason
-            elif status_reason != self._last_status_reason[env_id]:
-                self._last_status_reason[env_id] = status_reason
-                status_reason_changed = True
+                self._last_detail[env_id] = detail
+            elif detail != self._last_detail[env_id]:
+                self._last_detail[env_id] = detail
+                detail_changed = True
 
             # --- status transition (unchanged semantics).
             prev = self._last.get(env_id)
@@ -268,21 +273,15 @@ class EventReconciler:
                 self._last[env_id] = env.status
                 transition_event = self._envelope(self._event_for(env_id, env.status), env)
 
-            # The status-transition event already carries the fresh setup, so suppress a
-            # redundant setup_event on the same pass — but _last_setup was already advanced
-            # above so the next reconcile stays quiet (within-pass dedup, R1).
-            if setup_changed and transition_event is None:
-                setup_event = self._envelope(self._event_for(env_id, env.status), env)
-
-            # A transition OR a setup event already carries the fresh status_reason, so suppress
-            # the redundant status_reason_event on the same pass — _last_status_reason was already
-            # advanced above so the next reconcile stays quiet (within-pass dedup, mirrors setup).
-            if (
-                status_reason_changed
-                and transition_event is None
-                and setup_event is None
-            ):
-                status_reason_event = self._envelope(self._event_for(env_id, env.status), env)
+            # The detail envelope is emitted only when NO other envelope was emitted for this env
+            # on the pass: every envelope carries the same full Environment, so a second one
+            # delivers nothing new — and, carrying a different type, it would overwrite the typed
+            # event's header word at the bot. The restart term is load-bearing, not rare: a pod
+            # restart writes its warning into the very `issues` the tuple compares, so without it
+            # every first restart would drop the card's "Restarted" word on the same pass.
+            # _last_detail was already advanced above so the next reconcile stays quiet.
+            if detail_changed and restart_event is None and transition_event is None:
+                detail_event = self._envelope(EventType.updated, env)
 
         if restart_event is not None:
             assert live_pod is not None  # the emit gate above proves it
@@ -295,10 +294,8 @@ class EventReconciler:
             self._emitter.emit(restart_event)
         if transition_event is not None:
             self._emitter.emit(transition_event)
-        if setup_event is not None:
-            self._emitter.emit(setup_event)
-        if status_reason_event is not None:
-            self._emitter.emit(status_reason_event)
+        if detail_event is not None:
+            self._emitter.emit(detail_event)
 
     def emit_deleted(self, env_id: str, repo: str, name: str | None) -> None:
         # ``name`` is captured at delete-request time and threaded through teardown: by the time
@@ -307,8 +304,7 @@ class EventReconciler:
         with self._lock:
             self._last.pop(env_id, None)
             self._last_restart.pop(env_id, None)
-            self._last_setup.pop(env_id, None)
-            self._last_status_reason.pop(env_id, None)
+            self._last_detail.pop(env_id, None)
         self._emitter.emit(
             EventEnvelope(
                 id=str(uuid4()),

@@ -5,16 +5,26 @@ from typing import Any
 
 from kubecoder_contracts import (
     EnvironmentDeletedData,
+    EnvIssue,
     EnvStatus,
     EventEnvelope,
     EventType,
+    IssueSeverity,
+    SessionState,
+    TunnelState,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.events import EventEmitter, EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 
-from .conftest import SAMPLE_DEPLOYMENT_ID, make_store, seed_worker_status, write_env
+from .conftest import (
+    SAMPLE_DEPLOYMENT_ID,
+    SAMPLE_MANIFEST,
+    make_store,
+    seed_worker_status,
+    write_env,
+)
 
 # --- EventReconciler (status-transition → event) ---------------------------------------
 
@@ -132,8 +142,6 @@ def test_delete_emits_one_deleting_on_entry(
 def test_recorded_error_emits_error(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    from kubecoder_contracts import EnvIssue, IssueSeverity
-
     rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "e-4", "pvginkel/DA", op=EnvOp.create)
     metadata_store.append_issue(
@@ -451,7 +459,7 @@ def test_emit_agent_notification_does_not_perturb_last(
     assert rec._last == before  # a notification is not a status transition
 
 
-# --- setup-change trigger (slice 031, #75/D097, CT-01/CT-02) ---------------------------
+# --- detail-re-render trigger (D166) — the setup member (slice 031, #75/D097) ----------
 
 
 def _write_setup(
@@ -473,11 +481,12 @@ def _setup(overall: str, *steps: tuple[str, str]) -> dict[str, Any]:
     }
 
 
-def test_setup_advance_on_running_env_emits_ready(
+def test_setup_advance_on_running_env_emits_updated(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-02-01: a running env whose setup advances (status unchanged) emits exactly one extra
-    # env-update typed ready (first build via _event_for), carrying the advanced setup.
+    # TS-02-01: a running env whose setup advances (status unchanged) emits exactly one detail
+    # re-render, typed environment.updated (R3 — the snapshot type, never a borrowed lifecycle
+    # word), carrying the advanced setup.
     rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "s-1", "pvginkel/DA", op=EnvOp.create)
     _write_setup(wsc, "s-1", _setup("running", ("a", "running")))
@@ -488,9 +497,9 @@ def test_setup_advance_on_running_env_emits_ready(
     baseline = len(emitter.events)
 
     _write_setup(wsc, "s-1", _setup("running", ("a", "succeeded"), ("b", "running")))
-    rec.reconcile("s-1")  # status still running, setup advanced → one more ready
+    rec.reconcile("s-1")  # status still running, setup advanced → one environment.updated
     new = emitter.events[baseline:]
-    assert [e.type for e in new] == [EventType.ready]
+    assert [e.type for e in new] == [EventType.updated]
     assert new[0].data.setup is not None
     assert [s.name for s in new[0].data.setup.steps] == ["a", "b"]
 
@@ -510,26 +519,29 @@ def test_setup_reaching_terminal_emits_again(
     rec.reconcile("s-2")
     new = emitter.events[baseline:]
     assert len(new) == 1
+    assert new[0].type == EventType.updated
     assert new[0].data.setup is not None
     assert new[0].data.setup.overall.value == "succeeded"
 
 
-def test_setup_advance_on_resumed_env_emits_started(
+def test_setup_advance_on_resumed_env_emits_updated_not_started(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-02-03: a start-op (resume) env preserves the _event_for resume word — the setup-driven
-    # emit is typed started, not ready.
+    # R3: a detail re-render never borrows the lifecycle word — a start-op (resume) env's
+    # setup-driven emit is typed environment.updated; _event_for keeps the resume word for the
+    # status transition itself.
     rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "s-3", "pvginkel/DA", op=EnvOp.start)
     _write_setup(wsc, "s-3", _setup("running", ("a", "running")))
     cache.set_pod("s-3", _ready_pod())
-    rec.reconcile("s-3")  # starting (no pod)? pod set → started
+    rec.reconcile("s-3")  # first sight, ready pod → the transition carries the resume word
+    assert [e.type for e in emitter.events] == [EventType.started]
     baseline = len(emitter.events)
 
     _write_setup(wsc, "s-3", _setup("succeeded", ("a", "succeeded")))
     rec.reconcile("s-3")
     new = emitter.events[baseline:]
-    assert [e.type for e in new] == [EventType.started]
+    assert [e.type for e in new] == [EventType.updated]
 
 
 def test_unchanged_setup_does_not_re_emit(
@@ -590,25 +602,25 @@ def test_status_transition_setup_flip_emits_one_event_and_stays_quiet(
     assert [e.type for e in emitter.events] == [EventType.stopping]
 
 
-def test_env_none_drops_tracked_setup(
+def test_env_none_drops_tracked_detail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The tracked setup entry is dropped when the env disappears, alongside _last/_last_restart.
+    # The tracked detail entry is dropped when the env disappears, alongside _last/_last_restart.
     rec, cache, wsc, _emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "s-7", "pvginkel/DA", op=EnvOp.create)
     _write_setup(wsc, "s-7", _setup("running", ("a", "running")))
     cache.set_pod("s-7", _ready_pod())
     rec.reconcile("s-7")
-    assert "s-7" in rec._last_setup
+    assert "s-7" in rec._last_detail
 
     metadata_store.metadata_path("s-7").unlink()  # the env disappears → store.get is None
     rec.reconcile("s-7")  # env is None now
-    assert "s-7" not in rec._last_setup
+    assert "s-7" not in rec._last_detail
     assert "s-7" not in rec._last
     assert "s-7" not in rec._last_restart
 
 
-# --- status_reason-change trigger (slice 044, #13, CT-09) ------------------------------
+# --- detail-re-render trigger (D166) — the status_reason member (slice 044, #13) -------
 
 
 def _pulling_pod(image: str | None = "registry:5000/foo:latest") -> LivePod:
@@ -644,6 +656,7 @@ def test_status_reason_change_emits_exactly_one_rerender(
     rec.reconcile("sr-1")
     new = emitter.events[baseline:]
     assert len(new) == 1
+    assert new[0].type == EventType.updated
     assert new[0].data.status == EnvStatus.provisioning
     assert new[0].data.status_reason == "Image pull failed: registry:5000/foo:latest"
 
@@ -668,7 +681,7 @@ def test_status_reason_deduped_within_pass_against_transition(
 ) -> None:
     # TS-05-03 (transition half): a pass where the status transitions AND the status_reason
     # changes fires exactly ONE event (the transition envelope already carries the fresh
-    # status_reason); _last_status_reason is advanced so the next reconcile is quiet.
+    # status_reason); _last_detail is advanced so the next reconcile is quiet.
     rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sr-3", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("sr-3", _pulling_pod())
@@ -687,14 +700,13 @@ def test_status_reason_deduped_within_pass_against_transition(
     assert emitter.events[baseline:] == new
 
 
-def test_status_reason_deduped_within_pass_against_setup(
+def test_setup_and_status_reason_change_on_one_pass_emit_one_updated(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-03 (setup half): a pass where the SETUP changes AND the status_reason changes WITHOUT
-    # a status change fires exactly ONE event (the setup envelope already carries the fresh
-    # status_reason); the status_reason event is suppressed and its baseline is advanced so the
-    # next reconcile is quiet. A still-provisioning, pull-waiting env keeps status == provisioning
-    # across both changes, so the only collapse is setup-vs-status_reason (no transition).
+    # Setup and status_reason are members of ONE tracked tuple (D166): both changing on one pass
+    # with no status change is a single tracked-value change → exactly one environment.updated
+    # carrying both fresh values. A still-provisioning, pull-waiting env keeps
+    # status == provisioning across both changes, so no transition can be what suppresses here.
     rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sr-4", "pvginkel/DA", op=EnvOp.create)
     _write_setup(wsc, "sr-4", _setup("running", ("a", "running")))
@@ -703,34 +715,36 @@ def test_status_reason_deduped_within_pass_against_setup(
     baseline = len(emitter.events)
 
     # Advance BOTH the pull image (→ status_reason) AND the setup in one pass; status stays
-    # provisioning (the pod is still not ready), so there is no transition — only the setup +
-    # status_reason both change, and they collapse to one emit.
+    # provisioning (the pod is still not ready), so there is no transition — both changed
+    # members land in the same tuple comparison, one emit.
     _write_setup(wsc, "sr-4", _setup("running", ("a", "succeeded"), ("b", "running")))
     cache.set_pod("sr-4", _pulling_pod("registry:5000/bar:2.0"))
     rec.reconcile("sr-4")
     new = emitter.events[baseline:]
-    assert len(new) == 1  # exactly one event — the status_reason event was deduped against setup
+    assert len(new) == 1  # exactly one event — one comparison, not two triggers
+    assert new[0].type == EventType.updated
     assert new[0].data.status == EnvStatus.provisioning
     assert new[0].data.status_reason == "Downloading registry:5000/bar:2.0"
     assert new[0].data.setup is not None
     assert [s.name for s in new[0].data.setup.steps] == ["a", "b"]
 
-    rec.reconcile("sr-4")  # both baselines advanced → quiet
+    rec.reconcile("sr-4")  # the advanced tuple keeps the next reconcile quiet
     assert emitter.events[baseline:] == new
 
 
 def test_status_reason_seeded_silently_on_baseline_and_first_sight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-04: baseline() and first-sight reconcile seed _last_status_reason WITHOUT emitting a
+    # TS-05-04: baseline() and first-sight reconcile seed the tracked detail WITHOUT emitting a
     # spurious re-announce of an already-present reason.
     rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sr-5", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("sr-5", _pulling_pod())
 
     rec.baseline()  # provisioning + reason "Downloading ..." → seeded, no emit
-    assert "sr-5" in rec._last_status_reason
-    assert rec._last_status_reason["sr-5"] == "Downloading registry:5000/foo:latest"
+    assert "sr-5" in rec._last_detail
+    # status_reason is the second member of the tracked tuple.
+    assert rec._last_detail["sr-5"][1] == "Downloading registry:5000/foo:latest"
     assert emitter.events == []
 
     rec.reconcile("sr-5")  # same status + same reason → still silent
@@ -747,7 +761,7 @@ def test_first_sight_seeds_status_reason_without_emitting(
     cache.set_pod("sr-6", _pulling_pod("registry:5000/foo:latest"))
     rec.reconcile("sr-6")  # first sight: provisioning event fires; reason seeded on the same pass
     baseline = len(emitter.events)
-    assert rec._last_status_reason["sr-6"] == "Downloading registry:5000/foo:latest"
+    assert rec._last_detail["sr-6"][1] == "Downloading registry:5000/foo:latest"
 
     # A subsequent reason change (status unchanged) now emits exactly once.
     cache.set_pod(
@@ -765,31 +779,283 @@ def test_first_sight_seeds_status_reason_without_emitting(
     assert new[0].data.status_reason == "Image pull failed: registry:5000/foo:latest"
 
 
-def test_status_reason_dict_cleared_on_delete_and_env_none(
+def test_detail_cleared_on_delete_and_env_none(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-05: _last_status_reason pops the env's entry on emit_deleted AND on the env-None
-    # cleanup path, alongside _last/_last_restart/_last_setup.
+    # TS-05-05: _last_detail pops the env's entry on emit_deleted AND on the env-None cleanup
+    # path, alongside _last/_last_restart.
     rec, cache, _wsc, _emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sr-7", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("sr-7", _pulling_pod())
     rec.reconcile("sr-7")
-    assert "sr-7" in rec._last_status_reason
+    assert "sr-7" in rec._last_detail
 
     rec.emit_deleted("sr-7", "pvginkel/DA", None)
-    assert "sr-7" not in rec._last_status_reason
+    assert "sr-7" not in rec._last_detail
 
     # env-None cleanup path drops it too.
     write_env(metadata_store, "sr-8", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("sr-8", _pulling_pod())
     rec.reconcile("sr-8")
-    assert "sr-8" in rec._last_status_reason
+    assert "sr-8" in rec._last_detail
     metadata_store.metadata_path("sr-8").unlink()  # store.get → None
     rec.reconcile("sr-8")
-    assert "sr-8" not in rec._last_status_reason
+    assert "sr-8" not in rec._last_detail
     assert "sr-8" not in rec._last
     assert "sr-8" not in rec._last_restart
-    assert "sr-8" not in rec._last_setup
+
+
+# --- detail-re-render trigger (D166) — tunnel / session / issues / cleanup_pending -----
+# The members slice 101 (#233) enrols in the one comparison. Fixtures: `seed_worker_status`
+# covers the worker-derived members; `issues` arrives via the public `append_issue` or a
+# restarted pod; `cleanup_pending` is projected, never stored — the shadowed-copy helper below
+# is how a test flips it (mirrors test_store).
+
+
+_SHARED_REPO = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+
+
+def _manifest_sharing_thing() -> dict[str, Any]:
+    return {**SAMPLE_MANIFEST, "repos": [_SHARED_REPO]}
+
+
+def _leave_shadowed_copy(metadata_store: MetadataStore, env_id: str) -> None:
+    """Leave the on-disk dead weight the detector reports as a `shadowed` copy: a leftover
+    ``work/<path>/.git`` for a repo the env's manifest marks `shared` (dead_weight.py)."""
+    (metadata_store.env_dir(env_id) / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
+
+
+def test_tunnel_state_change_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R1's regression test (#233): the tunnel comes up on an otherwise-unchanged running env →
+    # exactly one envelope, typed environment.updated, carrying the fresh tunnel state.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-1", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "t-1", tunnel_state="inactive")
+    cache.set_pod("t-1", _ready_pod())
+    rec.reconcile("t-1")  # first sight → ready; the detail tuple is seeded on the same pass
+    baseline = len(emitter.events)
+
+    seed_worker_status(wsc, "t-1", tunnel_state="starting")
+    rec.reconcile("t-1")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.capabilities.code_tunnel.state == TunnelState.starting
+
+
+def test_tunnel_url_change_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The url can arrive while the state is already active; the projected url flipping
+    # None → the stable tunnel_open_url link alone must re-render.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-2", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "t-2", tunnel_state="active", tunnel_url=None)
+    cache.set_pod("t-2", _ready_pod())
+    rec.reconcile("t-2")
+    baseline = len(emitter.events)
+
+    seed_worker_status(wsc, "t-2", tunnel_state="active", tunnel_url="http://127.0.0.1:31545/")
+    rec.reconcile("t-2")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.capabilities.code_tunnel.url == config.tunnel_open_url("t-2")
+
+
+def test_session_state_change_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Session-state coverage rides the collapse (the operator-approved widening beside R1).
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-3", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "t-3", session_state="running")
+    cache.set_pod("t-3", _ready_pod())
+    rec.reconcile("t-3")
+    baseline = len(emitter.events)
+
+    seed_worker_status(wsc, "t-3", session_state="stopped")
+    rec.reconcile("t-3")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.capabilities.claude_code.session_state == SessionState.stopped
+
+
+def test_issues_change_alone_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R2's regression test: a running env whose issue list gains a WARNING with nothing else
+    # moving emits exactly one environment.updated. A warning never flips the derived status
+    # (has_error is an error-severity question), so no transition can mask this.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-4", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("t-4", _ready_pod())
+    rec.reconcile("t-4")  # ready
+    baseline = len(emitter.events)
+
+    metadata_store.append_issue(
+        "t-4",
+        EnvIssue(
+            severity=IssueSeverity.warning, title="Service degraded", detail="minio was skipped"
+        ),
+    )
+    rec.reconcile("t-4")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.status == EnvStatus.running
+    assert [(i.severity, i.title) for i in new[0].data.issues] == [
+        (IssueSeverity.warning, "Service degraded")
+    ]
+
+
+def test_cleanup_pending_change_alone_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # cleanup_pending is projected, never stored: it flips when the detector finds dead weight.
+    # The dead-weight warning rides the same detection into `issues` on the same pass — one
+    # tracked-tuple change, one envelope.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-5", "netide/Repo", manifest=_manifest_sharing_thing())
+    cache.set_pod("t-5", _ready_pod())
+    rec.reconcile("t-5")  # running, no dead weight yet
+    assert emitter.events[-1].data.cleanup_pending is False
+    baseline = len(emitter.events)
+
+    _leave_shadowed_copy(metadata_store, "t-5")
+    rec.reconcile("t-5")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.cleanup_pending is True
+
+    rec.reconcile("t-5")  # unchanged dead weight → quiet
+    assert emitter.events[baseline:] == new
+
+
+def test_repeat_reconcile_with_nonempty_issues_stays_quiet(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R2's pin, and the reason the tracked-tuple comment in events.py exists: `issues` is
+    # assembled prose re-derived per read, so the gate depends on an unchanged env re-deriving
+    # an IDENTICAL list (live entries carry time=None, ordering is fixed — CT-34). A live
+    # restart-reason entry is the sharp case: it is rebuilt on every projection.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-6", "pvginkel/DA", op=EnvOp.create)
+    metadata_store.append_issue(
+        "t-6", EnvIssue(severity=IssueSeverity.warning, title="Service degraded")
+    )
+    cache.set_pod("t-6", _restarted_pod(restart_count=1))  # + the live "Pod restarted" warning
+    rec.baseline()  # running; issues non-empty (one stored + one live entry); no emit
+
+    rec.reconcile("t-6")
+    rec.reconcile("t-6")
+    assert emitter.events == []
+
+
+def test_unchanged_tunnel_and_session_do_not_re_emit(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A poke + a resync replay over an identical /status document emit nothing (change-gated).
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-7", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(
+        wsc, "t-7", session_state="running", tunnel_state="active", tunnel_url="http://tunnel/"
+    )
+    cache.set_pod("t-7", _ready_pod())
+    rec.reconcile("t-7")  # ready
+    baseline = len(emitter.events)
+
+    rec.reconcile("t-7")  # status-changed poke, identical detail → no emit
+    rec.reconcile("t-7")  # watch resync → no emit
+    assert emitter.events[baseline:] == []
+
+
+def test_baseline_seeds_tunnel_and_session_without_emitting(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # baseline() seeds the whole tuple without emitting — a controller restart must not
+    # re-announce every running env whose tunnel is up.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-8", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(
+        wsc, "t-8", session_state="running", tunnel_state="active", tunnel_url="http://tunnel/"
+    )
+    cache.set_pod("t-8", _ready_pod())
+
+    rec.baseline()
+    rec.reconcile("t-8")  # same status, same detail → silent
+    assert emitter.events == []
+
+
+def test_first_sight_seeds_tunnel_then_subsequent_change_emits(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A brand-new env first observed with the tunnel already up emits its status event only —
+    # first sight is the env's own baseline; a SUBSEQUENT tunnel change emits exactly once.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-9", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "t-9", tunnel_state="active", tunnel_url="http://tunnel/")
+    cache.set_pod("t-9", _ready_pod())
+    rec.reconcile("t-9")
+    assert [e.type for e in emitter.events] == [EventType.ready]  # no extra updated
+    baseline = len(emitter.events)
+
+    seed_worker_status(wsc, "t-9", tunnel_state="inactive", tunnel_url=None)  # tunnel drops
+    rec.reconcile("t-9")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+
+
+def test_stop_eviction_emits_one_transition_envelope(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Stopping changes the status AND the worker-derived detail at once (the cache entry is
+    # evicted, so tunnel falls back to inactive/no-url and session state to None): exactly one
+    # envelope — the typed transition — and the next reconcile is quiet.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-10", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(
+        wsc, "t-10", session_state="running", tunnel_state="active", tunnel_url="http://tunnel/"
+    )
+    cache.set_pod("t-10", _ready_pod())
+    rec.baseline()
+
+    metadata_store.set_op("t-10", EnvOp.stop)
+    wsc.pop("t-10")  # chokepoint-A eviction rides the same pass
+    rec.reconcile("t-10")
+    assert [e.type for e in emitter.events] == [EventType.stopping]
+    env = emitter.events[0].data
+    assert env.capabilities.code_tunnel.state == TunnelState.inactive
+    assert env.capabilities.code_tunnel.url is None
+    assert env.capabilities.claude_code.session_state is None
+
+    rec.reconcile("t-10")  # tuple advanced under the suppression → quiet
+    assert [e.type for e in emitter.events] == [EventType.stopping]
+
+
+def test_restart_with_detail_change_emits_only_restarted(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The standard restart path under D166: the restart writes its `Pod restarted` warning into
+    # the very `issues` the tuple compares (off the same LivePod the fingerprint reads), and here
+    # the tunnel also moves on the same pass — exactly ONE envelope, the typed `restarted`, so
+    # the card keeps the word the typed event exists to show; the suppressed detail advance
+    # keeps the next reconcile quiet.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-11", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "t-11", tunnel_state="inactive")
+    cache.set_pod("t-11", _ready_pod())
+    rec.baseline()
+
+    cache.set_pod("t-11", _restarted_pod(restart_count=1))  # fingerprint AND `issues` move
+    seed_worker_status(wsc, "t-11", tunnel_state="active")  # a further tracked field moves too
+    rec.reconcile("t-11")
+    assert [e.type for e in emitter.events] == [EventType.restarted]
+    # The one envelope already carries the whole fresh projection.
+    assert emitter.events[0].data.capabilities.code_tunnel.state == TunnelState.active
+    assert [i.detail for i in emitter.events[0].data.issues] == ["OOMKilled (exit 137)"]
+
+    rec.reconcile("t-11")  # tuple advanced under the suppression → quiet
+    assert [e.type for e in emitter.events] == [EventType.restarted]
 
 
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------

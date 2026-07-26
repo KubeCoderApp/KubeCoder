@@ -746,14 +746,17 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
     assert context.env_service.job_in_flight(ENV) is None, "no slot is held — and none is needed"
     assert metadata_store.read(ENV).pod_alive_at is None  # THE gate: set_op(start) cleared it
     assert metadata_store.read(ENV).issues == []  # /start cleared the error too
-    # /start re-renders the card itself, and that envelope is typed `error`: clearing the stored
-    # issues takes the eviction explanation off the card while the corpse — still there, still
-    # Failed — keeps the status at `error` (a status_reason change re-renders; events.py). That is
-    # the operator's own action redrawing their own card (the explanation is already gone, and the
+    # /start re-renders the card itself: clearing the stored issues takes the eviction
+    # explanation off the card while the corpse — still there, still Failed — keeps the status at
+    # `error`, so the reconciler emits the detail re-render, typed `environment.updated` (D166 —
+    # no lifecycle moment happened, so the recorder's `error` type is not borrowed). That is the
+    # operator's own action redrawing their own card (the explanation is already gone, and the
     # bot EDITS a tracked card, which never notifies) — not this recorder firing. Anything MORE
     # would be.
-    assert _errors(emitter)[-1].data.status_reason is None
-    rendered = len(_errors(emitter))
+    assert emitter.events[-1].type is EventType.updated
+    assert emitter.events[-1].data.status_reason is None
+    assert len(_errors(emitter)) == 1  # the eviction's one page stands alone
+    rendered = len(emitter.events)
 
     # The Retry's slow half, with the corpse STILL present: the create_service replace fires a
     # service MODIFIED into this hook, and the ≤300 s replay walks the env for good measure.
@@ -763,7 +766,7 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
 
     assert metadata_store.read(ENV).issues == []  # not one word about the corpse
     assert metadata_store.read(ENV).pod_alive_at is None  # the corpse never re-stamped the marker
-    assert len(_errors(emitter)) == rendered  # and not one event out of the recorder
+    assert len(emitter.events) == rendered  # and not one further event of any type
 
     # …and now let the queued bring-up run: create_pod replaces the corpse (slice 082's fifth pod
     # delete) and the env converges out of `error`.
