@@ -79,9 +79,11 @@ running life; once the detail gate fires across that whole life rather than only
 lifecycle-typed re-render would make `environment.started` mean two things: it would re-fire the
 bot's fresh, **untracked** issues broadcast on every tracked-field change of a `cleanupPending` env,
 and re-head the tracked card with the last lifecycle word — a "Restarted" card silently reverting to
-"Resumed", an `op=create` env's to "Ready" — a word that is no longer true. The distinct type is
-also what keeps the tuple safe to extend to a further projected field without re-auditing every
-consumer.
+"Resumed", an `op=create` env's to "Ready" — a word that is no longer true. It would also silently
+falsify every passage elsewhere that describes what `environment.started` fires on, such as the bot
+doc's issues-notification trigger — "one notification per start without double-firing"
+([event-rendering.md](../../../bot/docs/runtime/event-rendering.md)). The distinct type is also what
+keeps the tuple safe to extend to a further projected field without re-auditing every consumer.
 
 The bot needs **no** behavioural change for the type: an unmapped event type falls back to the
 env's own status word for the card header, renders silently, and skips the issues broadcast. What
