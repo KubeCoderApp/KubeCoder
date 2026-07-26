@@ -27,8 +27,9 @@ Two ship inside the environment pod:
 - **worker** — a Go in-pod agent (in the `kube-coder-dev` image): a daemon that clones
   repos, sets up and resumes Claude, and runs the code-tunnel, plus the `kc` CLI the
   operator and Claude drive it with.
-- **vscode-extension** — reopens and re-attaches one terminal panel per live session
-  on VS Code startup.
+- **vscode-extension** — carries the environment's state into the VS Code window
+  attached to its pod: one re-attached terminal panel per live session on startup,
+  plus this environment's warnings and the sync the operator presses to act on them.
 
 They share **`packages/kubecoder-contracts`**, the Pydantic wire models the Go worker
 consumes as a generated projection.

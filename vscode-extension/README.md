@@ -1,7 +1,7 @@
 # KubeCoder Session Restore
 
-A small VS Code **workspace** extension that makes a KubeCoder env pod's state visible in the VS
-Code window connected to it.
+A small VS Code **workspace** extension that makes a KubeCoder environment's state visible in the VS
+Code window connected to its pod.
 
 ## What it does
 
@@ -29,6 +29,16 @@ throw on activation", and malformed entries are skipped one by one.
 **Window title.** It contributes one window-title variable, `${kubecoderRootName}`, carrying the
 environment's identity, so two env windows are tellable apart. The operator writes the
 `window.title` template; the extension writes no VS Code settings.
+
+**Environment warnings.** When the controller has recorded issues against the environment — an
+unknown catalog service dropped from the composition, say — the window would otherwise show none of
+them. At startup the extension reads this environment's snapshot from the controller once and, when
+the list is non-empty, stands up a status-bar item whose tooltip lists the issues and a one-shot
+notification carrying the first of them. Both offer **Sync**, which opens a dialog choosing between
+"Sync" and "Sync & Restart"; a sync refused because pending changes need the pod recreated offers
+"Sync Without Restart" or "Sync & Restart". The sync runs in-process against the controller's REST
+surface, scoped to this environment by the pod's own token. A sync clears no warning — only the
+restart does — so an item still standing after a successful sync is the expected result.
 
 ## Build
 

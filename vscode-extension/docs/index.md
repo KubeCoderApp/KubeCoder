@@ -5,9 +5,10 @@ one line per doc — read the entry for the area you are changing.
 
 ## What it is
 
-- [conventions.md](conventions.md) — the remit (carry pod state into the UI, never change it), the
-  two features under it, why this is a companion to D073 rather than a breach, and why the
-  workspace extension kind is load-bearing.
+- [conventions.md](conventions.md) — the remit (carry KubeCoder's state into the window; act back on
+  this environment only on an operator's press, never in the background), what the pod's token
+  reaches, the three features under it, why this is a companion to D073 rather than a breach, and
+  why the workspace extension kind is load-bearing.
 - [module-split.md](module-split.md) — the rule that decides where every function lives: only
   `extension.js` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
 
@@ -32,6 +33,13 @@ one line per doc — read the entry for the area you are changing.
   (D175): what it renders, its two inputs, the context-key plus directory-watch mechanism behind
   live rename tracking, and why the registration call is unguarded.
 
+## Environment warnings
+
+- [environment-warnings.md](environment-warnings.md) — the degraded-environment surface: the single
+  activation read and the absent timer, the status-bar item and the startup notification, the
+  two-dialog sync flow and the mode each button issues, the in-place syncing state, and why a
+  successful sync leaves the item standing.
+
 ## Build and verification
 
 - [packaging.md](packaging.md) — building the `.vsix`, why it is never committed, the version field
@@ -41,7 +49,7 @@ one line per doc — read the entry for the area you are changing.
   logging, the `KUBECODER_VSCODE_` env prefix, error handling, and verbatim compares.
 - [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns
   (pure-module, localhost-http, real-directory) with what each suite actually pins.
-- [live-verification.md](live-verification.md) — the four residuals only a live env can prove, and
+- [live-verification.md](live-verification.md) — the five residuals only a live env can prove, and
   the operator check that settles each.
 
 ## Maintaining this index

@@ -1,0 +1,106 @@
+# Environment warnings, and the sync the operator presses
+
+The controller records an environment's issues on the environment itself — a `.kubecoder/config.yaml`
+naming a catalog service the catalog does not carry has that entry dropped from the composition and
+a warning written down, and the environment starts anyway. A VS Code window attached to such a pod
+showed nothing at all. This is the surface that closes that gap, and the sync behind it is the
+extension acting back on its own environment, under the boundary in
+[conventions.md](conventions.md).
+
+## One read, at activation
+
+Standing the surface up issues **one** `GET /environments/{envId}` through `lib/controller.js`, on
+the same activation as the restore. There is no timer, no poll, no watch and no re-read loop: this
+extension never learns on its own that the environment changed. An issue that arises later shows on
+the next window's activation read, and a `kc env sync` run from a terminal changes nothing on
+screen: the extension observes nothing it did not itself initiate, and that staleness is accepted
+rather than paid for with a watcher.
+
+The read is wrapped the way the restore is, so no failure here can fail activation. Three outcomes
+build no surface at all, each logging its cause: a pod missing any of the three controller variables
+(reported by variable **name**, never by value), a failed read, and an **empty** issue list — which
+registers no command and creates no item, with nothing to re-check it later.
+
+The post-sync re-read below is the only other read this extension ever schedules.
+
+## The two surfaces
+
+- **The status-bar item** stands for as long as the last read's list is non-empty. Its text reads
+  `$(error) KubeCoder: 1 error and 2 warnings`; the codicon and the item background
+  (`statusBarItem.errorBackground`, else `statusBarItem.warningBackground`) follow whether the list
+  holds an error at all, and the summary counts each severity present. Its tooltip is the issue list,
+  one line per issue.
+- **A one-shot notification** at activation carries the first issue, with the operator's own
+  `(+2 more)` suffix when others exist, and a single **Sync** button. It fires there and only there,
+  never on a re-read.
+
+An `EnvIssue` is pure prose — a severity, a title, an optional detail, an optional time, and no id or
+machine-readable discriminator — so both surfaces render **generically**: an entry is quoted verbatim
+as `Severity: title — detail (YYYY-MM-DD HH:MM UTC)`, never re-worded or spliced into a sentence, and
+rendering branches on the severity and on the presence of the two optional fields and on nothing
+else. The vocabulary stays VS Code's own — its two severity backgrounds and its built-in codicons —
+and none is invented here.
+
+Both surfaces are entry points into one flow and neither syncs on its own. The command behind the
+item's click is registered in code and deliberately **not** declared in `contributes`, so the palette
+offers no third entry point.
+
+## The two dialogs, and the mode each button issues
+
+The first dialog is shown **always**, from either entry point, before anything is sent: no pre-sync
+signal says whether this environment needs a restart, so there is nothing to branch on. It names the
+environment, summarises the severities, quotes the issues and explains that clearing them needs the
+environment restarted. It claims nothing it cannot know — not which pending changes force a restart,
+not whether one is pending at all, not that syncing will fix anything.
+
+| Button | Mode sent |
+| --- | --- |
+| **Sync** | `safe-sync` |
+| **Sync & Restart** | `full-sync` |
+
+"Sync & Restart" goes straight out and reaches no second dialog. A `safe-sync` refused because a
+restart-forcing change is pending opens the second one, discriminated by the problem's `type` slug
+(`restart-required`) **and** by the mode that was sent — never by the status code, which the sync
+route also answers on another slug. That dialog lists the refusal's own `restartNeeded` slugs
+verbatim — the humanised labels live in the bot's renderer and are not duplicated here — and offers:
+
+| Button | Mode sent |
+| --- | --- |
+| **Sync Without Restart** | `partial-sync` |
+| **Sync & Restart** | `full-sync` |
+| **Cancel** — the modal's own | nothing |
+
+There is no third dialog, structurally: only a `safe-sync` refusal opens the second, and neither mode
+the second dialog issues is a `safe-sync`. A dismissed dialog fires nothing and re-reads nothing — a
+refused sync mutated nothing, so there is nothing to re-read for. A sync that fails for any other
+reason is reported once, as an error message naming the cause.
+
+One in-flight promise serializes the flow: a second press while dialogs or a sync are under way joins
+the running flow rather than opening a second dialog over it.
+
+## The syncing state, and what retires the item
+
+While a sync **this extension started** is in flight, the standing item becomes
+`$(sync~spin) KubeCoder: syncing` **in place**, with no background colour — the severity colour
+belongs to the warning presentation. No second surface appears, which is what lets the state outlive
+a notification the operator already dismissed: the notification's thenable resolves once and hands
+back no handle to the message. Every terminated branch — success, refusal, failure — applies the
+warning presentation again, so no branch can leave the item spinning.
+
+A successful sync triggers the post-sync re-read, which rebuilds the item and its tooltip from the
+fresh list and disposes the item when that list is empty. **A sync clears no issue**: no sync mode
+touches the issue channel, and only the restart a `full-sync` initiates clears the list — the
+bring-up that follows rebuilds it. So the ordinary outcome of pressing **Sync** is the same issues
+coming back and the item still standing. That is the correct post-sync state, not a failed sync; the
+first dialog's copy is what tells the operator a restart is what clears them.
+
+A **failed** re-read is logged and not reported: after "Sync & Restart" the pod this window is
+attached to is being torn down, so a read that never completes is the expected outcome there, and the
+new pod's own activation read stands the surface back up. The standing presentation is kept — a
+failed read is not an empty list.
+
+Once the item is retired the surface is over for this window: a Sync press on a notification still on
+screen resurrects nothing.
+
+Whether the item renders over the tunnel, the codicon spins in place, and the modals hand back their
+buttons is [host behaviour checked live](live-verification.md).

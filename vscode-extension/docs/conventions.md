@@ -1,11 +1,30 @@
 # What the extension is (D095)
 
-The env pod knows things the VS Code window connected to it does not: which sessions are alive,
-what the environment is called. That state exists pod-side already; what is missing is any path by
-which the reconnecting window learns it. This extension is that path, and only that path. It
-carries state **into** the UI and never changes the state itself.
+KubeCoder knows things the VS Code window connected to an env pod does not: which sessions are
+alive, what the environment is called, what the controller has recorded against it. That state
+exists already; what is missing is any path by which the connected window learns it. This extension
+is that path.
 
-## The two things under that remit
+The remit runs **both ways**, and it is the way back that needs the boundary. The extension carries
+KubeCoder's state into the window, and it may act back on **its own** environment through
+KubeCoder's own APIs — but only as an action the operator initiated, in that window, by pressing
+something on a surface this extension drew. It never writes in the background: no timer, watch,
+event handler or activation path may change state. The rule names no particular action — the sync
+behind the warning surface is an example of an operator-initiated action, not the extent of what is
+allowed.
+
+## What the credential reaches (D102)
+
+D095 says what the extension is *permitted* to do; **D102** says what its credential can *reach*,
+and that is a separate question with a separate answer. Every northward call carries this pod's
+per-env self-action token, and the controller's guard admits that principal only on a whitelisted
+self-action whose route `{env_id}` is the token's own env — so a route with no `{env_id}`, an
+operator-only route such as `GET /environments`, and every other environment are all out of reach.
+That set is the guard's to state and to widen:
+[controller/docs/architecture/auth.md](../../controller/docs/architecture/auth.md). Do not express
+it by narrowing the remit above.
+
+## The three things under that remit
 
 - **Session panels.** The worker revives the tmux sessions themselves on a pod restart, but that
   revival is pod-side — VS Code's reconnecting window has no idea those sessions exist, so the
@@ -16,10 +35,16 @@ carries state **into** the UI and never changes the state itself.
   identity, so two env windows are tellable apart at a glance. It contributes the variable and
   nothing more — the `window.title` template stays the operator's:
   [window-title.md](window-title.md).
+- **Environment warnings.** The controller records an environment's issues on the environment
+  itself, and a window attached to a degraded pod showed none of them. The extension reads that list
+  once at activation and stands up a status-bar item and a startup notification; both carry the Sync
+  button that runs a sync against this environment — the extension acting back, on the operator's
+  press: [environment-warnings.md](environment-warnings.md).
 
-Both halves are **reads**, of two pod-local sources: the worker's unauthenticated localhost surface
-(`GET http://127.0.0.1:44556/local/sessions` and its `…/events` SSE channel, D071) and the per-pod
-env-name file `/run/kubecoder/env-name`. Neither touches a wire contract.
+The sources feeding those features: the worker's unauthenticated localhost surface
+(`GET http://127.0.0.1:44556/local/sessions` and its `…/events` SSE channel, D071), the per-pod
+env-name file `/run/kubecoder/env-name`, and the controller's REST surface ① for this environment
+alone, called as an in-pod principal (D101).
 
 ## Why this is not a D073 violation
 

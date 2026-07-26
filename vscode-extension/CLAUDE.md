@@ -1,10 +1,13 @@
 # KubeCoder — VS Code Session Restore Extension
 
-A small, KubeCoder-owned VS Code **workspace** extension. It makes the env pod's state visible in
-the VS Code window connected to it — reopening one terminal panel per live session, and contributing
-one window-title variable carrying the environment's identity. It is a **read-only** client of the
-worker's unauthenticated localhost surface (`127.0.0.1:44556`, D071) and of `/run/kubecoder/env-name`.
-It changes no wire contract and creates no sessions.
+A small, KubeCoder-owned VS Code **workspace** extension. It makes KubeCoder's state visible in the
+VS Code window connected to an env pod — reopening one terminal panel per live session, contributing
+one window-title variable carrying the environment's identity, and surfacing the environment's
+warnings with the sync the operator presses to act on them. It reads the worker's unauthenticated
+localhost surface (`127.0.0.1:44556`, D071) and `/run/kubecoder/env-name`, and calls the controller's
+surface ① for its own environment bearing this pod's per-env self-action token. It creates no
+sessions, and it writes nothing the operator did not press for — the remit and its boundary are in
+[`docs/conventions.md`](docs/conventions.md).
 
 ## Environment
 
