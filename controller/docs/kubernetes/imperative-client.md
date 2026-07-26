@@ -30,10 +30,9 @@ Construction is split so tests inject a fake: `connect` loads the in-cluster (or
 builds the real `CoreV1Api`/`RbacV1Api`/`CustomObjectsApi` over one `ApiClient`, the constructor just
 holds them. (`metrics.k8s.io` has no generated client in the `kubernetes` package, so its two reads
 go through the generic custom-objects surface, naming the group, version and plural themselves.)
-`connect` also disables
-server-certificate verification in-cluster — the microk8s API-server CA cert carries no `keyUsage`
-extension and current Python rejects it, while the connection is pod-network-local and bearer-token
-authenticated; `KUBECODER_K8S_VERIFY_SSL=true` restores it.
+`connect` also disables server-certificate verification in-cluster — the microk8s API-server CA cert
+carries no `keyUsage` extension and current Python rejects it, while the connection is
+pod-network-local and bearer-token authenticated; `KUBECODER_K8S_VERIFY_SSL=true` restores it.
 
 ## The per-call deadline is `IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0`
 
@@ -162,5 +161,6 @@ stamp's ([pod-alive-marker.md](../state/pod-alive-marker.md)) and the departure 
 ([departure.md](../lifecycle/departure.md)). Everything else stays quiet: the watch is the record of
 what *exists*, this seam records what the controller *did*.
 
-The tolerant metrics reads are the one line that follows the opposite rule — they log on **failure**,
-not on a branch, because a failure is the whole of what they report to their caller.
+The tolerant metrics reads are the one exception, and they invert the rule: they log on **failure**
+rather than on a branch, because a failure is the whole of what they report to their caller. What
+that line carries is above.

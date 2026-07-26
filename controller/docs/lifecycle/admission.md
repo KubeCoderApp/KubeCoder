@@ -47,27 +47,34 @@ request, and it fails create, start and reset alike, ahead of the cap comparison
 ## `/capacity` reports measured memory beside the count cap (D190)
 
 `GET /capacity` answers "how full is the node" and **gates nothing** — the count cap does. Three
-kinds of figure, three sources (slice 086):
+kinds of figure, three sources:
 
 - **Usage is measured**, from the aggregated `metrics.k8s.io` API. The header `usedMemory` is the
   **whole node's** usage (`NodeMetrics`) — everything on the node, system pods and the controller
   included — so it is *expected* to exceed the sum of the env rows. Each env row's `usedMemory` is
-  its own pod's usage (`PodMetrics`), summed over the pod's containers at the client seam.
+  its own pod's usage (`PodMetrics`); an env with no pod reports `null`.
 - **Committed is the commitment Kubernetes actually holds**: the sum of **every** container's
-  memory limit in each admission-counting env's live pod spec — the dev container plus the native
-  init/sidecar containers. A container with no limit, or one whose limit does not parse,
-  contributes nothing. An env with no pod contributes nothing to the header total; its row falls
-  back to the profile's memory limit as its prospective size. Because the count cap deliberately
-  overcommits, `committedMemory` may exceed `allocatableMemory` — nothing clamps, floors or warns.
+  memory limit in the env's live pod spec — the dev container plus the native init/sidecar
+  containers. A container with no limit, or one whose limit does not parse, contributes nothing.
+  Because the count cap deliberately overcommits, `committedMemory` may exceed `allocatableMemory`
+  — nothing clamps, floors or warns.
 - **`allocatableMemory`** still comes off the node object, unchanged.
 
-The two metrics tiers are the route's only **tolerant** reads: the aggregated APIService fails on
-its own schedule (403 while the chart's RBAC grant is undeployed, 503 when
-`v1beta1.metrics.k8s.io` flaps), and that must not cost the operator the view — the route still
-answers `200` with the allocatable and committed figures, usage degrades to `null`, and each tier
-degrades independently of the other. `null` is "no reading", never a measured zero. The
-core-apiserver reads — the node read and the live-pod-spec list — keep their failing posture: if
-those fail there is no view left to degrade to, and the request fails.
+Committed is read per env row and totalled separately, and the two do not select the same set. A
+**row** reports its pod's spec whenever a pod exists, whatever the status; the **header total**
+counts only admission-counting envs, so an env winding down keeps a truthful row while dropping out
+of the total. An env with **no** pod has no spec to read: its row falls back to the profile's memory
+limit as a prospective size, and it never reaches the total — committed reports what the cluster
+holds, not what a start would ask for. That fallback is the dev container's limit alone
+([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)), so a row's committed figure grows
+when the env starts and its sidecars are counted too.
+
+The two metrics tiers are the route's only **tolerant** reads
+([imperative-client.md](../kubernetes/imperative-client.md)), and that tolerance is what the view is
+built around: the route still answers `200` with the allocatable and committed figures, usage
+degrades to `null`, and each tier degrades independently of the other. `null` is "no reading", never
+a measured zero. The core-apiserver reads — the node read and the live-pod-spec list — keep their
+failing posture: if those fail there is no view left to degrade to, and the request fails.
 
 Its own two hard failures are both `500 internal`, and both are deployment faults rather than request
 faults: the controller's node name is not configured, or that node reports no allocatable memory.

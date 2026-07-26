@@ -55,9 +55,11 @@ ahead of compose and recorded as a warning ([manifest-guards.md](../lifecycle/ma
 **`mainContainer` is raw Kubernetes YAML** (D030) — a `dict[str, Any]` the composer copies and fills
 in ([pod-composition.md](../kubernetes/pod-composition.md)), so there is one authoring format for
 everything in the pod and no invented Pydantic mirror of a k8s container. Its
-`resources.limits.memory` is the single source of the env's memory figure (`profile_memory_limit`),
-which is why the startup guard makes it mandatory: defaulting it would silently invent the one
-number an operator sizes a node by.
+`resources.limits.memory` is the single source of the env's memory figure (`profile_memory_limit`) —
+what `/profiles` advertises, and the prospective size `/capacity` shows for an env with no pod. That
+is why the startup guard makes it mandatory: defaulting it would silently invent the number an
+operator sizes an environment by. It is the dev container's limit alone, so it is *not* what
+`/capacity` reports for a running env ([admission.md](../lifecycle/admission.md)).
 
 ## A profile does not list capabilities (D161)
 

@@ -13,8 +13,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   `TestClient`, what "covered" means, and the settled fake-k8s-vs-live-verification policy.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
-  in-process through it), the builders and seeders, the three k8s API-group fakes, the two executors
-  and what choosing one asserts about timing, and what deliberately stays test-local.
+  in-process through it), the builders and seeders, the three k8s API-group fakes (`FakeCoreV1` /
+  `FakeRbacV1` / `FakeMetricsV1`), the two executors and what choosing one asserts about timing, and
+  what deliberately stays test-local.
 
 ## Architecture (`architecture/`)
 
@@ -133,9 +134,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Kubernetes (`kubernetes/`)
 
 - [kubernetes/imperative-client.md](kubernetes/imperative-client.md) — `K8sClient`: why every per-env
-  object is created here and not by the chart (D022/D051), the 30 s per-call deadline, the idempotent
-  applies, `create_pod`'s keep-live / replace-dead rule and its two distinct name-not-free failures,
-  and one log line per mutating operation.
+  object is created here and not by the chart (D022/D051), the Role's shape, the 30 s per-call
+  deadline, the idempotent applies, `create_pod`'s keep-live / replace-dead rule and its two distinct
+  name-not-free failures, the `metrics.k8s.io` reads as the one **tolerant** pair (why an unanswered
+  read is absent rather than an error, and never retried), and one log line per mutating operation.
 - [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
   the profile's raw spec (D030), every container running as the configured home uid (D056) and the
   three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,

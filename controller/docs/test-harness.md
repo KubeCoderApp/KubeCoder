@@ -34,9 +34,9 @@ to `make_context`.
   subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
-  `watch_factory`,
-  `clock`, `exit_fn`, `notifications_stream`, `recovery_clock`, `executor`, `emitter`,
-  `reclaim_client` — falls through to the production default when omitted, so a test overrides one
+  `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `recovery_clock`, `executor`,
+  `emitter`, `reclaim_client` — falls through to the production default when omitted, so a test
+  overrides one
   seam without opting out of the real composition.
 - **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
   same aligned config, for a projection test that needs no app; **`storage_aligned_config`** is that
@@ -87,9 +87,12 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   bypassed: `node_usage` maps a node name to its memory quantity (defaulted for the node
   `FakeCoreV1` serves allocatable for), `pod_usage` maps a pod name to its **per-container**
   quantities, since a `PodMetrics` object carries no pod-level total. A node or pod left out of
-  those has no sample. `error=` makes both reads raise it — the unavailable metrics API, which is
-  the expected state until the chart's RBAC grant is deployed and must surface as *absent* rather
-  than an exception ([kubernetes/imperative-client.md](kubernetes/imperative-client.md)). Each read
+  those has no sample. `node_error=` and `pod_error=` are the unavailable metrics API, which must
+  surface as *absent* rather than an exception
+  ([kubernetes/imperative-client.md](kubernetes/imperative-client.md)); they are two arguments
+  because the two tiers degrade independently, so one erroring while the other answers is a state a
+  test has to be able to seed — and an empty `pod_usage` cannot express it, being an *available*
+  read with no samples. Each read
   appends `(method, positional args, kwargs)` to `calls`, so a test can pin the group/version/plural
   asked for and the request deadline carried.
 - **`FakeRepoFetcher`** returns a fixed `list[RepoItem]` for repo-discovery tests.
