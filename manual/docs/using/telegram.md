@@ -218,15 +218,15 @@ may be promised more than it has. It is not an alarm, and it is not usage.
 Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
 environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.
 Which of the two you get follows the reading rather than the status: a stopped environment has no
-reading, and the limit it shows is the size it would come back at — not part of Committed, because
-nothing is holding that memory yet — while a running environment KubeCoder has no reading for looks
-exactly the same.
+reading, and a running environment KubeCoder has no reading for looks exactly the same. A stopped
+environment's limit counts its dev container alone and is no part of Committed, because nothing is
+holding that memory yet; a running one's counts the sidecars beside it too.
 
 Those readings come from the cluster's own metrics API, and the view carries on without them. When
 that API is unreachable, or KubeCoder is not permitted to read it, the usage line reads
-**unavailable** and names the node's total instead, there is no percentage, and every environment
-shows its limit alone. Everything that needs no reading — the node and its size, Committed with its
-factor, each environment's limit — is there as usual.
+**unavailable** and names the node's total instead, and there is no percentage. Everything that
+needs no reading — the node and its size, Committed with its factor, each environment's limit — is
+there as usual.
 
 ## When the controller says no
 
