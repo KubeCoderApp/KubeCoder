@@ -1876,6 +1876,34 @@ def test_stopped_event_shows_status_icon_exactly_once(controller) -> None:  # BT
     drive(controller, body)
 
 
+# --- slice 101: `environment.updated` is a detail re-render, not a lifecycle moment -------
+
+# The controller's detail re-render carries no curated word: `_EVENT_HEADER_WORD` deliberately
+# has no `updated` entry, so the card re-heads with the env's OWN status word. Adding one would
+# revert a card to a lifecycle word that is no longer true — what the separate type prevents.
+_UPDATED_FALLBACK = [
+    (EnvStatus.running, "Running", ("Ready", "Resumed")),
+    (EnvStatus.provisioning, "Provisioning", ("Creating…",)),
+]
+
+
+@pytest.mark.parametrize(("status", "word", "absent"), _UPDATED_FALLBACK)
+def test_updated_event_heads_the_card_with_the_status_word(
+    controller, status, word, absent
+) -> None:  # CT-22
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.updated, make_env("e-1", status=status)))
+        assert d.rec.of("sendMessage") == []  # a re-render edits the tracked card
+        text = d.rec.of("editMessageText")[-1]["text"]
+        assert word in text  # the env's own status word…
+        for lifecycle_word in absent:
+            assert lifecycle_word not in text  # …never a curated lifecycle one
+        assert render._STATUS_EMOJI[status] in text  # the icon comes from the status either way
+
+    drive(controller, body)
+
+
 # --- transient-state progress events (slice 021) ----------------------------------------
 
 # Each transient event carries a full Environment snapshot in the matching status; the bot
@@ -2206,8 +2234,9 @@ def test_well_formed_notification_not_degraded(controller) -> None:  # R2 (no fa
 
 # --- BT-07/BT-08: silent/loud fresh-send hygiene ----------------------------------------
 
-# Every lifecycle event type + the env status it carries; all but error broadcast SILENT.
-_SILENT_LIFECYCLE = [
+# Every event type that renders the env card + the env status it carries — the lifecycle types
+# and `updated`, the detail re-render, alike; all but error broadcast SILENT.
+_SILENT_BROADCASTS = [
     (EventType.provisioning, EnvStatus.provisioning),
     (EventType.stopping, EnvStatus.stopping),
     (EventType.starting, EnvStatus.starting),
@@ -2216,13 +2245,15 @@ _SILENT_LIFECYCLE = [
     (EventType.started, EnvStatus.running),
     (EventType.stopped, EnvStatus.stopped),
     (EventType.restarted, EnvStatus.running),
+    (EventType.updated, EnvStatus.running),  # CT-22
 ]
 
 
-@pytest.mark.parametrize(("event_type", "status"), _SILENT_LIFECYCLE)
-def test_lifecycle_broadcast_is_silent(controller, event_type, status) -> None:  # TS-05-01
+@pytest.mark.parametrize(("event_type", "status"), _SILENT_BROADCASTS)
+def test_card_broadcast_is_silent(controller, event_type, status) -> None:  # TS-05-01
     async def body(d) -> None:
         await d.event(event(event_type, make_env("e-1", status=status)))
+        assert d.rec.of("sendMessage")  # it broadcast (untracked env) — never vacuously silent
         for p in d.rec.of("sendMessage"):
             # exact True — a routine lifecycle broadcast disables notifications
             assert p["disable_notification"] is True
@@ -3017,9 +3048,14 @@ def test_started_event_without_cleanup_pending_no_notification(controller) -> No
     drive(controller, body)
 
 
-def test_issues_notification_not_surfaced_on_other_event_types(controller) -> None:  # CT-15
+@pytest.mark.parametrize("event_type", [EventType.ready, EventType.updated])
+def test_issues_notification_not_surfaced_on_other_event_types(
+    controller, event_type
+) -> None:  # CT-15 / CT-22
     # The notification fires on `started` ONLY — a `ready` event with a cleanup pending produces
-    # none (the handler /start response would otherwise double-fire it).
+    # none (the handler /start response would otherwise double-fire it), and neither does the
+    # `environment.updated` detail re-render, which reaches a `cleanup_pending` env on every
+    # detail change and would otherwise repost the untracked notification each time.
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         env = make_env(
@@ -3028,8 +3064,8 @@ def test_issues_notification_not_surfaced_on_other_event_types(controller) -> No
             issues=[dead_weight_issue()],
             cleanup_pending=True,
         )
-        await d.event(event(EventType.ready, env))
-        assert d.rec.of("sendMessage") == []  # ready-with-cleanup-pending → still no notification
+        await d.event(event(event_type, env))
+        assert d.rec.of("sendMessage") == []  # cleanup pending, other type → still no notification
 
     drive(controller, body)
 

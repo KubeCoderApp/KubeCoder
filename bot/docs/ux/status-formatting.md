@@ -28,8 +28,15 @@ supplies a more specific word than the status alone via `_EVENT_HEADER_WORD`
 ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — `provisioning` → `Creating…`,
 `ready` → `Ready`, `started` → `Resumed`, `stopped` → `Stopped`, `error` → `Failed`, `restarted` →
 `Restarted` — and the create handler passes `Creating…` for a fresh direct create. Because the icon is
-never overridden, a `restarted` event shows the running ✅ beside the word `Restarted`, and the
-`Ready` / `Resumed` distinction (both are the `running` status) is carried by the word alone.
+never overridden, a `restarted` event shows the running ✅ beside the word `Restarted`.
+
+`environment.updated` — the controller's detail re-render — is deliberately **absent** from that map,
+so such an event heads the card with the env's own `_STATUS_WORD`. A caller-passed word is therefore
+transient: it stands from the pass that set it until that env's next detail re-render, which replaces
+it with the status word. The `Ready` / `Resumed` distinction (both are the `running` status) is
+carried by the word alone, so it lasts exactly that long — both re-head as `Running` — and the
+create handler's `Creating…` gives way to `Provisioning`. Only the word moves: the icon rule above is
+unchanged, and so is the rest of the card.
 
 When the controller supplies a curated `status_reason`, it rides the **same header line** after the
 word, joined by ` — `, clamped to `_STATUS_REASON_BUDGET`. Absent ⇒ no rider and no dangling

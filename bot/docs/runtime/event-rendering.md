@@ -50,9 +50,10 @@ protect.
 ## Notification loudness (D107)
 
 `disable_notification` is computed here and nowhere else
-([message-path.md](message-path.md)). On the **fresh broadcast** path a lifecycle event is silent
-for every type except `environment.error`, which is loud. `agent.notification` and the issues
-notification are loud. Edits inherently never notify, so the flag is irrelevant on that path.
+([message-path.md](message-path.md)). On the **fresh broadcast** path every event that renders the env
+card — the lifecycle types and the `environment.updated` detail re-render alike — is silent except
+`environment.error`, which is loud. `agent.notification` and the issues notification are loud. Edits
+inherently never notify, so the flag is irrelevant on that path.
 
 The `EventType` → loudness decision is made in `_render_lifecycle` and passed down as an opaque bool,
 keeping `_render_event` ignorant of event types.
@@ -81,3 +82,17 @@ override: `_EVENT_HEADER_WORD` supplies a header **word** more specific than the
 (`ready` → `Ready` vs `started` → `Resumed`, both of which are the `running` status). The icon is
 never overridden. The map and the rest of the header rule are in
 [../ux/status-formatting.md](../ux/status-formatting.md).
+
+`environment.updated` — the controller's detail re-render — has **no** entry there, so it heads the
+card with the env's own status word: no lifecycle moment happened, so the env's own word is the honest
+header. It costs the card a curated word in four cases:
+
+- a **bring-up card** reads `Provisioning` rather than `Creating…` — a bring-up re-renders several
+  times before the env leaves `provisioning`, so this is the case on a path every env walks;
+- a **freshly ready env** flips `Ready` → `Running` at its next detail re-render;
+- an **already-errored env** reads `Error` rather than `Failed`, and — where no card is tracked —
+  that re-render posts silently, while an `environment.error` broadcast is loud;
+- a **`Resumed` / `Restarted`** card keeps its word until that env's next detail re-render.
+
+Only the word moves: the icon, the `status_reason` rider, the buttons and the issues section come from
+the snapshot either way.
