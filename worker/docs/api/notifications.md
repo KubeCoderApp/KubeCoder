@@ -36,16 +36,29 @@ tool producers make that outcome **honest** rather than silent ([mcp-server.md](
 `GET /status` document (D097/D126). It is never the data source: it says "re-read `/status`", and the
 controller re-pulls the live document and reconciles.
 
-It is **fired from each producer's sole state-writer** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Three producers, four sites:
+It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
+signal are one operation and cannot drift apart. Four producers, seven sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
 - the **tunnel status setters** — both of them, the direct set and the identity-gated one that the
   asynchronous stdout reader uses;
-- the **setup-status holder's** replace, under its own mutex, after the store.
+- the **advisory setup-status holder's** replace, under its own mutex, after the store;
+- the **gating setup state machine's** three writers — the per-step status write, the failure, and the
+  completion that flips the phase to `ready`.
+
+The two setup producers are different types with confusingly similar names: the *advisory* holder
+([../setup/advisory.md](../setup/advisory.md)) gates nothing, while the gating machine
+([../setup/state-machine.md](../setup/state-machine.md)) owns the `phase` field and `/readyz`. The
+machine's failure writer records the step and flips the phase to `error` in one locked section, so
+that pair is one poke rather than two.
 
 The fire always happens **after** the new state is observable through `/status`.
+
+That list is not the full set of `/status` contributors. The claude-code block's session state is a
+live tmux liveness probe with no state-writer to fire from; its freshness comes instead from the
+reaper, which samples tracked tmux sessions every few seconds and persists a death through the
+registry writer above.
 
 **No transition allowlist.** Firing from the sole writer means boot-restore and the SIGTERM
 running→was-running flip fire too. Both are harmless: boot-restore runs before any controller

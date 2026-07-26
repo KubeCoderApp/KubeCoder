@@ -239,6 +239,11 @@ func run() error {
 		names[i] = s.Name
 	}
 	rt.SetupState = setupstate.New(names)
+	// The gating state machine is the fourth /status producer (D126) — it owns the phase field. Its
+	// wiring cannot sit with the three above: runtime.New leaves SetupState nil (the step list is only
+	// known here), and it must be wired before RunSetup is launched below or the first transitions poke
+	// nothing.
+	rt.SetupState.SetStatusSignal(sig)
 
 	// Background goroutines share one context cancelled on shutdown so they stop cleanly.
 	bgCtx, stopBG := context.WithCancel(context.Background())

@@ -39,6 +39,16 @@ type SetupState struct {
 	order []string
 	phase string
 	ready bool
+	// statusSignal is the worker-status freshness poke (status-changed) fired from each of the three
+	// state-writers below — the gating-machine half of the whole-/status signal (D126). The machine's
+	// phase is served on /status, so coupling the poke to its writers means every step transition and
+	// the setting-up → ready flip pokes the controller without a separate call at each site. Each writer
+	// fires it AFTER its write and under s.mu, so a re-reading controller always observes the
+	// just-written state (WK-08); that is safe because the injected closure (hub.Forward) takes only the
+	// hub's own lock and never re-enters the state. It defaults to a no-op so New's signature stays
+	// stable and the machine runs unwired (in tests, and before main.go wires it); production wires the
+	// shared closure via SetStatusSignal, in-package tests set it directly.
+	statusSignal func()
 }
 
 // New builds a SetupState seeded with the ordered step names, all pending.
@@ -50,27 +60,44 @@ func New(stepNames []string) *SetupState {
 		order = append(order, name)
 	}
 	return &SetupState{
-		steps: steps,
-		order: order,
-		phase: PhaseSettingUp,
+		steps:        steps,
+		order:        order,
+		phase:        PhaseSettingUp,
+		statusSignal: func() {},
 	}
+}
+
+// SetStatusSignal wires the shared status-changed freshness closure (called once from main.go, after
+// New and before RunSetup starts). New's signature stays stable; this is the production-only setter
+// (in-package tests set the field directly).
+func (s *SetupState) SetStatusSignal(signal func()) {
+	s.statusSignal = signal
+}
+
+// setStepLocked records one step's status. The caller holds s.mu and fires the poke.
+func (s *SetupState) setStepLocked(name string, status contracts.StepStatus, errMsg *string) {
+	s.steps[name] = contracts.ReadyStep{Name: name, Status: status, Error: errMsg}
 }
 
 func (s *SetupState) set(name string, status contracts.StepStatus, errMsg *string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.steps[name] = contracts.ReadyStep{Name: name, Status: status, Error: errMsg}
+	s.setStepLocked(name, status, errMsg)
+	s.statusSignal()
 }
 
 func (s *SetupState) start(name string) { s.set(name, contracts.StepStatusInProgress, nil) }
 func (s *SetupState) done(name string)  { s.set(name, contracts.StepStatusDone, nil) }
 func (s *SetupState) skip(name string)  { s.set(name, contracts.StepStatusSkipped, nil) }
 
+// fail records the failed step AND the phase flip in ONE locked section, so a reader never observes a
+// failed step under a still-setting-up phase and the pair produces exactly one poke.
 func (s *SetupState) fail(name, errMsg string) {
-	s.set(name, contracts.StepStatusFailed, &errMsg)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setStepLocked(name, contracts.StepStatusFailed, &errMsg)
 	s.phase = PhaseError
+	s.statusSignal()
 }
 
 func (s *SetupState) complete() {
@@ -78,6 +105,7 @@ func (s *SetupState) complete() {
 	defer s.mu.Unlock()
 	s.phase = PhaseReady
 	s.ready = true
+	s.statusSignal()
 }
 
 // Snapshot returns a consistent copy of the current report under the lock.

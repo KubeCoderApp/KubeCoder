@@ -49,6 +49,12 @@ so a `~/.claude.json` merge that declines to write (see
 
 ## Reading the state
 
+The machine is one of the `/status` producers: every state write — a step's status, the failure, the
+completion — fires the `status-changed` poke from inside the writer, under the machine's own mutex,
+after the write, so the phase `/status` serves and its freshness signal cannot drift apart. See
+[../api/notifications.md](../api/notifications.md). The failure writes the step and the phase in one
+locked section, so a reader never sees a failed step under a `setting-up` phase.
+
 `Snapshot()` copies the step list under the state's mutex, so a concurrent `/readyz` or `/status`
 never observes a half-written step. `runtime.SetupReport()` is the single accessor, and it answers
 `{ready: false, phase: "setting-up"}` when the state has not been installed yet — a request landing
