@@ -56,13 +56,13 @@ carrying data ([notifications.md](../../controller/docs/surfaces/notifications.m
 
 ## An in-pod client calls surface ① for its own env (D101)
 
-The rule is about the **principal**, not about which in-pod binary holds it: a short-lived client
-acting for the environment it runs in dials the controller's inbound REST API, while the long-lived
-daemon does not. Two clients hold that principal: the `kc` verbs `env sync`, `env rename`,
-`env describe`, `status` and `catalog`, through `internal/controllerclient`; and the VS Code
-extension, on its own HTTP client, reading its env's snapshot at activation and syncing when the
-operator asks. Between them they reach `POST /environments/{envId}/sync`,
-`POST /environments/{envId}/rename`, `GET /environments/{envId}` and `GET /catalog`.
+The rule is about the **principal**, not about which in-pod binary holds it: a client acting for the
+environment it runs in dials the controller's inbound REST API, while the daemon does not. Two
+clients hold that principal: the `kc` verbs `env sync`, `env rename`, `env describe`, `status` and
+`catalog`, through `internal/controllerclient`; and the VS Code extension, on its own HTTP client,
+reading its env's snapshot at activation and syncing when the operator asks. Between them they
+reach `POST /environments/{envId}/sync`, `POST /environments/{envId}/rename`,
+`GET /environments/{envId}` and `GET /catalog`.
 
 They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, minted per bring-up as
 `"<env-id>.<secret>"` and delivered alongside the controller's base URL — **never** the surface-③
