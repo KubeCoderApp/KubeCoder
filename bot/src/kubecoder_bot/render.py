@@ -1382,15 +1382,18 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
     parts = [
         f"<b>Capacity</b> · {esc(cap.node)}",
         f"Allocatable: <b>{esc(_to_gi(cap.allocatable_memory))}</b>",
-        f"Running total: <b>{esc(_to_gi(cap.running_total_memory))}</b>",
-        f"Available: <b>{esc(_to_gi(cap.available_memory))}</b>",
+        f"Committed: <b>{esc(_to_gi(cap.committed_memory))}</b>",
     ]
+    if cap.used_memory is not None:
+        parts.append(f"Used: <b>{esc(_to_gi(cap.used_memory))}</b>")
     if cap.environments:
         parts.append("")
         parts.append("Environments:")
         for e in cap.environments:
             label = labels.get(e.env_id, e.env_id)
-            parts.append(f"• {esc(label)} — {esc(e.status.value)} — {esc(_to_gi(e.memory_limit))}")
+            parts.append(
+                f"• {esc(label)} — {esc(e.status.value)} — {esc(_to_gi(e.committed_memory))}"
+            )
     return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
 
 

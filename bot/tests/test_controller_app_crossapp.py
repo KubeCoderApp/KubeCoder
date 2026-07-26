@@ -269,3 +269,5 @@ def test_capacity_round_trip(tmp_path: Path) -> None:
     built = build_controller_app(root=tmp_path)
     view = _drive(built, lambda c: c.capacity())
     assert view.node == "srvk8s4"
+    assert view.used_memory == "2Gi"  # the default fake's whole-node sample survives the wire
+    assert view.committed_memory == "0"  # no env pods in the default fake cluster

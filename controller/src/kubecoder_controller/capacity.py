@@ -9,26 +9,52 @@ satisfy the configured env placement). On create/start the gate blocks when the 
 runs ``maxEnvironments`` (counting ``provisioning|starting|running`` —
 ``EnvStatus.counts_against_admission``), returning ``409 admission-blocked``.
 
-``/capacity`` still reports the node's allocatable memory for visibility, but that figure is
-**informational only** — it does not gate, and it UNDER-reports: the running total sums each env's
-dev-container limit alone (``Environment.memory_limit`` ← ``config.profile_memory_limit``), so the
-service/tool/samba sidecars an env also runs are invisible to it. Honest capacity accounting is
-deferred work.
+``/capacity`` reports **measured** memory beside the gate (D190): the node's allocatable and its
+whole-node usage (``NodeMetrics``), each env pod's usage (``PodMetrics``), and the committed
+figures — the sum of every container's memory limit in each env's live pod spec, dev container plus
+native init/sidecar containers, falling back to the profile's limit for an env with no pod. The
+figures still gate nothing — the count does. The two metrics reads are tolerant: unavailable, the
+usage fields degrade to ``null`` and the rest of the view still answers; the core-apiserver reads
+(the node read, the pod list) keep their failing posture.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from kubecoder_contracts import CapacityEnvironment, CapacityView, ProblemType
 
 from .config import ControllerConfig, Settings
 from .errors import ProblemException
 from .k8s import K8sClient
+from .live import _get
+from .naming import pod_name
 from .quantity import format_quantity, parse_quantity
 from .store import EnvironmentStore
 
 logger = logging.getLogger(__name__)
+
+
+def _pod_committed_bytes(pod: Any) -> int:
+    """The sum of every container's memory limit in ``pod``'s spec — ``spec.containers`` plus
+    ``spec.initContainers``, because every sidecar is a native init container. A container with no
+    limit contributes nothing, and so does one whose limit the controller cannot parse: a *value*
+    the cluster reported but the controller cannot read must never turn the view into a 500."""
+    containers = [
+        *(_get(pod, "spec", "containers") or []),
+        *(_get(pod, "spec", "initContainers") or _get(pod, "spec", "init_containers") or []),
+    ]
+    total = 0
+    for container in containers:
+        raw = _get(container, "resources", "limits", "memory")
+        if raw is None:
+            continue
+        try:
+            total += parse_quantity(raw)
+        except (ValueError, TypeError):
+            continue
+    return total
 
 
 class CapacityService:
@@ -103,7 +129,7 @@ class CapacityService:
                 },
             )
 
-    # --- /capacity (memory view — informational only) ----------------------------------
+    # --- /capacity (measured memory view — gates nothing, D190) ------------------------
 
     @property
     def node_name(self) -> str:
@@ -123,25 +149,44 @@ class CapacityService:
             )
         return parse_quantity(allocatable)
 
-    def _running_total_bytes(self) -> int:
-        return sum(
-            parse_quantity(env.memory_limit)
-            for env in self._store.list()
-            if env.status.counts_against_admission
-        )
-
     def capacity(self) -> CapacityView:
+        node = self.node_name
         allocatable = self._allocatable_bytes()
-        running_total = self._running_total_bytes()
-        available = max(allocatable - running_total, 0)
-        environments = [
-            CapacityEnvironment(env_id=env.env_id, status=env.status, memory_limit=env.memory_limit)
-            for env in self._store.list()
-        ]
+        # The two metrics tiers are the route's only tolerant reads: ``None`` is "the metrics API
+        # did not answer" (absent, never zero) and each tier degrades independently. The pod list
+        # is a core-apiserver read and keeps its failing posture, like ``read_node`` above.
+        node_used = self._k8s.read_node_memory_usage(node)
+        pod_used = self._k8s.list_pod_memory_usage()
+        pods = {_get(pod, "metadata", "name"): pod for pod in self._k8s.list_pods()}
+
+        committed_total = 0
+        environments: list[CapacityEnvironment] = []
+        for env in self._store.list():
+            pod = pods.get(pod_name(env.env_id))
+            if pod is None:
+                # No pod → the profile limit is the env's prospective size, and it never counts
+                # toward the header total (R5): committed reports what the cluster holds, not
+                # what a start would ask for.
+                committed = env.memory_limit
+                used = None
+            else:
+                committed_bytes = _pod_committed_bytes(pod)
+                committed = format_quantity(committed_bytes)
+                used = (pod_used or {}).get(pod_name(env.env_id))
+                if env.status.counts_against_admission:
+                    committed_total += committed_bytes
+            environments.append(
+                CapacityEnvironment(
+                    env_id=env.env_id,
+                    status=env.status,
+                    committed_memory=committed,
+                    used_memory=None if used is None else format_quantity(used),
+                )
+            )
         return CapacityView(
-            node=self.node_name,
+            node=node,
             allocatable_memory=format_quantity(allocatable),
-            running_total_memory=format_quantity(running_total),
-            available_memory=format_quantity(available),
+            used_memory=None if node_used is None else format_quantity(node_used),
+            committed_memory=format_quantity(committed_total),
             environments=environments,
         )

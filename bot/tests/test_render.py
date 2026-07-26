@@ -1245,11 +1245,11 @@ def test_capacity_view_maps_labels_with_env_id_fallback() -> None:  # TS-02-08
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
-        running_total_memory="56Gi",
-        available_memory="4Gi",
+        used_memory="21Gi",
+        committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi"),
-            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, memory_limit="8Gi"),
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, committed_memory="8Gi"),
         ],
     )
     # e-1 has a mapped label; e-2 is absent from the map → falls back to its env_id.
@@ -1953,8 +1953,7 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
             CapacityView(
                 node="srvk8s4",
                 allocatable_memory="60Gi",
-                running_total_memory="56Gi",
-                available_memory="4Gi",
+                committed_memory="56Gi",
                 environments=[],
             ),
             {},
@@ -2549,16 +2548,16 @@ def test_capacity_shows_three_memory_numbers() -> None:
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
-        running_total_memory="56Gi",
-        available_memory="4Gi",
+        used_memory="21Gi",
+        committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi")
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi")
         ],
     )
     msg = render.capacity_view(cap, {})
     # R10: every figure renders in Gi to one decimal (no bare "60Gi").
-    assert "60.0Gi" in msg.text and "56.0Gi" in msg.text and "4.0Gi" in msg.text
-    assert "8.0Gi" in msg.text  # the per-env memory_limit is normalised too
+    assert "60.0Gi" in msg.text and "56.0Gi" in msg.text and "21.0Gi" in msg.text
+    assert "8.0Gi" in msg.text  # the per-env committed figure is normalised too
     assert "e-1" in msg.text
 
 
@@ -2586,17 +2585,19 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="62914560Ki",  # 60 Gi expressed in Ki
-        running_total_memory="57344Mi",  # 56 Gi expressed in Mi
-        available_memory="4Gi",
+        used_memory="4Gi",
+        committed_memory="57344Mi",  # 56 Gi expressed in Mi
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8192Mi"),
+            CapacityEnvironment(
+                env_id="e-1", status=EnvStatus.running, committed_memory="8192Mi"
+            ),
         ],
     )
     msg = render.capacity_view(cap, {})
     assert "60.0Gi" in msg.text
     assert "56.0Gi" in msg.text
     assert "4.0Gi" in msg.text
-    assert "8.0Gi" in msg.text  # per-env memory_limit normalised the same way
+    assert "8.0Gi" in msg.text  # per-env committed figure normalised the same way
     assert "Ki" not in msg.text and "Mi" not in msg.text  # no mixed units survive
 
 
@@ -2606,10 +2607,9 @@ def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="unknown",
-        running_total_memory="56Gi",
-        available_memory="4Gi",
+        committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="???"),
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="???"),
         ],
     )
     msg = render.capacity_view(cap, {})

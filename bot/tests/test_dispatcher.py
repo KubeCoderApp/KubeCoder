@@ -470,8 +470,8 @@ def _capacity_view():
     return CapacityView(
         node="srvk8s4",
         allocatable_memory="64Gi",
-        running_total_memory="8Gi",
-        available_memory="56Gi",
+        used_memory="21Gi",
+        committed_memory="8Gi",
         environments=[],
     )
 
@@ -2888,11 +2888,11 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
     controller.capacity_view = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
-        running_total_memory="56Gi",
-        available_memory="4Gi",
+        used_memory="21Gi",
+        committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi"),
-            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, memory_limit="8Gi"),
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, committed_memory="8Gi"),
         ],
     )
 

@@ -58,14 +58,21 @@ class ProfileItem(CamelModel):
 class CapacityEnvironment(CamelModel):
     env_id: str
     status: EnvStatus
-    memory_limit: str
+    # The live pod's summed container memory limits; the profile's limit when the env has no pod.
+    committed_memory: str
+    # The pod's measured usage (PodMetrics); null with no pod, no sample, or metrics unavailable.
+    used_memory: str | None = None
 
 
 class CapacityView(CamelModel):
     node: str
     allocatable_memory: str
-    running_total_memory: str
-    available_memory: str
+    # Whole-node measured usage (NodeMetrics) — everything on the node, so it may exceed the env
+    # rows' sum; null when the metrics API is unavailable (D190).
+    used_memory: str | None = None
+    # Summed container limits over admission-counting envs with a live pod. Never null, and may
+    # exceed allocatableMemory — the count cap is a deliberate overcommit (D066/D124).
+    committed_memory: str
     environments: list[CapacityEnvironment] = Field(default_factory=list)
 
 

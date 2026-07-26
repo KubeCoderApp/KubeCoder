@@ -39,6 +39,8 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
+    FakeMetricsV1,
+    _api_exception,
     fake_secret_catalog,
     make_context,
     seed_secret_catalog,
@@ -140,7 +142,46 @@ def test_capacity(client: TestClient) -> None:
     body = resp.json()
     assert body["node"] == "srvk8s4"
     assert body["allocatableMemory"] == "64Gi"
-    assert body["runningTotalMemory"] == "8Gi"
+    assert body["usedMemory"] == "2Gi"  # the default fake's whole-node sample
+    assert body["committedMemory"] == "0"  # the env has no live pod in the fake cluster
+    row = body["environments"][0]
+    assert row["committedMemory"] == "8Gi"  # no pod → the profile limit as prospective size
+    assert row["usedMemory"] is None
+
+
+def test_capacity_metrics_unavailable_still_answers_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R7/CT-07: the day-one state — the chart's RBAC grant is pushed but not deployed, so both
+    # metrics tiers 403. Non-fatal: 200 with allocatable + committed intact, usage null.
+    failure = _api_exception(403)
+    built = build_controller_app(
+        metadata_store=metadata_store,
+        config=config,
+        settings=settings,
+        metrics_v1=FakeMetricsV1(node_error=failure, pod_error=failure),
+    )
+    resp = TestClient(built.app).get("/capacity", headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["usedMemory"] is None
+    assert body["allocatableMemory"] == "64Gi"
+    assert body["committedMemory"] == "0"
+
+
+def test_capacity_pod_spec_read_failure_fails_the_request(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-18: the live-pod-spec list is a core-apiserver read, not a metrics read — its failure
+    # fails the request, visibly distinct from the metrics-unavailable 200 on the same route.
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise _api_exception(503)
+
+    built.core.list_namespaced_pod = _boom
+    resp = TestClient(built.app, raise_server_exceptions=False).get("/capacity", headers=AUTH)
+    assert resp.status_code == 500
 
 
 # --- slice 089: GET /catalog (read-only, unauthenticated) -------------------------------

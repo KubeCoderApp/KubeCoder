@@ -1684,7 +1684,7 @@ def test_every_metrics_failure_yields_absent_on_both_tiers(failure: Exception, w
     # R7's seam half: NO metrics failure reaches the caller as an exception. The 403 is the day-one
     # state (the grant is pushed but not deployed), so it is proved alongside the rest rather than
     # left to a live cluster to discover.
-    client = _metrics_client(FakeMetricsV1(error=failure))
+    client = _metrics_client(FakeMetricsV1(node_error=failure, pod_error=failure))
 
     assert client.read_node_memory_usage("srvk8s4") is None, why
     assert client.list_pod_memory_usage() is None, why
@@ -1748,7 +1748,9 @@ def test_an_unavailable_metrics_api_logs_one_quiet_line_per_read(
     # An unavailable metrics API is the EXPECTED day-one state, so it must not read like an
     # incident: one WARNING line per read naming the HTTP status that distinguishes the causes, no
     # ERROR and no traceback (a `logger.exception` here would print a stack per capacity request).
-    client = _metrics_client(FakeMetricsV1(error=_api_exception(403)))
+    client = _metrics_client(
+        FakeMetricsV1(node_error=_api_exception(403), pod_error=_api_exception(403))
+    )
 
     with caplog.at_level(logging.DEBUG, logger=K8S_LOGGER):
         client.read_node_memory_usage("srvk8s4")
@@ -1766,7 +1768,7 @@ def test_a_non_api_failure_names_its_type_in_the_line(
 ) -> None:
     # A read timeout carries no HTTP status, so the line falls back to the exception's type and
     # message — otherwise "unavailable ()" would tell an operator nothing about which way it failed.
-    client = _metrics_client(FakeMetricsV1(error=TimeoutError("read timed out")))
+    client = _metrics_client(FakeMetricsV1(node_error=TimeoutError("read timed out")))
 
     with caplog.at_level(logging.DEBUG, logger=K8S_LOGGER):
         client.read_node_memory_usage("srvk8s4")

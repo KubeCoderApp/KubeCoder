@@ -53,7 +53,8 @@ manifests whose names resolve to nothing, and it resolves them **the same way co
 - `profile` → `_composed_profile_name`: the authored name if `config.profiles` holds it, otherwise
   `default_profile`. Absent and empty land on the default too, matching `ControllerConfig.profile`'s
   `name or default_profile`. `memory_limit` and the tunnel's `autoStart` default then come from
-  **that** profile, so `/capacity` sums the limit the pod actually reserves.
+  **that** profile, so the prospective size `/capacity` reports for a pod-less env is the limit
+  its pod would actually get.
 - each `services` entry → `_build_services` skips one `config.services` does not hold.
 
 **The projection re-derives nothing else.** It produces no warning of its own and never reads the

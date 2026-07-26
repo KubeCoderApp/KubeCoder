@@ -13,7 +13,9 @@ local) config and builds the real clients; the constructor just holds them.
 settled vocabulary (:func:`_log_mutation`) — plus the handful of **reads whose result changes the
 branch taken** (``create_pod``'s existing-pod classify, ``wait_for_pod_gone``'s poll; the two
 confirming reads live at their own call sites, ``pod_alive.py`` / ``departure.py``). Routine reads
-stay silent. Because this module is the only place that touches the ``kubernetes`` client, nothing
+stay silent — except the tolerant metrics reads, which follow the opposite rule and log on
+**failure**, not on a branch, because a failure is the whole of what they report to their caller.
+Because this module is the only place that touches the ``kubernetes`` client, nothing
 can mutate the cluster unlogged — which is what lets the log answer *"did the controller delete that
 pod?"* after an incident (slice 082; ``docs/kubernetes/imperative-client.md``).
 """

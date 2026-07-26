@@ -603,21 +603,26 @@ class FakeMetricsV1:
     ``node_usage`` defaults to a sample for the node :meth:`FakeCoreV1._default_node` serves, so the
     two fixtures line up: allocatable on one side, usage on the other.
 
-    ``error`` is the **unavailable** metrics API, which is a first-class case and not an edge: the
-    RBAC grant ships in the chart and 403s until it is deployed, the APIService may be unregistered
-    (404), and this cluster's ``v1beta1.metrics.k8s.io`` flaps (503). Set it and both reads raise
-    it; every one of those must reach the caller as *absent*."""
+    ``node_error`` / ``pod_error`` are the **unavailable** metrics API, which is a first-class case
+    and not an edge: the RBAC grant ships in the chart and 403s until it is deployed, the APIService
+    may be unregistered (404), and this cluster's ``v1beta1.metrics.k8s.io`` flaps (503). Set both
+    for the flat-out unavailable API; every such failure must reach the caller as *absent*. They are
+    two fields because the capacity view degrades the two tiers **independently**: one tier erroring
+    while the other answers is a real state, and an empty ``pod_usage`` cannot express it — that is
+    an *available* read with no samples, a materially different answer."""
 
     def __init__(
         self,
         node_usage: dict[str, str] | None = None,
         pod_usage: dict[str, list[str]] | None = None,
         *,
-        error: Exception | None = None,
+        node_error: Exception | None = None,
+        pod_error: Exception | None = None,
     ) -> None:
         self.node_usage = {"srvk8s4": "2Gi"} if node_usage is None else node_usage
         self.pod_usage = pod_usage or {}
-        self.error = error
+        self.node_error = node_error
+        self.pod_error = pod_error
         # Every read, as (method, positional args, kwargs) — so a test can pin BOTH the
         # group/version/plural the client asked for and the request deadline it carried.
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
@@ -626,8 +631,8 @@ class FakeMetricsV1:
         self, group: str, version: str, plural: str, name: str, **kwargs: Any
     ) -> Any:
         self.calls.append(("get_cluster_custom_object", (group, version, plural, name), kwargs))
-        if self.error is not None:
-            raise self.error
+        if self.node_error is not None:
+            raise self.node_error
         if name not in self.node_usage:
             # A node with no seeded sample reads as a not-found, which the caller must absorb as
             # *absent* like every other metrics failure.
@@ -643,8 +648,8 @@ class FakeMetricsV1:
         self.calls.append(
             ("list_namespaced_custom_object", (group, version, namespace, plural), kwargs)
         )
-        if self.error is not None:
-            raise self.error
+        if self.pod_error is not None:
+            raise self.pod_error
         return {
             "items": [
                 {

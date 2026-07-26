@@ -18,6 +18,8 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     Autopatch,
     Capabilities,
+    CapacityEnvironment,
+    CapacityView,
     CatalogPortView,
     CatalogServiceView,
     CatalogToolchainView,
@@ -600,6 +602,69 @@ def _sample_catalog_view() -> CatalogView:
         secrets=["openai-api-key", "github-rw"],
         profiles=["claude-dev", "claude-prd"],
     )
+
+
+def _sample_capacity_view(*, used: str | None, env_used: str | None) -> CapacityView:
+    return CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory=used,
+        committed_memory="72Gi",
+        environments=[
+            CapacityEnvironment(
+                env_id="e-1",
+                status=EnvStatus.running,
+                committed_memory="9Gi",
+                used_memory=env_used,
+            )
+        ],
+    )
+
+
+def test_capacity_view_serialises_camel_case() -> None:
+    data = _sample_capacity_view(used="21Gi", env_used="1200Mi").model_dump(by_alias=True)
+    assert data["usedMemory"] == "21Gi"
+    assert data["committedMemory"] == "72Gi"
+    row = data["environments"][0]
+    assert row["committedMemory"] == "9Gi"
+    assert row["usedMemory"] == "1200Mi"
+
+
+def test_capacity_view_round_trips_from_camel_case() -> None:
+    view = _sample_capacity_view(used="21Gi", env_used="1200Mi")
+    assert CapacityView.model_validate(view.model_dump(by_alias=True)) == view
+
+
+def test_capacity_usage_null_round_trips_present_but_null() -> None:
+    # CT-16: "no metrics" is null on the wire, distinct from a measured zero — the nullable usage
+    # fields serialise present-but-null and validate back from null, on the header and the row.
+    view = _sample_capacity_view(used=None, env_used=None)
+    wire = view.model_dump(by_alias=True)
+    assert wire["usedMemory"] is None
+    assert wire["environments"][0]["usedMemory"] is None
+    again = CapacityView.model_validate(wire)
+    assert again.used_memory is None
+    assert again.environments[0].used_memory is None
+    assert again == view
+
+
+def test_capacity_view_rejects_the_removed_fields() -> None:
+    # The clean break (R8): extra=forbid makes a payload still carrying the old shape a
+    # validation error, so both sides of the wire must move together.
+    with pytest.raises(ValidationError):
+        CapacityView.model_validate(
+            {
+                "node": "srvk8s4",
+                "allocatableMemory": "60Gi",
+                "committedMemory": "72Gi",
+                "runningTotalMemory": "56Gi",
+                "environments": [],
+            }
+        )
+    with pytest.raises(ValidationError):
+        CapacityEnvironment.model_validate(
+            {"envId": "e-1", "status": "running", "memoryLimit": "8Gi"}
+        )
 
 
 def test_catalog_view_serialises_camel_case() -> None:
