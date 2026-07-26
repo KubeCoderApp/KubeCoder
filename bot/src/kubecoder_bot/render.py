@@ -1352,12 +1352,10 @@ _MEMORY_UNIT_FACTORS = {
 _GIB = 1024**3
 
 
-def _to_gi(quantity: str) -> str:
-    """Normalise a k8s memory quantity string to a uniform ``Gi`` display rounded to one decimal
-    (R10). Handles the binary (``Ki``/``Mi``/``Gi``/…) and decimal (``k``/``M``/``G``/…) suffixes
-    and a bare byte count. Robust like :func:`_humanize_delta` / :func:`display_label_or`: an
-    unparseable or unexpected quantity is returned verbatim rather than raising, so a surprise
-    value from the controller never crashes the capacity view."""
+def _parse_memory(quantity: str) -> float | None:
+    """Parse a k8s memory quantity string to a byte count, or ``None`` when it is not a quantity
+    this scan can read. Every caller degrades on ``None`` rather than raising, so a surprise value
+    from the controller never crashes the capacity view."""
     text = quantity.strip()
     factor: float = 1
     number = text
@@ -1367,33 +1365,80 @@ def _to_gi(quantity: str) -> str:
             number = text[: -len(suffix)]
             break
     try:
-        value = float(number)
+        return float(number) * factor
     except ValueError:
+        return None
+
+
+def _to_gi(quantity: str) -> str:
+    """Normalise a k8s memory quantity string to a uniform ``Gi`` display rounded to one decimal
+    (R10). Handles the binary (``Ki``/``Mi``/``Gi``/…) and decimal (``k``/``M``/``G``/…) suffixes
+    and a bare byte count. Robust like :func:`_humanize_delta` / :func:`display_label_or`: an
+    unparseable or unexpected quantity is returned verbatim rather than raising."""
+    value = _parse_memory(quantity)
+    if value is None:
         return quantity
-    return f"{value * factor / _GIB:.1f}Gi"
+    return f"{value / _GIB:.1f}Gi"
+
+
+def _ratio_tail(numerator: str, denominator: str, scale: float, suffix: str) -> str:
+    """The trailing ` · <n>%` / ` · <n>×` of a capacity header line, at one decimal. Neither ratio
+    is a wire field — both are computed here from the parsed quantities (R3). The tail is empty
+    when either quantity is unreadable or the denominator is zero: the line then carries its
+    figures alone rather than a guessed or undefined ratio."""
+    top = _parse_memory(numerator)
+    bottom = _parse_memory(denominator)
+    if top is None or bottom is None or bottom == 0:
+        return ""
+    return f" · {top / bottom * scale:.1f}{suffix}"
 
 
 def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
-    """The node-capacity view. ``labels`` maps env_id → display label (built by the handler from
+    """The node-capacity view, in the format the operator specified (R3): measured usage against
+    the node's allocatable total with a percentage, the summed pod limits with the overcommit
+    factor, then one row per env. ``labels`` maps env_id → display label (built by the handler from
     ``list_environments``, since a :class:`CapacityEnvironment` carries no ``name``, A1); a
     capacity env absent from the map falls back to its env_id so a missing join never blanks a
-    row (BT-04). Every memory figure is normalised to a uniform Gi display via :func:`_to_gi`
-    (R10) — no mixed Ki/Mi units."""
+    row (BT-04).
+
+    The header figure is whole-node usage, so it legitimately exceeds the sum of the env rows —
+    the difference is system pods, the controller and samba (R4). Committed may exceed the total;
+    that overcommit is what the ``×`` factor exists to show.
+
+    Usage is ``None`` when the metrics read was unavailable, and per env also when the env has no
+    pod or no sample (R7). The view then states that usage is unavailable and renders the node, the
+    total, the committed line and every env's limits as usual — it never blanks and never errors.
+    The two env-row forms key off ``used_memory`` being null rather than off the status, so an env
+    whose pod carries no sample renders like a stopped one and the R7 fallback needs no separate
+    row logic. A ``"0"`` usage is a measurement, not a missing value, and renders as a figure.
+
+    Every memory figure is normalised to a uniform Gi display via :func:`_to_gi` (R10) — no mixed
+    Ki/Mi units."""
+    total = esc(_to_gi(cap.allocatable_memory))
+    if cap.used_memory is None:
+        usage_line = f"Memory usage: unavailable · total <b>{total}</b>"
+    else:
+        used = esc(_to_gi(cap.used_memory))
+        pct = _ratio_tail(cap.used_memory, cap.allocatable_memory, 100, "%")
+        usage_line = f"Memory usage: <b>{used}</b> / <b>{total}</b>{pct}"
+    committed = esc(_to_gi(cap.committed_memory))
+    factor = _ratio_tail(cap.committed_memory, cap.allocatable_memory, 1, "×")
     parts = [
         f"<b>Capacity</b> · {esc(cap.node)}",
-        f"Allocatable: <b>{esc(_to_gi(cap.allocatable_memory))}</b>",
-        f"Committed: <b>{esc(_to_gi(cap.committed_memory))}</b>",
+        usage_line,
+        f"Committed: <b>{committed}</b>{factor}",
     ]
-    if cap.used_memory is not None:
-        parts.append(f"Used: <b>{esc(_to_gi(cap.used_memory))}</b>")
     if cap.environments:
         parts.append("")
         parts.append("Environments:")
         for e in cap.environments:
             label = labels.get(e.env_id, e.env_id)
-            parts.append(
-                f"• {esc(label)} — {esc(e.status.value)} — {esc(_to_gi(e.committed_memory))}"
-            )
+            limits = esc(_to_gi(e.committed_memory))
+            if e.used_memory is None:
+                figures = limits
+            else:
+                figures = f"{esc(_to_gi(e.used_memory))} / {limits}"
+            parts.append(f"• {esc(label)} — {esc(e.status.value)} — {figures}")
     return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
 
 

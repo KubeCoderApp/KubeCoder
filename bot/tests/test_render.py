@@ -2544,21 +2544,98 @@ def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
     assert partial.text.splitlines()[1:17] == report.text.splitlines()[1:]
 
 
-def test_capacity_shows_three_memory_numbers() -> None:
+def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03
+    # The whole operator-provided layout, end to end: the usage header with its percentage, the
+    # committed line with its factor, a row carrying usage / limits and one carrying limits alone.
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
         used_memory="21Gi",
         committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi")
+            CapacityEnvironment(
+                env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="2Gi"
+            ),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.stopped, committed_memory="4Gi"),
         ],
     )
-    msg = render.capacity_view(cap, {})
-    # R10: every figure renders in Gi to one decimal (no bare "60Gi").
-    assert "60.0Gi" in msg.text and "56.0Gi" in msg.text and "21.0Gi" in msg.text
-    assert "8.0Gi" in msg.text  # the per-env committed figure is normalised too
-    assert "e-1" in msg.text
+    msg = render.capacity_view(cap, {"e-1": "KubeCoderTestRepo-1"})
+    assert msg.text.splitlines() == [
+        "<b>Capacity</b> · srvk8s4",
+        "Memory usage: <b>21.0Gi</b> / <b>60.0Gi</b> · 35.0%",
+        "Committed: <b>56.0Gi</b> · 0.9×",
+        "",
+        "Environments:",
+        "• KubeCoderTestRepo-1 — running — 2.0Gi / 8.0Gi",
+        "• e-2 — stopped — 4.0Gi",
+    ]
+
+
+def test_capacity_usage_unavailable_keeps_committed_and_limits() -> None:  # R7 / CT-07
+    # The day-one state: the controller could not read metrics, so every usage field is null. The
+    # view says so and still carries the node, the total, the committed line and each env's limit.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        committed_memory="56Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+        ],
+    )
+    msg = render.capacity_view(cap, {"e-1": "My Env"})
+    assert msg.text.splitlines() == [
+        "<b>Capacity</b> · srvk8s4",
+        "Memory usage: unavailable · total <b>60.0Gi</b>",
+        "Committed: <b>56.0Gi</b> · 0.9×",
+        "",
+        "Environments:",
+        # a running env with no sample takes the limits-only form — the row keys off the null
+        # usage, not off the status
+        "• My Env — running — 8.0Gi",
+    ]
+
+
+def test_capacity_factor_shows_overcommit() -> None:  # R3 / CT-14
+    # Committed above the allocatable total is the deliberate overcommit, and renders as a factor
+    # above 1.0× rather than being clamped.
+    cap = CapacityView(
+        node="srvk8s4", allocatable_memory="60Gi", used_memory="30Gi", committed_memory="90Gi"
+    )
+    text = render.capacity_view(cap, {}).text
+    assert "Memory usage: <b>30.0Gi</b> / <b>60.0Gi</b> · 50.0%" in text
+    assert "Committed: <b>90.0Gi</b> · 1.5×" in text
+    assert "Environments:" not in text  # no envs → no env section, as before
+
+
+def test_capacity_zero_total_omits_percentage_and_factor() -> None:  # CT-14
+    # A zero allocatable total must not divide by zero: both ratios drop and every figure that is
+    # still meaningful stays.
+    cap = CapacityView(
+        node="srvk8s4", allocatable_memory="0", used_memory="2Gi", committed_memory="4Gi"
+    )
+    text = render.capacity_view(cap, {}).text
+    assert "Memory usage: <b>2.0Gi</b> / <b>0.0Gi</b>" in text
+    assert "Committed: <b>4.0Gi</b>" in text
+    assert "%" not in text and "×" not in text
+
+
+def test_capacity_zero_usage_is_a_measurement() -> None:  # CT-16
+    # "0" is a measured value, not a missing one: it renders as a usage figure at both levels.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory="0",
+        committed_memory="8Gi",
+        environments=[
+            CapacityEnvironment(
+                env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="0"
+            ),
+        ],
+    )
+    text = render.capacity_view(cap, {}).text
+    assert "Memory usage: <b>0.0Gi</b> / <b>60.0Gi</b> · 0.0%" in text
+    assert "• e-1 — running — 0.0Gi / 8.0Gi" in text
+    assert "unavailable" not in text
 
 
 @pytest.mark.parametrize(
@@ -2589,7 +2666,10 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
         committed_memory="57344Mi",  # 56 Gi expressed in Mi
         environments=[
             CapacityEnvironment(
-                env_id="e-1", status=EnvStatus.running, committed_memory="8192Mi"
+                env_id="e-1",
+                status=EnvStatus.running,
+                committed_memory="8192Mi",
+                used_memory="2097152Ki",  # 2 Gi expressed in Ki
             ),
         ],
     )
@@ -2597,24 +2677,30 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
     assert "60.0Gi" in msg.text
     assert "56.0Gi" in msg.text
     assert "4.0Gi" in msg.text
-    assert "8.0Gi" in msg.text  # per-env committed figure normalised the same way
+    assert "• e-1 — running — 2.0Gi / 8.0Gi" in msg.text  # both per-env figures normalised
     assert "Ki" not in msg.text and "Mi" not in msg.text  # no mixed units survive
 
 
-def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10
+def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10 / CT-14
     # An unexpected / unparseable quantity string degrades gracefully (rendered verbatim) rather
     # than crashing the whole capacity view.
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="unknown",
+        used_memory="21Gi",
         committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="???"),
+            CapacityEnvironment(
+                env_id="e-1", status=EnvStatus.running, committed_memory="???", used_memory="!!!"
+            ),
         ],
     )
     msg = render.capacity_view(cap, {})
     assert "unknown" in msg.text  # verbatim fallback, no exception
     assert "56.0Gi" in msg.text  # the parseable figures still normalise
+    assert "• e-1 — running — !!! / ???" in msg.text  # both env figures degrade verbatim
+    # an unreadable total yields no ratio rather than a guessed one
+    assert "%" not in msg.text and "×" not in msg.text
 
 
 def test_refusal_admission_renders_capacity_numbers_and_hint() -> None:

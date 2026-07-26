@@ -2891,7 +2891,9 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
         used_memory="21Gi",
         committed_memory="56Gi",
         environments=[
-            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+            CapacityEnvironment(
+                env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="2Gi"
+            ),
             CapacityEnvironment(env_id="e-2", status=EnvStatus.running, committed_memory="8Gi"),
         ],
     )
@@ -2901,8 +2903,33 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
         assert ("capacity",) in controller.calls
         assert ("list_environments",) in controller.calls  # also lists to build the label map
         text = d.rec.last_text()
-        assert "My Env" in text  # the named env's label in its capacity row
-        assert "e-2" in text  # the env absent from the list falls back to its env_id
+        assert "• My Env — running — 2.0Gi / 8.0Gi" in text  # named label, usage / limits
+        assert "• e-2 — running — 8.0Gi" in text  # falls back to env_id; no sample → limits only
+
+    drive(controller, body)
+
+
+def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> None:  # R7 / CT-07
+    # The day-one path: the controller's metrics read failed, so every usage field is null. The tap
+    # still renders a full view — no refusal, no blank message, no error notice.
+    from kubecoder_contracts import CapacityEnvironment, CapacityView
+
+    controller.list_result = [make_env("e-1", name="My Env", status=EnvStatus.running)]
+    controller.capacity_view = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        committed_memory="56Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+        ],
+    )
+
+    async def body(d) -> None:
+        await d.message("Capacity")
+        text = d.rec.last_text()
+        assert "Memory usage: unavailable · total <b>60.0Gi</b>" in text
+        assert "Committed: <b>56.0Gi</b> · 0.9×" in text  # limits still render
+        assert "• My Env — running — 8.0Gi" in text
 
     drive(controller, body)
 

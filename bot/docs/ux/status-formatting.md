@@ -85,13 +85,19 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   never stores, matches or sends a cwd, so the transform never feeds back into anything. It mirrors the
   worker's own `displayCwd`, degenerate-case guard included. The launch-folder picker's candidates
   arrive already `/work`-relative and are **not** put through it.
-- **Capacity memory.** Every memory figure in the capacity view — allocatable, running total,
-  available, and each env's limit — is normalised to a uniform `Gi` to one decimal by `_to_gi`. The
-  controller's figures are free-form k8s quantity strings in mixed units (`Ki` / `Mi` / `Gi` / a bare
-  byte count, binary or decimal suffix), and the bot normalises them in the render layer rather than
-  showing the operator mixed units. Multi-char binary suffixes are matched before the single-char
-  decimal ones so `Mi` wins over `M`. An unparseable quantity is returned **verbatim** rather than
-  raising — the same degrade posture as the two status maps and the restart-delta labels.
+- **Capacity memory.** Every memory figure in the capacity view — the header's usage and allocatable
+  total, the committed total, and each env's usage and limit — is normalised to a uniform `Gi` to one
+  decimal by `_to_gi`. The controller's figures are free-form k8s quantity strings in mixed units
+  (`Ki` / `Mi` / `Gi` / a bare byte count, binary or decimal suffix), and the bot normalises them in
+  the render layer rather than showing the operator mixed units. Multi-char binary suffixes are
+  matched before the single-char decimal ones so `Mi` wins over `M`. An unparseable quantity is
+  returned **verbatim** rather than raising — the same degrade posture as the two status maps and the
+  restart-delta labels.
+- **Capacity ratios.** The header's usage percentage and the committed line's overcommit factor are
+  not wire fields: `_ratio_tail` computes each from the two parsed quantities, at one decimal. It
+  returns an empty tail — leaving the line its figures alone — when either quantity is unparseable or
+  the allocatable total is zero, so no ratio is guessed and nothing divides by zero. The factor is
+  not clamped: committed above the total renders above `1.0×`, which is the point of showing it.
 - **Restart-delta labels.** `_humanize_delta` maps a `RestartDeltaField` slug to a short phrase
   (`services` → "services / sidecars", `shared-repos` → "shared repos", …). It is keyed by the slug's
   string value, so it resolves both an enum member and the raw `str` read off a 409 problem body's
