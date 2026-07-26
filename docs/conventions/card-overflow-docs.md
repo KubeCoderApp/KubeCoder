@@ -7,8 +7,12 @@ needs explaining — the detail goes in a standalone doc under `../KubeCoderSpec
 the card keeps a one-line pointer to it. The depth then lives versioned and searchable in the specs
 repo instead of bloating the card.
 
-`handovers/` is the specs repo's folder for transient docs generally — live-verification reports,
-scratch plans. A card-overflow doc is the kind identified by its frontmatter.
+`handovers/` is the specs repo's folder for transient docs generally — scratch plans, working notes,
+parked analysis. A card-overflow doc is the kind identified by its frontmatter. **A slice's own
+artifacts never go here**, live-verification records included: they belong in the slice folder, which
+is durable and travels to `slices/completed/`
+([slice-test-plan.md](../operations/slice-test-plan.md) §3). The rule below — these docs are deleted
+with their card — is exactly why.
 
 ## The doc
 

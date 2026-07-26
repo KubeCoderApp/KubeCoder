@@ -66,6 +66,26 @@ Hand it [live-verification.md](live-verification.md) as a pointer — the test-a
 orchestrating session does not. This step needs no fresh permission; the §1 gate covered it.
 Release the devlock when the checks are done.
 
+**The dispatch is a prompt, not a file.** Name the checks, the target and the artifact paths in the
+sub-agent's prompt, the way the runner's in-sandbox pass does (`TEST_AGENT_PROMPT` in
+`tools/ai_workflow/task_runner.py`). Do not write the briefing to disk first: re-typing the access
+spine — port-forward, bearer token, env-pod naming — duplicates
+[live-verification.md](live-verification.md), which the test-agent is already reading, and leaves an
+instruction file loose in the tree that reads like a record.
+
+**The artifacts go in the slice folder**, alongside the in-sandbox pass's `test_findings.md`, so the
+evidence moves to `slices/completed/` with the slice:
+
+- findings → `<slice_dir>/live_verification_r<n>.md`
+- verdict → `<slice_dir>/live_agent_result_r<n>.json`
+
+`<n>` is the live round, starting at 1 and incrementing each time §4 sends the slice back through a
+fix-and-revalidate cycle. Nothing about this pass belongs in `../KubeCoderSpecs/handovers/` — that
+folder is for transient docs that get deleted ([card-overflow-docs.md](../conventions/card-overflow-docs.md)),
+and a slice's live evidence is the opposite: it is the durable proof the slice worked, and later
+slices cite it. Evidence parked there has already been lost once (a deleted `077` handover left
+slice 100's sourcing dangling).
+
 ## 4. Findings
 
 Resolve findings, don't just record them:
