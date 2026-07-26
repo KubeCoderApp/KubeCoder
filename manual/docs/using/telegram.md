@@ -59,8 +59,8 @@ confirmed, whether the repository came from recents or from a search, and even w
 found exactly one match: a build is heavyweight and a single tap starts it, so naming the exact
 repository is your last chance to catch a wrong pick.
 
-The message then becomes the new environment's card, headed **Creating…**, and updates itself as
-the build proceeds — to **Ready** when it comes up, or **Failed** with the reason when it does not.
+The message then becomes the new environment's card, and updates itself as the build proceeds —
+until the environment comes up, or fails with the reason.
 
 If the node is full, the create is refused with a message telling you so — *Node X is at capacity
 (running/cap). Stop or delete an env, then try again.* You stay in the flow, with the confirm still

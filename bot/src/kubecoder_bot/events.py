@@ -31,9 +31,11 @@ from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# Surface ② event → the status header *word* that overrides the env's synthesized word, so
-# the ready-vs-resumed distinction survives (deleted is special-cased). The header *icon*
-# comes from the status-icon map in render.env_detail, so it is never doubled up.
+# Surface ② event → the status header *word* that overrides the env's synthesized word, so the
+# ready-vs-resumed distinction survives until the env's next detail re-render (deleted is
+# special-cased). The header *icon* comes from the status-icon map in render.env_detail, so it is
+# never doubled up. `environment.updated` is deliberately absent — a detail re-render is no
+# lifecycle moment, so it heads the card with the env's own status word.
 _EVENT_HEADER_WORD = {
     EventType.provisioning: "Creating…",
     EventType.ready: "Ready",
@@ -45,8 +47,7 @@ _EVENT_HEADER_WORD = {
 
 
 class EventRenderer:
-    """Renders surface ② lifecycle events to Telegram, given the PTB ``bot`` and the
-    bot-global state."""
+    """Renders surface ② events to Telegram, given the PTB ``bot`` and the bot-global state."""
 
     def __init__(self, application: Application, state: BotState, settings: Settings) -> None:
         self.bot = application.bot
@@ -67,7 +68,7 @@ class EventRenderer:
 
     async def handle_event(self, envelope: EventEnvelope) -> None:
         """Render one surface-② event. ``agent.notification`` is a standalone broadcast handled
-        outside R3's ordering (R2 governs its degraded delivery); every lifecycle event renders
+        outside R3's ordering (R2 governs its degraded delivery); every other type renders
         through the per-env serialized, ordered path (R3 / D142)."""
         if envelope.type == EventType.agent_notification:
             data = envelope.data
@@ -99,7 +100,7 @@ class EventRenderer:
             await self._render_lifecycle(envelope)
 
     async def _render_lifecycle(self, envelope: EventEnvelope) -> None:
-        """Render one ordered lifecycle event — the terminal ``deleted`` line, or the env-detail
+        """Render one ordered event for an env — the terminal ``deleted`` line, or the env-detail
         edit/broadcast plus the ``started`` issues notification. Always called inside the per-env
         lock, so it is the serialized critical section for an env."""
         if envelope.type == EventType.deleted:
@@ -134,7 +135,7 @@ class EventRenderer:
     ) -> None:
         """Edit the env's tracked message(s) in place, or — when ``broadcast`` and nothing is
         tracked — post a fresh broadcast to every allow-listed chat. ``silent`` applies only to
-        the fresh broadcast (BT-07): a routine lifecycle broadcast is silent, an
+        the fresh broadcast (BT-07): a routine broadcast is silent, an
         ``environment.error`` is loud. Edits inherently never notify, so ``silent`` is ignored on
         the edit path. ``silent`` stays an opaque bool here — the EventType→loudness decision is
         made in :meth:`_render_lifecycle`, keeping this method ignorant of event types."""
