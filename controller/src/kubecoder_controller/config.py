@@ -416,12 +416,13 @@ class ControllerConfig(ConfigModel):
     # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
     # missing key refuses startup rather than minting a broken link.
     external_base_url: str
-    # The in-cluster origin the env pod's in-pod CLI reaches surface ① at (authoring key
-    # internalBaseUrl), e.g. http://kubecoder-controller.<ns>.svc.cluster.local:<port>. Delivered
-    # into each env pod as the plain ``KUBECODER_CONTROLLER_URL`` env var so a self-action token can
-    # call the controller for its own env (slice 039, D102). The chart renders it at deploy (coupled
-    # config+chart); REQUIRED, no default, and validated like external_base_url so a missing or
-    # host-less value refuses startup rather than handing the pod a broken base URL.
+    # The in-cluster origin the env pod's in-pod clients — the worker's ``kc`` CLI, the VS Code
+    # extension — reach surface ① at (authoring key internalBaseUrl), e.g.
+    # http://kubecoder-controller.<ns>.svc.cluster.local:<port>. Delivered into each env pod as the
+    # plain ``KUBECODER_CONTROLLER_URL`` env var so a self-action token can call the controller for
+    # its own env (slice 039, D102). The chart renders it at deploy (coupled config+chart);
+    # REQUIRED, no default, and validated like external_base_url so a missing or host-less value
+    # refuses startup rather than handing the pod a broken base URL.
     internal_base_url: str
     # The opaque Headlamp container-logs deep-link template the short ``GET /logs/{envId}`` redirect
     # resolves (authoring key headlampLogsUrl), carrying a literal ``{env_id}`` token the controller

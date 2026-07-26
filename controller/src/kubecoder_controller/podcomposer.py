@@ -1355,9 +1355,10 @@ class PodComposer:
             self._secret_ref(
                 "KUBECODER_CONTROL_TOKEN", naming.control_secret_name(env_id), "controlToken"
             ),
-            # The per-env surface-① self-action bearer + the controller's in-cluster base URL, so
-            # the in-pod CLI can call surface ① for its own env (slice 039, D102). The token is a
-            # secretKeyRef (the new Secret key); the base URL is a plain config-sourced value.
+            # The per-env surface-① self-action bearer + the controller's in-cluster base URL, so an
+            # in-pod client — the worker's ``kc`` CLI, the VS Code extension — can call surface ①
+            # for its own env (slice 039, D102). The token is a secretKeyRef (the new Secret key);
+            # the base URL is a plain config-sourced value.
             self._secret_ref(
                 "KUBECODER_ENV_TOKEN", naming.control_secret_name(env_id), "selfActionToken"
             ),
