@@ -6,7 +6,7 @@ claim any of it as sandbox-verified.
 
 The general boundary (LV-03): real `createTerminal`, the sparkle icon, focus over the tunnel, the
 `shellPath` launch actually starting `kc session attach`, and the serialization plus per-create
-re-read behaving under a live reload. Below are the four residuals specific enough to be worth
+re-read behaving under a live reload. Below are the five residuals specific enough to be worth
 naming, each with the check that settles it.
 
 ## The panel identity
@@ -82,3 +82,27 @@ channel so it can be read back during the check.
    panel that never appears; **no** id opens in every window. What must *not* happen is a session
    that opens nowhere while `kc` reports success — the failure routing-aware deliverability exists
    to remove.
+
+## The warning surface
+
+`lib/warnings.js` pins every rendered string and every flow decision, but the surfaces themselves
+belong to the host:
+
+- that the **status-bar item renders over the tunnel** — the severity background, the `$(error)` /
+  `$(warning)` codicon and the multi-line tooltip — and that clicking it fires the registered
+  command;
+- that the **`$(sync~spin)` codicon actually rotates** while a sync is in flight and swaps back
+  **in place** on the same item, rather than a second element appearing beside it;
+- that the **startup notification** shows once with its Sync button, and that the two **modal
+  dialogs** render their message and detail and hand back the pressed button;
+- what the window does on the **"Sync & Restart" branch**: the pod this window is attached to is
+  torn down mid-flight, so the post-sync re-read may never complete in it — the expected outcome
+  is no error in the dying window and a fresh surface from the new pod's activation read.
+
+**The check:** start a dev env whose `.kubecoder/config.yaml` names a catalog service that does
+not exist — composition drops the name and records a warning — and open the window: the
+notification and the item must both appear. For the refusal leg, first edit the config *inside the
+pod* to add a real restart-forcing change (a valid `services:` entry), since sync reads the
+checkout's copy and the dropped name alone leaves no pending delta. Then walk the dialogs: Sync →
+restart-required refusal → second dialog, and Sync & Restart → pod recreate → the reconnected
+window shows whatever its own activation read returns.

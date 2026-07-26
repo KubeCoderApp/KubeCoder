@@ -15,8 +15,11 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   scoping/ordering/dedupe pipeline; `planOpen`, the live open-on-event decision; `acceptsSignal`,
   the window-id routing predicate `planOpen` composes), `lib/terminal.js` (`buildTerminalOptions`,
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
-  identity those options inject) and `lib/title.js` (`composeWindowTitle`, the rendered title
-  value). Fully unit-assertable against object literals.
+  identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
+  value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
+  `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification`, the
+  two sync dialogs' copy and buttons, the choice→mode maps, and `afterSyncOutcome`, the post-sync
+  routing). Fully unit-assertable against object literals.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
@@ -33,8 +36,9 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
 
 Only the host glue that cannot run under `node --test`: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
-`context.environmentVariableCollection`, the SSE-consumer wiring, and the title-variable
-registration.
+`context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
+status-bar item, the startup notification, the two modal sync dialogs and the flow's in-flight
+serialization), and the title-variable registration.
 
 ## The seam for `vscode` *values*
 

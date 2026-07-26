@@ -1,13 +1,16 @@
 'use strict';
 
-// Thin vscode-aware wiring for the session-restore extension (slice 034, 047, 071).
+// Thin vscode-aware wiring for the session-restore extension (slice 034, 047, 071)
+// and the environment warning surface (slice 120).
 //
 // This is the only module that imports `vscode`; all decision logic lives in the
-// pure lib/plan.js and lib/title.js, the one-shot HTTP read in lib/sessions.js,
-// the long-lived open-session SSE consumer in lib/events.js, and the env-name
-// read/watch in lib/envname.js. On activation it runs the restore once, registers
-// the on-demand command, starts the SSE consumer so sessions created after startup
-// open immediately, and contributes the window-title variable. Both the restore
+// pure lib/plan.js, lib/title.js and lib/warnings.js, the one-shot HTTP read in
+// lib/sessions.js, the long-lived open-session SSE consumer in lib/events.js, the
+// env-name read/watch in lib/envname.js, and the controller surface-① client in
+// lib/controller.js. On activation it runs the restore once, registers the
+// on-demand command, starts the SSE consumer so sessions created after startup
+// open immediately, reads the environment's issue list once to stand up the
+// warning surface, and contributes the window-title variable. Both the restore
 // loop and the SSE handler open panels through the single openPanel helper.
 //
 // It never throws on activation (EX-08) with exactly one deliberate, documented
@@ -22,6 +25,18 @@ const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal'
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
 const { composeWindowTitle } = require('./lib/title');
 const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
+const { readControllerConfig, fetchEnvironment, requestSync } = require('./lib/controller');
+const {
+  warningPresentation,
+  syncingPresentation,
+  buildNotification,
+  buildFirstDialog,
+  buildSecondDialog,
+  modeForFirstChoice,
+  modeForSecondChoice,
+  failureCause,
+  afterSyncOutcome,
+} = require('./lib/warnings');
 
 const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
@@ -45,6 +60,11 @@ const REGISTER_TITLE_VARIABLE_COMMAND = 'registerWindowTitleVariable';
 // cannot change without a new pod — and a new pod is a new extension host.
 const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 
+// The status-bar item's click target (slice 120). Deliberately NOT in package.json
+// contributes, so the palette offers no manual entry point: the surface's only two
+// entry points are the item itself and the startup notification's Sync button.
+const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
+
 let output = null;
 
 // This window's minted id (slice 071, R1) — empty when the mint or the injection
@@ -65,6 +85,19 @@ let openConsumer = null;
 // It serializes runs; the injected identity is what provides the compare.
 // REQ-18 / EX-06.
 let inFlight = null;
+
+// The warning surface's state (slice 120). All of it is set by the one activation
+// read; the item is disposed and nulled again when a post-sync re-read returns no
+// issues, which ends the surface for this window — nothing re-reads on its own.
+let controllerConfig = null;
+let lastEnvironment = null;
+let warningItem = null;
+
+// The sync flow's serialization, the same module-level in-flight pattern as
+// runRestore: a second entry-point activation while a flow (dialogs + sync) is under
+// way awaits the running one rather than opening a second dialog over an in-flight
+// sync, so the item can never show two overlapping states.
+let warningFlowInFlight = null;
 
 function log(message) {
   if (output) {
@@ -228,6 +261,159 @@ function openPanel(panel) {
   terminal.show(!panel.takeFocus);
 }
 
+// Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
+// constructed here because only this module may import vscode; the pure module hands
+// back the colour's id (the seam pattern, docs/module-split.md).
+function applyWarningPresentation(presentation) {
+  warningItem.text = presentation.text;
+  warningItem.tooltip = presentation.tooltip;
+  warningItem.backgroundColor = presentation.backgroundColorId
+    ? new vscode.ThemeColor(presentation.backgroundColorId)
+    : undefined;
+}
+
+// The post-sync re-read: the second and last read this extension ever schedules. It
+// rebuilds the item and tooltip from the fresh issues, and an empty fresh list retires
+// the item. A failed re-read is logged, never reported: after "Sync & Restart" the pod
+// this window is attached to is being torn down, so the read failing IS the expected
+// outcome there, and the new pod's own activation read rebuilds the surface. The
+// standing (possibly stale) presentation is kept — a failed read is not an empty list.
+async function rereadAndRebuild() {
+  const read = await fetchEnvironment(controllerConfig);
+  if (read.outcome !== 'ok') {
+    log('post-sync re-read failed: ' + failureCause(read));
+    return;
+  }
+  lastEnvironment = read.body;
+  const presentation = warningPresentation(lastEnvironment.issues);
+  if (!presentation) {
+    warningItem.dispose();
+    warningItem = null;
+    return;
+  }
+  applyWarningPresentation(presentation);
+}
+
+// One pass of the ruled two-dialog sync flow (slice 120 R2). Both entry points — the
+// item's click and the startup notification's Sync button — land here and nowhere
+// else, and neither issues a sync of its own: the first dialog always comes first,
+// whatever the environment needs, because no pre-sync restart signal exists to branch
+// on. A dismissed dialog fires nothing, and there is nothing to re-read for — no sync
+// ran (and an aborted second dialog follows a refusal that mutated nothing).
+async function warningFlowOnce() {
+  const first = buildFirstDialog(lastEnvironment);
+  const firstChoice = await vscode.window.showWarningMessage(
+    first.message,
+    { modal: true, detail: first.detail },
+    ...first.buttons
+  );
+  let mode = modeForFirstChoice(firstChoice);
+
+  while (mode) {
+    applyWarningPresentation(syncingPresentation());
+    const outcome = await requestSync(controllerConfig, mode);
+    // The sync ended: afterSyncOutcome hands the warning presentation back on every
+    // branch, so no terminated branch can leave the item spinning.
+    const step = afterSyncOutcome(mode, outcome, lastEnvironment.issues);
+    applyWarningPresentation(step.presentation);
+
+    if (step.action === 'second-dialog') {
+      const second = buildSecondDialog(step.deltas);
+      const secondChoice = await vscode.window.showWarningMessage(
+        second.message,
+        { modal: true, detail: second.detail },
+        ...second.buttons
+      );
+      // The modal's own Cancel is the abort: it maps to null and the flow ends.
+      mode = modeForSecondChoice(secondChoice);
+      continue;
+    }
+    if (step.action === 'report-failure') {
+      log('sync failed: ' + step.reason);
+      vscode.window.showErrorMessage('KubeCoder sync failed: ' + step.reason);
+      return;
+    }
+    // 'reread' — the sync succeeded. The re-read routinely returns the SAME issues,
+    // because a sync clears none: the item reverting to warning and keeping standing
+    // is the correct post-sync state, not a failed sync.
+    await rereadAndRebuild();
+    return;
+  }
+}
+
+// The single entry point behind the item's command and the notification's button.
+// Once the item is retired the flow is over for good: the startup notification may
+// still be on screen, and its Sync press must not resurrect a surface the re-read
+// took down.
+function runWarningFlow() {
+  if (!warningItem) {
+    return Promise.resolve();
+  }
+  if (warningFlowInFlight) {
+    return warningFlowInFlight;
+  }
+  warningFlowInFlight = warningFlowOnce()
+    .catch((err) => {
+      log('sync flow failed: ' + (err && err.message ? err.message : err));
+    })
+    .finally(() => {
+      warningFlowInFlight = null;
+    });
+  return warningFlowInFlight;
+}
+
+// Stand up the warning surface (slice 120 R1): ONE issues read at activation and no
+// other schedule — no timer, no poll, no watcher, no re-read loop. An issue arising
+// later shows on the post-sync re-read or on the next window's activation read, and a
+// sync this extension did not start changes nothing here; both are ruled scope (Q4,
+// Q11). Any failure logs its cause and builds no surface, leaving the restore, the
+// SSE consumer and the window title alone (EX-08) — and the missing-config report
+// names variables, never the token's value.
+async function setupWarningSurface(context) {
+  const configRead = readControllerConfig(process.env);
+  if (configRead.outcome !== 'ok') {
+    log('warning surface not built: ' + configRead.reason);
+    return;
+  }
+  controllerConfig = configRead.config;
+
+  const read = await fetchEnvironment(controllerConfig);
+  if (read.outcome !== 'ok') {
+    log('warning surface not built, issues read failed: ' + failureCause(read));
+    return;
+  }
+  lastEnvironment = read.body;
+
+  const presentation = warningPresentation(lastEnvironment.issues);
+  if (!presentation) {
+    // No issues → no item, no notification, no command: the entry points exist only
+    // when the environment reports issues, and nothing re-checks later.
+    return;
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand(WARNINGS_COMMAND, () => runWarningFlow())
+  );
+
+  warningItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+  warningItem.name = 'KubeCoder Environment Warnings';
+  warningItem.command = WARNINGS_COMMAND;
+  applyWarningPresentation(presentation);
+  warningItem.show();
+  context.subscriptions.push(warningItem);
+
+  // The one-shot startup notification: it fires here and only here, never on the
+  // post-sync re-read. Its thenable resolves once, to the pressed item, and carries no
+  // handle to the shown message — which is why the in-flight sync state lives on the
+  // status-bar item, a surface that outlives this notification's dismissal.
+  const notification = buildNotification(lastEnvironment.issues);
+  vscode.window.showWarningMessage(notification.message, notification.button).then((choice) => {
+    if (choice === notification.button) {
+      return runWarningFlow();
+    }
+  });
+}
+
 async function runRestoreOnce() {
   const sessions = await fetchSessions({
     host: SESSIONS_HOST,
@@ -348,6 +534,14 @@ function activate(context) {
       }
     },
   });
+
+  // The environment warning surface (slice 120): its one issues read, wrapped like
+  // the restore so no failure on this path can fail activation (EX-08).
+  Promise.resolve()
+    .then(() => setupWarningSurface(context))
+    .catch((err) => {
+      log('warning surface failed: ' + (err && err.message ? err.message : err));
+    });
 
   // Last, and returned: the only part of activation allowed to fail it (see
   // establishWindowTitle). Everything above is wired by the time this can reject.

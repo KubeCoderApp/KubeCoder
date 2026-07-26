@@ -21,10 +21,10 @@ moved into `lib/`.
 
 ## Pure modules — object literals in, values out
 
-`lib/plan.js`, `lib/terminal.js` and `lib/title.js` take plain data and return plain data, so tests
-feed literals and assert on the result: no `vscode`, no `http`, no I/O. Each branch documented in
-the behaviour docs has a case here, success path and skip path both. What is worth knowing beyond
-that is where an assertion is deliberately stricter than it looks:
+`lib/plan.js`, `lib/terminal.js`, `lib/title.js` and `lib/warnings.js` take plain data and return
+plain data, so tests feed literals and assert on the result: no `vscode`, no `http`, no I/O. Each
+branch documented in the behaviour docs has a case here, success path and skip path both. What is
+worth knowing beyond that is where an assertion is deliberately stricter than it looks:
 
 - **`buildTerminalOptions` is asserted for the exact object shape**, not a subset. Two of its
   members are load-bearing *by their absence* — no `name`, no `strictEnv`
@@ -43,6 +43,19 @@ that is where an assertion is deliberately stricter than it looks:
   space or a doubled `" (Workspace)"` indicator fails rather than passing a looser `match`.
 - **Descriptor argv is asserted verbatim** for every name shape the worker allocates, with each
   descriptor holding its own array — the name must never acquire a quoting layer.
+- **The sync-flow table's negatives pin the dialog ceiling.** `afterSyncOutcome` after a
+  `partial-sync` or `full-sync` is asserted to route a `restart-required` problem to failure,
+  never to the second dialog — the mode gate, not only the controller's safe-sync-only
+  refuse-gate, is what makes "no third dialog" structural. Every row also asserts the returned
+  presentation is the warning one, so no terminated branch can leave the item spinning.
+- **The dialog copy carries negative assertions beside the exact strings.** The first dialog's
+  ruled bounds — no pending-change claim, no restart-needed-or-not claim, no fix/enough promise,
+  no headless-session warning — are asserted as absences, so a reworded dialog that drifts into a
+  forbidden claim fails even after its exact-string assertion is updated.
+- **The "same issues after a successful sync" case is not a duplicate-input test.** A sync clears
+  no issue, so the post-sync re-read routinely returns the identical list; the assertion pins that
+  the rebuilt presentation is non-null and identical — the item keeps standing, and that is the
+  correct post-sync state rather than a failed one.
 
 ## The localhost-http fixture pattern
 
