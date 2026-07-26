@@ -10,18 +10,18 @@ extension acting back on its own environment, under the boundary in
 ## One read, at activation
 
 Standing the surface up issues **one** `GET /environments/{envId}` through `lib/controller.js`, on
-the same activation as the restore. There is no timer, no poll, no watch and no re-read loop: this
-extension never learns on its own that the environment changed. An issue that arises later shows on
-the next window's activation read, and a `kc env sync` run from a terminal changes nothing on
-screen: the extension observes nothing it did not itself initiate, and that staleness is accepted
-rather than paid for with a watcher.
+the same activation as the restore. Nothing re-reads the issue list on a schedule: this surface has
+no timer, no poll, no watch and no re-read loop. An issue that arises later shows on the post-sync
+re-read or on the next window's activation read, and a `kc env sync` run from a terminal changes
+nothing on screen: only a sync this extension itself started changes the item, and that staleness is
+accepted rather than paid for with a watcher.
 
 The read is wrapped the way the restore is, so no failure here can fail activation. Three outcomes
-build no surface at all, each logging its cause: a pod missing any of the three controller variables
-(reported by variable **name**, never by value), a failed read, and an **empty** issue list — which
-registers no command and creates no item, with nothing to re-check it later.
+build no surface at all: a pod missing any of the three controller variables (reported by variable
+**name**, never by value) and a failed read, each logging its cause, and an **empty** issue list —
+which registers no command and creates no item, with nothing to re-check it later.
 
-The post-sync re-read below is the only other read this extension ever schedules.
+The post-sync re-read below is the only other controller read this extension makes.
 
 ## The two surfaces
 
@@ -62,7 +62,8 @@ not whether one is pending at all, not that syncing will fix anything.
 restart-forcing change is pending opens the second one, discriminated by the problem's `type` slug
 (`restart-required`) **and** by the mode that was sent — never by the status code, which the sync
 route also answers on another slug. That dialog lists the refusal's own `restartNeeded` slugs
-verbatim — the humanised labels live in the bot's renderer and are not duplicated here — and offers:
+verbatim when it carries any — the humanised labels live in the bot's renderer and are not
+duplicated here — and offers:
 
 | Button | Mode sent |
 | --- | --- |
@@ -85,11 +86,11 @@ While a sync **this extension started** is in flight, the standing item becomes
 belongs to the warning presentation. No second surface appears, which is what lets the state outlive
 a notification the operator already dismissed: the notification's thenable resolves once and hands
 back no handle to the message. Every terminated branch — success, refusal, failure — applies the
-warning presentation again, so no branch can leave the item spinning.
+warning presentation again, which is what takes the item back out of the syncing state.
 
 A successful sync triggers the post-sync re-read, which rebuilds the item and its tooltip from the
 fresh list and disposes the item when that list is empty. **A sync clears no issue**: no sync mode
-touches the issue channel, and only the restart a `full-sync` initiates clears the list — the
+writes the issue channel itself, and only the restart a `full-sync` initiates clears the list — the
 bring-up that follows rebuilds it. So the ordinary outcome of pressing **Sync** is the same issues
 coming back and the item still standing. That is the correct post-sync state, not a failed sync; the
 first dialog's copy is what tells the operator a restart is what clears them.
