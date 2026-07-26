@@ -2,9 +2,10 @@
 
 Every protected control-API route carries a **per-env bearer token** (D004). The controller mints it
 per environment and delivers it in the env Secret as `KUBECODER_CONTROL_TOKEN`; the worker only checks
-it. It is **not** the same token as `KUBECODER_ENV_TOKEN`, the self-action token the `kc` CLI verbs
-send *to* the controller ([../config-input.md](../config-input.md)) — the two are separate credentials
-in separate directions, and confusing them is the easy mistake here.
+it. It is **not** the same token as `KUBECODER_ENV_TOKEN`, the self-action token an in-pod client —
+the `kc` CLI verbs, the VS Code extension — sends *to* the controller
+([../config-input.md](../config-input.md)) — the two are separate credentials in separate directions,
+and confusing them is the easy mistake here.
 
 `requireToken` extracts the token from `Authorization: Bearer <token>`, case-insensitively on the
 scheme, then compares it with `crypto/subtle.ConstantTimeCompare` so a mismatch cannot be timed. A
