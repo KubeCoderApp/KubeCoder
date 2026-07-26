@@ -50,6 +50,8 @@ const SYNC_MODES = Object.freeze({
   full: 'full-sync',
 });
 
+const SYNC_MODE_VALUES = Object.freeze(Object.values(SYNC_MODES));
+
 function isBlank(value) {
   return typeof value !== 'string' || value.trim() === '';
 }
@@ -113,19 +115,18 @@ function decodeResponse(status, text) {
   return { outcome: 'problem', status, type: parsed.type, problem: parsed };
 }
 
-// One request against surface ①. The promise settles exactly once: a single-settle
-// guard makes any second event (e.g. the late 'error' emitted by the timeout-driven
-// socket destroy) a harmless no-op, and on every terminal path the listeners are
-// removed and the socket destroyed so no late callback runs and `node --test` exits
-// cleanly.
-function sendRequest(config, method, path, payload, options) {
-  const timeoutMs =
-    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+function failureReason(err) {
+  return 'request error: ' + (err && err.message ? err.message : err);
+}
 
+// Build the ClientRequest. Node parses the origin, checks the scheme against the
+// module dialling it and validates every header value here, and THROWS on any of
+// them — so this is the one part of a call that can fail synchronously.
+function openRequest(config, method, path, bodyText) {
   // The base URL is used VERBATIM — no trailing-slash normalisation, no scheme
   // inference, no rewriting: it is a full origin carrying its scheme, validated at
   // controller startup and never mutated, and `kc` concatenates it to a path raw.
-  // Parsing it cannot fail for that reason; the scheme picks the transport.
+  // The scheme picks the transport.
   const target = new URL(config.baseUrl + path);
   const transport = target.protocol === 'https:' ? https : http;
 
@@ -134,17 +135,35 @@ function sendRequest(config, method, path, payload, options) {
     // The per-env self-action token, presented as a bearer exactly as `kc` does.
     authorization: 'Bearer ' + config.token,
   };
-  let bodyText = null;
-  if (payload !== null) {
-    bodyText = JSON.stringify(payload);
+  if (bodyText !== null) {
     headers['content-type'] = 'application/json';
     headers['content-length'] = Buffer.byteLength(bodyText);
+  }
+  return transport.request(target, { method, headers });
+}
+
+// One request against surface ①. The promise settles exactly once: a single-settle
+// guard makes any second event (e.g. the late 'error' emitted by the timeout-driven
+// socket destroy) a harmless no-op, and on every terminal path the listeners are
+// removed and the socket destroyed so no late callback runs and `node --test` exits
+// cleanly.
+function sendRequest(config, method, path, payload, options) {
+  const timeoutMs =
+    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const bodyText = payload === null ? null : JSON.stringify(payload);
+
+  // Catching the construction throw is what makes the never-rejects contract above
+  // hold: past this point the executor registers listeners, writes the body and ends
+  // the request, and it binds no `reject`.
+  let req;
+  try {
+    req = openRequest(config, method, path, bodyText);
+  } catch (err) {
+    return Promise.resolve({ outcome: 'failed', reason: failureReason(err) });
   }
 
   return new Promise((resolve) => {
     let settled = false;
-
-    const req = transport.request(target, { method, headers });
 
     // The 'error' listener stays attached deliberately: destroying the request can
     // emit a late 'error', and an http.ClientRequest with no 'error' listener throws
@@ -179,10 +198,7 @@ function sendRequest(config, method, path, payload, options) {
     }
 
     function onError(err) {
-      settle({
-        outcome: 'failed',
-        reason: 'request error: ' + (err && err.message ? err.message : err),
-      });
+      settle({ outcome: 'failed', reason: failureReason(err) });
     }
 
     function onTimeout() {
@@ -212,6 +228,13 @@ function fetchEnvironment(config, options) {
 // whose slug is `restart-required` and whose `restartNeeded` extension carries the
 // delta field classes; the caller decides what to do with both.
 function requestSync(config, mode, options) {
+  // A mode outside the three wire values is refused here rather than sent: an absent
+  // one would be dropped from the body by JSON.stringify, and the controller answers
+  // a body-less POST with a `safe-sync` — a 200 for a sync the caller did not ask
+  // for, indistinguishable at this layer from the one it did.
+  if (!SYNC_MODE_VALUES.includes(mode)) {
+    return Promise.resolve({ outcome: 'failed', reason: 'not a sync mode: ' + String(mode) });
+  }
   return sendRequest(config, 'POST', '/environments/' + config.envId + '/sync', { mode }, options);
 }
 

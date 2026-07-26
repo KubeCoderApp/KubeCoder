@@ -93,6 +93,30 @@ async function deadPort() {
   return port;
 }
 
+// Spy on http.request to capture the real ClientRequest and count its destroys. The
+// single-settle guard's only observable effect is that the teardown runs once however
+// many late events arrive — a resolution count cannot see it, since a promise's
+// `.then` runs once whatever `resolve()` is called.
+async function withRequestSpy(run) {
+  const realRequest = http.request;
+  const spy = { destroys: 0, req: null };
+  http.request = function (target, options) {
+    const req = realRequest.call(http, target, options);
+    const realDestroy = req.destroy.bind(req);
+    req.destroy = function (...args) {
+      spy.destroys += 1;
+      return realDestroy(...args);
+    };
+    spy.req = req;
+    return req;
+  };
+  try {
+    return await run(spy);
+  } finally {
+    http.request = realRequest;
+  }
+}
+
 // --- readControllerConfig -------------------------------------------------------
 
 test('readControllerConfig projects the three variables into a config', () => {
@@ -320,10 +344,12 @@ test('fetchEnvironment reports a non-2xx carrying no problem type as a failure',
   }
 });
 
-// The timeout-driven socket destroy emits a late 'error'; the single-settle guard
-// must keep the resolution count at exactly one.
-test('fetchEnvironment times out and settles exactly once', async () => {
-  let resolveCount = 0;
+// The timeout tears the request down once; a late 'error' after it must be a no-op.
+// The test emits that error itself — whether the destroy emits one depends on how far
+// the response got — and counts the teardowns, which is what fails if the
+// single-settle guard goes. The emit also proves the 'error' listener survived the
+// teardown: an EventEmitter with none throws on `emit`.
+test('fetchEnvironment times out and tears down exactly once', async () => {
   let timer = null;
   const srv = await startServer((req, res) => {
     timer = setTimeout(() => {
@@ -332,13 +358,14 @@ test('fetchEnvironment times out and settles exactly once', async () => {
     }, 1000);
   });
   try {
-    const result = await fetchEnvironment(configFor(srv.port), { timeoutMs: 50 }).then((value) => {
-      resolveCount += 1;
-      return value;
+    await withRequestSpy(async (spy) => {
+      const result = await fetchEnvironment(configFor(srv.port), { timeoutMs: 50 });
+      assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
+      assert.strictEqual(spy.destroys, 1);
+      spy.req.emit('error', new Error('late error after the timeout'));
+      await new Promise((res) => setTimeout(res, 50));
+      assert.strictEqual(spy.destroys, 1);
     });
-    assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
-    await new Promise((res) => setTimeout(res, 50));
-    assert.strictEqual(resolveCount, 1);
   } finally {
     if (timer) {
       clearTimeout(timer);
@@ -353,6 +380,58 @@ test('fetchEnvironment reports a refused connection as a named failure', async (
   assert.strictEqual(result.outcome, 'failed');
   assert.strictEqual(result.reason.startsWith('request error: '), true);
   assert.strictEqual(result.reason.includes(TOKEN), false);
+});
+
+// Node throws while the request is being built for an origin it cannot parse and for
+// a scheme it cannot dial. Activation must not throw, so each must come back as a
+// named failure — neither an exception nor a rejection.
+test('fetchEnvironment reports an unusable base URL as a named failure', async () => {
+  for (const baseUrl of ['not a url', 'kubecoder-controller:8080', 'ftp://kubecoder-controller']) {
+    const result = await fetchEnvironment({ baseUrl, envId: ENV_ID, token: TOKEN });
+    assert.strictEqual(result.outcome, 'failed');
+    assert.strictEqual(result.reason.startsWith('request error: '), true);
+  }
+});
+
+// CT-21 — the same for a token Node refuses as a header value: it fails by name, and
+// the value is not in the report.
+test('fetchEnvironment reports an unusable token as a named failure without echoing it', async () => {
+  const result = await fetchEnvironment({
+    baseUrl: 'http://127.0.0.1:44557',
+    envId: ENV_ID,
+    token: TOKEN + '\nx-injected: 1',
+  });
+  assert.strictEqual(result.outcome, 'failed');
+  assert.strictEqual(result.reason.startsWith('request error: '), true);
+  assert.strictEqual(result.reason.includes(TOKEN), false);
+});
+
+// A response stream that errors mid-body is the one failure a scripted server cannot
+// produce on demand, so the transport is stubbed and the error emitted directly.
+test('fetchEnvironment reports a response stream error as a named failure', async () => {
+  const realRequest = http.request;
+  http.request = function () {
+    const req = new EventEmitter();
+    req.setTimeout = () => {};
+    req.destroy = () => {};
+    req.write = () => {};
+    req.end = () => {
+      process.nextTick(() => {
+        const res = new EventEmitter();
+        res.setEncoding = () => {};
+        res.statusCode = 200;
+        req.emit('response', res);
+        res.emit('error', new Error('stream failed mid-body'));
+      });
+    };
+    return req;
+  };
+  try {
+    const result = await fetchEnvironment(configFor(44557));
+    assert.deepStrictEqual(result, { outcome: 'failed', reason: 'response stream error' });
+  } finally {
+    http.request = realRequest;
+  }
 });
 
 // --- requestSync ----------------------------------------------------------------
@@ -385,6 +464,25 @@ test('requestSync posts the mode and nothing else, for each of the three modes',
     } finally {
       await srv.close();
     }
+  }
+});
+
+// CT-11 — a mode outside the three wire values never reaches the wire. An absent one
+// would be dropped from the body, and the controller answers a body-less POST with a
+// safe-sync: a 200 for a sync nobody asked for.
+test('requestSync refuses a mode outside the three wire values without dialling', async () => {
+  const seen = {};
+  const srv = await scriptedServer(200, { mode: 'safe-sync' }, seen);
+  try {
+    for (const mode of [undefined, null, 'full', 'FULL-SYNC']) {
+      assert.deepStrictEqual(await requestSync(configFor(srv.port), mode), {
+        outcome: 'failed',
+        reason: 'not a sync mode: ' + String(mode),
+      });
+    }
+    assert.deepStrictEqual(seen, {});
+  } finally {
+    await srv.close();
   }
 });
 
@@ -487,8 +585,7 @@ test('requestSync reports a transport failure with a named cause and no token', 
   assert.strictEqual(result.reason.includes(TOKEN), false);
 });
 
-test('requestSync times out and settles exactly once', async () => {
-  let resolveCount = 0;
+test('requestSync times out and tears down exactly once', async () => {
   let timer = null;
   const srv = await startServer((req, res) => {
     req.resume();
@@ -498,15 +595,14 @@ test('requestSync times out and settles exactly once', async () => {
     }, 1000);
   });
   try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.full, { timeoutMs: 50 }).then(
-      (value) => {
-        resolveCount += 1;
-        return value;
-      }
-    );
-    assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
-    await new Promise((res) => setTimeout(res, 50));
-    assert.strictEqual(resolveCount, 1);
+    await withRequestSpy(async (spy) => {
+      const result = await requestSync(configFor(srv.port), SYNC_MODES.full, { timeoutMs: 50 });
+      assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
+      assert.strictEqual(spy.destroys, 1);
+      spy.req.emit('error', new Error('late error after the timeout'));
+      await new Promise((res) => setTimeout(res, 50));
+      assert.strictEqual(spy.destroys, 1);
+    });
   } finally {
     if (timer) {
       clearTimeout(timer);

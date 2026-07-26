@@ -54,8 +54,10 @@ named failure outcome in `lib/controller.js`.
 
 Five assertions carry more than they appear to:
 
-- **The timeout test asserts the promise settles exactly once**, so the timeout-driven socket
-  destroy's late event is proven to be a no-op.
+- **The controller timeout tests count the teardown, not the resolution.** A promise's `.then` runs
+  once however many times `resolve()` is called, so a resolution count cannot fail on a missing
+  single-settle guard. Both spy on `http.request`, emit the late `'error'` on the real
+  `ClientRequest` themselves, and assert the request was destroyed exactly once.
 - **The SSE declaration is asserted on the wire.** The handler records `req.url`, and the
   declaration must be present with an id, absent without, and **re-sent on a forced reconnect**.
   That last one has teeth: a declaration computed once outside the connect loop would pass on the
