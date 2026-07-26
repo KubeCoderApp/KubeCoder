@@ -10,7 +10,7 @@ a foreground CLI mode of the worker binary (see [binary-modes.md](binary-modes.m
 The same runner is also exposed **remotely** on surface ③ (`GET /projects`,
 `POST /projects/{verb}`) so the north MCP adapter can list an env's projects and run its automation
 without an interactive session; the daemon fans this single-repo, cwd-bound core out over the env's
-repos. See [api/surface-3.md](api/surface-3.md#the-remote-project-command-surface-slice-076).
+repos. See [api/surface-3.md](api/surface-3.md#the-remote-project-command-surface).
 
 ## Pure-local, like cexec
 
@@ -105,7 +105,7 @@ backend: poetry run pytest --co -q          [FAILED]
 four-space gap between the statement and the tag, no trailing space. This is what a pipe, a redirect,
 a capture buffer, and the remote `/projects` fan-out get (its `Deps` carries no width **by
 construction**, so the wire transcript can never become terminal-width-dependent — see
-[api/surface-3.md](api/surface-3.md#the-remote-project-command-surface-slice-076)). The same fallback
+[api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)). The same fallback
 catches a statement too long to fit the width and a degenerate width: the padding is never negative
 and the statement is **never truncated** — the marker simply runs past the right edge and wraps.
 

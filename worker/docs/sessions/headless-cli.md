@@ -23,7 +23,7 @@ synchronous path.
   malformed token (no `=`, or an empty NAME) is a **usage error → exit 2** raised in the CLI layer
   **before any request** — the command's **own** `invalid --env …` message on stderr, with **no** usage
   block (unlike a wrong positional count or a bad flag, which cobra rejects and prints *with* the usage
-  block; see [../binary-modes.md](../binary-modes.md#no-rejection-is-ever-silent)).
+  block; see [../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
   The vars persist on the session and are merged onto the worker's own process
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so
@@ -92,7 +92,7 @@ Every rendered field exists on the flat `StatusSnapshot` (which carries `name`/`
 
 ## Exit codes
 
-See [binary-modes.md](../binary-modes.md#exit-code-convention). In brief: **0** success · **1** a
+See [cli-exit-codes.md](../cli-exit-codes.md#per-command-codes). In brief: **0** success · **1** a
 generic runtime failure · **2** usage · **3** (`send`) session-busy · **4** the name can't serve this op
 (unknown, or interactive for a headless-only op) · **130** (`send`) killed after firing an interrupt.
 

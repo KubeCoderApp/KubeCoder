@@ -6,7 +6,7 @@ How its value is resolved against the single cwd rule: [../cwd-resolution.md](..
 `--cwd <path>` is a **local** flag on `kc session` only — not a persistent flag on the parent, and
 not registered on `attach`, so `kc session attach --cwd` is cobra's unknown-flag usage error: it
 **prints** the error line plus `attach`'s usage block to stderr and exits 2 (never silently — see
-[../binary-modes.md](../binary-modes.md#no-rejection-is-ever-silent)).
+[../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
 
 Its **presence** is detected via `Flags().Changed("cwd")`, not by the value being non-empty, and the
 value is read **as given**. `Deps.resolvedLaunchCwd` then makes a **relative** value absolute against

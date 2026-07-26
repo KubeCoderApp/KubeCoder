@@ -8,7 +8,7 @@ whole-repo introspection, so they take **no** `--project` and **no** `-v/--verbo
 per execution-verb, so `kc project list --project x`, `kc project list -v`, and `kc project info -v` are
 cobra unknown-flag errors: each **prints** its `Error: …` line plus that command's usage block to
 **stderr** and exits 2 (never a silent exit — see
-[binary-modes.md](binary-modes.md#no-rejection-is-ever-silent)). A stray positional (`kc project list
+[cli-exit-codes.md](cli-exit-codes.md#no-rejection-is-ever-silent)). A stray positional (`kc project list
 strayarg`) is the same shape, via `Args: cobra.NoArgs`.
 They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` — no re-parsing.
 

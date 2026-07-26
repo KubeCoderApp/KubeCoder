@@ -14,7 +14,7 @@ field, so the list never renders `kc session status`'s `Connected` / `Not connec
 
 `List` applies **no** filter of its own — no state filter, no attachment filter, no mode filter — so
 it is also the only connect-side verb through which a **stopped** session is visible at all (see
-[the Reconnect tab](#the-reconnect-tab) below).
+[the Reconnect tab](connect-cli.md#the-reconnect-tab)).
 
 Its output follows the [`kc project list`](../project.md) conventions: hand-rolled aligned columns by
 default, `--output=json` for a bare indented JSON array. The two formats' failure paths are identical
