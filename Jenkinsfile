@@ -2,7 +2,7 @@ library identifier: 'JenkinsPipelineUtils', changelog: false
 
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
-    containerTemplate(name: 'python', image: 'registry:5000/python', command: 'cat', ttyEnabled: true),
+    containerTemplates.modern_app_dev('modern-app-dev'),
     containerTemplate(name: 'golang', image: 'golang:1.24-bookworm', command: 'cat', ttyEnabled: true),
     containerTemplate(name: 'node', image: 'node:24-bookworm', command: 'cat', ttyEnabled: true),
 ]) {
@@ -12,7 +12,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         }
 
         stage('Validate (lint + tests)') {
-            container('python') {
+            container('modern-app-dev') {
                 // --all-packages: the workspace root is package=false, so a plain
                 // `uv sync` installs only the root dev group (pytest/ruff) and NOT the
                 // members or their deps. --no-sync on `uv run` keeps that full env
@@ -33,7 +33,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // contracts change that adds a NEW model (→ a new fixture the author forgot to commit)
         // would slip a bare diff. Any drift fails the build before the images are built.
         stage('Contracts drift gate') {
-            container('python') {
+            container('modern-app-dev') {
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
             }
             container('golang') {
