@@ -52,9 +52,11 @@ at launch and expanded into Claude's MCP session-name header.
 - **Activation must never throw**, with the single documented exception in
   [restore-flow.md](restore-flow.md).
 - Each one-shot HTTP request — `lib/sessions.js`'s read and both of `lib/controller.js`'s calls —
-  settles its promise exactly once (a single-settle guard) and removes its listeners and destroys
-  the socket on every terminal path, so a late callback after a timeout-driven destroy is a harmless
-  no-op and `node --test` exits cleanly.
+  settles its promise exactly once (a single-settle guard), and on every terminal path removes the
+  `'response'` and `'timeout'` listeners and destroys the socket, so `node --test` exits cleanly.
+  The `'error'` listener is **kept** attached on purpose: destroying a request can emit a late
+  `'error'`, and an `http.ClientRequest` carrying no `'error'` listener throws it as an unhandled
+  exception. The settle guard is what makes that late error a harmless no-op.
 - Do not swallow errors elsewhere. The quiet-failure paths above are deliberate; everywhere else a
   failure should surface.
 - `lib/controller.js` is **not** one of those quiet layers. It never rejects — activation must not

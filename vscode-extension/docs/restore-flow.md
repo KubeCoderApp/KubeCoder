@@ -11,12 +11,13 @@ The extension activates on `onStartupFinished`. On activate it creates the `Kube
 Restore` output channel (pushed to `context.subscriptions` so the host disposes it), mints and
 injects this window's id ([window-routing.md](window-routing.md)), registers the on-demand
 `kubecoder.restoreSessions` command, runs the restore once, starts the long-lived open-session SSE
-consumer, and contributes the `${kubecoderRootName}` window-title variable
-([window-title.md](window-title.md)).
+consumer, stands up the environment warning surface
+([environment-warnings.md](environment-warnings.md)), and contributes the `${kubecoderRootName}`
+window-title variable ([window-title.md](window-title.md)).
 
-**No part of the restore path can fail activation.** The activation run, the command, and the
-per-signal SSE work are each wrapped so a thrown or rejected error is caught and logged rather than
-surfacing as a failed activation.
+**Nothing wired on activation can fail it.** The activation run, the command, the per-signal SSE
+work and the warning surface's read are each wrapped so a thrown or rejected error is caught and
+logged rather than surfacing as a failed activation.
 
 The title registration is the **one deliberate exception**, on the operator's ruling:
 `registerWindowTitleVariable` is an undocumented workbench command, and if a future VS Code drops or

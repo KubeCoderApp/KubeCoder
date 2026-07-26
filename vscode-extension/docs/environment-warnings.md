@@ -17,9 +17,11 @@ nothing on screen: only a sync this extension itself started changes the item, a
 accepted rather than paid for with a watcher.
 
 The read is wrapped the way the restore is, so no failure here can fail activation. Three outcomes
-build no surface at all: a pod missing any of the three controller variables (reported by variable
-**name**, never by value) and a failed read, each logging its cause, and an **empty** issue list —
-which registers no command and creates no item, with nothing to re-check it later.
+build no surface at all: a pod missing any of `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROLLER_URL`
+or `KUBECODER_ENV_TOKEN` (reported by variable **name**, never by value); a failed read, under the
+same 10s timeout `kc`'s own controller client applies to every verb; and an **empty** issue list,
+which registers no command and creates no item, with nothing to re-check it later. The first two log
+their cause.
 
 The post-sync re-read below is the only other controller read this extension makes.
 
@@ -34,23 +36,25 @@ The post-sync re-read below is the only other controller read this extension mak
   `(+2 more)` suffix when others exist, and a single **Sync** button. It fires there and only there,
   never on a re-read.
 
-An `EnvIssue` is pure prose — a severity, a title, an optional detail, an optional time, and no id or
-machine-readable discriminator — so both surfaces render **generically**: an entry is quoted verbatim
-as `Severity: title — detail (YYYY-MM-DD HH:MM UTC)`, never re-worded or spliced into a sentence, and
+An `EnvIssue` carries no id and no machine-readable discriminator
+([the channel's contract](../../packages/kubecoder-contracts/docs/conventions.md)), so both surfaces
+render **generically**: an entry is quoted verbatim as
+`Severity: title — detail (YYYY-MM-DD HH:MM UTC)`, never re-worded or spliced into a sentence, and
 rendering branches on the severity and on the presence of the two optional fields and on nothing
 else. The vocabulary stays VS Code's own — its two severity backgrounds and its built-in codicons —
 and none is invented here.
 
 Both surfaces are entry points into one flow and neither syncs on its own. The command behind the
-item's click is registered in code and deliberately **not** declared in `contributes`, so the palette
-offers no third entry point.
+item's click, `kubecoder.environmentWarnings`, is registered in code and deliberately **not**
+declared in `contributes`, so the palette offers no third entry point.
 
 ## The two dialogs, and the mode each button issues
 
 The first dialog is shown **always**, from either entry point, before anything is sent: no pre-sync
 signal says whether this environment needs a restart, so there is nothing to branch on. It names the
-environment, summarises the severities, quotes the issues and explains that clearing them needs the
-environment restarted. It claims nothing it cannot know — not which pending changes force a restart,
+environment — its display name, or its env id when it has none — summarises the severities, appends
+`statusReason` when the environment carries one, quotes the issues, and explains that clearing them
+needs the environment restarted. It claims nothing it cannot know — not which pending changes force a restart,
 not whether one is pending at all, not that syncing will fix anything.
 
 | Button | Mode sent |
@@ -71,6 +75,10 @@ duplicated here — and offers:
 | **Sync & Restart** | `full-sync` |
 | **Cancel** — the modal's own | nothing |
 
+A choice here re-enters the same pass: the item returns to its syncing presentation, the mode goes
+out, and its outcome routes exactly as the first one's did — re-read on success, error message on
+failure.
+
 There is no third dialog, structurally: only a `safe-sync` refusal opens the second, and neither mode
 the second dialog issues is a `safe-sync`. A dismissed dialog fires nothing and re-reads nothing — a
 refused sync mutated nothing, so there is nothing to re-read for. A sync that fails for any other
@@ -82,7 +90,8 @@ the running flow rather than opening a second dialog over it.
 ## The syncing state, and what retires the item
 
 While a sync **this extension started** is in flight, the standing item becomes
-`$(sync~spin) KubeCoder: syncing` **in place**, with no background colour — the severity colour
+`$(sync~spin) KubeCoder: syncing` **in place**, with the tooltip `KubeCoder sync in progress` and no
+background colour — the issue list is not readable while the sync runs, and the severity colour
 belongs to the warning presentation. No second surface appears, which is what lets the state outlive
 a notification the operator already dismissed: the notification's thenable resolves once and hands
 back no handle to the message. Every terminated branch — success, refusal, failure — applies the
@@ -90,8 +99,9 @@ warning presentation again, which is what takes the item back out of the syncing
 
 A successful sync triggers the post-sync re-read, which rebuilds the item and its tooltip from the
 fresh list and disposes the item when that list is empty. **A sync clears no issue**: no sync mode
-writes the issue channel itself, and only the restart a `full-sync` initiates clears the list — the
-bring-up that follows rebuilds it. So the ordinary outcome of pressing **Sync** is the same issues
+writes the issue channel itself, and only the restart a `full-sync` initiates clears the list
+([the controller's clearing rule](../../controller/docs/state/issues-channel.md)) — the bring-up
+that follows rebuilds it. So the ordinary outcome of pressing **Sync** is the same issues
 coming back and the item still standing. That is the correct post-sync state, not a failed sync; the
 first dialog's copy is what tells the operator a restart is what clears them.
 

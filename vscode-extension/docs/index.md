@@ -46,7 +46,8 @@ one line per doc — read the entry for the area you are changing.
   CI overrides, the zero-runtime-dep and devDep-pin rules, where the `engines.vscode` floor binds
   and why raising it is free (D189), and the four hops that carry the artifact into an env pod.
 - [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
-  logging, the `KUBECODER_VSCODE_` env prefix, error handling, and verbatim compares.
+  logging, which of the two dialled surfaces carries a credential and why its value never leaves the
+  header, the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
 - [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns
   (pure-module, localhost-http, real-directory) with what each suite actually pins.
 - [live-verification.md](live-verification.md) — the five residuals only a live env can prove, and

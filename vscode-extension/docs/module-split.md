@@ -18,8 +18,9 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
   value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
   `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification`, the
-  two sync dialogs' copy and buttons, the choice→mode maps, and `afterSyncOutcome`, the post-sync
-  routing). Fully unit-assertable against object literals.
+  two sync dialogs' copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync
+  routing, and `failureCause`, the named cause a non-ok controller outcome is reported with). Fully
+  unit-assertable against object literals.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
