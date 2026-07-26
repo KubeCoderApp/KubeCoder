@@ -28,10 +28,19 @@ The read layers fail quietly by design, and each failure path is named so it is 
 
 ## Never echo secrets
 
-The extension dials only `127.0.0.1:44556`, sends no token, and injects only non-secret values into
-its terminals. Both injected values are labels, not credentials: the window token is opaque and
-authorises nothing, and the session name is the worker-chosen name of the session a panel is
-attached to.
+The extension dials two surfaces, and only one of them carries a credential. The worker's loopback
+surface on `127.0.0.1:44556` sends **no token** — the `127.0.0.1` bind is the boundary. The
+controller's surface ① sends this pod's per-env self-action token as an `Authorization: Bearer`
+header, built in `lib/controller.js` from `KUBECODER_ENV_TOKEN`.
+
+The token's **value** never leaves that header: not in a log line, a message, an error string or a
+failure report. A missing or blank variable is reported by **name** —
+`KUBECODER_ENV_TOKEN unset` — the way `kc`'s own precondition check reports it. The unit tests drive
+the client with a fabricated token, never a real one.
+
+The extension injects only non-secret values into its terminals. Both injected values are labels,
+not credentials: the window token is opaque and authorises nothing, and the session name is the
+worker-chosen name of the session a panel is attached to.
 
 Env vars this extension injects take the **`KUBECODER_VSCODE_`** prefix. That marks them as the
 extension's own and keeps them clear of the `KUBECODER_`-prefixed names the worker owns and reads —
@@ -42,11 +51,16 @@ at launch and expanded into Claude's MCP session-name header.
 
 - **Activation must never throw**, with the single documented exception in
   [restore-flow.md](restore-flow.md).
-- The HTTP read settles its promise exactly once (a single-settle guard) and removes its listeners
-  and destroys the socket on every terminal path, so a late callback after a timeout-driven destroy
-  is a harmless no-op and `node --test` exits cleanly.
+- Each one-shot HTTP request — `lib/sessions.js`'s read and both of `lib/controller.js`'s calls —
+  settles its promise exactly once (a single-settle guard) and removes its listeners and destroys
+  the socket on every terminal path, so a late callback after a timeout-driven destroy is a harmless
+  no-op and `node --test` exits cleanly.
 - Do not swallow errors elsewhere. The quiet-failure paths above are deliberate; everywhere else a
   failure should surface.
+- `lib/controller.js` is **not** one of those quiet layers. It never rejects — activation must not
+  throw — but it logs nothing either: every outcome is returned to the caller, a decoded body or a
+  controller problem carrying its `type` slug or a named failure cause, and surfacing the failure is
+  the caller's job.
 
 ## Verbatim compares
 

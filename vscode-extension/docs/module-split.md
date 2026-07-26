@@ -18,9 +18,12 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   identity those options inject) and `lib/title.js` (`composeWindowTitle`, the rendered title
   value). Fully unit-assertable against object literals.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
-  `node:http`, never assuming a global `fetch`) and `lib/events.js` (`startOpenSessionConsumer`, the
+  `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
-  backoff, cancellable).
+  backoff, cancellable) and `lib/controller.js` (`readControllerConfig`, `fetchEnvironment`,
+  `requestSync` — the client of the controller's surface ①, over `node:http` or `node:https` by the
+  origin's scheme, resolving a decoded body, a controller problem carrying its `type` slug, or a
+  named failure).
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
   per-activation token, and `declaredEventsPath`, the subscribe path that declares it) and
   `lib/envname.js` (`node:fs`: `readEnvName`, `watchEnvName`, and the `isEnvNameEvent` filename

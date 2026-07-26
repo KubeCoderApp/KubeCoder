@@ -46,12 +46,13 @@ that is where an assertion is deliberately stricter than it looks:
 
 ## The localhost-http fixture pattern
 
-`lib/sessions.js` and `lib/events.js` are driven against an `http.createServer()` on an ephemeral
-port (`listen(0)`) per test, with a per-test handler scripting the response and the server closed in
-a `finally` so the process exits cleanly. Every read-failure mode is covered and every one resolves
-to its empty value without throwing.
+`lib/sessions.js`, `lib/events.js` and `lib/controller.js` are driven against an
+`http.createServer()` on an ephemeral port (`listen(0)`) per test, with a per-test handler scripting
+the response and the server closed in a `finally` so the process exits cleanly. Every failure mode is
+covered and every one resolves without throwing — to its empty value in the two quiet layers, to a
+named failure outcome in `lib/controller.js`.
 
-Three assertions carry more than they appear to:
+Five assertions carry more than they appear to:
 
 - **The timeout test asserts the promise settles exactly once**, so the timeout-driven socket
   destroy's late event is proven to be a no-op.
@@ -65,6 +66,14 @@ Three assertions carry more than they appear to:
   tests instead spy on `http.request` to capture the real `ClientRequest`, assert the listener is
   still attached after teardown, and **emit** on it: an `EventEmitter` with no `'error'` listener
   throws on `emit`, so a regression that detaches it fails loudly instead of passing by luck.
+- **The controller base URL is asserted on the wire, trailing slash and all.** The origin is
+  concatenated to the path raw, so a base URL ending in `/` must reach the server as
+  `//environments/<env-id>`. The test scripts exactly that and asserts the request line the server
+  saw, which is what fails if anything ever starts normalising the origin the pod was handed.
+- **Two `409`s with different slugs are asserted as different outcomes.** The sync route answers
+  `409` on the restart refusal and on an env that is not running, so a suite that only checked the
+  status code would pass while discrimination collapsed. Each is asserted as a whole outcome object,
+  slug included.
 
 Around those, each teardown entry point (clean `end`, non-200, abrupt mid-stream drop) is asserted
 to schedule **exactly one** reconnect, plus `stop()` racing a teardown in flight. Backoff overrides

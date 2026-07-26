@@ -1,0 +1,223 @@
+'use strict';
+
+// vscode-free client for the controller's REST surface ① — the only surface this
+// extension dials besides the worker's loopback port. Two calls, both scoped to this
+// pod's OWN environment, which is the only env a per-env self-action token authorises
+// (D102):
+//
+//   GET  {KUBECODER_CONTROLLER_URL}/environments/{envId}       -> the env snapshot
+//   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/sync  -> {"mode": "..."}
+//
+// Node's built-in http/https modules only — no global fetch assumption, no runtime
+// dependency. The token rides as a bearer header and its value is never logged,
+// echoed or returned in a report.
+//
+// Every call RESOLVES (it never rejects) to one of three shapes, so a caller can tell
+// a decoded body, a controller answer and a transport failure apart:
+//
+//   { outcome: 'ok',      body }                    2xx, JSON-decoded, verbatim
+//   { outcome: 'problem', status, type, problem }   an RFC 9457 problem+json answer
+//   { outcome: 'failed',  reason }                  a named transport/decode cause
+//
+// The problem shape hands back the stable `type` slug and the whole document with its
+// extension members, and decides nothing about what they mean: the caller
+// discriminates on the slug — never on the status code, since five of the
+// controller's fourteen slugs are 409s — and reads a restart refusal's deltas off
+// `problem.restartNeeded` itself.
+//
+// This is NOT one of the quiet-failure layers (docs/code-style.md): nothing here
+// logs, and every failure is returned as a named cause for the caller to surface.
+
+const http = require('node:http');
+const https = require('node:https');
+
+// The three values a call needs, all injected onto this pod's dev container by one
+// controller-side composition step and inherited by the extension host — so a pod
+// missing any of them is broken or outdated rather than in a state to retry.
+const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
+const CONTROLLER_URL_ENV_VAR = 'KUBECODER_CONTROLLER_URL';
+const ENV_TOKEN_ENV_VAR = 'KUBECODER_ENV_TOKEN';
+
+// `kc`'s controller client applies one 10s timeout to every verb, sync included.
+const DEFAULT_TIMEOUT_MS = 10000;
+
+// The three wire values of the sync mode. The request body carries the mode and
+// nothing else — the request model forbids extra keys, so an undocumented flag is a
+// 422 rather than an ignored hint.
+const SYNC_MODES = Object.freeze({
+  safe: 'safe-sync',
+  partial: 'partial-sync',
+  full: 'full-sync',
+});
+
+function isBlank(value) {
+  return typeof value !== 'string' || value.trim() === '';
+}
+
+// readControllerConfig projects a process environment (pass process.env) into the
+// three values a call needs, or reports which of them this pod is missing. A missing
+// or blank variable is not a request failure — it is a state in which no request can
+// be made. The report names each absent variable and never its value, following the
+// precondition check `kc`'s controller-facing verbs share.
+function readControllerConfig(env) {
+  const missing = [];
+  if (isBlank(env[ENV_ID_ENV_VAR])) {
+    missing.push(ENV_ID_ENV_VAR);
+  }
+  if (isBlank(env[CONTROLLER_URL_ENV_VAR])) {
+    missing.push(CONTROLLER_URL_ENV_VAR);
+  }
+  if (isBlank(env[ENV_TOKEN_ENV_VAR])) {
+    missing.push(ENV_TOKEN_ENV_VAR);
+  }
+  if (missing.length > 0) {
+    return {
+      outcome: 'unconfigured',
+      missing,
+      reason:
+        'the controller is not configured for this pod: ' +
+        missing.join(', ') +
+        ' unset (broken or outdated pod)',
+    };
+  }
+  return {
+    outcome: 'ok',
+    config: {
+      envId: env[ENV_ID_ENV_VAR],
+      baseUrl: env[CONTROLLER_URL_ENV_VAR],
+      token: env[ENV_TOKEN_ENV_VAR],
+    },
+  };
+}
+
+// Turn a status + raw body into one of the three outcomes. A non-2xx is a problem
+// only when it decodes to a document carrying a `type` slug — that slug is what the
+// caller branches on, so a non-2xx without one is a failure, not a problem the caller
+// could discriminate.
+function decodeResponse(status, text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { outcome: 'failed', reason: 'HTTP ' + status + ' with an undecodable body' };
+  }
+  if (status >= 200 && status < 300) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { outcome: 'failed', reason: 'HTTP ' + status + ' with a non-object body' };
+    }
+    return { outcome: 'ok', body: parsed };
+  }
+  if (!parsed || typeof parsed.type !== 'string') {
+    return { outcome: 'failed', reason: 'HTTP ' + status + ' with no problem type' };
+  }
+  return { outcome: 'problem', status, type: parsed.type, problem: parsed };
+}
+
+// One request against surface ①. The promise settles exactly once: a single-settle
+// guard makes any second event (e.g. the late 'error' emitted by the timeout-driven
+// socket destroy) a harmless no-op, and on every terminal path the listeners are
+// removed and the socket destroyed so no late callback runs and `node --test` exits
+// cleanly.
+function sendRequest(config, method, path, payload, options) {
+  const timeoutMs =
+    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+
+  // The base URL is used VERBATIM — no trailing-slash normalisation, no scheme
+  // inference, no rewriting: it is a full origin carrying its scheme, validated at
+  // controller startup and never mutated, and `kc` concatenates it to a path raw.
+  // Parsing it cannot fail for that reason; the scheme picks the transport.
+  const target = new URL(config.baseUrl + path);
+  const transport = target.protocol === 'https:' ? https : http;
+
+  const headers = {
+    accept: 'application/json',
+    // The per-env self-action token, presented as a bearer exactly as `kc` does.
+    authorization: 'Bearer ' + config.token,
+  };
+  let bodyText = null;
+  if (payload !== null) {
+    bodyText = JSON.stringify(payload);
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = Buffer.byteLength(bodyText);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const req = transport.request(target, { method, headers });
+
+    // The 'error' listener stays attached deliberately: destroying the request can
+    // emit a late 'error', and an http.ClientRequest with no 'error' listener throws
+    // it as an unhandled exception. The single-settle guard makes it a no-op.
+    function cleanup() {
+      req.removeListener('response', onResponse);
+      req.removeListener('timeout', onTimeout);
+      req.destroy();
+    }
+
+    function settle(value) {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(value);
+    }
+
+    function onResponse(res) {
+      res.setEncoding('utf8');
+      let text = '';
+      res.on('data', (chunk) => {
+        text += chunk;
+      });
+      res.on('end', () => {
+        settle(decodeResponse(res.statusCode, text));
+      });
+      res.on('error', () => {
+        settle({ outcome: 'failed', reason: 'response stream error' });
+      });
+    }
+
+    function onError(err) {
+      settle({
+        outcome: 'failed',
+        reason: 'request error: ' + (err && err.message ? err.message : err),
+      });
+    }
+
+    function onTimeout() {
+      settle({ outcome: 'failed', reason: 'timeout after ' + timeoutMs + 'ms' });
+    }
+
+    req.on('response', onResponse);
+    req.on('error', onError);
+    req.setTimeout(timeoutMs, onTimeout);
+
+    if (bodyText !== null) {
+      req.write(bodyText);
+    }
+    req.end();
+  });
+}
+
+// fetchEnvironment reads this env's own snapshot: GET /environments/{envId}. A 200
+// resolves the decoded Environment verbatim — including its `issues` list, which the
+// contract always sends and defaults to [].
+function fetchEnvironment(config, options) {
+  return sendRequest(config, 'GET', '/environments/' + config.envId, null, options);
+}
+
+// requestSync issues POST /environments/{envId}/sync carrying the mode (one of
+// SYNC_MODES). A `safe-sync` with a restart-forcing delta pending answers a problem
+// whose slug is `restart-required` and whose `restartNeeded` extension carries the
+// delta field classes; the caller decides what to do with both.
+function requestSync(config, mode, options) {
+  return sendRequest(config, 'POST', '/environments/' + config.envId + '/sync', { mode }, options);
+}
+
+module.exports = {
+  SYNC_MODES,
+  readControllerConfig,
+  fetchEnvironment,
+  requestSync,
+};
