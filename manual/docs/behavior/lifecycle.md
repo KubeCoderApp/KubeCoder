@@ -124,7 +124,9 @@ Deleting an environment that is already gone is treated as success, not as an er
 ## Errors and warnings
 
 Alongside its status, an environment reports the problems it knows about — a list you read on its
-card in Telegram. Every entry is one of two kinds, and the line between them is exactly this:
+card in Telegram, and, from an attached VS Code window, on the [status-bar
+indicator](tunnel.md#once-you-are-attached) there. Every entry is one of two kinds, and the line
+between them is exactly this:
 
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
   for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there
@@ -136,7 +138,7 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
   restarted without being asked to — an out-of-memory kill, say — or a name in
   `.kubecoder/config.yaml` that its catalog did not have, which the environment
   [started without](../reference/config-yaml.md#a-mistyped-catalog-name). Warnings show on a
-  running environment, which is the point of having them: nothing else would mention it.
+  running environment, which is the point of having them: the status alone would not.
 
   That last kind is worth reading rather than skimming past. "Running" is not the same as "doing
   what you asked for": an environment that came up without a secret, on a substituted profile, or
@@ -178,7 +180,7 @@ that warning goes; the manifest warning goes when the file parses again; a resta
 the pod is replaced, on the next Stop and Start, or a Reset.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder is working
-out as you read the card, whatever its severity — errors included.
+out at the moment you read it, whatever its severity — errors included.
 
 ## The statuses, and where the controls live
 

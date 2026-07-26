@@ -48,6 +48,24 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
 
 - The **session-restore extension** is installed into the tunnel automatically and reopens a terminal
   panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
+- The same extension carries the environment's **errors and warnings** into the window. When the
+  environment reports any as your editor attaches, a **status-bar indicator** appears — *KubeCoder:
+  1 error and 2 warnings* — and hovering it lists the entries in full: each one's severity, its
+  title, its detail, and the time it happened on the entries that carry one. These are the
+  environment's own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings)
+  describes. One message appears with it, carrying the first entry and a `(+2 more)` tail when there
+  are others. Clicking the indicator, or the **Sync** button on that message, opens the sync dialogs
+  — [where you run it](sync.md#where-you-run-it). An environment reporting nothing gets neither.
+
+  **The indicator is a snapshot, not a live readout.** It is built from two reads and no others —
+  one as the window attaches, one after a sync you started from that window — and each rebuilds it
+  from what the environment reports at that moment. Nothing reads in between. So an entry the
+  environment picks up after the window attached is not on the indicator until the next read, and an
+  indicator whose entries have since stopped being true keeps standing until then too. A sync from
+  the window can hand back a longer list than the one you clicked from as easily as a shorter one,
+  and a read that comes back with nothing takes the indicator away. (A **Sync & Restart** takes the
+  pod down with the window, so on that path it is the reconnecting window's own attach read that
+  rebuilds it.)
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
   to an environment you have used before does not re-download it.
 - A **restart** — a Stop/Start, or a `full-sync` — takes the tunnel down and brings it back up. Your

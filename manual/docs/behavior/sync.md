@@ -85,8 +85,25 @@ changing and offers the other two:
 | **Sync + restart** | `full-sync` |
 | **Sync only (no restart)** | `partial-sync` |
 
-Either way you get the list of repositories that were cloned (a sync that cloned nothing says so),
-and — after a `partial-sync` — the *left unapplied* line naming what still needs a restart.
+**From VS Code**, the way in is the environment's **status-bar indicator** — the one that appears
+when the environment reports errors or warnings ([once you are
+attached](tunnel.md#once-you-are-attached)). Clicking it, or pressing **Sync** on the message shown
+at attach, always opens the same first dialog, whatever the environment needs: it names the
+environment and what it is reporting, quotes the entries, says plainly that a sync will not clear
+them, and offers **Sync** (a `safe-sync`) and **Sync & Restart** (a `full-sync`).
+
+**Sync** is the one that can be refused, and the refusal *is* the second dialog: it names the kinds
+of change that are waiting and offers **Sync Without Restart** (`partial-sync`), **Sync & Restart**
+(`full-sync`) and **Cancel**, which syncs nothing. **Sync & Restart** in the first dialog never
+reaches that second dialog — a `full-sync` cannot be refused, and it restarts the environment
+whether or not anything needed one ([what a restart costs](#what-a-restart-costs)). Dismissing
+either dialog syncs nothing.
+
+**From the CLI or from Telegram**, either way you get the list of repositories that were cloned (a
+sync that cloned nothing says so), and — after a `partial-sync` — the *left unapplied* line naming
+what still needs a restart. **VS Code shows neither.** What a sync started there leaves you with is
+the indicator, rebuilt from the read that follows the sync; a sync that failed is reported with its
+cause.
 
 ## The nine changes that force a restart
 
