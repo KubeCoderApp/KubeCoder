@@ -46,13 +46,9 @@ projects:
     lint:
       - cexec go sh -c 'test -z "$(gofmt -l .)"'
       - cexec go go vet ./...
-    # NOT -race, even though worker/CLAUDE.md and CI both specify it: the catalog
-    # `go` toolchain ships no C compiler, and `-race` needs cgo (`go env` there is
-    # CGO_ENABLED=0, CC=gcc, gcc absent), so it fails before running a test. This
-    # matches worker/tools/run_tests.py, the module's existing local gate, and CI
-    # keeps running -race — so the race assertions are still checked, just not
-    # here. Restore -race once the toolchain image carries a C compiler.
-    test: cexec go go test ./...
+    # -race is the module's real gate, not a hardening extra: packages across the
+    # worker carry assertions that are compiled but never checked without it.
+    test: cexec go go test -race ./...
 
   vscode-extension:
     description: >-
