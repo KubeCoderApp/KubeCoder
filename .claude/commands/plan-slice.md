@@ -125,24 +125,17 @@ that owns it. Operator-provided API/spec definitions survived at signature-level
 check is yours — do not delegate it. A violation is not yours to fix: send it to the `plan-scribe`
 with the requirement's verbatim text, then rerun the loop with `--reopen`.
 
-### 5. Present to the operator
-
-Summarize: the tasks (id, project, title, one line each), the acceptance criteria, open questions,
-and any A/B decisions made with their grounds. Wait for approval; a correction is a ruling — send
-it to the `plan-scribe`, then rerun with `--reopen`. Do **not** start `/run-slice` — running is a
-separate operator instruction.
-
-### 6. Lodge decisions and commit
+### 5. Lodge decisions and commit
 
 Decisions or conventions the slice establishes are project documentation: the `plan-scribe` writes
 each into the owning `docs/` topic doc and its row in the thin `DNNN` index
 (`../KubeCoderSpecs/decisions.md`), per
 [`docs/documentation-model.md`](../../docs/documentation-model.md).
 
-### 7. Promote the slice out of the backlog
+### 6. Promote the slice out of the backlog
 
-Once the plan is approved and committed, move the slice from the backlog into the active set so
-`/run-slice` can pick it up:
+With fidelity verified, close out without waiting for an approval: move the slice from the backlog
+into the active set so `/run-slice` can pick it up:
 
 - `git mv ../KubeCoderSpecs/slices/backlog/NNN_slug ../KubeCoderSpecs/slices/NNN_slug`. The loop
   writes `plan_state.json` and `plan_log.txt` into the folder but never commits them (they are
@@ -151,7 +144,13 @@ Once the plan is approved and committed, move the slice from the backlog into th
   drop a stale `plan_bailout.json` if the loop finished at GO. The slice folder MUST be clean after.
 - Move the slice's Kanban card from **To Do** to **Ready**.
 
-The slice is now Ready; running it is a separate operator instruction.
+### 7. Present the close-out
+
+Report what is now Ready: the tasks (id, project, title, one line each), the acceptance criteria,
+open questions, and any A/B decisions made with their grounds. A correction arrives on top of this
+summary and is a ruling — send it to the `plan-scribe`, then rerun the loop with `--reopen`; one
+that invalidates the breakdown follows §2's re-plan rule. Do **not** start `/run-slice` — running
+is a separate operator instruction.
 
 ## Quality checklist
 
