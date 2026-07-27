@@ -201,7 +201,7 @@ func TestBusyboxLoginCommandForm(t *testing.T) {
 	}
 }
 
-// D183: the argv-exact round-trip proven against REAL busybox sh — an argument carrying a space,
+// D191: the argv-exact round-trip proven against REAL busybox sh — an argument carrying a space,
 // a single quote, shell metacharacters, and a `$VAR` reference arrives at the remote command as ONE
 // literal argv word (no re-splitting, no expansion). build.sh echoes its $1, so the marker IS the
 // received argv word.
@@ -224,7 +224,7 @@ func TestBusyboxArgvRoundTrip(t *testing.T) {
 	}
 }
 
-// D183: the field-report incident — `cexec tool sh -c 'exit 7'` must exit 7. Under the retired
+// D191: the field-report incident — `cexec tool sh -c 'exit 7'` must exit 7. Under the retired
 // flattening it collapsed to `sh -c exit 7` ($0=7, exit 0); argv-exact quoting preserves the
 // wrapper, and the remote exit code passes through the `-lc` body.
 func TestBusyboxShCExitCode(t *testing.T) {

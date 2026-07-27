@@ -28,7 +28,7 @@ entry for the area you are changing; cross-cutting and system-level design lives
 ## The tools it runs
 
 - [cexec.md](cexec.md) — exec into a sibling container via the k8s API: the two-phase grammar, the
-  ssh-style argument flattening, the cwd mirror, and terminal/signal handling (D079).
+  argv-exact remote command (D191), the cwd mirror, and terminal/signal handling (D079).
 - [cexec-env-mirror.md](cexec-env-mirror.md) — the **denylist** boundary (ambient − `KUBECODER_*` −
   the curated list) and the ruling that secrets **do** cross into a tool sidecar (D118).
 - [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool shell, activation wrapper and

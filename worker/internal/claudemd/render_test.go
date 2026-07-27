@@ -73,7 +73,8 @@ func TestToolingSection(t *testing.T) {
 			"the KubeCoder CLI for introspection and configuration.",
 			"`kc project info` lists what's configured",
 			"a full rundown of",
-			"run a command in a sibling tool container, ssh-style",
+			"run a command in a sibling tool container, in your",
+			"Arguments are passed\n  exactly as given, like `kubectl exec`",
 			"/kubecoder:kubecoder-env",
 		} {
 			if !strings.Contains(out, want) {

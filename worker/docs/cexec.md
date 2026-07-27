@@ -1,6 +1,6 @@
 # cexec — exec into a sibling container
 
-`cexec` execs into a sibling container in the **same** env pod, ssh-style, so the operator and the
+`cexec` execs into a sibling container in the **same** env pod, so the operator and the
 in-pod agent can drive a tool sidecar (`cexec esp-idf idf.py build`) from the dev container against the
 same `/work` and the same home (D079). It is a foreground mode of the worker binary, reached either as
 `kc cexec …` or through the bare `cexec` symlink ([binary-modes.md](binary-modes.md)), and it is the
@@ -49,13 +49,21 @@ Everything from the first remote-command word on is captured verbatim.
 `-T` plus `-s` is legal. PTY is forced on by `-t` and off by `-T` and by `-s`; otherwise it defaults on
 iff **both** stdin and stdout are TTYs — the ssh default.
 
-### Arguments are flattened, ssh-style
+### The remote command is argv-exact (D191)
 
-The captured argv is **space-joined into one string** and handed to the remote login shell, which
-re-parses it. Argument boundaries do not survive. So a compound or other-directory command must be
-passed as a **single quoted string** — `cexec c 'cd web && npm run build'` — and never wrapped in
-`sh -c`: the local shell already consumed that layer's quotes, so the wrapper collapses under the
-re-parse.
+Each captured argv element is **single-quote-escaped and then joined** into the `-lc` body, so the
+remote login shell re-parses the clause back to exactly the argv the caller passed — boundaries,
+embedded quotes, newlines and empty-string elements all survive, as with `kubectl exec`. Expansion
+of `~`, `$VARS` and globs therefore happens in the **caller's** shell (whose cwd and env are
+mirrored anyway); remote shell features take an explicit wrapper — `cexec c sh -c 'cd web && npm
+run build'` — which now works because the wrapper's argv survives. The flip side: a bare compound
+string (`cexec c 'cd web && npm run build'`) is one argv word and fails loudly with *command not
+found*, instead of silently becoming a different valid command.
+
+This retires the original ssh-style flattening (space-join and remote re-parse), whose failure
+mode was silent re-interpretation — `sh -c 'exit 7'` collapsed to `sh -c exit 7`, exit 0. The
+field report that motivated the change is preserved in slice 126
+(`../KubeCoderSpecs/slices/completed/126_cexec_argv_exact/`).
 
 ## The cwd mirror
 

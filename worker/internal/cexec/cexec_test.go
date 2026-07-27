@@ -213,7 +213,7 @@ func TestBodyMirrorsCwd(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	// The cd target AND each command argv element are single-quoted (argv-exact, D183).
+	// The cd target AND each command argv element are single-quoted (argv-exact, D191).
 	if body != "cd '/work/proj' && 'idf.py' 'build'" {
 		t.Errorf("body = %q, want %q", body, "cd '/work/proj' && 'idf.py' 'build'")
 	}
@@ -286,10 +286,10 @@ func TestBodyEscapesMetacharacterCwd(t *testing.T) {
 	}
 }
 
-// TS-01-02 / WK-01 / D183: argv boundaries are PRESERVED — `cexec c idf.py build` and
+// TS-01-02 / WK-01 / D191: argv boundaries are PRESERVED — `cexec c idf.py build` and
 // `cexec c 'idf.py build'` are now DIFFERENT commands (two argv words vs one), the exact opposite
 // of the retired ssh-style flattening. The old equivalence was the root of the silent-collapse
-// trap (tmp/cexec-ssh-semantics.md); its death is the feature.
+// trap (the slice 126 field report); its death is the feature.
 func TestArgvBoundariesPreserved(t *testing.T) {
 	rec1 := &recordedExec{}
 	d1, _, _ := baseDeps(rec1)
@@ -315,7 +315,7 @@ func TestArgvBoundariesPreserved(t *testing.T) {
 	}
 }
 
-// D183: the field-report incident shapes round-trip exactly — `sh -c 'exit 7'` ships as three
+// D191: the field-report incident shapes round-trip exactly — `sh -c 'exit 7'` ships as three
 // quoted argv words (the remote shell re-parses them back to [sh -c "exit 7"]), and an argument
 // carrying quotes, spaces, newlines, or an empty string survives via quoteArgv.
 func TestQuoteArgvRoundTripShapes(t *testing.T) {

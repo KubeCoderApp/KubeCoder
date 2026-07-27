@@ -40,9 +40,10 @@ Two commands wrap this environment:
 - **`kc env describe`** — a full rundown of *this* environment: the tool containers
   and services available (what each is for, plus their ports, passwords and memory
   limits).
-- **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, ssh-style, in
-  your current directory (e.g. `cexec frontend npm run build`). Because it's ssh
-  semantics, arguments are flattened into one string and re-parsed in the container.
+- **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
+  current directory (e.g. `cexec frontend npm run build`). Arguments are passed
+  exactly as given, like `kubectl exec`; for compound commands use
+  `cexec frontend sh -c 'cd web && npm run build'`.
 
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
 sync and lifecycle — **load the `/kubecoder:kubecoder-env` skill** rather than working
