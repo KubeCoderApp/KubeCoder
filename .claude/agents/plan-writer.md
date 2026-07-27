@@ -28,7 +28,7 @@ rule below applies to the ledger explicitly: no provenance notes, no pass narrat
 
 Create `tasks/NN_slug/` folders (01, 02, …) in the slice folder. Each task:
 
-- **Lives in exactly one project** (`controller`, `worker`, `bot`, `contracts`,
+- **Lives in exactly one project** (`controller`, `worker`, `bot`, `mcp-server`, `contracts`,
   `vscode-extension`, or `root`). Cross-project work is consecutive tasks — the producing side
   first, with the interface between them stated in both plans at signature level.
 - **Is independently testable and PR-sized** — a full code/test/review cycle can complete and
@@ -96,7 +96,10 @@ implementations. Keep it as small as the task allows: the plan is re-read every 
   criteria freely, but you never drop or re-word a requirement without an operator ruling logged
   in `qa_log.md`). If a requirement seems infeasible, raise it as a question; never silently
   substitute an alternative. Operator-provided API/interface definitions in `slice.md` are specs:
-  carry them through at signature-level fidelity (record deltas if you evolve them).
+  carry them through at signature-level fidelity (record deltas if you evolve them). Phrase a
+  coverage guard as an outcome — *no coverage is lost; every deleted test has a named successor* —
+  never as an inventory of test-file paths: a correctly re-homed suite falsifies the path list
+  while meeting the guard, forcing an escalation on a criterion that was actually met (slice 097).
 - **`api_contract.json`** — when the slice changes wire surfaces (same schema as prior slices).
 
 Artifacts state the current design as if it had always been true. When a ruling moves the design,
