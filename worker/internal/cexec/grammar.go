@@ -8,7 +8,7 @@ import (
 // usageText is the SINGLE source for cexec's usage/help string. It is rendered by both the cobra
 // `cexec` command's Long/usage (so `kc help cexec` and the leading-help short-circuit print the
 // same text) and the Q2 leading-`-h`/`--help` path in Run. Keep it the only place this text lives.
-const usageText = `cexec execs into a sibling tool container in the same env pod, ssh-style.
+const usageText = `cexec execs into a sibling tool container in the same env pod.
 
 Usage:
   cexec [-t|-T] <container> [-s | <command> [args…]]
@@ -20,19 +20,20 @@ Flags:
   -s  read the script body from stdin (mutually exclusive with a command).
   --  terminate cexec's flags so a remote command may start with a dash.
 
-Everything after the container is passed to the tool's per-tool login shell (default bash; a
-near-scratch image may declare sh) as "<shell> -lc …" VERBATIM. The cwd is mirrored, and the dev
-container's environment is mirrored into the tool image minus the KUBECODER_* platform vars (the
-controller sets those on the tool sidecar directly) and a curated denylist (PATH and other
-bookkeeping, k8s service-links, toolchain-poisoning vars). When the target declares an activation
-wrapper it is prepended to the command, and a cheap on-connect preflight warns on parity gaps (no
-passwd entry, unwritable HOME — muted for a tool that declares skip-parity) and fails when a declared
-wrapper can't be run.
+Everything after the container is passed to the tool EXACTLY as given, like kubectl exec: each
+argument is preserved verbatim (quoting survives), so sh -c 'cd web && npm run build' does what it
+says. Expansion of ~, $VARS and globs happens in YOUR shell before cexec runs; for remote shell
+features (compound commands, remote-side globs) use sh -c '…', or -s to feed a whole script on
+stdin. A bare compound string without sh -c (cexec frontend 'cd web && npm run build') is a single
+argument — the tool will look for a command literally named that, and fail.
 
-Because it's ssh semantics, arguments are flattened into one string and re-parsed in the container:
-a compound or other-directory command must be passed as a single quoted string (e.g.
-cexec frontend 'cd web && npm run build'), and wrapping it in sh -c does not help — the wrapper
-collapses.`
+The command runs under the tool's per-tool login shell (default bash; a near-scratch image may
+declare sh). The cwd is mirrored, and the dev container's environment is mirrored into the tool
+image minus the KUBECODER_* platform vars (the controller sets those on the tool sidecar directly)
+and a curated denylist (PATH and other bookkeeping, k8s service-links, toolchain-poisoning vars).
+When the target declares an activation wrapper it is prepended to the command, and a cheap
+on-connect preflight warns on parity gaps (no passwd entry, unwritable HOME — muted for a tool that
+declares skip-parity) and fails when a declared wrapper can't be run.`
 
 // Usage returns cexec's usage/help text — the single shared source for the cobra command's
 // Long/usage and the leading-help short-circuit (Q2).

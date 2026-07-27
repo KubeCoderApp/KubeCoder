@@ -1,5 +1,5 @@
 // Package cexec is the testable decision logic for the worker binary's `cexec <container> <cmd…>`
-// subcommand: it execs into a sibling container in the SAME env pod, ssh-style, via client-go's
+// subcommand: it execs into a sibling container in the SAME env pod via client-go's
 // tools/remotecommand against the pod `exec` subresource (D079). It is the worker's first
 // Kubernetes client and its first local-terminal raw-mode handling.
 //
@@ -21,7 +21,9 @@
 // projects them onto every tool sidecar natively (slice 088), so a mirrored copy would only
 // export-shadow the container's own authoritative value. The remote command runs under the tool's
 // per-tool login shell (default `bash`; a near-scratch image such as the kaniko toolchain may declare
-// `sh`), written literally so a `bash` tool is byte-for-byte unchanged. When the target container
+// `sh`), with the caller's argv single-quote-escaped into the `-lc` body so the remote shell re-parses
+// it back to EXACTLY the argv cexec was given (argv-exact, like kubectl exec — D183; expansion happens
+// in the caller's shell, and `sh -c '…'` is the explicit route to remote shell features). When the target container
 // declares an activation wrapper it is prepended to the remote command, and a cheap on-connect probe
 // warns on parity gaps and hard-errors on a broken declared wrapper (slice 055 / D117); a tool may
 // carry a skip-parity flag that mutes the passwd/HOME parity warnings — the wrapper hard error is
@@ -286,8 +288,9 @@ const heredocSentinel = "__CEXEC_ACTIVATION_HEREDOC__"
 // command — so the tool image's own login-shell PATH and the wrapper's activation both take effect
 // before the command runs.
 //
-//   - Command form: `<exports>cd '<t>' && <wrapper…> <cmd>` (verbatim RemoteArgv join). With no
-//     wrapper this is byte-identical to today.
+//   - Command form: `<exports>cd '<t>' && <wrapper…> <quoted argv…>` — each RemoteArgv element is
+//     single-quote-escaped then joined (quoteArgv), so the remote shell re-parses the clause back
+//     to exactly the caller's argv (D183).
 //   - -s script form, no wrapper: `<exports>cd '<t>'\n<script>` — byte-identical to today.
 //   - -s script form, wrapper: `<exports>cd '<t>' && <wrapper…> <shell> -s <<'SENTINEL'\n<script>\nSENTINEL`
 //     — the wrapper wraps an inner `<shell> -s` (non-login) fed the script through a quoted heredoc,
@@ -314,8 +317,20 @@ func assembleBody(d Deps, inv Invocation, cdTarget, envPrefix string, act toolAc
 		}
 		return envPrefix + cd + " && " + wp + act.Shell + " -s <<'" + heredocSentinel + "'\n" + string(script) + "\n" + heredocSentinel, false, nil
 	}
-	joined := strings.Join(inv.RemoteArgv, " ")
-	return envPrefix + cd + " && " + wp + joined, true, nil
+	return envPrefix + cd + " && " + wp + quoteArgv(inv.RemoteArgv), true, nil
+}
+
+// quoteArgv renders the remote command argv as a single shell clause, single-quote-escaping each
+// element then joining (the same A5/V28 rule as wrapperPrefix): the remote login shell re-parses
+// the clause back to EXACTLY the argv the caller passed — argv boundaries, embedded quotes,
+// newlines, and empty-string elements all survive the round-trip. This is what makes
+// `cexec tool sh -c 'exit 7'` run `sh -c 'exit 7'` remotely instead of collapsing (D183).
+func quoteArgv(argv []string) string {
+	quoted := make([]string, len(argv))
+	for i, elem := range argv {
+		quoted[i] = shellSingleQuote(elem)
+	}
+	return strings.Join(quoted, " ")
 }
 
 // wrapperPrefix renders an activation-wrapper argv as a leading `'<argv0>' '<arg1>' … ` clause

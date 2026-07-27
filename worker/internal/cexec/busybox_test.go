@@ -3,6 +3,7 @@ package cexec
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -197,6 +198,58 @@ func TestBusyboxLoginCommandForm(t *testing.T) {
 	out := runLC(t, shPath, binDir, body)
 	if !strings.Contains(out, "BUILD_OK ctx=--context=/work/x") {
 		t.Errorf("stdout = %q, want the build.sh marker BUILD_OK ctx=--context=/work/x", out)
+	}
+}
+
+// D183: the argv-exact round-trip proven against REAL busybox sh — an argument carrying a space,
+// a single quote, shell metacharacters, and a `$VAR` reference arrives at the remote command as ONE
+// literal argv word (no re-splitting, no expansion). build.sh echoes its $1, so the marker IS the
+// received argv word.
+func TestBusyboxArgvRoundTrip(t *testing.T) {
+	shPath, binDir := provisionBusybox(t)
+	work := t.TempDir()
+
+	hostile := `a b'c && rm $(id) $HOME`
+	body, _, err := assembleBody(
+		Deps{Stdin: strings.NewReader("")},
+		Invocation{Container: "kaniko", RemoteArgv: []string{"build.sh", hostile}},
+		work, "", toolActivation{Shell: "sh"},
+	)
+	if err != nil {
+		t.Fatalf("assembleBody: %v", err)
+	}
+	out := runLC(t, shPath, binDir, body)
+	if !strings.Contains(out, "BUILD_OK ctx="+hostile) {
+		t.Errorf("stdout = %q, want the hostile argument as ONE literal argv word: BUILD_OK ctx=%s", out, hostile)
+	}
+}
+
+// D183: the field-report incident — `cexec tool sh -c 'exit 7'` must exit 7. Under the retired
+// flattening it collapsed to `sh -c exit 7` ($0=7, exit 0); argv-exact quoting preserves the
+// wrapper, and the remote exit code passes through the `-lc` body.
+func TestBusyboxShCExitCode(t *testing.T) {
+	shPath, binDir := provisionBusybox(t)
+	work := t.TempDir()
+
+	body, _, err := assembleBody(
+		Deps{Stdin: strings.NewReader("")},
+		Invocation{Container: "kaniko", RemoteArgv: []string{"sh", "-c", "exit 7"}},
+		work, "", toolActivation{Shell: "sh"},
+	)
+	if err != nil {
+		t.Fatalf("assembleBody: %v", err)
+	}
+	home := t.TempDir()
+	writeProfile(t, home, binDir)
+	cmd := exec.Command(shPath, "-lc", body)
+	cmd.Env = childEnv(map[string]string{"HOME": home, "PATH": ambientPATH})
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("`sh -c 'exit 7'` body err = %v (output %q), want an ExitError", err, out)
+	}
+	if code := exitErr.ExitCode(); code != 7 {
+		t.Errorf("exit code = %d, want 7 (the inner sh -c wrapper must not collapse)", code)
 	}
 }
 

@@ -204,7 +204,7 @@ func TestDecideCwd(t *testing.T) {
 	}
 }
 
-// TS-03-01: the assembled command body cd's to the mirrored cwd before the joined command.
+// TS-03-01: the assembled command body cd's to the mirrored cwd before the quoted command.
 func TestBodyMirrorsCwd(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
@@ -213,9 +213,9 @@ func TestBodyMirrorsCwd(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	// The cd target is single-quoted (injection guard); the join is otherwise verbatim.
-	if body != "cd '/work/proj' && idf.py build" {
-		t.Errorf("body = %q, want %q", body, "cd '/work/proj' && idf.py build")
+	// The cd target AND each command argv element are single-quoted (argv-exact, D183).
+	if body != "cd '/work/proj' && 'idf.py' 'build'" {
+		t.Errorf("body = %q, want %q", body, "cd '/work/proj' && 'idf.py' 'build'")
 	}
 }
 
@@ -228,7 +228,7 @@ func TestBodyDevOnlyCwdWarns(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	if body != "cd '/home/coder' && ls" {
+	if body != "cd '/home/coder' && 'ls'" {
 		t.Errorf("body = %q, want it to run from home", body)
 	}
 	if !strings.Contains(errb.String(), "/usr/local/share") || !strings.Contains(errb.String(), "running from /home/coder") {
@@ -248,7 +248,7 @@ func TestBodyEscapesMetacharacterCwd(t *testing.T) {
 		argv []string
 		want string // the exact prefix the body must carry (cd to the quoted target)
 	}{
-		{"command form", []string{"esp-idf", "idf.py", "build"}, "cd '" + escSingle(evil) + "' && idf.py build"},
+		{"command form", []string{"esp-idf", "idf.py", "build"}, "cd '" + escSingle(evil) + "' && 'idf.py' 'build'"},
 		{"script form", []string{"esp-idf", "-s"}, "cd '" + escSingle(evil) + "'\n"},
 	} {
 		t.Run(form.name, func(t *testing.T) {
@@ -286,8 +286,11 @@ func TestBodyEscapesMetacharacterCwd(t *testing.T) {
 	}
 }
 
-// TS-01-02 / WK-01: cexec c idf.py build == cexec c 'idf.py build' (verbatim space-join).
-func TestArgJoinEquivalence(t *testing.T) {
+// TS-01-02 / WK-01 / D183: argv boundaries are PRESERVED — `cexec c idf.py build` and
+// `cexec c 'idf.py build'` are now DIFFERENT commands (two argv words vs one), the exact opposite
+// of the retired ssh-style flattening. The old equivalence was the root of the silent-collapse
+// trap (tmp/cexec-ssh-semantics.md); its death is the feature.
+func TestArgvBoundariesPreserved(t *testing.T) {
 	rec1 := &recordedExec{}
 	d1, _, _ := baseDeps(rec1)
 	if code := Run(d1, []string{"esp-idf", "idf.py", "build"}); code != 0 {
@@ -300,8 +303,47 @@ func TestArgJoinEquivalence(t *testing.T) {
 		t.Fatalf("single-string Run = %d, want 0", code)
 	}
 
-	if bodyOf(t, rec1.plan) != bodyOf(t, rec2.plan) {
-		t.Errorf("multi-arg body %q != single-string body %q", bodyOf(t, rec1.plan), bodyOf(t, rec2.plan))
+	b1, b2 := bodyOf(t, rec1.plan), bodyOf(t, rec2.plan)
+	if !strings.HasSuffix(b1, "'idf.py' 'build'") {
+		t.Errorf("multi-arg body = %q, want two quoted argv words", b1)
+	}
+	if !strings.HasSuffix(b2, "'idf.py build'") {
+		t.Errorf("single-string body = %q, want ONE quoted argv word", b2)
+	}
+	if b1 == b2 {
+		t.Errorf("multi-arg and single-string bodies are equal (%q) — argv boundaries collapsed", b1)
+	}
+}
+
+// D183: the field-report incident shapes round-trip exactly — `sh -c 'exit 7'` ships as three
+// quoted argv words (the remote shell re-parses them back to [sh -c "exit 7"]), and an argument
+// carrying quotes, spaces, newlines, or an empty string survives via quoteArgv.
+func TestQuoteArgvRoundTripShapes(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	if code := Run(d, []string{"esp-idf", "sh", "-c", "exit 7"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && 'sh' '-c' 'exit 7'" {
+		t.Errorf("body = %q, want the sh -c wrapper preserved as three argv words", body)
+	}
+
+	for _, c := range []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"embedded single quote", []string{"echo", "it's"}, `'echo' 'it'\''s'`},
+		{"empty-string element", []string{"printf", "%s", ""}, `'printf' '%s' ''`},
+		{"newline in element", []string{"echo", "a\nb"}, "'echo' 'a\nb'"},
+		{"metacharacters stay literal", []string{"echo", "$(id); `whoami` && rm"}, "'echo' '$(id); `whoami` && rm'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := quoteArgv(c.argv); got != c.want {
+				t.Errorf("quoteArgv(%q) = %q, want %q", c.argv, got, c.want)
+			}
+		})
 	}
 }
 
@@ -567,8 +609,8 @@ func TestBodyExportsMirroredEnv(t *testing.T) {
 			t.Errorf("body = %q, want it to export %q", body, want)
 		}
 	}
-	if !strings.Contains(body, "cd '/work/proj' && idf.py build") {
-		t.Errorf("body = %q, want the cwd + command after the exports", body)
+	if !strings.Contains(body, "cd '/work/proj' && 'idf.py' 'build'") {
+		t.Errorf("body = %q, want the cwd + quoted command after the exports", body)
 	}
 	// a denied bookkeeping var is NOT exported (so the tool image's own PATH wins).
 	if strings.Contains(body, "PATH=") {
@@ -791,7 +833,7 @@ func TestPlanDiscoveryFields(t *testing.T) {
 		t.Errorf("plan discovery = (ns %q, pod %q, container %q), want (kubecoder-prd, kc-pod, esp-idf)",
 			rec.plan.Namespace, rec.plan.Pod, rec.plan.Container)
 	}
-	want := []string{"bash", "-lc", "cd '/work/proj' && ls"}
+	want := []string{"bash", "-lc", "cd '/work/proj' && 'ls'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
@@ -1020,7 +1062,7 @@ func TestBodyWrapperCommandForm(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	want := "export TERM='xterm'; cd '/work/proj' && '/opt/esp/entrypoint.sh' idf.py build"
+	want := "export TERM='xterm'; cd '/work/proj' && '/opt/esp/entrypoint.sh' 'idf.py' 'build'"
 	if body != want {
 		t.Errorf("body = %q\nwant %q", body, want)
 	}
@@ -1037,7 +1079,7 @@ func TestBodyWrapperPerElementQuoting(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	want := "cd '/work/proj' && 'my wrapper' '--flag' 'a'\\''b' idf.py build"
+	want := "cd '/work/proj' && 'my wrapper' '--flag' 'a'\\''b' 'idf.py' 'build'"
 	if body != want {
 		t.Errorf("body = %q\nwant %q", body, want)
 	}
@@ -1076,8 +1118,8 @@ func TestBodyNoWrapperUnchanged(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("command Run = %d, want 0", code)
 	}
-	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && idf.py build" {
-		t.Errorf("command body = %q, want the unchanged no-wrapper body", body)
+	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && 'idf.py' 'build'" {
+		t.Errorf("command body = %q, want the no-wrapper body (no wrapper clause prepended)", body)
 	}
 
 	// -s script form
@@ -1429,7 +1471,7 @@ func TestShellThreadingDefaultBash(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	want := []string{"bash", "-lc", "cd '/work/proj' && idf.py build"}
+	want := []string{"bash", "-lc", "cd '/work/proj' && 'idf.py' 'build'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
@@ -1445,7 +1487,7 @@ func TestShellThreadingCommandFormSh(t *testing.T) {
 	if code := Run(d, []string{"kaniko", "build.sh", "--context=/work/x"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	want := []string{"sh", "-lc", "cd '/work/proj' && build.sh --context=/work/x"}
+	want := []string{"sh", "-lc", "cd '/work/proj' && 'build.sh' '--context=/work/x'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
