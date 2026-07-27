@@ -89,7 +89,7 @@ class ScriptedRunner(Runner):
         return green, log_path
 
     def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
-               agent=None, model=None):
+               agent=None, model=None, display=None):
         # Mirror the real _spawn's reattach consumption so resume tests
         # exercise the same record lifecycle.
         prompt, resume_session = self._resolve_reattach(
@@ -126,11 +126,11 @@ class SpawningRunner(ScriptedRunner):
         self.sleeps.append(seconds)
 
     def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
-               agent=None, model=None):
+               agent=None, model=None, display=None):
         self._pending = (role, Path(verdict_path))
         verdict, session = Runner._spawn(
             self, role, prompt, cwd, Path(verdict_path), task_id, round_,
-            agent=agent, model=model)
+            agent=agent, model=model, display=display)
         self.prompts.append((role, prompt))
         self.spawned.append((role, task_id, round_, verdict["outcome"], None,
                              model or task_runner.MODELS.get(role)))
@@ -1009,6 +1009,23 @@ def test_repeated_session_limits_keep_waiting_on_a_bounded_fallback():
         assert state["tasks"]["01_first"]["writer_rounds"] == 1
         assert len([h for h in state["history"]
                     if h["outcome"] == "session_limit"]) == 2
+
+
+def test_consult_log_names_its_call_site():
+    """Every consult logs the decision point it serves — back-to-back
+    consults in log.txt are otherwise indistinguishable (slice 099 cost
+    real diagnosis time on exactly that)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp, tasks=("01_first", "02_second"))
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["writer_done"], V["review_signoff"], V["verify_clean"]]
+        r = SpawningRunner(slice_dir, script)
+        with patched(task_runner, run_claude=r.run_claude,
+                     run_check=lambda *a, **kw: None):
+            assert run_to_exit(r) == 0
+        log = (slice_dir / "log.txt").read_text()
+        assert "[consult: checkpoint] session starting" in log
+        assert "[consult] session starting" not in log
 
 
 def test_session_limit_reset_parsing():

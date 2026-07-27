@@ -107,8 +107,8 @@ sessions: stage files **by name**, never `git add -A`.
 }
 ```
 
-`project` is exactly one of `root`, `controller`, `worker`, `bot`, `contracts`,
-`vscode-extension` — the runner's six project directories (`PROJECT_DIRS` in
+`project` is exactly one of `root`, `controller`, `worker`, `bot`, `mcp-server`, `contracts`,
+`vscode-extension` — the runner's project directories (`PROJECT_DIRS` in
 `tools/ai_workflow/task_runner.py`). It selects the session's working directory and the test gate,
 and **a task never spans projects**: cross-project work is consecutive tasks with the interface
 pinned at planning time, producer first. A task whose change lands in a sibling repo uses `root`

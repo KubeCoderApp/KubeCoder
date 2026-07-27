@@ -62,6 +62,7 @@ PROJECT_DIRS = {
     "controller": REPO_ROOT / "controller",
     "worker": REPO_ROOT / "worker",
     "bot": REPO_ROOT / "bot",
+    "mcp-server": REPO_ROOT / "mcp-server",
     "contracts": REPO_ROOT / "packages" / "kubecoder-contracts",
     "vscode-extension": REPO_ROOT / "vscode-extension",
 }
@@ -880,7 +881,8 @@ class Runner:
     def _spawn(self, role: str, prompt: str, cwd: Path, verdict_path: Path,
                task_id: str | None, round_: int,
                agent: str | None = None,
-               model: str | None = None) -> tuple[dict, str | None]:
+               model: str | None = None,
+               display: str | None = None) -> tuple[dict, str | None]:
         """Run one session; return (verdict, session_id). Every spawn is a
         fresh session — the only resumed sessions are crash reattaches
         (below) and protocol nudges.
@@ -894,7 +896,8 @@ class Runner:
         the same wall. Nothing is counted for such a round — the caller cannot
         tell the wait happened.
         """
-        label = f"[task {task_id}] [{role}]" if task_id else f"[{role}]"
+        shown = display or role
+        label = f"[task {task_id}] [{shown}]" if task_id else f"[{shown}]"
         prompt, resume_session = self._resolve_reattach(
             role, task_id, prompt, verdict_path, label)
 
@@ -1031,9 +1034,11 @@ class Runner:
         out."""
         time.sleep(seconds)
 
-    def _consult(self, situation: str, actions: dict[str, str],
+    def _consult(self, site: str, situation: str, actions: dict[str, str],
                  material: list[Path], task_id: str | None) -> dict:
-        """Spawn a fresh consult session; return its verdict (validated)."""
+        """Spawn a fresh consult session; return its verdict (validated).
+        `site` names the decision point in log lines (`[consult: checkpoint]`)
+        — back-to-back consults are otherwise indistinguishable in log.txt."""
         n = self.state["consult_seq"] = self.state.get("consult_seq", 0) + 1
         self._save_state()
         base = (self.tasks_dir / task_id) if task_id else self.slice_dir
@@ -1054,6 +1059,7 @@ class Runner:
         )
         verdict, _ = self._spawn(
             "consult", prompt, REPO_ROOT, verdict_path, task_id, n,
+            display=f"consult: {site}",
         )
         if verdict.get("outcome") not in actions:
             raise Bailout(
@@ -1149,6 +1155,7 @@ class Runner:
             if not ts.get(key):
                 actions["retry"] = "run the same agent once more, fresh"
             choice = self._consult(
+                f"blocked-{role}",
                 f"The {role} reported `blocked`: {verdict.get('summary', '')}",
                 actions,
                 [task_dir], task_id,
@@ -1398,6 +1405,7 @@ class Runner:
         if len(stat_lines) > 30:
             stat_lines = stat_lines[:30] + [f"… (+{len(stat_lines) - 30} more)"]
         choice = self._consult(
+            "checkpoint",
             CHECKPOINT_SITUATION.format(
                 task_id=task_id, tasks_dir=self.tasks_dir,
                 merge_stat="\n".join(stat_lines) or "(no diff stat available)")
@@ -1442,12 +1450,14 @@ class Runner:
         card_note = ("merge now; every unresolved finding is carded for the "
                      "operator at slice end")
         if r >= REVIEW_ROUND_CAP:
+            site = "review-budget"
             situation = REVIEW_BUDGET_SITUATION.format(
                 round=r, outcome=verdict["outcome"],
                 review_path=review_path, cap=REVIEW_ROUND_CAP)
             actions = {"merge": card_note,
                        "bail": "stop the slice for the orchestrator"}
         else:
+            site = "review-funding"
             prose_only = bool(fix_range) and not self._production_paths(fix_range)
             situation = REVIEW_FUNDING_SITUATION.format(
                 round=r, outcome=verdict["outcome"], review_path=review_path,
@@ -1461,7 +1471,7 @@ class Runner:
                 "merge": f"the findings do not clear the bar: {card_note}",
                 "bail": "stop the slice for the orchestrator",
             }
-        choice = self._consult(situation, actions, [review_path], task_id)
+        choice = self._consult(site, situation, actions, [review_path], task_id)
         if choice["outcome"] == "merge":
             self.state["flagged_findings"].append({
                 "task": task_id, "review": str(review_path),
@@ -1477,6 +1487,7 @@ class Runner:
         self-tests → straight to review)."""
         r = ts["test_rounds"]
         choice = self._consult(
+            "tester-limit",
             f"The fix-round hard limit ({TEST_ROUND_CAP}) was reached and the "
             f"test gate is still red (latest output: {gate_log}; escalations "
             f"in test_results_r*.md). Judge whether the writer/fixer loop "
@@ -1570,6 +1581,7 @@ class Runner:
             # is flagged for the operator instead of hard-stopping the run
             # (slice 072 bailed on exactly that).
             choice = self._consult(
+                "findings",
                 "Final verification reported findings (test_findings.md). "
                 "Judge whether they block the slice: a regression this slice "
                 "introduced, or an acceptance criterion not actually met, "

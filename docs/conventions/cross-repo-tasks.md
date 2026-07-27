@@ -9,8 +9,8 @@ plan must supply everything the runner does not. The workflow itself is
 
 ## What the runner does, and does not, do
 
-- **`project: root`.** `task.json`'s `project` must name one of the runner's six project
-  directories, all inside `/work/KubeCoder`; there is no key for a sibling repo. `root` is the one
+- **`project: root`.** `task.json`'s `project` must name one of the runner's project
+  directories (`PROJECT_DIRS`), all inside `/work/KubeCoder`; there is no key for a sibling repo. `root` is the one
   that fits — it also puts the writer's cwd at the repo root, so the session loads **KubeCoder's**
   `CLAUDE.md`, not the sibling's. Name the sibling's `CLAUDE.md` in the task's required reading.
 - **No branch, no merge, no dirty-check.** Every git call the runner makes runs with `cwd` at the
