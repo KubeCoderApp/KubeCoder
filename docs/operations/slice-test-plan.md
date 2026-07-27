@@ -50,10 +50,17 @@ ask. Nothing below happens without an unambiguous yes — and that single permis
 3. **Worker-shared contracts changed? Regenerate the Go contracts and commit them first**, or the
    CI drift gate rejects the push before any image builds ([ci-gates.md](ci-gates.md)).
 
-4. **Push**, using the inline credential helper form in
+4. **Re-validate the rebased tree.** The suites went green on the pre-rebase tree; the rebase
+   produced a tree nothing has run against, and the next check otherwise is CI — after the push.
+   Re-run `scripts/preflight.py` and the root gate (`tools/run_tests.py`, the full cross-project
+   sweep including the manual's `mkdocs build --strict`); a red result is resolved before anything
+   is pushed. Slice 099 pushed three rebase-only breaks this way; one reached prd and took
+   IoTSupport down for ~25 minutes.
+
+5. **Push**, using the inline credential helper form in
    [deploy-operations.md](deploy-operations.md).
 
-5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
+6. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
    [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red build
    is a finding: route it per §4 before any live check.
 
