@@ -36,10 +36,12 @@ rather than of whatever was last applied by hand.
 `cicd.helmDeploy()` to trigger the HelmCharts target-state pipeline (`IaC/HelmCharts`). That
 pipeline resolves `dev-latest` to a digest and rolls `kubecoder@dev`.
 
-`gh` is not installed, so push with a one-shot inline credential helper over `$GIT_TOKEN`:
+`gh` is not installed, so push with a one-shot inline credential helper over `$GH_TOKEN` — the
+token the environment's `capabilities.github: rw` projects, and one of the eight names exempt from
+the `KUBECODER_` prefix rule ([env-var-naming.md](../conventions/env-var-naming.md)):
 
 ```bash
-git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main
+git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push origin main
 ```
 
 Then track the build — never hand-poll Jenkins:

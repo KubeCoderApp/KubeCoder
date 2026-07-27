@@ -23,10 +23,12 @@ the ones that move code — a push, a `Deploy-PRD` promotion, a chart deploy
 
 ## The access spine
 
-One admin kubeconfig reaches both instances: **`~/.kube/config-prd`** is full admin on the single
-prd cluster, so it reads `kubecoder-dev` and `kubecoder-prd` alike despite its name. A same-named
-`~/.kube/config-dev` exists but addresses a *different* homelab cluster — never use it for
-KubeCoder-dev.
+One admin kubeconfig reaches both instances: **`~/.kube/config-prd-write`** is full admin on the
+single prd cluster, so it reads `kubecoder-dev` and `kubecoder-prd` alike despite its name. A
+same-shaped `~/.kube/config-dev-write` exists but addresses a *different* homelab cluster — never
+use it for KubeCoder-dev. Both are written only when the environment's `config.yaml` grants the
+matching capability (`capabilities.kubePrdWrite` / `kubeDevWrite`); ungranted, the file is present
+but empty, and the default `~/.kube/config` is read-only on both clusters.
 
 - **Controller Service** `kubecoder-controller`, port `8080`. Its `targetPort` is `8090`, the
   ingress sidecar, which routes `/help/` to the manual container and everything else to the
@@ -34,7 +36,7 @@ KubeCoder-dev.
   port-forward to the Service exercises the real front door:
 
   ```bash
-  KUBECONFIG=~/.kube/config-prd kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080
+  KUBECONFIG=~/.kube/config-prd-write kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080
   ```
 
 - **Operator bearer token** — Secret `kubecoder-api-token`, key `token`, base64:
@@ -57,8 +59,8 @@ KubeCoder-dev.
 Almost every live check drives surface ① and reads the cluster back:
 
 ```bash
-KUBECONFIG=~/.kube/config-prd kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080 &
-TOKEN=$(KUBECONFIG=~/.kube/config-prd kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d)
+KUBECONFIG=~/.kube/config-prd-write kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080 &
+TOKEN=$(KUBECONFIG=~/.kube/config-prd-write kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/environments
 ```
 

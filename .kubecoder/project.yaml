@@ -1,0 +1,78 @@
+# Curated entry points for KubeCoder. Component order is execution order, and it
+# mirrors the Jenkinsfile's stage order: the Python workspace, then the Go worker,
+# then the VS Code extension, then the manual.
+#
+# Why the four Python subprojects are NOT separate components: they are members of
+# one uv workspace under one pytest config, whose `testpaths` already covers every
+# member plus the tools/ suites. Splitting them into components would make a full
+# `kc project test` run the same suite five times over — so `root` owns the whole
+# Python gate, exactly as tools/run_tests.py does today. To run one app's tests
+# alone, use the command its own CLAUDE.md documents (`uv run pytest controller`).
+#
+# Toolchain commands carry their `cexec` prefix here and only here. The scripts
+# these verbs call (worker/scripts/package-extension.sh) stay cexec-free, because
+# Jenkins runs the same scripts and has neither `cexec` nor `kc`.
+#
+# Not wired up on purpose: the six container images. CI builds them with
+# `helmCharts.kaniko(...)`, there is no local docker-build chain to port, and six
+# kaniko builds in the default `kc project build` sweep would make the sweep too
+# slow to be a per-task gate. Build one by hand when a Dockerfile changes:
+#   cexec kaniko build.sh --context=/work/KubeCoder --dockerfile=worker/Dockerfile \
+#     --destination=registry:5000/kubecoder-worker:local
+# Never target a `dev-*` or `prd-*` tag from here — those are the deployed ones.
+
+projects:
+  root:
+    description: >-
+      The uv workspace — the FastAPI controller, the Telegram bot, the MCP adapter,
+      the shared kubecoder-contracts package, and the tools/ orchestration and
+      code-health suites. One ruff config and one pytest config cover the whole
+      Python tree.
+    jenkins: KubeCoder/Build-Main
+    # --all-packages: the workspace root is package = false, so a plain `uv sync`
+    # installs only the root dev group and none of the members.
+    setup: cexec python uv sync --all-packages --frozen
+    lint: cexec python uv run --all-packages ruff check .
+    test: cexec python uv run --all-packages pytest
+
+  worker:
+    description: >-
+      The in-pod agent: a standalone Go module holding the daemon plus the `kc` and
+      `cexec` CLIs (one binary, dispatching on argv[0]). Outside the uv workspace.
+    setup: cexec go go mod download
+    build: cexec go go build ./...
+    # gofmt exits 0 even when files need formatting, so non-empty output is the
+    # failure signal — hence the `test -z`.
+    lint:
+      - cexec go sh -c 'test -z "$(gofmt -l .)"'
+      - cexec go go vet ./...
+    # -race is the module's real gate, not a hardening extra: packages across the
+    # worker carry assertions that are compiled but never checked without it.
+    test: cexec go go test -race ./...
+
+  vscode-extension:
+    description: >-
+      The VS Code session-restore extension, shipped as a file inside the worker
+      image. `node --test` over the vscode-free lib/ modules; no transpile, no bundle.
+    test: cexec frontend npm test
+    # The same script CI invokes, and the single source for the vsix. It resolves
+    # its own paths, installs the extension's dependencies itself, and writes
+    # worker/build/extension.vsix — where the worker Dockerfile expects it.
+    build: cexec frontend ../worker/scripts/package-extension.sh
+
+  manual:
+    description: >-
+      The operator manual (MkDocs Material, served at /help/). `mkdocs build
+      --strict` is its only structural gate — a broken internal link or a page
+      missing from the nav fails here.
+    # A `test`, not a `build`: the strict build produces nothing anyone consumes
+    # locally (the manual image builds its own site), and putting it here is what
+    # makes a broken link fail the merge gate — matching tools/run_tests.py.
+    #
+    # Runs from the repository root, not manual/: the `manual` dependency group is
+    # declared in the root pyproject.toml, and this is the command the convention
+    # doc and tools/run_tests.py both use.
+    cwd: .
+    test: >-
+      cexec python uv run --all-packages --group manual
+      mkdocs build --strict -f manual/mkdocs.yml

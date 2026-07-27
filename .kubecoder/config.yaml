@@ -1,0 +1,85 @@
+# KubeCoder's own dev environment.
+#
+# Nothing in this repo serves a port in development and no suite talks to a real
+# database, object store or broker — the controller, bot and mcp-server all test
+# against fakes and in-process seams — so there are no `ports:` and no `services:`.
+# What the repo does need is four separate toolchains, one per build unit.
+#
+# Build and test commands live in .kubecoder/project.yaml; `setup:` below is the
+# single bridge between the two files.
+
+ref: main
+
+repos:
+  # The source of truth: slices, the three wire contracts, and the decision index.
+  # `shared: true` because several parallel sessions read and append to this one
+  # working tree — a per-environment clone would fork it.
+  - url: https://github.com/pvginkel/KubeCoderSpecs
+    shared: true
+  # The chart that deploys KubeCoder (charts/kubecoder plus the per-stage values
+  # under configs/prd/kubecoder/{dev,prd}).
+  - url: https://github.com/pvginkel/HelmCharts
+  # The Claude plugin this environment's own tooling comes from, including the
+  # onboarding skill that authored this file.
+  - url: https://github.com/pvginkel/KubeCoderConfig
+
+capabilities:
+  github: rw
+  # docs/operations/live-verification.md drives live checks against kubecoder-dev
+  # and kubecoder-prd — recreating envs, cycling pods, reading logs and events.
+  # Both namespaces are on the prd cluster, and a read-only kubeconfig cannot do
+  # any of it. kubeDevWrite stays absent on purpose: ~/.kube/config-dev addresses
+  # a different homelab cluster and is never the one KubeCoder-dev lives on.
+  kubePrdWrite: true
+
+services: []
+
+tools:
+  # The uv workspace — controller, bot, mcp-server, packages/kubecoder-contracts,
+  # the tools/ suites and the manual's MkDocs group. The dev container has no uv.
+  - use: python
+  # The worker: a standalone Go module outside the uv workspace.
+  - use: go
+  # The VS Code session-restore extension: `node --test` and `vsce package`.
+  - use: frontend
+  # The six images CI builds. There is no Docker daemon in the pod, and no local
+  # docker-build chain in this repo to replace — this is here so a Dockerfile can
+  # be built and proven from inside the environment rather than only in CI.
+  - use: kaniko
+
+secrets:
+  # tools/ai_workflow/track_build.py reads this to follow a build after a push,
+  # which docs/operations/deploy-operations.md makes the required alternative to
+  # hand-polling Jenkins.
+  JENKINS_TOKEN: jenkins-token
+
+packages: []
+
+setup:
+  - kc project setup
+
+ports: []
+
+preamble:
+  instructions: |
+    KubeCoder's own development environment — the control plane that runs
+    environments like this one.
+
+    Four toolchain sidecars, one per build unit; there are no service sidecars,
+    because every suite here runs against fakes rather than a live backend:
+
+      cexec python    the uv workspace (controller, bot, mcp-server, contracts,
+                      tools/) and the manual's MkDocs group. There is no uv in
+                      the dev container — every Python command goes through here.
+      cexec go        the worker module (worker/), outside the uv workspace.
+      cexec frontend  the VS Code extension (vscode-extension/).
+      cexec kaniko    container image builds; it sees /work and nothing else.
+
+    Prefer `kc project build|test|lint` over invoking those directly — the
+    curated entry points are in .kubecoder/project.yaml.
+
+    The specs repo /work/KubeCoderSpecs is a SHARED working tree: several
+    sessions commit into it at once. Stage files by name there, never `git add -A`.
+
+    Pushing to a remote and deploying to prd both require the operator's explicit
+    green light — see docs/operations/deploy-operations.md.

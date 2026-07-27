@@ -103,8 +103,8 @@ Keep card descriptions within the word limits set there; when a card needs more,
 a card-linked handover doc — format in
 [`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
 one-line pointer in the card.
-Push notifications reach the operator via
-`python3 scripts/send_message.py --title "<title>" "<message>"`.
+Push notifications reach the operator through the environment's `notification` MCP tool — ask for
+one in plain words; there is no in-repo notification script.
 
 ## When in doubt
 

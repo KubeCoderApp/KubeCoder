@@ -5,8 +5,8 @@
 **/.pytest_cache/
 **/.ruff_cache/
 **/.mypy_cache/
-.llmbox/
 .vscode/
+.kubecoder/
 .claude/
 # A local `mkdocs build` leaves manual/site/ in the working tree; the kaniko context is the
 # working tree, so keep a stale local build out of the manual image (which builds its own).

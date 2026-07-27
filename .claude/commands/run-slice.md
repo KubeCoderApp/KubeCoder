@@ -79,7 +79,7 @@ session when one was in flight); `--dry-run` lists the tasks without running.
    session id + transcript path — the run's who-did-what record; only a stale `bailout.json` is
    dropped).
 5. Move the Kanban card to **Done**, notify the operator
-   (`python3 scripts/send_message.py --title "Slice <NNN>" "<summary>"`), and report: per-task
+   (the `notification` MCP tool, titled `Slice <NNN>`), and report: per-task
    rounds from `state.json`, verification outcome, flagged findings, anything owed.
 
 ### Exit 3 — bail-out → investigate, then decide or defer
@@ -121,7 +121,7 @@ what it checks, how findings resolve — lives in the project's docs:
 ## Notes
 
 - **Notifications:** notify on completion, on a bail-out you defer to the operator, and on nothing
-  else (`scripts/send_message.py`).
+  else (the environment's `notification` MCP tool).
 - **Shared specs tree:** commits from other sessions appearing in `../KubeCoderSpecs` for your
   slice usually mean a parallel session accidentally swept your files into its commit — it is not
   a sign another agent is working your slice. Stage by name; build on the latest state.

@@ -104,9 +104,9 @@ slice folders to the specs repo, staging files by name.
 - **Triage board:** archive the cards the slices subsume and the duplicates from step 3, each
   with a short comment. Items the operator parks go to **Later**; rejections to **Won't Do**.
 - **Delete the working document** — if deleting it would lose a fact, it isn't absorbed yet.
-- **Notify the operator** — `python3 scripts/send_message.py --title "Triage complete" "N items
+- **Notify the operator** — the `notification` MCP tool, titled `Triage complete`: "N items
   triaged into M slices under ../KubeCoderSpecs/slices/backlog/. Run /plan-slice on a slice when
-  ready."` — and stop.
+  ready." — and stop.
 
 Stop means stop: planning is the operator's next move, in their own time. The one exception — the
 operator explicitly asks to carry straight on into `/plan-slice` *and* you agree the change is

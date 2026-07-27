@@ -5,21 +5,14 @@
   },
   "python.REPL.enableREPLSmartSend": false,
   "files.exclude": {
-    "backend": true,
-    "frontend": true,
-    "portal": true,
-    ".pnpm-store": true,
     ".*_cache": true,
-    ".site-stage": true,
     "**/node_modules": true,
-    "**/__pycache__": true,
-    "**/*.tsbuildinfo": true,
+    "**/__pycache__": true
   },
   "search.exclude": {
     "**/*.meta.json": true
   },
   "python.analysis.include": [
-    "!",
-  ],
-  "ansible.python.activationScript": "$(poetry env info --path)/bin/activate"
+    "!"
+  ]
 }
