@@ -2302,6 +2302,15 @@ def test_session_list_and_detail_title_cut_at_the_same_raw_point() -> None:  # c
     assert title_line == f"{render.esc(kept_raw)}…"  # the detail escapes that SAME raw prefix
 
 
+def test_session_title_clamp_worst_case_rendered_length() -> None:  # task 04a
+    # Pins the 355 that _SESSION_TITLE_BUDGET's comment and length-budgets.md quote as this line's
+    # worst case: 59 kept raw chars at html.escape's widest substitution (6 chars) plus the "…".
+    for ch in ("'", '"'):
+        session = make_session("claude", title=ch * 500)
+        title_line = render.session_detail("e-1", "0", session, now=_NOW).text.split("\n")[1]
+        assert len(title_line) == 355, ch
+
+
 def test_session_detail_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)
     # A cwd under the literal /work/ prefix shows the segment after it; a nested path keeps the
     # remaining segments. Pass explicit absolute cwds (the production shape) — the shared

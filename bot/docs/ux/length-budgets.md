@@ -5,9 +5,9 @@ off the wire and is bounded by nothing in the contract — an operator's setup h
 agent's notification, an exception text embedded in an issue detail. So the render layer bounds them
 itself, and the arithmetic below is what keeps the longest possible env card sendable.
 
-## `_clamp_escaped` — the one clamping primitive
+## The clamping primitives
 
-Every free string goes through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
+Most free strings go through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
 A free string on a **button label** takes the sibling `_clamp_plain(raw, budget)` instead. Telegram
@@ -23,11 +23,11 @@ or two passes. `keep_end=True` keeps the tail's end — where an error lands —
 keeps the start, which is how a command reads.
 
 One field is bounded at **both** kinds of site: the session title labels a button (`_clamp_plain`)
-and, one tap later, is also the session detail's own body line. There the 60-char budget counts
-**raw** characters, not escaped ones — the detail clamps the identical raw prefix `_clamp_plain`
-would and escapes what survives, rather than bounding the escaped form the way every other body
-field does — so the row and its detail cut at the same point, byte-identical, instead of merely
-sharing a number.
+and, one tap later, is also the session detail's own body line (`_clamp_raw_escaped`). There the
+60-char budget counts **raw** characters, not escaped ones — the detail clamps the identical raw
+prefix `_clamp_plain` would and escapes what survives, rather than bounding the escaped form the way
+every other body field does — so the row and its detail cut at the same point, byte-identical,
+instead of merely sharing a number.
 
 ## Per-field caps
 
@@ -101,8 +101,7 @@ one is passed.
 The remaining sections are bounded by construction and need no arithmetic — the sync report's own
 worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
 
-The session detail screen is bounded by construction too, and is not part of this sweep (it is not
-the env card): it renders exactly three lines — name + state, the title, cwd + age — each
-individually clamped, and the raw-measured title clamp's worst case (a 59-char kept prefix of
-nothing but `&`) expands to under 300 rendered characters, leaving the whole message an order of
-magnitude under the 4096 limit.
+The session detail screen is not part of this sweep — it is not the env card. Of its three lines
+(name + state, the title, cwd + age) only the title is clamped: 59 kept raw chars each expanding at
+most 6× (`'` → `&#x27;`) plus the `…` render as 355 characters. The name and the cwd are escaped but
+not clamped, so nothing in the render layer bounds those two lines.

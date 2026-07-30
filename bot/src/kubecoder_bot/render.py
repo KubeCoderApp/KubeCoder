@@ -567,9 +567,9 @@ _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 # identical raw prefix (_clamp_raw_escaped) and escapes what survives, rather than bounding the
 # escaped form the way _clamp_escaped does for every other body field — so the row and its detail
 # cut at the same point, byte-identical, instead of merely sharing a number. Escaping after the cut
-# only grows the kept text (esc() never shrinks), and the worst case — 59 kept chars all `&` —
-# expands to under 300 rendered chars, an order of magnitude under Telegram's ~4096 limit alongside
-# the detail's other two lines.
+# only grows the kept text (esc() never shrinks): 59 kept chars each expanding 6× (`'` → `&#x27;`,
+# `"` → `&quot;` — the widest substitutions html.escape makes) render as 355 chars, an order of
+# magnitude under Telegram's ~4096 limit.
 _SESSION_TITLE_BUDGET = 60
 
 
