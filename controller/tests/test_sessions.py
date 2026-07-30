@@ -71,6 +71,7 @@ class FakeWorker:
             sessions=[
                 SessionView(
                     name="claude",
+                    title="Reviewing the deploy chart",
                     state=SessionState.running,
                     mode=SessionMode.interactive,
                     cwd="DA",
@@ -104,6 +105,7 @@ class FakeWorker:
         self._do("create_headless", pod_ip, token, None)
         return StatusSnapshot(
             name="claude",
+            title="Reviewing the deploy chart",
             mode=SessionMode.headless,
             cwd="DA",
             last_activity_at=SNAP_TIME,
@@ -133,6 +135,7 @@ class FakeWorker:
         self._do("status", pod_ip, token, name)
         return StatusSnapshot(
             name=name,
+            title="Reviewing the deploy chart",
             mode=SessionMode.headless,
             cwd="DA",
             last_activity_at=SNAP_TIME,

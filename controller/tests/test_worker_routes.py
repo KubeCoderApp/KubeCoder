@@ -34,6 +34,7 @@ _SESSION_LIST_BODY = {
     "sessions": [
         {
             "name": "claude",
+            "title": "Reviewing the deploy chart",
             "state": "running",
             "mode": "interactive",
             "cwd": "DesignAssistant",
@@ -45,6 +46,7 @@ _CWDS_BODY = {"cwds": ["DA", "DA/packages", "Other"]}
 _OP_RESULT_BODY = {"name": "claude-2", "state": "running", "sessionId": "8c1f"}
 _STATUS_SNAPSHOT_BODY = {
     "name": "claude",
+    "title": "Reviewing the deploy chart",
     "mode": "headless",
     "cwd": "DesignAssistant",
     "lastActivityAt": "2026-06-16T18:40:11Z",

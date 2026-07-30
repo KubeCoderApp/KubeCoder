@@ -492,15 +492,16 @@ def make_session(
     mode: SessionMode = SessionMode.interactive,
     cwd: str = "DesignAssistant",
     last_activity_at: datetime = _DATE,
-    summary: str | None = None,
+    title: str | None = None,
 ) -> SessionView:
     return SessionView(
         name=name,
+        # The wire field is required and never empty; an untitled session carries its name (R4).
+        title=title or name,
         state=state,
         mode=mode,
         cwd=cwd,
         last_activity_at=last_activity_at,
-        summary=summary,
     )
 
 

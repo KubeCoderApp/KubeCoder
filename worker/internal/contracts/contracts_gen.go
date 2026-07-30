@@ -419,6 +419,10 @@ const SessionStateStopped SessionState = "stopped"
 // **required** “mode“ discriminator (“SessionMode“) that both the tmux
 // projection and
 // the headless projection set explicitly.
+//
+// “title“ is the worker-derived display label (slice 126). It is required and
+// never empty,
+// so a consumer renders it verbatim; the worker owns what it resolves to.
 type SessionView struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
@@ -435,8 +439,8 @@ type SessionView struct {
 	// State corresponds to the JSON schema field "state".
 	State SessionState `json:"state"`
 
-	// Summary corresponds to the JSON schema field "summary".
-	Summary *string `json:"summary,omitempty"`
+	// Title corresponds to the JSON schema field "title".
+	Title string `json:"title"`
 }
 
 // The full advisory setup status: an overall outcome plus the per-step list.
@@ -479,7 +483,8 @@ const SetupStepStatusSucceeded SetupStepStatus = "succeeded"
 // unions do
 // not project to Go (the codegen “collapse_nullables“ raises on “anyOf“
 // arity). “name“,
-// “mode“, “cwd“, “last_activity_at“ are present for both kinds (parity with
+// “title“, “mode“, “cwd“, “last_activity_at“ are present for both kinds
+// (parity with
 // “SessionView“ so the status render has real fields); “attached“ is
 // interactive-only (a
 // tmux client is attached) and “status“ / “turn“ / “session_id“ / “agent“
@@ -514,6 +519,9 @@ type StatusSnapshot struct {
 
 	// Status corresponds to the JSON schema field "status".
 	Status *HeadlessStatus `json:"status,omitempty"`
+
+	// Title corresponds to the JSON schema field "title".
+	Title string `json:"title"`
 
 	// Turn corresponds to the JSON schema field "turn".
 	Turn *int `json:"turn,omitempty"`

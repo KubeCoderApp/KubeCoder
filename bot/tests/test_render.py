@@ -2176,20 +2176,17 @@ def test_not_running_detail_omits_sessions() -> None:  # TR-02
 def test_sessions_view_lists_each_session() -> None:  # TR-03
     sessions = [
         make_session("claude", state=SessionState.running, cwd="DesignAssistant"),
-        make_session(
-            "claude-2", state=SessionState.stopped, cwd="DesignAssistant", summary="resume hint"
-        ),
+        make_session("claude-2", state=SessionState.stopped, cwd="DesignAssistant"),
     ]
     msg = render.sessions_view("e-1", sessions, now=_NOW)
-    # text: name + state + cwd + coarse relative age per session; summary never shown, and the
-    # absolute ISO timestamp is gone (BT-01).
+    # text: name + state + cwd + coarse relative age per session, and the absolute ISO timestamp
+    # is gone (BT-01).
     for s in sessions:
         assert s.name in msg.text
         assert s.state.value in msg.text
         assert s.cwd in msg.text
         assert s.last_activity_at.isoformat() not in msg.text
     assert "5 minutes" in msg.text  # _NOW is +5 minutes from the default last_activity_at
-    assert "resume hint" not in msg.text  # summary is never rendered
     data = _flat_data(msg)
     # a Stop + a Clear per session (even the stopped one), addressed <envtok>:<index> — the env id
     # is out of the callback_data and each button indexes the stashed list the operator saw (D146)

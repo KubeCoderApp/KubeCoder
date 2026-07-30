@@ -249,26 +249,25 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             ),
         ],
     ),
-    # `summary` MUST be a non-empty string: the Go field is `*string,omitempty`, so a nil
-    # (None) would be dropped on the remarshal and break byte-equality (the drift gate). The
-    # required `mode` discriminator (slice 075) is set on every SessionView projection.
+    # The required `mode` discriminator (slice 075) and the required `title` (slice 126) are set
+    # on every SessionView projection.
     "SessionView": SessionView(
         name="claude",
+        title="Investigating the failing round-trip test",
         state=SessionState.running,
         mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
-        summary="resume hint text",
     ),
     "SessionListResponse": SessionListResponse(
         sessions=[
             SessionView(
                 name="claude",
+                title="Investigating the failing round-trip test",
                 state=SessionState.running,
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
-                summary="resume hint text",
             ),
         ],
     ),
@@ -284,12 +283,13 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # A non-empty list of non-empty plain-ASCII /work-relative dir names (no `<`/`>`/`&`): an
     # empty list would be a zero leaf the guard rejects and break the Go byte-equal remarshal.
     "SessionCwdsResponse": SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"]),
-    # EVERY field non-zero (slice 075): the required name/mode/cwd/lastActivityAt plus each
+    # EVERY field non-zero (slice 075): the required name/title/mode/cwd/lastActivityAt plus each
     # kind-specific optional set to a non-empty, non-`<`/`>`/`&` value so no `*T,omitempty` field
     # drops on the Go remarshal. `mode`/`status` carry non-trivial enum slugs; the absent-optional
     # (nil) shape lives in the minimal fixture + the pytest tests, never here.
     "StatusSnapshot": StatusSnapshot(
         name="claude",
+        title="Investigating the failing round-trip test",
         mode=SessionMode.headless,
         cwd="/work/DesignAssistant",
         last_activity_at=_DT,  # type: ignore[arg-type]
@@ -427,6 +427,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "RuntimeState": RuntimeState(),
     "SessionView": SessionView(
         name="claude",
+        title="Investigating the failing round-trip test",
         state=SessionState.running,
         mode=SessionMode.interactive,
         cwd="proj",
@@ -440,10 +441,12 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     "SessionStartRequest": SessionStartRequest(),
     "SessionCwdsResponse": SessionCwdsResponse(),
-    # Required-only (slice 075): name/mode/cwd/lastActivityAt; every kind-specific optional is
-    # absent (nil) so it is OMITTED, matching the Go pointer/omitempty drop.
+    # Required-only (slice 075 + the slice-126 `title`): name/title/mode/cwd/lastActivityAt; every
+    # kind-specific optional is absent (nil) so it is OMITTED, matching the Go pointer/omitempty
+    # drop.
     "StatusSnapshot": StatusSnapshot(
         name="claude",
+        title="Investigating the failing round-trip test",
         mode=SessionMode.interactive,
         cwd="/work/DesignAssistant",
         last_activity_at=_DT,  # type: ignore[arg-type]

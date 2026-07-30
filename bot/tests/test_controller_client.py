@@ -324,6 +324,7 @@ def test_list_sessions_gets_and_unwraps_envelope() -> None:  # TC-01
                 "sessions": [
                     {
                         "name": "claude",
+                        "title": "Reviewing the deploy chart",
                         "state": "running",
                         "mode": "interactive",
                         "cwd": "DesignAssistant",
@@ -331,6 +332,7 @@ def test_list_sessions_gets_and_unwraps_envelope() -> None:  # TC-01
                     },
                     {
                         "name": "claude-2",
+                        "title": "Porting the title algorithm",
                         "state": "stopped",
                         "mode": "interactive",
                         "cwd": "DesignAssistant",

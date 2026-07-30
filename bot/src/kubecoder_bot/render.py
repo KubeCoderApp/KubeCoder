@@ -1132,9 +1132,9 @@ def sessions_view(
 ) -> RenderedMessage:
     """The Sessions list for a running env — one block per session + per-session Stop/Clear,
     plus Start-new / Refresh / Back. A transient sub-view edited in place off the env-detail
-    message. ``summary`` is never rendered (the controller strips it). Operator data
-    (names / cwd) is HTML-escaped in the body; button labels carry the raw name (Telegram button
-    text is plain, not parse_mode=HTML). ``now`` is caller-supplied so each session's last-activity
+    message. Operator data (names / cwd) is HTML-escaped in the body; button labels carry the raw
+    name (Telegram button text is plain, not parse_mode=HTML). ``now`` is caller-supplied so each
+    session's last-activity
     relative age renders deterministically (the renderer stays pure — no wall-clock read)."""
     back = button("« Back", cb(CB_ENV, env_id))
     start_new = button("Start new", cb(CB_SESSION_START, env_id))

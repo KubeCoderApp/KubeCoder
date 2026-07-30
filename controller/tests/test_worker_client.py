@@ -76,6 +76,7 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
                 "sessions": [
                     {
                         "name": "claude",
+                        "title": "Reviewing the deploy chart",
                         "state": "running",
                         "mode": "interactive",
                         "cwd": "DesignAssistant",
@@ -83,6 +84,7 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
                     },
                     {
                         "name": "claude-2",
+                        "title": "Porting the title algorithm",
                         "state": "stopped",
                         "mode": "interactive",
                         "cwd": "DesignAssistant",

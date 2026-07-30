@@ -8,8 +8,8 @@ carries the restore-disambiguating ``status`` ({running, was-running}); the live
 view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
 two are deliberately disjoint closed sets (D2): ``was-running`` is the SIGTERM teardown
 marker and must never surface on a live list. The shared ``SessionView`` is reused by both
-the surface-③ list and the localhost list/connect-info; its optional ``summary`` is the
-localhost-only ``/resume``-style hint the controller never sees (D3). The ops are mostly
+the surface-③ list and the localhost list/connect-info; its required ``title`` is the
+worker-derived display label a session is named by (slice 126). The ops are mostly
 path-parameterized and response-only, but the **create** op now carries an optional
 ``cwd`` request input (``SessionStartRequest``) — the launch-cwd-picker widening of the
 original response-only stance (D104 amends D4); the other ops stay path-parameterized.
@@ -106,14 +106,17 @@ class SessionView(CamelModel):
     The list is unified across both session kinds (slice 075): every entry carries a
     **required** ``mode`` discriminator (``SessionMode``) that both the tmux projection and
     the headless projection set explicitly.
+
+    ``title`` is the worker-derived display label (slice 126). It is required and never empty,
+    so a consumer renders it verbatim; the worker owns what it resolves to.
     """
 
     name: str
+    title: str  # required display label (slice 126); the worker derives it, never empty
     state: SessionState
     mode: SessionMode  # required kind discriminator (slice 075); both projections set it
     cwd: str
     last_activity_at: datetime
-    summary: str | None = None  # localhost-only /resume-style hint; absent by default
 
 
 class SessionListResponse(CamelModel):
@@ -160,7 +163,7 @@ class StatusSnapshot(CamelModel):
     ``starting`` → ``idle`` status, ``sessionId`` empty until the first turn) and by the
     unified ``GET /sessions/{name}`` (both kinds). One **flat** model, not a union: unions do
     not project to Go (the codegen ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,
-    ``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with
+    ``title``, ``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with
     ``SessionView`` so the status render has real fields); ``attached`` is interactive-only (a
     tmux client is attached) and ``status`` / ``turn`` / ``session_id`` / ``agent`` / ``model``
     are headless-only. Every kind-specific field is optional and defaults to ``None`` (a
@@ -168,6 +171,7 @@ class StatusSnapshot(CamelModel):
     """
 
     name: str
+    title: str  # required display label (slice 126); the worker derives it, never empty
     mode: SessionMode
     cwd: str
     last_activity_at: datetime

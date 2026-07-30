@@ -2206,6 +2206,7 @@ def test_runtime_state_empty_registry_is_valid() -> None:
 def _sample_session_view() -> SessionView:
     return SessionView(
         name="claude",
+        title="Investigating the failing round-trip test",
         state=SessionState.running,
         mode=SessionMode.interactive,
         cwd="proj",
@@ -2228,6 +2229,7 @@ def test_session_view_mode_is_required() -> None:
     # the discriminator dodges the CN-05 non-Go-zero-default guard: it has no default at all).
     payload = {
         "name": "claude",
+        "title": "Investigating the failing round-trip test",
         "state": "running",
         "cwd": "proj",
         "lastActivityAt": "2026-06-19T12:34:56Z",
@@ -2241,6 +2243,7 @@ def test_session_view_state_rejects_was_running() -> None:
     # TS-02-02
     payload = {
         "name": "claude",
+        "title": "Investigating the failing round-trip test",
         "state": "was-running",  # registry-only value, never a live state (D2)
         "mode": "interactive",
         "cwd": "proj",
@@ -2250,26 +2253,54 @@ def test_session_view_state_rejects_was_running() -> None:
         SessionView.model_validate(payload)
 
 
-def test_session_view_summary_absent_by_default() -> None:
-    # TS-02-03
+def test_session_view_title_round_trips_camel_case() -> None:
+    # CT-07 (slice 126): `title` rides the dump under its own single-word alias and survives the
+    # parse — the successor to the retired `summary` round-trip.
     view = _sample_session_view()
-    assert view.summary is None
-    assert view.model_dump(by_alias=True)["summary"] is None
-
-
-def test_session_view_summary_round_trips_when_present() -> None:
-    # TS-02-04
-    view = SessionView(
-        name="claude",
-        state=SessionState.running,
-        mode=SessionMode.interactive,
-        cwd="proj",
-        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
-        summary="resume hint text",
-    )
     wire = view.model_dump(by_alias=True)
-    assert wire["summary"] == "resume hint text"
+    assert wire["title"] == "Investigating the failing round-trip test"
     assert SessionView.model_validate(wire) == view
+
+
+def test_session_view_title_is_required() -> None:
+    # CT-07/CT-17 (slice 126): the retired `summary` was OPTIONAL, so its successor asserts the
+    # opposite property — neither a construction nor a wire payload may omit `title`.
+    with pytest.raises(ValidationError):
+        SessionView(  # type: ignore[call-arg]
+            name="claude",
+            state=SessionState.running,
+            mode=SessionMode.interactive,
+            cwd="proj",
+            last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        )
+    with pytest.raises(ValidationError):
+        SessionView.model_validate(
+            {
+                "name": "claude",
+                "state": "running",
+                "mode": "interactive",
+                "cwd": "proj",
+                "lastActivityAt": "2026-06-19T12:34:56Z",
+            }
+        )
+
+
+def test_session_view_rejects_the_retired_summary_key() -> None:
+    # CT-07 (slice 126): `summary` is DELETED, not renamed — `extra="forbid"` turns a producer
+    # that still emits it into a parse error rather than a silently ignored key.
+    with pytest.raises(ValidationError):
+        SessionView.model_validate(
+            {
+                "name": "claude",
+                "title": "Investigating the failing round-trip test",
+                "state": "running",
+                "mode": "interactive",
+                "cwd": "proj",
+                "lastActivityAt": "2026-06-19T12:34:56Z",
+                "summary": "resume hint text",
+            }
+        )
+    assert "summary" not in SessionView.model_fields
 
 
 def test_session_list_response_round_trips() -> None:
@@ -2365,6 +2396,7 @@ def test_status_snapshot_headless_round_trips_camel_case() -> None:
     # to their camelCase wire keys (sessionId / lastActivityAt) and the enums to their slugs.
     snap = StatusSnapshot(
         name="claude",
+        title="Investigating the failing round-trip test",
         mode=SessionMode.headless,
         cwd="/work/DesignAssistant",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
@@ -2388,6 +2420,7 @@ def test_status_snapshot_interactive_kind_specific_fields_absent() -> None:
     # (status / turn / sessionId / agent / model) None — the kind-specific optionals default off.
     snap = StatusSnapshot(
         name="claude",
+        title="Investigating the failing round-trip test",
         mode=SessionMode.interactive,
         cwd="/work/DesignAssistant",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
@@ -2405,6 +2438,22 @@ def test_status_snapshot_requires_shared_fields() -> None:
     # slice 075: name / mode / cwd / lastActivityAt are required on both kinds.
     with pytest.raises(ValidationError):
         StatusSnapshot.model_validate({"name": "claude", "mode": "headless"})
+
+
+def test_status_snapshot_title_is_required() -> None:
+    # CT-08 (slice 126): `title` joins that shared set rather than the kind-specific optionals —
+    # a snapshot complete in every other respect is rejected without it.
+    payload = {
+        "name": "claude",
+        "mode": "interactive",
+        "cwd": "/work/DesignAssistant",
+        "lastActivityAt": "2026-06-19T12:34:56Z",
+    }
+    with pytest.raises(ValidationError):
+        StatusSnapshot.model_validate(payload)
+    snap = StatusSnapshot.model_validate({**payload, "title": "Investigating the round-trip test"})
+    assert snap.title == "Investigating the round-trip test"
+    assert snap.model_dump(by_alias=True)["title"] == "Investigating the round-trip test"
 
 
 def test_headless_create_request_round_trips_and_renames_reasoning_effort() -> None:
@@ -2836,6 +2885,20 @@ def test_go_projection_carries_the_secret_catalog_problem_type() -> None:
         'const ProblemTypeSecretCatalogUnavailable ProblemType = "secret-catalog-unavailable"'
         in generated
     )
+
+
+def test_go_projection_carries_the_session_title_on_both_models() -> None:
+    # CT-07/CT-08 (slice 126): `title` projects as a required (non-pointer, no-omitempty) Go field
+    # on BOTH session-carrying models and the retired `summary` is gone. Same placement argument as
+    # the assertion above: the codegen guards drive in-memory builders and the drift gate is
+    # CI-only, so nothing but a text read of the COMMITTED projection reds on a skipped regen here.
+    repo_root = Path(__file__).resolve().parents[3]
+    generated = (repo_root / "worker/internal/contracts/contracts_gen.go").read_text()
+    for model in ("SessionView", "StatusSnapshot"):
+        start = generated.index(f"type {model} struct {{")
+        body = generated[start : generated.index("\n}\n", start)]
+        assert 'Title string `json:"title"`' in body
+        assert "Summary" not in body
 
 
 # --- rename request (slice 052) --------------------------------------------------------

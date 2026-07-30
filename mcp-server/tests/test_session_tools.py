@@ -106,10 +106,13 @@ def snapshot_json(
     mode: str = "headless",
     status: str | None = "idle",
     cwd: str = "/work/App",
+    title: str | None = None,
     **extra: Any,
 ) -> dict:
     body: dict[str, Any] = {
         "name": name,
+        # Required and never empty on the wire; an untitled session carries its name (R4).
+        "title": title or name,
         "mode": mode,
         "cwd": cwd,
         "lastActivityAt": "2026-06-16T18:40:11Z",
@@ -120,9 +123,11 @@ def snapshot_json(
     return body
 
 
-def session_view_json(name: str, state: str, mode: str, cwd: str) -> dict:
+def session_view_json(name: str, state: str, mode: str, cwd: str, title: str | None = None) -> dict:
     return {
         "name": name,
+        # Required and never empty on the wire; an untitled session carries its name (R4).
+        "title": title or name,
         "state": state,
         "mode": mode,
         "cwd": cwd,

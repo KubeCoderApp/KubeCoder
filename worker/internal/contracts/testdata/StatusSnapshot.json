@@ -1,1 +1,1 @@
-{"agent":"claude","attached":true,"cwd":"/work/DesignAssistant","lastActivityAt":"2026-06-19T12:34:56Z","mode":"headless","model":"sonnet","name":"claude","sessionId":"sess-abc123","status":"busy","turn":3}
+{"agent":"claude","attached":true,"cwd":"/work/DesignAssistant","lastActivityAt":"2026-06-19T12:34:56Z","mode":"headless","model":"sonnet","name":"claude","sessionId":"sess-abc123","status":"busy","title":"Investigating the failing round-trip test","turn":3}

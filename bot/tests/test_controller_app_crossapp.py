@@ -179,6 +179,7 @@ def test_list_sessions_round_trip(tmp_path: Path) -> None:
             sessions=[
                 SessionView(
                     name="claude",
+                    title="Reviewing the deploy chart",
                     state=SessionState.running,
                     mode=SessionMode.interactive,
                     cwd="DesignAssistant",
