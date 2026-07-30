@@ -563,8 +563,13 @@ _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 # nothing: Claude's own derivation truncates only its prompt-derived levels (at 200 units), so a
 # `customTitle` / `aiTitle` arrives at whatever length was written. The binding site is the
 # Sessions-list button label (plain text, _clamp_plain), where a long label costs the operator a
-# scroll; the session-detail body line (HTML, _clamp_escaped) shares this budget, so a row and its
-# detail cut at the same point.
+# scroll. The 60 counts RAW characters, not escaped ones: the session-detail body line clamps the
+# identical raw prefix (_clamp_raw_escaped) and escapes what survives, rather than bounding the
+# escaped form the way _clamp_escaped does for every other body field — so the row and its detail
+# cut at the same point, byte-identical, instead of merely sharing a number. Escaping after the cut
+# only grows the kept text (esc() never shrinks), and the worst case — 59 kept chars all `&` —
+# expands to under 300 rendered chars, an order of magnitude under Telegram's ~4096 limit alongside
+# the detail's other two lines.
 _SESSION_TITLE_BUDGET = 60
 
 
@@ -598,6 +603,18 @@ def _clamp_plain(raw: str, budget: int) -> str:
     ``&amp;`` on the button. Same visible contract otherwise — keep the start, one trailing
     ``…``."""
     return raw if len(raw) <= budget else f"{raw[: budget - 1]}…"
+
+
+def _clamp_raw_escaped(raw: str, budget: int) -> str:
+    """Clamp ``raw`` to ``budget`` **raw** characters — the identical cut :func:`_clamp_plain`
+    makes — then HTML-escape whatever survives, marking a cut with a literal trailing ``…``. For a
+    field that renders on both a button (:func:`_clamp_plain`) and an HTML body under the same
+    budget, this is what makes the two sites cut at the same point, byte-identical, rather than
+    merely under the same number: :func:`_clamp_escaped` bounds the **escaped** length instead,
+    which would let the two sites keep different raw prefixes. Only safe where the raw budget is
+    small enough that even the worst-case escape expansion clears the message limit by a wide
+    margin — not a general substitute for :func:`_clamp_escaped`."""
+    return esc(raw) if len(raw) <= budget else f"{esc(raw[: budget - 1])}…"
 
 
 def _tail_pre(tail: str, budget: int) -> str:
@@ -1204,7 +1221,7 @@ def session_detail(
     token = envtok(env_id)
     lines = [
         f"<b>{esc(session.name)}</b> — {esc(session.state.value)}",
-        _clamp_escaped(session.title, _SESSION_TITLE_BUDGET, keep_end=False),
+        _clamp_raw_escaped(session.title, _SESSION_TITLE_BUDGET),
         f"<code>{esc(_display_cwd(session.cwd))}</code> · "
         f"{esc(_relative_age(session.last_activity_at, now))}",
     ]

@@ -855,10 +855,10 @@ async def _tunnel(
 async def _list_and_stash(
     context: ContextTypes.DEFAULT_TYPE, env_id: str
 ) -> list[SessionView]:
-    """List the env's sessions and stash ``(env_id, sessions)`` under the env's token (D146). Every
-    render of a session view goes through here, so the ``<envtok>:<index>`` buttons on it always
-    index the list that was captured at that render — never a fresh GET, which could reorder
-    between render and tap."""
+    """List the env's sessions and stash ``(env_id, sessions)`` under the env's token (D146). This
+    is where a session's ``<envtok>:<index>`` is MINTED — every other screen addressed by that
+    index (the detail, both confirms) inherits it from the stash rather than re-listing, so a tap
+    always resolves the session the operator saw and never reorders between render and tap."""
     sessions = await _controller(context).list_sessions(env_id)
     _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
     return sessions

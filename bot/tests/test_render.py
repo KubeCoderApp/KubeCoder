@@ -2274,14 +2274,32 @@ def test_session_detail_untitled_session_shows_the_name_twice() -> None:  # CT-0
 
 def test_session_detail_title_is_escaped_and_capped() -> None:  # CT-13
     # The body line is HTML, so a markup-hostile title is escaped there (unlike the plain-text row
-    # label) and clamped to the same budget with a visible "…".
+    # label). The clamp cuts the same RAW prefix _clamp_plain would (task 04a) and escapes what
+    # survives — so the *rendered* line can run past _SESSION_TITLE_BUDGET when escaping expands it;
+    # what stays bounded is the kept raw prefix, asserted here directly.
     long_title = "<b>a&b</b> " + "y" * 200
     msg = render.session_detail("e-1", "0", make_session("claude", title=long_title), now=_NOW)
     assert "&lt;b&gt;a&amp;b&lt;/b&gt;" in msg.text
     assert "<b>a&b</b>" not in msg.text
     title_line = msg.text.split("\n")[1]
-    assert len(title_line) <= render._SESSION_TITLE_BUDGET
     assert title_line.endswith("…")
+    kept_raw = long_title[: render._SESSION_TITLE_BUDGET - 1]
+    assert title_line == f"{render.esc(kept_raw)}…"
+
+
+def test_session_list_and_detail_title_cut_at_the_same_raw_point() -> None:  # consult 5 / task 04a
+    # A markup-dense title used to show 59 raw chars on the row (_clamp_plain, raw-measured) but
+    # only 26 on the detail it opens (_clamp_escaped, escaped-measured) — this reds under that old
+    # measure mismatch. Both sites now cut the identical raw prefix; only the detail escapes it.
+    title = "A&B" * 25  # 75 raw chars; each "&" quintuples once escaped
+    session = make_session("claude", title=title)  # name distinct from title (CT-17 pattern)
+    row_label = _flat_text(render.sessions_view("e-1", [session]))[0]
+    title_line = render.session_detail("e-1", "0", session, now=_NOW).text.split("\n")[1]
+    assert row_label.endswith("…")
+    assert title_line.endswith("…")
+    kept_raw = row_label.removesuffix("…")
+    assert kept_raw == title[: render._SESSION_TITLE_BUDGET - 1]  # the row's own cut point
+    assert title_line == f"{render.esc(kept_raw)}…"  # the detail escapes that SAME raw prefix
 
 
 def test_session_detail_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)

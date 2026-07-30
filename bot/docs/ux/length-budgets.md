@@ -22,6 +22,13 @@ wide-expanding payload (all `<` → `&lt;`) is not over-trimmed to almost nothin
 or two passes. `keep_end=True` keeps the tail's end — where an error lands — and `keep_end=False`
 keeps the start, which is how a command reads.
 
+One field is bounded at **both** kinds of site: the session title labels a button (`_clamp_plain`)
+and, one tap later, is also the session detail's own body line. There the 60-char budget counts
+**raw** characters, not escaped ones — the detail clamps the identical raw prefix `_clamp_plain`
+would and escapes what survives, rather than bounding the escaped form the way every other body
+field does — so the row and its detail cut at the same point, byte-identical, instead of merely
+sharing a number.
+
 ## Per-field caps
 
 | Field                                   | Budget |
@@ -93,3 +100,9 @@ one is passed.
 
 The remaining sections are bounded by construction and need no arithmetic — the sync report's own
 worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
+
+The session detail screen is bounded by construction too, and is not part of this sweep (it is not
+the env card): it renders exactly three lines — name + state, the title, cwd + age — each
+individually clamped, and the raw-measured title clamp's worst case (a 59-char kept prefix of
+nothing but `&`) expands to under 300 rendered characters, leaving the whole message an order of
+magnitude under the 4096 limit.
