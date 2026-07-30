@@ -5,23 +5,26 @@ KubeCoder runs per-project dev environments in Kubernetes. Six components live i
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
 bot's twin), the shared **`kubecoder-contracts`** package, and the **vscode-extension** (session
 restore). The chart that deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`;
-the node it runs on is provisioned in `/work/Ansible`. The MVP is done; the repo runs in maintenance
-mode.
+the node it runs on is provisioned in `/work/Ansible` — a task that lands in one of those follows
+[`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md). The MVP is done;
+the repo runs in maintenance mode.
 
-**Every code change goes through the slice workflow** —
-`/triage` → `/plan-slice` → `/run-slice` (see
-[`docs/conventions/task-workflow.md`](docs/conventions/task-workflow.md)). Do not edit application
-code ad hoc unless the operator explicitly tells you to.
+**Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
+`/dev:run-slice` (the `dev` plugin's; its contract docs ship with the plugin). Do not edit
+application code ad hoc unless the operator explicitly tells you to.
+
+- Spec repo: ../KubeCoderSpecs
+- Slice testing strategy: docs/operations/slice-test-plan.md
+- Design philosophy: docs/conventions/change-discipline.md
 
 ## Specs + layout
 
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_slug/`
-(per-change slices — `slice.md` from triage, `tasks/` from planning; new slices land in
-`slices/backlog/`, completed ones move under `slices/completed/`, deferred/cancelled under
-`slices/{deferred,cancelled}/`, the MVP component docs under `slices/archive/`), `api/*.md` (the
-three wire contracts), `decisions.md` (the thin `DNNN` decision index — read before overruling
-anything). **Transient docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`,
-never in this repo.
+(per-change slices — new ones land in `slices/backlog/`, finished ones move under
+`slices/{completed,deferred,cancelled}/`, the MVP component docs under `slices/archive/`),
+`api/*.md` (the three wire contracts), `decisions.md` (the thin `DNNN` decision index — read
+before overruling anything). **Transient docs** (handovers, scratch plans) live in
+`../KubeCoderSpecs/handovers/`, never in this repo.
 
 **Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
