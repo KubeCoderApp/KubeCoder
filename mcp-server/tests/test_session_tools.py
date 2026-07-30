@@ -4,7 +4,8 @@ Covers the two layers: the shared lifecycle (two start verbs, list/get/end) and 
 drive tools (send/response/log/interrupt). Asserts the M1 **identity** invariant (the MCP
 ``session_id`` IS the ① ``name`` — never a UUID / never the empty headless ``session_id``), the
 **status/mode bridge** (coarse on the list, fine ``HeadlessStatus`` on a headless ``get_session``,
-coarse-not-``None`` on an interactive one), the M2 **start-cwd resolution**
+coarse-not-``None`` on an interactive one), the **display title** carried verbatim onto both
+readers' one shape, the M2 **start-cwd resolution**
 (project/cwd/neither/both), the **headless-only guard** (the drive tools reject an interactive
 session), and the **long-poll
 streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
@@ -154,6 +155,20 @@ def _tool_input_schema(context: Any, name: str) -> dict:
     return asyncio.run(_run())
 
 
+def _session_info_fields(context: Any, name: str) -> list[str]:
+    """The ``SessionInfo`` field list in a tool's derived **output** schema. ``get_session`` returns
+    the model directly so its schema is the model's; ``list_sessions`` returns a list, which FastMCP
+    wraps in a ``result`` array referencing a ``$defs`` entry."""
+
+    async def _run() -> list[str]:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            schema = next(t.outputSchema for t in tools.tools if t.name == name)
+            return list(schema.get("$defs", {}).get("SessionInfo", schema)["properties"])
+
+    return asyncio.run(_run())
+
+
 def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None = None):
     """A context whose default client answers the headless guard status GET and whose dedicated
     streaming client answers the response SSE — proving the response long-poll rides the streaming
@@ -274,6 +289,7 @@ def test_list_sessions_reports_coarse_state_and_name_as_id() -> None:
     rows = result.structuredContent["result"]
     assert rows[0] == {
         "session_id": "claude",
+        "title": "claude",  # the helper's default; the title itself is pinned below
         "cwd": "/work/App",
         "status": "running",
         "mode": "interactive",
@@ -295,6 +311,7 @@ def test_get_session_headless_surfaces_fine_status() -> None:
 
     assert result.structuredContent == {
         "session_id": "claude-2",
+        "title": "claude-2",  # the helper's default; the title itself is pinned below
         "cwd": "/work/App",
         "status": "busy",  # the fine HeadlessStatus, surfaced directly
         "mode": "headless",
@@ -319,6 +336,42 @@ def test_get_session_forwards_wait_ms() -> None:
     call_tool(context, "get_session", {"env": ENV, "session_id": NAME, "wait_ms": 5000})
 
     assert seen[-1]["params"]["waitMs"] == "5000"
+
+
+# --- the display title (slice 126) -----------------------------------------------------
+# Every title assertion drives the helpers with an explicit title **distinct from the name**: their
+# default is `title or name`, which an adapter mapping the name into the title field would satisfy.
+
+
+def test_list_sessions_carries_the_view_title() -> None:
+    body = {
+        "sessions": [
+            session_view_json(
+                "claude", "running", "interactive", "/work/App", title="Porting the algorithm"
+            )
+        ]
+    }
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "list_sessions", {"env": ENV})
+
+    assert result.structuredContent["result"][0]["title"] == "Porting the algorithm"
+
+
+def test_get_session_carries_the_snapshot_title() -> None:
+    body = snapshot_json(name="claude-2", title="Reviewing the deploy chart")
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": "claude-2"})
+
+    assert result.structuredContent["title"] == "Reviewing the deploy chart"
+
+
+def test_both_session_readers_emit_the_same_shape() -> None:  # one model, not two shapes
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    expected = ["session_id", "title", "cwd", "status", "mode"]
+    assert _session_info_fields(context, "list_sessions") == expected
+    assert _session_info_fields(context, "get_session") == expected
 
 
 # --- start-cwd resolution (M2) ---------------------------------------------------------

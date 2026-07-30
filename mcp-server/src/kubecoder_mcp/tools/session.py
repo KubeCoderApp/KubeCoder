@@ -93,9 +93,13 @@ class StartResult(BaseModel):
 
 class SessionInfo(BaseModel):
     """A ``list_sessions`` entry / a ``get_session`` view. ``project`` is intentionally omitted (the
-    075 ① shapes carry no launch-project field)."""
+    075 ① shapes carry no launch-project field).
+
+    ``title`` is the worker-derived display label, required and never empty on ① (slice 126), so
+    both construction sites pass it through verbatim and neither re-derives a fallback."""
 
     session_id: str
+    title: str
     cwd: str
     status: str
     mode: str
@@ -214,12 +218,15 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
     @mcp.tool()
     async def list_sessions(env: Env) -> list[SessionInfo]:
         """Enumerate an environment's sessions (both kinds). Each entry is
-        `{session_id, cwd, status, mode}`; `status` is the coarse `running`/`stopped` liveness and
-        `mode` is `interactive`/`headless`."""
+        `{session_id, title, cwd, status, mode}`; `title` is the session's human-readable name,
+        derived by the worker from the Claude transcript and falling back to the session name when
+        the transcript yields none; `status` is the coarse `running`/`stopped` liveness and `mode`
+        is `interactive`/`headless`."""
         response = await call_controller(controller.list_sessions(env))
         return [
             SessionInfo(
                 session_id=view.name,
+                title=view.title,
                 cwd=view.cwd,
                 status=view.state.value,
                 mode=view.mode.value,
@@ -241,11 +248,13 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> SessionInfo:
         """Get one session's current state, with optional wake-on-idle. `status` for a headless
         session is the fine `starting | idle | busy | interrupting | ended | error`; for an
-        interactive session it is the coarse `running`. Returns `{session_id, cwd, status,
-        mode}`."""
+        interactive session it is the coarse `running`. Returns `{session_id, title, cwd, status,
+        mode}`, where `title` is the session's human-readable name, derived by the worker from the
+        Claude transcript and falling back to the session name when the transcript yields none."""
         snapshot = await call_controller(controller.get_session_status(env, session_id, wait_ms))
         return SessionInfo(
             session_id=snapshot.name,
+            title=snapshot.title,
             cwd=snapshot.cwd,
             status=_snapshot_status(snapshot),
             mode=snapshot.mode.value,

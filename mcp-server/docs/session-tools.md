@@ -30,7 +30,13 @@ until the first turn completes. A handle that was the UUID would be unusable on 
 
 ## `status` means two different things, and never `None`
 
-`mode` passes straight through — `interactive` or `headless`. `status` is derived:
+`mode` and `title` pass straight through. `mode` is `interactive` or `headless`; `title` is the
+worker-derived display label — Claude's own resume-list title read from the session's transcript,
+else the session's name — which ① types as required, so both tools carry it verbatim and neither
+re-derives the fallback ([the worker's derivation](../../worker/docs/sessions/session-title.md)). It
+is a label and not a handle: the `session_id` above is what the other tools take.
+
+`status` is derived:
 
 - **`list_sessions`** reports the **coarse** liveness `running` / `stopped`. The unified list does
   not carry the fine enum at all.
