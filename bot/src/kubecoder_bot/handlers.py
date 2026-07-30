@@ -52,7 +52,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ProblemType, SyncMode, TunnelState
+from kubecoder_contracts import ProblemType, SessionView, SyncMode, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -705,6 +705,9 @@ async def _dispatch_callback(
         await _tunnel(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSIONS:
         await _sessions(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSION:  # render only — the session comes off the stash, no call
+        token, _, idx_str = arg.partition(":")
+        await _session_detail(context, chat_id, message_id, token, idx_str)
     elif verb == render.CB_SESSION_START:
         await _session_start(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSION_CWD:
@@ -849,18 +852,25 @@ async def _tunnel(
 # --- sessions ---------------------------------------------------------------------------
 
 
+async def _list_and_stash(
+    context: ContextTypes.DEFAULT_TYPE, env_id: str
+) -> list[SessionView]:
+    """List the env's sessions and stash ``(env_id, sessions)`` under the env's token (D146). Every
+    render of a session view goes through here, so the ``<envtok>:<index>`` buttons on it always
+    index the list that was captured at that render — never a fresh GET, which could reorder
+    between render and tap."""
+    sessions = await _controller(context).list_sessions(env_id)
+    _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
+    return sessions
+
+
 async def _sessions(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Open / refresh the Sessions list, and the re-render after every op. Stashes
-    ``(env_id, sessions)`` keyed by the env's token when it renders (D146), so the list's Stop/Clear
-    buttons — which carry only ``<envtok>:<index>`` — resolve the session the operator SAW on tap,
-    never a fresh GET (which could reorder). A transient edit-in-place sub-view off the (already
-    tracked) env-detail message."""
-    sessions = await _controller(context).list_sessions(env_id)
-    _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
-    view = render.sessions_view(env_id, sessions, now=datetime.now(UTC))
-    await send_or_edit(context.bot, chat_id, view, message_id)
+    """Open / refresh the Sessions list — one row per session, each opening that session's detail.
+    A transient edit-in-place sub-view off the (already tracked) env-detail message."""
+    sessions = await _list_and_stash(context, env_id)
+    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
 
 
 async def _session_start(
@@ -924,11 +934,13 @@ async def _session_start_cwd(
 
 def _session_ref(
     context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str
-) -> tuple[str, str | None] | None:
-    """Resolve a session tap's ``(env_id, name)`` off the token-keyed session stash. ``None`` on a
+) -> tuple[str, SessionView | None] | None:
+    """Resolve a session tap's ``(env_id, session)`` off the token-keyed session stash — the single
+    resolver behind every ``<envtok>:<index>`` session verb (detail, confirm, op). ``None`` on a
     token **miss** (→ non-env-specific recovery); ``(env_id, None)`` on a **hit** whose index is out
-    of range (the list shrank → re-render that env's list). The ``name`` comes from the stash — the
-    exact identity the operator saw at that row — and is handed to the controller intact."""
+    of range (the list shrank → re-render that env's list). The session comes from the stash — the
+    exact row the operator saw — so its name reaches the controller intact and its fields render
+    without a second GET."""
     stashed = _stash_get(context.chat_data, _SESSION_STASH, token)
     if stashed is None:
         return None
@@ -941,7 +953,30 @@ def _session_ref(
     # wrap around (``sessions[-1]`` is the LAST session, not an error), which would let a
     # never-legitimately-emitted negative index silently resolve to the wrong row instead of
     # degrading.
-    return (env_id, sessions[i].name) if 0 <= i < len(sessions) else (env_id, None)
+    return (env_id, sessions[i]) if 0 <= i < len(sessions) else (env_id, None)
+
+
+async def _session_detail(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    token: str,
+    idx_str: str,
+) -> None:
+    """Tap a Sessions-list row → render that session's detail in place. Render-only: the session
+    is the stashed row itself (there is no per-session GET on surface ①, and re-listing would
+    re-order under the index). Degrades like every other session verb — a token miss recovers, a
+    hit whose session is gone re-renders that env's list."""
+    ref = _session_ref(context, token, idx_str)
+    if ref is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    env_id, session = ref
+    if session is None:
+        await _sessions(context, chat_id, message_id, env_id)
+        return
+    detail = render.session_detail(env_id, idx_str, session, now=datetime.now(UTC))
+    await send_or_edit(context.bot, chat_id, detail, message_id)
 
 
 async def _session_confirm(
@@ -960,11 +995,12 @@ async def _session_confirm(
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
         return
-    env_id, name = ref
-    if name is None:  # env known but the session is gone (list shrank) → re-render its list
+    env_id, session = ref
+    if session is None:  # env known but the session is gone (list shrank) → re-render its list
         await _sessions(context, chat_id, message_id, env_id)
         return
-    await send_or_edit(context.bot, chat_id, render_fn(env_id, idx_str, name), message_id)
+    confirm = render_fn(env_id, idx_str, session.name)
+    await send_or_edit(context.bot, chat_id, confirm, message_id)
 
 
 async def _session_op(
@@ -975,20 +1011,30 @@ async def _session_op(
     idx_str: str,
     action,
 ) -> None:
-    """The confirmed Stop/Clear (``sessok`` / ``sescok`` tap): resolve the exact ``(env_id, name)``
-    off the stash and call ``action`` (``stop_session`` / ``clear_session``) with the intact name,
-    then re-render the list. A token miss recovers; a hit whose session is gone re-renders the list
-    and calls nothing."""
+    """The confirmed Stop/Clear (``sessok`` / ``sescok`` tap): resolve the exact session off the
+    stash and call ``action`` (``stop_session`` / ``clear_session``) with its name intact, then
+    re-list and land the operator back on **that session's detail**, re-rendered from the fresh
+    list so it reflects the new state (a cleared session keeps its slot). A session the op removed
+    is not in the fresh list, so that falls back to the list itself — the only screen left. A token
+    miss recovers; a hit whose session is already gone re-renders the list and calls nothing."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
         return
-    env_id, name = ref
-    if name is None:
+    env_id, session = ref
+    if session is None:
         await _sessions(context, chat_id, message_id, env_id)
         return
-    await action(env_id, name)
-    await _sessions(context, chat_id, message_id, env_id)
+    await action(env_id, session.name)
+    sessions = await _list_and_stash(context, env_id)
+    # The index is re-derived from the FRESH list, never carried over: the op can shift the rows,
+    # and the detail's own buttons address this same stash by index.
+    for i, fresh in enumerate(sessions):
+        if fresh.name == session.name:
+            detail = render.session_detail(env_id, str(i), fresh, now=datetime.now(UTC))
+            await send_or_edit(context.bot, chat_id, detail, message_id)
+            return
+    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
 
 
 # --- sync -------------------------------------------------------------------------------

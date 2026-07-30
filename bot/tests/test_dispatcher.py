@@ -1127,27 +1127,93 @@ def _op(name: str = "claude-2", state: SessionState = SessionState.running) -> S
     return SessionOpResult(name=name, state=state, session_id="sid")
 
 
-def test_open_sessions_lists(controller) -> None:  # TD-01
+def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
+    # The rows carry the TITLES (distinct from the names here, so a row rendering only the name
+    # would fail), each addressed <envtok>:<index> into the list this render stashed.
     controller.sessions = [
-        make_session("claude", state=SessionState.running),
-        make_session("claude-2", state=SessionState.stopped),
+        make_session("claude", title="Port the resume algorithm", state=SessionState.running),
+        make_session("claude-2", title="Rework the Sessions UX", state=SessionState.stopped),
     ]
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
         assert ("list_sessions", "e-1") in controller.calls
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # edited in place
-        text = d.rec.last_text()
-        assert "claude" in text and "claude-2" in text
+        assert d.rec.last_button_text()[:2] == [
+            "Port the resume algorithm",
+            "Rework the Sessions UX",
+        ]
         data = d.rec.last_callback_data()
         tok = render.envtok("e-1")
         assert cb(render.CB_SESSION_START, "e-1") in data
-        assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # "claude" is row 0, index-addressed
-        assert cb2(render.CB_SESSION_CLEAR, tok, "0") in data
+        assert cb2(render.CB_SESSION, tok, "0") in data  # "claude" is row 0, index-addressed
+        assert cb2(render.CB_SESSION, tok, "1") in data  # "claude-2" is row 1
         assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
         assert cb(render.CB_ENV, "e-1") in data  # Back
         # the list render stashed (env_id, sessions) keyed by the token so the taps resolve (D146)
         assert d.app.chat_data[CHAT_ID]["session_stash"][tok][0] == "e-1"
+
+    drive(controller, body)
+
+
+def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-01b / CT-13
+    # Tapping a row opens that session's detail — name, title, and Stop / Clear / « Back — with NO
+    # second controller call: the session is the stashed row itself (surface ① has no per-session
+    # GET), so the screen shows exactly what the operator tapped.
+    controller.sessions = [
+        make_session("claude", title="Port the resume algorithm"),
+        make_session("claude-2", title="Rework the Sessions UX"),
+    ]
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        before = list(controller.calls)
+        await d.tap(cb2(render.CB_SESSION, tok, "1"), message_id=80)  # tap row 1
+        assert controller.calls == before  # render-only: no list, no GET
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # edited in place
+        text = d.rec.last_text()
+        assert "claude-2" in text  # the session name
+        assert "Rework the Sessions UX" in text  # its title
+        assert "Port the resume algorithm" not in text  # row 1, not row 0
+        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
+        assert d.rec.last_callback_data() == [
+            cb2(render.CB_SESSION_STOP, tok, "1"),
+            cb2(render.CB_SESSION_CLEAR, tok, "1"),
+            cb(render.CB_SESSIONS, "e-1"),
+        ]
+
+    drive(controller, body)
+
+
+def test_session_detail_lost_token_recovers_never_acts(controller) -> None:  # D146 stale recovery
+    # A detail tap whose token has no stash (fresh chat / post-restart) can't recover the env id,
+    # so it degrades to the non-env-specific recovery terminal — no fetch, no action.
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION, render.envtok("e-1"), "0"), message_id=80)
+        assert not any(c[0] == "list_sessions" for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()
+        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs, not a session tap
+
+    drive(controller, body)
+
+
+def test_session_detail_out_of_range_index_relists_that_env(controller) -> None:  # D146
+    # A token HIT whose index is out of range (the list shrank) degrades WITHIN the known env: it
+    # re-lists and re-renders that env's Sessions list rather than recovering non-specifically.
+    controller.sessions = [make_session("claude", title="Port the resume algorithm")]
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # stash one row for e-1
+        await d.tap(cb2(render.CB_SESSION, tok, "9"), message_id=80)  # row 9 is out of range
+        assert [c for c in controller.calls if c[0] == "list_sessions"] == [
+            ("list_sessions", "e-1"),
+            ("list_sessions", "e-1"),  # the re-render's own list
+        ]
+        data = d.rec.last_callback_data()
+        assert cb(render.CB_SESSION_START, "e-1") in data  # the Sessions list, not the detail
+        assert cb2(render.CB_SESSION, tok, "0") in data
 
     drive(controller, body)
 
@@ -1236,10 +1302,10 @@ def test_pick_folder_starts_with_cwd_then_relists(controller) -> None:  # BT-02
             ("start_session", "e-1", "DesignAssistant/docs"),
             ("list_sessions", "e-1"),
         ]
-        # the final send is the Sessions list with the new session present
+        # the final send is the Sessions list with the new session present (an untitled session's
+        # title is its name, so that is what its row reads)
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        text = d.rec.last_text()
-        assert "claude-2" in text
+        assert d.rec.last_button_text()[:2] == ["claude", "claude-2"]
         assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
 
     drive(controller, body)
@@ -1335,19 +1401,23 @@ def test_pick_folder_out_of_range_index_reopens_that_envs_picker(controller) -> 
 
 
 def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04
-    controller.sessions = [make_session("claude")]
+    # The full operator path: list → the session's detail → Stop → confirm → yes. The stop removes
+    # the session, so the fresh list has no detail to return to and the list is what's rendered.
+    controller.sessions = [make_session("claude", title="Port the resume algorithm")]
 
     async def body(d) -> None:
         tok = render.envtok("e-1")
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list → stash the row
-        await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=80)  # tap Stop on row 0
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # open row 0's detail
+        await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=80)  # tap Stop on the detail
         # the confirm is shown; nothing called yet
         data = d.rec.last_callback_data()
         assert cb2(render.CB_SESSION_STOP_OK, tok, "0") in data  # Yes, same envtok:index
-        assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel
+        assert cb2(render.CB_SESSION, tok, "0") in data  # Cancel → back to the detail
         assert "claude" in d.rec.last_text()  # the name is resolved from the stash for display
         assert not any(c[0] == "stop_session" for c in controller.calls)
 
+        controller.sessions = []  # the stop removed it
         await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=80)
         ops = [c for c in controller.calls if c[0] in ("stop_session", "list_sessions")]
         # the exact name is resolved off the stash and handed to the controller intact
@@ -1356,17 +1426,23 @@ def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD
             ("stop_session", "e-1", "claude"),
             ("list_sessions", "e-1"),  # the post-op re-render
         ]
+        # the session is gone from the fresh list, so the operator lands on the list itself
+        assert "no session" in d.rec.last_text().lower()
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
 
     drive(controller, body)
 
 
 def test_clear_confirm_then_yes_round_trips_hyphenated_name(controller) -> None:  # TD-05
+    # Clear keeps the session's slot, so the confirmed op lands the operator back on that
+    # session's detail, re-rendered from the fresh list.
     controller.session_op = _op("claude-2")
-    controller.sessions = [make_session("claude-2")]
+    controller.sessions = [make_session("claude-2", title="Rework the Sessions UX")]
 
     async def body(d) -> None:
         tok = render.envtok("e-1")
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list (claude-2 @ 0)
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # open its detail
         await d.tap(cb2(render.CB_SESSION_CLEAR, tok, "0"), message_id=80)
         data = d.rec.last_callback_data()
         assert cb2(render.CB_SESSION_CLEAR_OK, tok, "0") in data
@@ -1380,22 +1456,58 @@ def test_clear_confirm_then_yes_round_trips_hyphenated_name(controller) -> None:
             ("clear_session", "e-1", "claude-2"),
             ("list_sessions", "e-1"),
         ]
+        # back on the detail, re-rendered from the fresh list
+        assert "claude-2" in d.rec.last_text()
+        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
 
     drive(controller, body)
 
 
-def test_cancel_on_confirm_makes_no_op_call_and_relists(controller) -> None:  # TD-06
-    controller.sessions = [make_session("claude")]
+def test_post_op_detail_index_comes_from_the_fresh_list(controller) -> None:  # D146
+    # The post-op detail is addressed by the session's index in the FRESH list, not the index the
+    # tap carried: the op can shift the rows, and the detail's own buttons index the new stash.
+    controller.session_op = _op("claude-2")
+    controller.sessions = [
+        make_session("claude", title="Port the resume algorithm"),
+        make_session("claude-2", title="Rework the Sessions UX"),
+    ]
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb2(render.CB_SESSION, tok, "1"), message_id=80)  # claude-2 is row 1
+        # while the confirm is on screen the first session goes away, so the clear's re-list
+        # returns claude-2 at row 0
+        controller.sessions = [make_session("claude-2", title="Rework the Sessions UX")]
+        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, tok, "1"), message_id=80)
+        assert ("clear_session", "e-1", "claude-2") in controller.calls
+        assert d.rec.last_callback_data() == [
+            cb2(render.CB_SESSION_STOP, tok, "0"),  # re-derived: row 0 in the fresh list
+            cb2(render.CB_SESSION_CLEAR, tok, "0"),
+            cb(render.CB_SESSIONS, "e-1"),
+        ]
+        # and the stash the new buttons index was refreshed alongside it
+        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][tok][1]] == ["claude-2"]
+
+    drive(controller, body)
+
+
+def test_cancel_on_confirm_makes_no_op_call_and_returns_to_the_detail(controller) -> None:  # TD-06
+    controller.sessions = [make_session("claude", title="Port the resume algorithm")]
 
     async def body(d) -> None:
         tok = render.envtok("e-1")
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list → stash
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # open the detail
         await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=80)  # confirm shown
-        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # Cancel → re-list
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # Cancel → the detail
         assert not any(c[0] == "stop_session" for c in controller.calls)
-        assert ("list_sessions", "e-1") in controller.calls
-        # the Sessions view is shown again (Start-new present)
-        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
+        # the detail is rendered again, off the stash — the list was fetched once, at the start
+        assert [c for c in controller.calls if c[0] == "list_sessions"] == [
+            ("list_sessions", "e-1")
+        ]
+        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
+        assert "Port the resume algorithm" in d.rec.last_text()
 
     drive(controller, body)
 

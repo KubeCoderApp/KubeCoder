@@ -8,8 +8,8 @@ Click-first (D040): everything actionable is a button carrying a compact ``callb
 generation token plus an index into the chat's ephemeral candidate list (repo names can be long, and
 a superseded picker's tap must miss rather than resolve its index against a rewritten list, #269);
 single-arg env actions embed the bounded ``envId``
-directly; and the two-argument env sub-item actions (session stop/clear, launch-cwd pick) are
-addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
+directly; and the two-argument env sub-item actions (session detail, session stop/clear,
+launch-cwd pick) are addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
 (:func:`envtok`) plus an index into a per-chat stash keyed by that token, so a max-slug env id
 never overflows 64 bytes and a stale/foreign tap can never resolve to another env (D146).
 Buttons are :class:`telegram.InlineKeyboardButton`; :class:`RenderedMessage` carries the rows,
@@ -70,6 +70,7 @@ CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
 CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe /work + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list (env-id inline: entry point)
+CB_SESSION = "sesd"  # sesd:<envtok>:<index> — one session's detail (render-only, by stash index)
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the launch-folder picker)
 CB_SESSION_CWD = "sescw"  # sescw:<envtok>:<index> — pick a launch folder by stash index
 CB_SESSION_STOP = "sess"  # sess:<envtok>:<index> — ask to confirm stop (session by stash index)
@@ -558,6 +559,15 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 
+# A session title is free text lifted out of a Claude transcript, and the contract bounds it at
+# nothing: Claude's own derivation truncates only its prompt-derived levels (at 200 units), so a
+# `customTitle` / `aiTitle` arrives whatever length the operator or the model wrote. It is rendered
+# in two places that need different clamps — a Sessions-list button label (plain text, clamped by
+# _clamp_plain) and the session-detail body line (HTML, clamped by _clamp_escaped) — and both use
+# this one budget, so a row and its detail cut at the same point. Sized for the button: a longer
+# label wraps into a keyboard the operator has to scroll past rather than read.
+_SESSION_TITLE_BUDGET = 60
+
 
 def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
     """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
@@ -580,6 +590,15 @@ def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
         over = max(1, min(int((escaped - body_budget) / ratio), len(keep) - 1))
         keep = keep[over:] if keep_end else keep[:-over]
     return f"…{esc(keep)}" if keep_end else f"{esc(keep)}…"
+
+
+def _clamp_plain(raw: str, budget: int) -> str:
+    """Clamp a free string for a **button label** to ``budget`` chars, marking the cut with a
+    literal ``…``. Telegram button text is plain — never ``parse_mode=HTML`` — so unlike the body
+    clamp :func:`_clamp_escaped` this must NOT escape: an escaped label would put a literal
+    ``&amp;`` on the button. Same visible contract otherwise — keep the start, one trailing
+    ``…``."""
+    return raw if len(raw) <= budget else f"{raw[: budget - 1]}…"
 
 
 def _tail_pre(tail: str, budget: int) -> str:
@@ -1127,15 +1146,22 @@ def _display_cwd(cwd: str) -> str:
     return cwd
 
 
-def sessions_view(
-    env_id: str, sessions: list[SessionView], *, now: datetime
-) -> RenderedMessage:
-    """The Sessions list for a running env — one block per session + per-session Stop/Clear,
-    plus Start-new / Refresh / Back. A transient sub-view edited in place off the env-detail
-    message. Operator data (names / cwd) is HTML-escaped in the body; button labels carry the raw
-    name (Telegram button text is plain, not parse_mode=HTML). ``now`` is caller-supplied so each
-    session's last-activity
-    relative age renders deterministically (the renderer stays pure — no wall-clock read)."""
+def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
+    """The Sessions list for a running env: one tappable row per session opening its detail, plus
+    Start-new / Refresh / Back. The env list → env detail shape, one level down (#346) — the row
+    is the whole entry, so the body is a count header and nothing per-session.
+
+    **The row's label is the session's title**, which is what makes two sessions told apart from
+    the list alone (slice 126 R6). It is rendered verbatim through :func:`_clamp_plain` (button
+    text is plain, not parse_mode=HTML) and bounded by :data:`_SESSION_TITLE_BUDGET`; the wire
+    field is required and never empty — an untitled session carries its own name — so there is no
+    fallback here. Keeping the per-session detail off the body is also what keeps this view's
+    length independent of the session count: labels do not count against Telegram's ~4096-char
+    message limit.
+
+    Each row addresses its session by INDEX into this exact list under the env's token — the
+    handler stashes ``(env_id, sessions)`` keyed by that token when it renders, so a tap resolves
+    the session the operator SAW (D146); the env id stays out of the ≤64-byte callback_data."""
     back = button("« Back", cb(CB_ENV, env_id))
     start_new = button("Start new", cb(CB_SESSION_START, env_id))
     refresh = button("Refresh", cb(CB_SESSIONS, env_id))
@@ -1144,26 +1170,51 @@ def sessions_view(
             "<b>No sessions</b>\nNo sessions yet — start one below.",
             [[start_new, refresh], [back]],
         )
-    # Each Stop/Clear addresses its session by INDEX into this exact list, under the env's token —
-    # the handler stashes ``(env_id, sessions)`` keyed by that token when it renders, resolving the
-    # name from the stash on tap (D146); the env id stays out of the ≤64-byte callback_data.
     token = envtok(env_id)
-    lines = [f"<b>Sessions</b> ({len(sessions)})"]
-    rows: list[list[InlineKeyboardButton]] = []
-    for i, s in enumerate(sessions):
-        lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
-        lines.append(
-            f"<code>{esc(_display_cwd(s.cwd))}</code> · "
-            f"{esc(_relative_age(s.last_activity_at, now))}"
-        )
-        rows.append(
-            [
-                button(f"Stop {s.name}", cb2(CB_SESSION_STOP, token, str(i))),
-                button(f"Clear {s.name}", cb2(CB_SESSION_CLEAR, token, str(i))),
-            ]
-        )
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            button(
+                _clamp_plain(s.title, _SESSION_TITLE_BUDGET),
+                cb2(CB_SESSION, token, str(i)),
+            )
+        ]
+        for i, s in enumerate(sessions)
+    ]
     rows.append([start_new, refresh])
     rows.append([back])
+    return RenderedMessage(f"<b>Sessions</b> ({len(sessions)})", rows)
+
+
+def session_detail(
+    env_id: str, index: str, session: SessionView, *, now: datetime
+) -> RenderedMessage:
+    """One session's detail screen, opened from a Sessions-list row (#346): the session's name and
+    state, its title, its cwd and last-activity age, then Stop / Clear / « Back to the list. It is
+    to :func:`sessions_view` what :func:`env_detail` is to :func:`env_list`, with one difference —
+    a :class:`SessionView` only ever arrives as a list element, so this screen is addressed by the
+    same ``<envtok>:<index>`` pair as the row it came from and hands that pair to both of its
+    actions (D146), keeping the operator's row resolvable through the confirm and back again.
+
+    The name and the title are separate lines because they answer different questions: which slot
+    (``claude``, ``claude-2``, …) and which conversation. ``title`` is rendered verbatim — the wire
+    field is required and never empty, an untitled session carrying its own name, so the fallback
+    lives in the worker's derivation and is not repeated here (slice 126 R4); an untitled session
+    therefore reads the same string twice. ``now`` is caller-supplied so the relative age renders
+    deterministically (the renderer stays pure — no wall-clock read)."""
+    token = envtok(env_id)
+    lines = [
+        f"<b>{esc(session.name)}</b> — {esc(session.state.value)}",
+        _clamp_escaped(session.title, _SESSION_TITLE_BUDGET, keep_end=False),
+        f"<code>{esc(_display_cwd(session.cwd))}</code> · "
+        f"{esc(_relative_age(session.last_activity_at, now))}",
+    ]
+    rows = [
+        [
+            button("Stop", cb2(CB_SESSION_STOP, token, index)),
+            button("Clear", cb2(CB_SESSION_CLEAR, token, index)),
+        ],
+        [button("« Back", cb(CB_SESSIONS, env_id))],
+    ]
     return RenderedMessage("\n".join(lines), rows)
 
 
@@ -1171,11 +1222,11 @@ def launch_cwd_picker(env_id: str, cwds: list[str]) -> RenderedMessage:
     """The launch-folder picker shown when Start-new has candidate folders (BT-01/BT-02). One
     tappable row per candidate, addressed by its **index** into ``cwds`` (the handler stashes the
     list in ``chat_data`` and resolves the index on tap), then a ``« Back`` → the Sessions list
-    (``cb(CB_SESSIONS, env_id)``, matching the session stop/clear confirms).
+    (``cb(CB_SESSIONS, env_id)``): the picker is opened from the list, so it backs out to it.
 
     The candidates arrive **already** ``/work``-relative (D087 display form), so each row's button
     label is the candidate path **verbatim** — not passed through ``_display_cwd`` (that helper is
-    for the absolute recorded cwds on the session-list lines). Button labels are plain text
+    for the absolute recorded cwd on a session's detail). Button labels are plain text
     (Telegram button text is not parse_mode=HTML), so the raw path is the label. Candidates render
     in the order given (primary first); there is no synthetic ``/work`` / default entry. The body
     text carries no candidate paths (only the title + prompt), so it needs no per-path escaping."""
@@ -1191,9 +1242,10 @@ def launch_cwd_picker(env_id: str, cwds: list[str]) -> RenderedMessage:
 
 def session_stop_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
     """Confirm stopping the session at ``index`` in the stashed list (its ``name`` is resolved
-    from the stash for display). The affirmative re-uses the same ``<envtok>:<index>`` addressing
-    as the list button, so the confirmed stop resolves the exact session the operator saw; the
-    « Back is the env-id-inline route to the Sessions list (D146)."""
+    from the stash for display). Both controls carry the same ``<envtok>:<index>`` addressing as
+    the detail screen this is raised from, so the confirmed stop resolves the exact session the
+    operator saw and the « Back returns to **that session's detail** — the relationship
+    :func:`delete_confirm` has to :func:`env_detail`, one level down (D146)."""
     text = (
         f"Stop session <b>{esc(name)}</b>?\n"
         "This removes the session and its slot; it won't be restored."
@@ -1201,7 +1253,7 @@ def session_stop_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
     buttons = [
         [
             button("Yes, stop", cb2(CB_SESSION_STOP_OK, envtok(env_id), index)),
-            button("« Back", cb(CB_SESSIONS, env_id)),
+            button("« Back", cb2(CB_SESSION, envtok(env_id), index)),
         ]
     ]
     return RenderedMessage(text, buttons)
@@ -1217,7 +1269,7 @@ def session_clear_confirm(env_id: str, index: str, name: str) -> RenderedMessage
     buttons = [
         [
             button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, envtok(env_id), index)),
-            button("« Back", cb(CB_SESSIONS, env_id)),
+            button("« Back", cb2(CB_SESSION, envtok(env_id), index)),
         ]
     ]
     return RenderedMessage(text, buttons)

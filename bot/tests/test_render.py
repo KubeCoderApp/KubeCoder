@@ -77,11 +77,12 @@ def test_callback_verb_slugs_are_unique() -> None:  # slice 030 — verb-uniquen
 # A max-slug env id is the TRUE controller-minted worst case: MAX_SLUG_LEN (50) + "-<6hex>" = 57.
 _MAX_ENV_ID = "x" * 50 + "-a3efb1"
 
-# Every two-argument cb2 verb (the five session verbs) — the set that would overflow 64 bytes with
-# an inline env id, so each is re-addressed by <envtok>:<idx>. The two dead-weight verbs used to
-# belong here; their replacement, the issues notification's Clean up, addresses a WHOLE env, so it
-# is a plain single-arg verb with the env id inline and is covered by the cb guard below.
+# Every two-argument cb2 verb (the six env sub-item verbs) — the set that would overflow 64 bytes
+# with an inline env id, so each is re-addressed by <envtok>:<idx>. The two dead-weight verbs used
+# to belong here; their replacement, the issues notification's Clean up, addresses a WHOLE env, so
+# it is a plain single-arg verb with the env id inline and is covered by the cb guard below.
 _CB2_VERBS = [
+    render.CB_SESSION,
     render.CB_SESSION_STOP,
     render.CB_SESSION_STOP_OK,
     render.CB_SESSION_CLEAR,
@@ -136,10 +137,11 @@ def test_envtok_is_deterministic_distinct_and_not_the_bare_suffix() -> None:  # 
 
 
 def test_every_env_sub_item_view_fits_64_bytes_at_max_slug_env() -> None:  # R9 — max-slug fixture
-    # The whole point: the Sessions view, both confirms, the launch-cwd picker — every cb2 verb —
-    # produce callback_data ≤64 UTF-8 bytes for a fully supported (57-char) env id, where the old
-    # inline-env-id shape overflowed. The issues notification rides along because it is the view
-    # that REPLACED a cb2 one: its Clean up carries the env id inline, and 57 chars + "cln:" fits.
+    # The whole point: the Sessions view, the session detail, both confirms, the launch-cwd picker
+    # — every cb2 verb — produce callback_data ≤64 UTF-8 bytes for a fully supported (57-char) env
+    # id, where the old inline-env-id shape overflowed. The issues notification rides along because
+    # it is the view that REPLACED a cb2 one: its Clean up carries the env id inline, and 57 chars
+    # + "cln:" fits.
     env = make_env(
         _MAX_ENV_ID,
         status=EnvStatus.running,
@@ -147,7 +149,8 @@ def test_every_env_sub_item_view_fits_64_bytes_at_max_slug_env() -> None:  # R9 
         cleanup_pending=True,
     )
     views = [
-        render.sessions_view(_MAX_ENV_ID, [make_session("claude")], now=_NOW),
+        render.sessions_view(_MAX_ENV_ID, [make_session("claude")]),
+        render.session_detail(_MAX_ENV_ID, "0", make_session("claude"), now=_NOW),
         render.session_stop_confirm(_MAX_ENV_ID, "0", "claude"),
         render.session_clear_confirm(_MAX_ENV_ID, "0", "claude"),
         render.launch_cwd_picker(_MAX_ENV_ID, ["DesignAssistant"]),
@@ -1941,8 +1944,9 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.kill_confirm("e-1", "e-1"),  # kill-confirm cancel
         render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
         render.rename_not_applied("e-1"),  # retired rename prompt « Back (slice 085)
-        render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
-        render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
+        render.sessions_view("e-1", [make_session("claude")]),  # sessions-list back
+        render.sessions_view("e-1", []),  # empty sessions-list back
+        render.session_detail("e-1", "0", make_session("claude"), now=_NOW),  # detail back
         render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
         render.session_clear_confirm("e-1", "0", "claude"),  # session clear-confirm cancel
         render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),  # sync-restart back
@@ -1966,10 +1970,10 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         assert "«" not in labels, labels
 
 
-def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
-    # Only the label changed: every back/cancel control's callback navigation TARGET is the same
-    # as before the relabel (the env-detail back → the env list, the confirm cancels → their
-    # parent view). Pairs the rendered « Back label with the callback_data it must still carry.
+def test_back_button_navigation_targets() -> None:  # BT-04
+    # Every back/cancel control's callback navigation TARGET, pinned against the routing table in
+    # docs/ux/navigation.md: a confirm cancels back to the screen it was raised from, and a
+    # sub-view backs out one level. Changing a row here is changing that table.
     cases = [
         (render.env_detail(ready_env("e-1")), cb(render.CB_MENU, "ls")),  # → env list
         (render.repo_picker([repo_item("a/b")], title="t", token="g"), cb(render.CB_MENU, "help")),
@@ -1982,9 +1986,25 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
         (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
         # the retired prompt keeps the SAME target — it is still that env's tracked view (slice 085)
         (render.rename_not_applied("e-1"), cb(render.CB_ENV, "e-1")),
-        (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
-        (render.session_stop_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),
-        (render.session_clear_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),
+        (render.sessions_view("e-1", [make_session("claude")]), cb(render.CB_ENV, "e-1")),
+        # the session detail backs out to the list; both its confirms back out to IT (the
+        # delete_confirm → env_detail relationship, one level down)
+        (
+            render.session_detail("e-1", "0", make_session("claude"), now=_NOW),
+            cb(render.CB_SESSIONS, "e-1"),
+        ),
+        (
+            render.session_stop_confirm("e-1", "0", "claude"),
+            cb2(render.CB_SESSION, render.envtok("e-1"), "0"),
+        ),
+        (
+            render.session_clear_confirm("e-1", "0", "claude"),
+            cb2(render.CB_SESSION, render.envtok("e-1"), "0"),
+        ),
+        (
+            render.launch_cwd_picker("e-1", ["DesignAssistant"]),
+            cb(render.CB_SESSIONS, "e-1"),
+        ),
         (
             render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),
             cb(render.CB_ENV, "e-1"),
@@ -2021,7 +2041,8 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.stop_confirm("e-1", "e-1"),
         render.kill_confirm("e-1", "e-1"),
         render.rename_prompt("e-1", "e-1"),  # slice 052: Clear / « Back plain text
-        render.sessions_view("e-1", [make_session("claude")], now=_NOW),
+        render.sessions_view("e-1", [make_session("claude")]),
+        render.session_detail("e-1", "0", make_session("claude"), now=_NOW),
         render.session_stop_confirm("e-1", "0", "claude"),
         render.session_clear_confirm("e-1", "0", "claude"),
         render.sync_restart_dialog(
@@ -2173,73 +2194,127 @@ def test_not_running_detail_omits_sessions() -> None:  # TR-02
         assert not any(d == ses or d.startswith(ses + ":") for d in data)
 
 
-def test_sessions_view_lists_each_session() -> None:  # TR-03
+def test_sessions_view_rows_are_titles_opening_the_detail() -> None:  # TR-03 / CT-13 / CT-14
+    # One row per session, labelled with the session's TITLE (R6: the list alone tells two
+    # sessions apart), each opening that session's detail addressed <envtok>:<index>. The titles
+    # differ from the names, so a row rendering only the name would fail this.
     sessions = [
-        make_session("claude", state=SessionState.running, cwd="DesignAssistant"),
-        make_session("claude-2", state=SessionState.stopped, cwd="DesignAssistant"),
+        make_session("claude", title="Port the resume algorithm", state=SessionState.running),
+        make_session("claude-2", title="Rework the Sessions UX", state=SessionState.stopped),
     ]
-    msg = render.sessions_view("e-1", sessions, now=_NOW)
-    # text: name + state + cwd + coarse relative age per session, and the absolute ISO timestamp
-    # is gone (BT-01).
-    for s in sessions:
-        assert s.name in msg.text
-        assert s.state.value in msg.text
-        assert s.cwd in msg.text
-        assert s.last_activity_at.isoformat() not in msg.text
-    assert "5 minutes" in msg.text  # _NOW is +5 minutes from the default last_activity_at
-    data = _flat_data(msg)
-    # a Stop + a Clear per session (even the stopped one), addressed <envtok>:<index> — the env id
-    # is out of the callback_data and each button indexes the stashed list the operator saw (D146)
+    msg = render.sessions_view("e-1", sessions)
+    assert _flat_text(msg)[:2] == ["Port the resume algorithm", "Rework the Sessions UX"]
     tok = render.envtok("e-1")
-    assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # "claude" is row 0
-    assert cb2(render.CB_SESSION_CLEAR, tok, "0") in data
-    assert cb2(render.CB_SESSION_STOP, tok, "1") in data  # "claude-2" is row 1
-    assert cb2(render.CB_SESSION_CLEAR, tok, "1") in data
+    data = _flat_data(msg)
+    assert data[:2] == [cb2(render.CB_SESSION, tok, "0"), cb2(render.CB_SESSION, tok, "1")]
+    # the body is a count header only — no per-session block, and no per-session Stop/Clear pair
+    assert msg.text == "<b>Sessions</b> (2)"
+    assert not any(d.startswith(render.CB_SESSION_STOP + ":") for d in data)
+    assert not any(d.startswith(render.CB_SESSION_CLEAR + ":") for d in data)
     # Start-new + Refresh + Back
     assert cb(render.CB_SESSION_START, "e-1") in data
     assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh re-lists
     assert cb(render.CB_ENV, "e-1") in data  # Back to the env detail
 
 
-def test_sessions_view_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)
+def test_sessions_view_row_label_is_capped_and_not_html_escaped() -> None:  # CT-14
+    # A title is free text off a transcript: the row label is bounded by _SESSION_TITLE_BUDGET with
+    # a visible "…", and — button text being plain, not parse_mode=HTML — is NOT escaped, so an
+    # ampersand reaches the operator as itself rather than as "&amp;".
+    long_title = "A&B <fix> " + "x" * 200
+    msg = render.sessions_view("e-1", [make_session("claude", title=long_title)])
+    label = _flat_text(msg)[0]
+    assert len(label) == render._SESSION_TITLE_BUDGET
+    assert label.endswith("…")
+    assert label.startswith("A&B <fix> ")
+    assert "&amp;" not in label and "&lt;" not in label
+
+
+def test_sessions_view_untitled_session_rows_read_as_the_name() -> None:  # CT-06 / R4
+    # R4's outcome, observed at the surface: the worker substitutes the session name when the
+    # transcript resolves nothing, so an untitled session's title IS its name and the row reads
+    # exactly as it did before titles existed. The bot writes no `title or name` fallback.
+    msg = render.sessions_view("e-1", [make_session("claude-3", title="claude-3")])
+    assert _flat_text(msg)[0] == "claude-3"
+
+
+def test_session_detail_shows_name_title_cwd_and_age() -> None:  # CT-13
+    # The three things card #346 names — the session name, the title, and Stop / Clear / « Back —
+    # plus the cwd and relative age the list gave up. The title differs from the name, so a screen
+    # rendering only the name would fail.
+    session = make_session(
+        "claude-2",
+        title="Rework the Sessions UX",
+        state=SessionState.running,
+        cwd="/work/DesignAssistant",
+    )
+    msg = render.session_detail("e-1", "1", session, now=_NOW)
+    assert "<b>claude-2</b>" in msg.text  # the slot name
+    assert "running" in msg.text
+    assert "Rework the Sessions UX" in msg.text  # the title
+    assert "<code>DesignAssistant</code>" in msg.text  # cwd, /work-relative (D087)
+    assert "5 minutes" in msg.text  # _NOW is +5 minutes from the default last_activity_at
+    assert session.last_activity_at.isoformat() not in msg.text  # never an ISO timestamp
+    tok = render.envtok("e-1")
+    assert _flat_text(msg) == ["Stop", "Clear", "« Back"]
+    assert _flat_data(msg) == [
+        cb2(render.CB_SESSION_STOP, tok, "1"),  # both actions carry the row's own index
+        cb2(render.CB_SESSION_CLEAR, tok, "1"),
+        cb(render.CB_SESSIONS, "e-1"),  # Back to the Sessions list
+    ]
+
+
+def test_session_detail_untitled_session_shows_the_name_twice() -> None:  # CT-06 / R4
+    # The stated rule ("if it's empty, just show the session name") has ONE implementation, in the
+    # worker: the wire title of an untitled session IS its name, and the detail renders it
+    # verbatim. Both lines therefore read the same string — the operator's rule, not a defect.
+    msg = render.session_detail("e-1", "0", make_session("claude", title="claude"), now=_NOW)
+    assert msg.text.startswith("<b>claude</b> — running\nclaude\n")
+
+
+def test_session_detail_title_is_escaped_and_capped() -> None:  # CT-13
+    # The body line is HTML, so a markup-hostile title is escaped there (unlike the plain-text row
+    # label) and clamped to the same budget with a visible "…".
+    long_title = "<b>a&b</b> " + "y" * 200
+    msg = render.session_detail("e-1", "0", make_session("claude", title=long_title), now=_NOW)
+    assert "&lt;b&gt;a&amp;b&lt;/b&gt;" in msg.text
+    assert "<b>a&b</b>" not in msg.text
+    title_line = msg.text.split("\n")[1]
+    assert len(title_line) <= render._SESSION_TITLE_BUDGET
+    assert title_line.endswith("…")
+
+
+def test_session_detail_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)
     # A cwd under the literal /work/ prefix shows the segment after it; a nested path keeps the
     # remaining segments. Pass explicit absolute cwds (the production shape) — the shared
     # make_session default stays untouched.
-    sessions = [
-        make_session("claude", cwd="/work/DesignAssistant"),
-        make_session("claude-2", cwd="/work/a/b"),
-    ]
-    msg = render.sessions_view("e-1", sessions, now=_NOW)
-    assert "<code>DesignAssistant</code>" in msg.text
-    assert "<code>a/b</code>" in msg.text
-    # the absolute prefix is gone, never rendered as the full path
-    assert "/work/DesignAssistant" not in msg.text
-    assert "/work/a/b" not in msg.text
+    for cwd, shown in (("/work/DesignAssistant", "DesignAssistant"), ("/work/a/b", "a/b")):
+        text = render.session_detail("e-1", "0", make_session(cwd=cwd), now=_NOW).text
+        assert f"<code>{shown}</code>" in text
+        assert cwd not in text  # the absolute prefix is gone, never the full path
 
 
-def test_sessions_view_cwd_verbatim_cases() -> None:  # BT-01 (D087)
+def test_session_detail_cwd_verbatim_cases() -> None:  # BT-01 (D087)
     # /work itself, a non-/work path, the non-match /workshop, and a bare degenerate /work/
     # all render the absolute path verbatim (the trailing-slash guard mirrors the worker).
     for cwd in ("/work", "/home/me", "/workshop", "/work/"):
-        session = make_session("claude", cwd=cwd)
-        text = render.sessions_view("e-1", [session], now=_NOW).text
+        text = render.session_detail("e-1", "0", make_session(cwd=cwd), now=_NOW).text
         assert f"<code>{cwd}</code>" in text, cwd
     # The /work prefix-test is the literal "/work/" with trailing slash, so /workshop is never
     # mistaken for a child of /work and stripped to its tail.
-    text = render.sessions_view("e-1", [make_session("claude", cwd="/workshop")], now=_NOW).text
+    text = render.session_detail("e-1", "0", make_session(cwd="/workshop"), now=_NOW).text
     assert "<code>shop</code>" not in text
 
 
-def test_sessions_view_cwd_is_html_escaped() -> None:  # BT-01 (D087)
+def test_session_detail_cwd_is_html_escaped() -> None:  # BT-01 (D087)
     # The transformed cwd is still HTML-escaped exactly as the raw value was: an under-/work
     # segment carrying markup-significant chars is escaped after the prefix is stripped.
-    session = make_session("claude", cwd="/work/a&b/<x>")
-    text = render.sessions_view("e-1", [session], now=_NOW).text
+    text = render.session_detail("e-1", "0", make_session(cwd="/work/a&b/<x>"), now=_NOW).text
     assert "<code>a&amp;b/&lt;x&gt;</code>" in text
     assert "a&b/<x>" not in text
 
 
-def test_sessions_view_relative_age_units() -> None:  # BT-01
+def test_session_detail_relative_age_units() -> None:  # BT-01
     # The coarse single-unit relative age picks the largest unit that fits; correct sing/plural;
     # no "ago" suffix; "just now" under a minute. Each case is a known delta before _NOW.
     cases = [
@@ -2256,50 +2331,51 @@ def test_sessions_view_relative_age_units() -> None:  # BT-01
     ]
     for delta, expected in cases:
         session = make_session("claude", last_activity_at=_NOW - delta)
-        text = render.sessions_view("e-1", [session], now=_NOW).text
+        text = render.session_detail("e-1", "0", session, now=_NOW).text
         # the activity line is "<code>{cwd}</code> · {age}" — assert the exact age phrase + no "ago"
         assert f"· {expected}" in text, (delta, expected, text)
         assert "ago" not in text
 
 
-def test_sessions_view_relative_age_naive_last_activity_does_not_crash() -> None:  # M1
-    # A tz-naive last_activity_at (no offset) must not crash the sessions-list render: the
+def test_session_detail_relative_age_naive_last_activity_does_not_crash() -> None:  # M1
+    # A tz-naive last_activity_at (no offset) must not crash the session-detail render: the
     # renderer treats a naive datetime as UTC. Build a naive datetime 5 minutes before _NOW's
     # wall-clock and assert a sensible age renders (no TypeError on mixed naive/aware subtraction).
     naive = datetime(2026, 6, 16, 18, 25, 40)  # _NOW minus 5 minutes, tz-naive
     session = make_session("claude", last_activity_at=naive)
-    text = render.sessions_view("e-1", [session], now=_NOW).text
-    assert "· 5 minutes" in text
+    assert "· 5 minutes" in render.session_detail("e-1", "0", session, now=_NOW).text
 
 
-def test_sessions_view_two_arg_callback_round_trips_index_addressing() -> None:  # TR-04
-    # A hyphenated session name no longer rides the callback_data — the button carries only
-    # <verb>:<envtok>:<index>, so the name (any length) can't overflow 64 bytes and the dispatcher's
-    # colon partition still splits cleanly into (verb, envtok:index) → (envtok, index) (D146).
+def test_session_two_arg_callback_round_trips_index_addressing() -> None:  # TR-04
+    # A hyphenated session name no longer rides the callback_data — every session button carries
+    # only <verb>:<envtok>:<index>, so the name (any length) can't overflow 64 bytes and the
+    # dispatcher's colon partition still splits cleanly into (verb, envtok:index) → (envtok, index)
+    # (D146). Pinned on the row that opens the detail and on the detail's own two actions.
     tok = render.envtok("e-1")
-    msg = render.sessions_view("e-1", [make_session("claude-2")], now=_NOW)
-    data = _flat_data(msg)
-    assert f"sess:{tok}:0" in data  # Stop is the 2-arg envtok:index shape
+    session = make_session("claude-2")
+    data = _flat_data(render.sessions_view("e-1", [session]))
+    data += _flat_data(render.session_detail("e-1", "0", session, now=_NOW))
+    assert f"sesd:{tok}:0" in data  # the row → detail, the 2-arg envtok:index shape
+    assert f"sess:{tok}:0" in data  # Stop
     assert f"sesc:{tok}:0" in data  # Clear
-    assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # same, via the helper
+    assert cb2(render.CB_SESSION, tok, "0") in data  # same, via the helper
     # the round-trip the dispatcher depends on: verb peels off, arg partitions into envtok:index
-    verb, _, arg = f"sess:{tok}:0".partition(":")
-    assert verb == render.CB_SESSION_STOP
+    verb, _, arg = f"sesd:{tok}:0".partition(":")
+    assert verb == render.CB_SESSION
     assert arg.partition(":") == (tok, ":", "0")
     for candidate in data:
         assert len(candidate.encode()) <= render.CALLBACK_DATA_MAX
 
 
 def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
-    msg = render.sessions_view("e-1", [], now=_NOW)
+    msg = render.sessions_view("e-1", [])
     assert "no session" in msg.text.lower()
     data = _flat_data(msg)
     assert cb(render.CB_SESSION_START, "e-1") in data
     assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
     assert cb(render.CB_ENV, "e-1") in data  # Back
     # no per-session rows
-    assert not any(d.startswith(render.CB_SESSION_STOP + ":") for d in data)
-    assert not any(d.startswith(render.CB_SESSION_CLEAR + ":") for d in data)
+    assert not any(d.startswith(render.CB_SESSION + ":") for d in data)
 
 
 def test_session_stop_confirm_yes_and_cancel() -> None:  # TR-06
@@ -2308,7 +2384,7 @@ def test_session_stop_confirm_yes_and_cancel() -> None:  # TR-06
     data = _flat_data(msg)
     tok = render.envtok("e-1")
     assert cb2(render.CB_SESSION_STOP_OK, tok, "0") in data  # confirmed Stop, same envtok:index
-    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list (env id inline)
+    assert cb2(render.CB_SESSION, tok, "0") in data  # Cancel → that session's detail
 
 
 def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
@@ -2317,7 +2393,7 @@ def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
     data = _flat_data(msg)
     tok = render.envtok("e-1")
     assert cb2(render.CB_SESSION_CLEAR_OK, tok, "0") in data  # confirmed Clear, same envtok:index
-    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
+    assert cb2(render.CB_SESSION, tok, "0") in data  # Cancel → that session's detail
 
 
 def test_launch_cwd_picker_renders_candidates_in_order() -> None:  # BT-01
