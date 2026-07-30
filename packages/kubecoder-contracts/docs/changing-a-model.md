@@ -42,7 +42,7 @@ When the change touches a worker-closure model, the Go half is preceded by regen
 committing the projection; the CI drift gate re-emits and fails on any difference
 ([go-codegen.md](go-codegen.md)).
 
-`tools/run_tests.py` in this package is the task runner's deterministic per-task gate. It runs ruff
+`tools/run_tests.py` in this package is the package's own deterministic pass/fail gate. It runs ruff
 plus `pytest packages/kubecoder-contracts` and **nothing else** — narrower than either command above,
 and not sufficient on its own for a change that reaches a consumer.
 

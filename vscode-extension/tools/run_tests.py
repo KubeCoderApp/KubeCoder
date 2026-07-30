@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""VS Code extension test gate — run by the task runner as the deterministic
-per-task gate (see tools/ai_workflow/task_runner.py); humans run it the same
-way. Exit 0 = green, nonzero = red. Command is the one this project's
-CLAUDE.md states (node --test over test/*.test.js; no install step needed —
-the tested modules are dependency-free).
+"""VS Code extension test gate — a deterministic pass/fail sweep for this
+project, run by humans directly (the pipeline gates on `kc project test`, the
+manifest's statements). Exit 0 = green, nonzero = red. Command is the one this
+project's CLAUDE.md states (node --test over test/*.test.js; no install step
+needed — the tested modules are dependency-free).
 """
 
 import subprocess

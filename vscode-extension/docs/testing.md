@@ -10,8 +10,9 @@ npm test                    # node --test over test/*.test.js
 python3 tools/run_tests.py  # the same thing as a pass/fail gate
 ```
 
-`tools/run_tests.py` is the deterministic gate the task runner invokes; it shells to `npm test` and
-prints `GATE GREEN` / `GATE RED`. **Neither needs an install step** — the tested modules are
+`tools/run_tests.py` is a deterministic pass/fail wrapper for humans (the pipeline gates on
+`kc project test --project vscode-extension`, which runs the same `npm test`); it shells to
+`npm test` and prints `GATE GREEN` / `GATE RED`. **Neither needs an install step** — the tested modules are
 dependency-free, which is the practical payoff of the zero-runtime-dependency rule.
 
 Tests live under `test/` as `*.test.js`, one file per `lib/` module, on Node's built-in runner with

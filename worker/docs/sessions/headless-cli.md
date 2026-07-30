@@ -1,7 +1,7 @@
 # The headless-drive CLI (`kc session` toolset y)
 
-The `kc session` category carries five **headless-drive** verbs that do what `claude_session.py` does
-today, done right: create a headless (programmatic) session, drive it synchronously, inspect it, end
+The `kc session` category carries five **headless-drive** verbs that do what the retired
+`claude_session.py` did, done right: create a headless (programmatic) session, drive it synchronously, inspect it, end
 it. They are flat under `kc session` (no `headless <verb>` nesting) and dial the worker's **localhost
 sub-path** (`127.0.0.1:44556`) through `localclient` — they add **no** worker→controller surface
 (D002). This is the CLI-shaped consumer of the one headless drive primitive (surface z); the MCP-shaped
@@ -37,7 +37,7 @@ synchronous path.
 
 ## `send` — the synchronous contract
 
-`send` reproduces `claude_session.py`'s operator I/O:
+`send` reproduces the retired `claude_session.py`'s operator I/O:
 
 1. **Read the prompt** from `--prompt-file`, else stdin. A TTY stdin with no `--prompt-file` is the
    "no prompt provided" error (a redirect/pipe is read whole) — mirroring `_read_prompt`.

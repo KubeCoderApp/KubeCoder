@@ -3,7 +3,8 @@
 The worker runs a **second session kind** beside the tmux/interactive registry (`session.Manager`): a
 **headless** session drives a `claude` subprocess over **stream-json stdin** and holds session state
 across calls, so autonomous maintenance can drive a Claude conversation with **no human attached**
-(D149). It is a Go reimplementation of `tools/ai_workflow/claude_session.py`'s core — a genuinely
+(D149). It is a Go reimplementation of the retired `tools/ai_workflow/claude_session.py`'s core
+(last in-tree at commit `8e6514b`) — a genuinely
 different I/O model from tmux (stream-json vs a TTY), so the two kinds share lifecycle bookkeeping but
 **not** the driven process.
 
@@ -127,15 +128,14 @@ Every headless turn is a fresh `claude` subprocess reading the pod's `~/.claude/
 the single ZFS-shared file across all env pods (D061 shared home). Anthropic single-use-rotates the
 refresh token, so concurrent `claude` processes across pods can rotation-race that one file
 (`docs/operations/live-verification.md` Technique 7). The engine introduces **no new credential
-path** — each turn reads the same shared file exactly as interactive/tmux sessions and
-`claude_session.py` do today — but it raises concurrency by fanning headless drivers across env
-sessions. There is **no code mitigation in this slice** (credential management is shared-home/ESO
+path** — each turn reads the same shared file exactly as interactive/tmux sessions do — but it
+raises concurrency by fanning headless drivers across env sessions. There is **no code mitigation in this slice** (credential management is shared-home/ESO
 territory); the operational mitigation is to keep a single signed-in env for auth-dependent flows and
 avoid fanning headless drivers across many envs during a credential-sensitive window.
 
 ## Testing
 
-The engine is unit-tested by driving it directly (as `test_claude_session.py` drives the Python core):
+The engine is unit-tested by driving it directly (as `test_claude_session.py` drove the Python core):
 the condenser event→line mapping + elapsed stamps; the turn-tracker's six terminal-vs-yield cases; the
 R-047 one-read regression; the status machine (synchronous busy flip, send-to-busy, interrupt→idle,
 turn increment + buffered result); the response stream (unconditional logs → terminal result, offset

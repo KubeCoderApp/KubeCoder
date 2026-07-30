@@ -14,7 +14,7 @@ scope.
 ## Where it runs
 
 Interactively by default — the operator settles step 3's judgment calls in-session. It also runs
-wholesale in a dispatched sub-agent (the survey fan-out below nests fine) — `/run-slice`'s
+wholesale in a dispatched sub-agent (the survey fan-out below nests fine) — `/dev:run-slice`'s
 close-out uses this. Without an operator present, step 3's non-obvious calls are not yours to
 settle: leave those docs untouched and return the open questions in your hand-back.
 

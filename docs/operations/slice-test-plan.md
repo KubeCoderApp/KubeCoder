@@ -52,9 +52,8 @@ ask. Nothing below happens without an unambiguous yes — and that single permis
 
 4. **Re-validate the rebased tree.** The suites went green on the pre-rebase tree; the rebase
    produced a tree nothing has run against, and the next check otherwise is CI — after the push.
-   Re-run `scripts/preflight.py` and the root gate (`tools/run_tests.py`, the full cross-project
-   sweep including the manual's `mkdocs build --strict`); a red result is resolved before anything
-   is pushed. Slice 099 pushed three rebase-only breaks this way; one reached prd and took
+   Re-run `kc project build` and `kc project test` (the full cross-component sweep including the
+   manual's `mkdocs build --strict`); a red result is resolved before anything is pushed. Slice 099 pushed three rebase-only breaks this way; one reached prd and took
    IoTSupport down for ~25 minutes.
 
 5. **Push**, using the inline credential helper form in
@@ -74,8 +73,8 @@ orchestrating session does not. This step needs no fresh permission; the §1 gat
 Release the devlock when the checks are done.
 
 **The dispatch is a prompt, not a file.** Name the checks, the target and the artifact paths in the
-sub-agent's prompt, the way the runner's in-sandbox pass does (`TEST_AGENT_PROMPT` in
-`tools/ai_workflow/task_runner.py`). Do not write the briefing to disk first: re-typing the access
+sub-agent's prompt, the way the runner's in-sandbox pass does (`TEST_AGENT_PROMPT` in the `dev`
+plugin's `task_runner.py`). Do not write the briefing to disk first: re-typing the access
 spine — port-forward, bearer token, env-pod naming — duplicates
 [live-verification.md](live-verification.md), which the test-agent is already reading, and leaves an
 instruction file loose in the tree that reads like a record.

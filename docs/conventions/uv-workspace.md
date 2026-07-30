@@ -41,10 +41,10 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
   though, and uv pins a single version per package across the whole tree — groups included — so a
   docs-only dependency's ceiling can move a version every app image gets. Separation, not isolation:
   a group that will not co-resolve with the apps is a lock conflict, not a private environment.
-- **`tools/`** — repo-root tooling (the contracts codegen, the AI-workflow scripts, code-health). Not
-  a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path` and `testpaths`
-  names `tools/contracts_codegen/tests` and `tools/ai_workflow`, so one `uv run pytest` covers it
-  alongside `packages`, `controller`, `bot` and `mcp-server`.
+- **`tools/`** — repo-root tooling (the contracts codegen, the `track_build.py` CI-wait tool,
+  code-health). Not a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path`
+  and `testpaths` names the `tools/` suites, so one `uv run pytest` covers them alongside
+  `packages`, `controller`, `bot` and `mcp-server`.
 
 ## Shared config is set once, at the root
 

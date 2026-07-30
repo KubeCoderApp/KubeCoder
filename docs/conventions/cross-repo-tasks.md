@@ -3,24 +3,25 @@
 The chart (`/work/HelmCharts`), the images (`/work/DockerImages`) and the node's provisioning
 (`/work/Ansible`) are separate repos with their own deploy triggers. A slice that needs them plans
 them as ordinary tasks, but the task runner's machinery reaches only `/work/KubeCoder` — so the
-plan must supply everything the runner does not. The workflow itself is
-[task-workflow.md](task-workflow.md); what a chart or image change costs once it *is* deployed is
+plan must supply everything the runner does not. The workflow itself is the `dev` plugin's
+`docs/task-workflow.md`; what a chart or image change costs once it *is* deployed is
 [deploy-operations.md](../operations/deploy-operations.md).
 
 ## What the runner does, and does not, do
 
-- **`project: root`.** `task.json`'s `project` must name one of the runner's project
-  directories (`PROJECT_DIRS`), all inside `/work/KubeCoder`; there is no key for a sibling repo. `root` is the one
-  that fits — it also puts the writer's cwd at the repo root, so the session loads **KubeCoder's**
-  `CLAUDE.md`, not the sibling's. Name the sibling's `CLAUDE.md` in the task's required reading.
+- **`project: root`.** `task.json`'s `project` must name one of the manifest's components
+  (`kc project list`), all inside `/work/KubeCoder`; there is no component for a sibling repo.
+  `root` is the one that fits — it also puts the writer's cwd at the repo root, so the session loads
+  **KubeCoder's** `CLAUDE.md`, not the sibling's. Name the sibling's `CLAUDE.md` in the task's
+  required reading.
 - **No branch, no merge, no dirty-check.** Every git call the runner makes runs with `cwd` at the
   KubeCoder root — the `task/<slice>-<id>` branch, the fast-forward merge, and the "an agent left
   uncommitted changes" bail all cover KubeCoder alone. A sibling repo is never branched, staged,
   reset or merged, and **a dirty sibling tree is invisible**: nothing but the plan will catch it.
-- **The gate never runs there.** For `root` the gate is five checks — `ruff check`, the workspace
-  pytest, `mkdocs build --strict` on the manual, and the worker's and the extension's own gate
-  scripts. The reviewer's dispatch says as much: its green line carves out "work this task landed
-  in a sibling repo … is outside it and yours to verify".
+- **The gate never runs there.** The gate is `kc project test --project <name>` — the manifest's
+  curated statements for the named component, KubeCoder-only. The reviewer's dispatch says as much:
+  its green line carves out "work this task landed in a sibling repo … is outside it and yours to
+  verify".
 - **The review diff is empty.** The reviewer gets the KubeCoder branch's diff. For a task whose
   whole change is in a sibling repo that diff is empty — **state in the plan that this is
   expected**, or the review reads it as an unimplemented task. Specs-repo edits (`decisions.md`)

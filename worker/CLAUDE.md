@@ -51,5 +51,6 @@ go build ./...
 go test -race ./...
 ```
 
-`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`; it is what
-the task runner executes. There is no `golangci-lint` and no `go generate` in this module.
+`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`; the
+pipeline's gate (`kc project test --project worker`) runs the same commands. There is no
+`golangci-lint` and no `go generate` in this module.
