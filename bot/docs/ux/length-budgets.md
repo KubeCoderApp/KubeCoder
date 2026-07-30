@@ -10,6 +10,11 @@ itself, and the arithmetic below is what keeps the longest possible env card sen
 Every free string goes through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
+A free string on a **button label** takes the sibling `_clamp_plain(raw, budget)` instead. Telegram
+button text is plain, never `parse_mode=HTML`, so that one clamps without escaping — an escaped label
+would put a literal `&amp;` on the button. Same visible contract otherwise: keep the start, mark the
+cut with one trailing `…`.
+
 Two details are load-bearing. It slices the **raw** string and re-escapes, never the escaped HTML —
 cutting escaped text could split an entity like `&amp;` into garbage. And it shrinks by scaling the
 overshoot back through the current expansion ratio rather than by one character at a time, so a
@@ -24,6 +29,7 @@ keeps the start, which is how a command reads.
 | `status_reason` rider                    | 200    |
 | Each `repo` / `ref` / `profile` meta field | 100  |
 | Each issue title                         | 120    |
+| Each session title                       | 60     |
 | Each issue detail                        | 400    |
 | Each setup step's command                | 200    |
 | Each failed step's output tail           | 600    |

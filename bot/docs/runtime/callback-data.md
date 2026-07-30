@@ -28,9 +28,9 @@ and bulk, so there is nothing to select and nothing to stash.
 
 ## Form 2 — `<verb>:<envtok>:<index>`, resolved through a token-keyed stash
 
-Used by the five verbs that address an item **inside** an env: session stop and clear plus their two
-confirms, and the launch-cwd pick. Embedding the env id inline alongside a sub-item would overflow 64
-bytes at a max-slug env id.
+Used by the six verbs that address an item **inside** an env: the session detail, session stop and
+clear plus their two confirms, and the launch-cwd pick. Embedding the env id inline alongside a
+sub-item would overflow 64 bytes at a max-slug env id.
 
 - **`envtok(env_id)`** is the `_ENVTOK_HEX`-wide prefix of the SHA-256 of the **full** env id.
   Deterministic, one-way, and wide enough that a collision across the handful of envs one chat

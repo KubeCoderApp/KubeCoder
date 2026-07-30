@@ -59,14 +59,18 @@ choice, not a derivation.
 
 The invariant is asserted **only** for env-detail keyboards; a test iterates every status. Every other
 keyboard below is exempt, and the sync needs-restart dialog is three single-button rows by design.
+The session detail is the second detail screen and is exempt too, though it is laid out to the same
+rules by hand: `[Stop, Clear]` over a lone `[« Back]`.
 
 ## No Refresh on env-detail
 
 The detail view carries **no manual Refresh button**. It is push-updated in place from surface-②
 events ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — including
 `environment.updated`, which fires on any projected detail change and so covers exactly what a
-Refresh would have been for — making a Refresh redundant chrome. The Sessions list *does* carry one,
-because it is not push-updated.
+Refresh would have been for — making a Refresh redundant chrome. The Sessions **list** *does* carry
+one, because it is not push-updated. The session **detail** carries none: it renders from the row the
+list stashed, so the list's Refresh is the one control that re-fetches, and a confirmed Stop or Clear
+re-lists on its own.
 
 ## The other keyboards
 
@@ -74,9 +78,13 @@ because it is not push-updated.
   trailing `[Create]` row. With no envs at all, the text says so over a single `[Create]` button.
 - **Repo picker** (`repo_picker`): one single-button row per candidate repo, then `[« Back]` to the
   intro. An empty result set drops the rows and says "No matches — type a repo name to search."
-- **Sessions view** (`sessions_view`): one `[Stop {name}, Clear {name}]` row per session, then
-  `[Start new, Refresh]`, then `[« Back]`. The Stop/Clear controls are token-addressed against the
-  list's stash; Start new / Refresh / « Back carry the env id inline.
+- **Sessions list** (`sessions_view`): one single-button row per session — labelled with that
+  session's **title**, opening its detail — then `[Start new, Refresh]`, then `[« Back]`. The rows
+  are token-addressed against the list's stash; Start new / Refresh / « Back carry the env id
+  inline. With no sessions the rows drop and the text says so over `[Start new, Refresh]` / `[« Back]`.
+- **Session detail** (`session_detail`): `[Stop, Clear]`, then `[« Back]` to the Sessions list. Both
+  actions carry the same `<envtok>:<index>` pair the row that opened the screen did, so the whole
+  flow — row, detail, confirm, confirmed op — addresses one stashed session.
 - **Launch-folder picker** (`launch_cwd_picker`): one single-button row per candidate, labelled with
   the candidate path **verbatim** (the controller already hands them over `/work`-relative), then
   `[« Back]` to the Sessions list.

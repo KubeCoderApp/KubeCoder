@@ -23,6 +23,11 @@ the `…ok` verb does the work. The env-level triggers GET the env purely to res
 for the copy, so a GET failure refuses with no dialog and no side effect; the session ones resolve the
 name from the stash instead ([../runtime/callback-data.md](../runtime/callback-data.md)).
 
+A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
+that env's detail, the session confirms to that **session's** detail. A confirmed session stop or clear
+lands there too — re-listed, so the screen reflects the new state — unless the op removed the session,
+which leaves the Sessions list as the only screen to return to.
+
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:
 

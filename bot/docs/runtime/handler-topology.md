@@ -56,7 +56,7 @@ both to `_dispatch_callback` — a flat `if verb == render.CB_*` ladder. Adding 
 a `CB_*` constant, one branch, and a render function; do not grow a second router. The addressing the
 `arg` carries is in [callback-data.md](callback-data.md).
 
-Three shapes recur in that ladder and are worth naming, because a new verb should pick one:
+Four shapes recur in that ladder and are worth naming, because a new verb should pick one:
 
 - **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `sess`, `sesc`) make no lifecycle call. The
   env-level ones GET the env purely to resolve its display label for the dialog copy; the session
@@ -64,7 +64,13 @@ Three shapes recur in that ladder and are worth naming, because a new verb shoul
 - **Lifecycle verbs** (`stopok`, `killok`, `start`, `rstok`) call the controller, which returns the
   updated `Environment`, then track the message and render the detail into it.
 - **Op → GET → render verbs** (`tnl`, sync, session ops) exist because the operation's own result is
-  not an `Environment`: they call the op, then GET or re-list, then render.
+  not an `Environment`: they call the op, then GET or re-list, then render. A confirmed session stop
+  or clear re-lists and renders **that session's detail** from the fresh list, falling back to the
+  list when the op removed the session from it.
+- **Render-only verbs** (`sesd`, the session detail) call the controller not at all: the session is
+  the row the list already stashed. Surface ① has no per-session GET — a `SessionView` only ever
+  arrives as a list element — and re-listing to render one screen would reorder the list the
+  operator's index addresses.
 
 ## Ack, refuse, and the last-resort net
 

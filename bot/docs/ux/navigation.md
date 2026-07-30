@@ -78,7 +78,8 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 | Delete / reset / stop / kill confirm          | that env's detail               |
 | Rename prompt, and its retired form           | that env's detail               |
 | Sessions list                                 | that env's detail               |
-| Session stop / clear confirm                  | the **Sessions list**           |
+| Session detail                                | the **Sessions list**           |
+| Session stop / clear confirm                  | that **session's detail**       |
 | Launch-folder picker                          | the **Sessions list**           |
 | Sync needs-restart dialog / sync result view  | that env's detail               |
 

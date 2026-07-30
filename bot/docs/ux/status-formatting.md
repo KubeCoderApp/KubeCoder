@@ -80,12 +80,19 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
 
 ## The value formatters
 
-- **Relative age.** A session's last activity renders as a coarse **single-unit** age — `just now`
-  under a minute, then minutes / hours / days with correct singular and plural, and no "ago" suffix —
-  never an ISO timestamp. `now` is caller-supplied so the renderer stays pure and the result is
-  deterministic; a naive datetime on either side is defensively treated as UTC, and a future timestamp
-  reads as `just now`.
-- **Working directory (D087).** A session's recorded absolute cwd renders relative under `/work`:
+- **Session title.** The worker-derived label a session goes by. It is rendered **verbatim**: the
+  wire field is required and never empty — an untitled session carries its own name, substituted at
+  the worker — so the bot writes no `title or name` fallback anywhere. It is free text lifted out of
+  a Claude transcript, so it is escaped in the body like every other producer string, and clamped on
+  both of its render sites ([length-budgets.md](length-budgets.md)). It labels every row of the
+  Sessions list, which is what tells two sessions apart from the list alone.
+- **Relative age.** A session's last activity renders on that session's detail as a coarse
+  **single-unit** age — `just now` under a minute, then minutes / hours / days with correct singular
+  and plural, and no "ago" suffix — never an ISO timestamp. `now` is caller-supplied so the renderer
+  stays pure and the result is deterministic; a naive datetime on either side is defensively treated
+  as UTC, and a future timestamp reads as `just now`.
+- **Working directory (D087).** A session's recorded absolute cwd renders on its detail relative
+  under `/work`:
   `/work/DesignAssistant` → `DesignAssistant`, `/work/a/b` → `a/b`. `/work` itself, a bare `/work/`,
   and any non-`/work` path render verbatim — the trailing slash on the prefix is load-bearing, since
   it is what keeps `/workshop` from being read as a child of `/work`. This is **display-only**: the bot

@@ -16,7 +16,7 @@ controller.
 
 - [runtime/handler-topology.md](runtime/handler-topology.md) — the registration order and why it is
   load-bearing: the group `-1` auth gate, the single merged create+rename `ConversationHandler`, the
-  callback dispatcher's three verb shapes, and the ack / refuse / last-resort-error trio.
+  callback dispatcher's four verb shapes, and the ack / refuse / last-resort-error trio.
 - [runtime/callback-data.md](runtime/callback-data.md) — the three `callback_data` addressing forms
   under Telegram's 64-byte cap (D146): the env id inline, the `envtok`-keyed stash for env sub-items,
   and the `/create` picker's per-render generation token — plus how each one degrades on a miss.
@@ -50,14 +50,14 @@ How messages and buttons read to the operator.
   rules and who is exempt, no-Refresh-on-detail, the other keyboards, and the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, event-driven word overrides, the display-label fallback and where it is resolved, and the value
-  formatters (relative age, `/work`-relative cwd D087, capacity `Gi`, and the render-side `%` / `×`
-  capacity ratios with the cases that drop the ratio entirely).
+  formatters (the verbatim session title, relative age, `/work`-relative cwd D087, capacity `Gi`, and
+  the render-side `%` / `×` capacity ratios with the cases that drop the ratio entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
   three gates.
-- [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`,
-  the per-field caps, the two budget-driven sections, and the charging rule that makes failed setup
-  steps give way rather than the message.
+- [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
+  and its no-escaping sibling for button labels, the per-field caps, the two budget-driven sections,
+  and the charging rule that makes failed setup steps give way rather than the message.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
   create, the two selection steps that are not gates (D104), the three-choice sync dialog, and the one
   destructive action deliberately left ungated.
