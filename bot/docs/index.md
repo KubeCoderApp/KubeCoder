@@ -50,7 +50,8 @@ How messages and buttons read to the operator.
   rules and who is exempt, no-Refresh-on-detail, the other keyboards, and the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, event-driven word overrides, the display-label fallback and where it is resolved, and the value
-  formatters (the verbatim session title, relative age, `/work`-relative cwd D087, capacity `Gi`, and
+  formatters (the session title and its no-fallback rule, relative age, `/work`-relative cwd D087,
+  capacity `Gi`, and
   the render-side `%` / `×` capacity ratios with the cases that drop the ratio entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its

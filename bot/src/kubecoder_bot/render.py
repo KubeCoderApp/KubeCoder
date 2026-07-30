@@ -1152,12 +1152,12 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     is the whole entry, so the body is a count header and nothing per-session.
 
     **The row's label is the session's title**, which is what makes two sessions told apart from
-    the list alone (slice 126 R6). It is rendered verbatim through :func:`_clamp_plain` (button
-    text is plain, not parse_mode=HTML) and bounded by :data:`_SESSION_TITLE_BUDGET`; the wire
-    field is required and never empty — an untitled session carries its own name — so there is no
-    fallback here. Keeping the per-session detail off the body is also what keeps this view's
-    length independent of the session count: labels do not count against Telegram's ~4096-char
-    message limit.
+    the list alone (slice 126 R6). It is the wire value itself, bounded by
+    :data:`_SESSION_TITLE_BUDGET` through :func:`_clamp_plain` (button text is plain, not
+    parse_mode=HTML, so it is clamped without escaping); the wire field is required and never empty
+    — an untitled session carries its own name — so there is no fallback here. Keeping the
+    per-session detail off the body is also what keeps this view's length independent of the
+    session count: button labels do not count against Telegram's ~4096-char message limit.
 
     Each row addresses its session by INDEX into this exact list under the env's token — the
     handler stashes ``(env_id, sessions)`` keyed by that token when it renders, so a tap resolves
@@ -1196,9 +1196,10 @@ def session_detail(
     actions (D146), keeping the operator's row resolvable through the confirm and back again.
 
     The name and the title are separate lines because they answer different questions: which slot
-    (``claude``, ``claude-2``, …) and which conversation. ``title`` is rendered verbatim — the wire
-    field is required and never empty, an untitled session carrying its own name, so the fallback
-    lives in the worker's derivation and is not repeated here (slice 126 R4); an untitled session
+    (``claude``, ``claude-2``, …) and which conversation. ``title`` is the wire value itself, only
+    escaped and clamped — the field is required and never empty, an untitled session carrying its
+    own name, so the fallback lives in the worker's derivation and is not repeated here (R4); an
+    untitled session
     therefore reads the same string twice. ``now`` is caller-supplied so the relative age renders
     deterministically (the renderer stays pure — no wall-clock read)."""
     token = envtok(env_id)
