@@ -15,12 +15,12 @@ button text is plain, never `parse_mode=HTML`, so that one clamps without escapi
 would put a literal `&amp;` on the button. Same visible contract otherwise: keep the start, mark the
 cut with one trailing `…`.
 
-Two details are load-bearing. It slices the **raw** string and re-escapes, never the escaped HTML —
-cutting escaped text could split an entity like `&amp;` into garbage. And it shrinks by scaling the
-overshoot back through the current expansion ratio rather than by one character at a time, so a
-wide-expanding payload (all `<` → `&lt;`) is not over-trimmed to almost nothing; it converges in one
-or two passes. `keep_end=True` keeps the tail's end — where an error lands — and `keep_end=False`
-keeps the start, which is how a command reads.
+Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
+the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And it
+shrinks by scaling the overshoot back through the current expansion ratio rather than by one
+character at a time, so a wide-expanding payload (all `<` → `&lt;`) is not over-trimmed to almost
+nothing; it converges in one or two passes. `keep_end=True` keeps the tail's end — where an error
+lands — and `keep_end=False` keeps the start, which is how a command reads.
 
 One field is bounded at **both** kinds of site: the session title labels a button (`_clamp_plain`)
 and, one tap later, is also the session detail's own body line (`_clamp_raw_escaped`). There the
@@ -102,7 +102,8 @@ The remaining sections are bounded by construction and need no arithmetic — th
 worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
 
 The session detail screen is not part of this sweep — it is not the env card. Of its three lines
-(name + state, the title, cwd + age) only the title is clamped, and it tops out at 355 rendered
-characters — 59 kept raw chars at the widest expansion `esc()` makes (6×, `'` → `&#x27;`) plus the
-`…`. The name and the cwd are escaped but not clamped, so nothing in the render layer bounds those
-two lines.
+(name + state, the title, cwd + age) only the title is clamped, and it tops out at 360 rendered
+characters — the maximum is a title of exactly 60 raw chars, which fits the raw budget and is
+escaped whole at the widest expansion `esc()` makes (6×, `'` → `&#x27;`); anything longer is cut to
+59 kept chars plus the `…` and renders shorter. The name and the cwd are escaped but not clamped,
+so nothing in the render layer bounds those two lines.

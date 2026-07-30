@@ -2302,13 +2302,24 @@ def test_session_list_and_detail_title_cut_at_the_same_raw_point() -> None:  # c
     assert title_line == f"{render.esc(kept_raw)}…"  # the detail escapes that SAME raw prefix
 
 
-def test_session_title_clamp_worst_case_rendered_length() -> None:  # task 04a
-    # Pins the 355 that _SESSION_TITLE_BUDGET's comment and length-budgets.md quote as this line's
-    # worst case: 59 kept raw chars at html.escape's widest substitution (6 chars) plus the "…".
-    for ch in ("'", '"'):
-        session = make_session("claude", title=ch * 500)
-        title_line = render.session_detail("e-1", "0", session, now=_NOW).text.split("\n")[1]
-        assert len(title_line) == 355, ch
+def test_session_title_clamp_rendered_length_bound() -> None:  # task 04a
+    # Pins the 360 that _SESSION_TITLE_BUDGET's comment and length-budgets.md quote as this line's
+    # maximum. It falls on the UNCLAMPED branch — a title of exactly 60 raw chars fits the budget
+    # and is escaped whole (60 × 6) — where a longer one is cut to 59 kept chars plus the "…" (355).
+    for ch in ("'", '"'):  # html.escape's two widest substitutions, six chars each
+        rendered = {
+            n: len(
+                render.session_detail(
+                    "e-1", "0", make_session("claude", title=ch * n), now=_NOW
+                ).text.split("\n")[1]
+            )
+            # from 1: make_session maps an empty title back to the name
+            for n in [*range(1, 200), 500]
+        }
+        assert max(rendered.values()) == 360, ch  # over every title length, not just a long one
+        assert rendered[60] == 360, ch
+        assert rendered[61] == 355, ch  # the cut branch renders SHORTER than the uncut one
+        assert rendered[500] == 355, ch
 
 
 def test_session_detail_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)
