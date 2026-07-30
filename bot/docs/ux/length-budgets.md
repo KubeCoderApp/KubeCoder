@@ -102,6 +102,7 @@ The remaining sections are bounded by construction and need no arithmetic — th
 worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
 
 The session detail screen is not part of this sweep — it is not the env card. Of its three lines
-(name + state, the title, cwd + age) only the title is clamped: 59 kept raw chars each expanding at
-most 6× (`'` → `&#x27;`) plus the `…` render as 355 characters. The name and the cwd are escaped but
-not clamped, so nothing in the render layer bounds those two lines.
+(name + state, the title, cwd + age) only the title is clamped, and it tops out at 355 rendered
+characters — 59 kept raw chars at the widest expansion `esc()` makes (6×, `'` → `&#x27;`) plus the
+`…`. The name and the cwd are escaped but not clamped, so nothing in the render layer bounds those
+two lines.
