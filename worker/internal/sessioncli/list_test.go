@@ -27,11 +27,10 @@ func listDepsFor(f *fakeClient) (ListDeps, *bytes.Buffer, *bytes.Buffer) {
 	}, &out, &errb
 }
 
-// bothKinds is the canonical cross-kind list: one interactive session (with a summary) and one
-// headless session (no summary — headless views never carry one), in the daemon's
-// most-recently-active-first order.
+// bothKinds is the canonical cross-kind list: one interactive session (a transcript-derived title)
+// and one headless session (its title is its name — the daemon's fallback for a session whose
+// transcript yields nothing), in the daemon's most-recently-active-first order.
 func bothKinds() contracts.SessionListResponse {
-	summary := "Fix the flaky picker test"
 	return contracts.SessionListResponse{Sessions: []contracts.SessionView{
 		{
 			Name:           "claude-1",
@@ -39,7 +38,7 @@ func bothKinds() contracts.SessionListResponse {
 			State:          contracts.SessionStateRunning,
 			Cwd:            "/work/KubeCoder",
 			LastActivityAt: listNow.Add(-5 * time.Minute),
-			Summary:        &summary,
+			Title:          "Fix the flaky picker test",
 		},
 		{
 			Name:           "claude-headless-2",
@@ -47,6 +46,7 @@ func bothKinds() contracts.SessionListResponse {
 			State:          contracts.SessionStateStopped,
 			Cwd:            "/work/HelmCharts",
 			LastActivityAt: listNow.Add(-2 * time.Hour),
+			Title:          "claude-headless-2",
 		},
 	}}
 }
@@ -90,7 +90,7 @@ func TestListHumanRendersSharedHelpers(t *testing.T) {
 	List(d, false)
 	got := out.String()
 
-	for _, want := range []string{"Session", "Mode", "State", "Directory", "Last activity", "Summary"} {
+	for _, want := range []string{"Session", "Mode", "State", "Directory", "Last activity", "Title"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("header missing the %q column; got:\n%s", want, got)
 		}
@@ -107,13 +107,13 @@ func TestListHumanRendersSharedHelpers(t *testing.T) {
 	if !strings.Contains(rowFor(t, got, "claude-headless-2"), "2 hours ago") {
 		t.Errorf("the headless row's last activity must humanize too; got:\n%s", got)
 	}
-	// The interactive session's summary trails on its row; the headless one has none.
+	// Each row's title trails: the transcript-derived one and the name fallback, both verbatim.
 	if !strings.Contains(row, "Fix the flaky picker test") {
-		t.Errorf("the summary must render on the row; got %q", row)
+		t.Errorf("the title must render on the row; got %q", row)
 	}
 }
 
-// The columns actually ALIGN: every column but the trailing free-text summary starts at the same
+// The columns actually ALIGN: every column but the trailing free-text title starts at the same
 // offset on every line, including the header. Names of very different widths are the interesting
 // case — a naive single-space join would drift.
 func TestListHumanColumnsAlign(t *testing.T) {
@@ -153,19 +153,36 @@ func TestListHumanColumnsAlign(t *testing.T) {
 	}
 }
 
-// An absent summary renders as EMPTY — never `<nil>` (the field is a *string) — and leaves no
-// trailing whitespace on the line.
-func TestListHumanAbsentSummaryRendersEmpty(t *testing.T) {
-	d, out, _ := listDepsFor(&fakeClient{listResp: bothKinds()})
+// The title is the LAST column and trails UNPADDED: it begins at the header's own offset on every
+// row, a title far wider than the header widens nothing (no other column drifts, no padding is
+// emitted after it), and it renders verbatim. There is no absent case — the wire field is required
+// and never empty.
+func TestListHumanTitleTrailsUnpadded(t *testing.T) {
+	long := strings.Repeat("a very long transcript-derived title ", 5)
+	resp := bothKinds()
+	resp.Sessions[0].Title = long
+
+	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
 	List(d, false)
 	got := out.String()
 
-	if strings.Contains(got, "<nil>") {
-		t.Errorf("an absent summary must never render as <nil>; got:\n%s", got)
+	lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
+	header := lines[0]
+	at := strings.Index(header, "Title")
+	if at < 0 {
+		t.Fatalf("header %q missing the Title column", header)
 	}
-	row := rowFor(t, got, "claude-headless-2")
-	if row != strings.TrimRight(row, " ") {
-		t.Errorf("a row with no summary must not trail blanks; got %q", row)
+	if !strings.HasSuffix(strings.TrimRight(header, " "), "Title") {
+		t.Errorf("Title must be the trailing column; header = %q", header)
+	}
+	row := rowFor(t, got, "claude-1")
+	if len(row) < at || !strings.HasPrefix(row[at:], long[:len(long)-1]) {
+		t.Errorf("the title must start at the header's offset %d and render verbatim; row = %q", at, row)
+	}
+	// The long title is never measured: the OTHER row is not padded out to its width.
+	other := rowFor(t, got, "claude-headless-2")
+	if other != strings.TrimRight(other, " ") {
+		t.Errorf("no row may trail padding after the title column; got %q", other)
 	}
 }
 

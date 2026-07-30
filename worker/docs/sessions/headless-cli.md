@@ -79,7 +79,8 @@ fails promptly (`SetStreamIdleTimeout`).
 `status` fetches the unified `StatusSnapshot` and renders human-readable by default:
 
 - **Shared header** — `name`, `mode` (interactive/headless), a **state** line, the `cwd` (relative-under-
-  `/work`), and the relative `lastActivityAt`.
+  `/work`), the relative `lastActivityAt`, and the session's `title` (the worker-derived display
+  label, [session-title.md](session-title.md)) — rendered for both kinds, verbatim.
 - **Interactive** — the state is `Connected` when a tmux client is attached (the snapshot's `attached`,
   from daemon-side tmux-attach detection), else `Not connected`.
 - **Headless** — the state is `Working` when a turn is in flight (status `busy`), else the plain status;
@@ -88,7 +89,7 @@ fails promptly (`SetStreamIdleTimeout`).
   parseable form.
 
 Every rendered field exists on the flat `StatusSnapshot` (which carries `name`/`mode`/`cwd`/
-`lastActivityAt` for both kinds); the render references no field the model lacks.
+`lastActivityAt`/`title` for both kinds); the render references no field the model lacks.
 
 ## Exit codes
 

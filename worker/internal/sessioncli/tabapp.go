@@ -102,7 +102,7 @@ type outcome struct {
 // `Exit` rows gone (New is the new-session path and Esc is exit), every row on a tab means the same
 // thing as every other row on it, so there is nothing left for a per-row action to select.
 type sessionRow struct {
-	title          string    // the display title: the session's summary when it has one, else its name
+	title          string    // the worker-derived session title, required and never empty on the wire
 	cwd            string    // the recorded (absolute) cwd; rendered relative-under-/work (displayCwd)
 	lastActivityAt time.Time // rendered relative to the program's injected `now`
 	name           string    // the tmux session name to open

@@ -70,7 +70,7 @@ var ErrNotFound = errors.New("session not found")
 // Client is the localhost sub-path surface the binary modes depend on. It is an interface so
 // the sessioncli decision logic fakes it (no real network in tests).
 type Client interface {
-	// List returns the summary-enriched session list (GET /local/sessions).
+	// List returns the unified session list, most-recently-active first (GET /local/sessions).
 	List() (contracts.SessionListResponse, error)
 	// Cwds returns the launch-cwd candidate list — the /work-relative folders carrying a tracked
 	// CLAUDE.md across the configured repos, in discovery order (GET /local/sessions/cwds). The

@@ -14,9 +14,10 @@ import (
 )
 
 // TitleDeriver derives a tracked session's display title from its transcript. It is an
-// injectable seam (the summarizer/lastActivityDeriver idiom) — exported, unlike its siblings, so
-// view builders outside this package can hold it too — letting tests replace it with a fake that
-// never reads a real transcript and letting callers prove the read happens off their locks.
+// injectable seam (the lastActivityDeriver idiom) — exported, unlike its sibling, so
+// view builders outside this package (the headless engine) can hold it too — letting tests replace
+// it with a fake that never reads a real transcript and letting callers prove the read happens off
+// their locks.
 type TitleDeriver interface {
 	// Title returns the session's display title: the transcript-derived title when one resolves,
 	// else the session's registry name — so the result is always non-empty for a non-empty name
@@ -29,7 +30,7 @@ type TitleDeriver interface {
 var _ TitleDeriver = (*TranscriptTitler)(nil)
 
 // TranscriptTitler is the production TitleDeriver: it locates Claude's transcript through
-// transcriptPath (the single D041 resolution site, summary.go) and copies Claude Code v2.1.220's
+// transcriptPath (the single D041 resolution site, transcript.go) and copies Claude Code v2.1.220's
 // OWN resume-list title algorithm — the record fold (qUr/$0h/P0h), the prompt normalizer (oxt)
 // and the precedence chain (P4l), extracted verbatim in
 // KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md; the

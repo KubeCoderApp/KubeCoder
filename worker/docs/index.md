@@ -82,6 +82,9 @@ entry for the area you are changing; cross-cutting and system-level design lives
   primitives, and exact-match tmux targeting (D069/D070).
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
   message **records** and never the file mtime, the measured discriminator, and the read cost (D164).
+- [sessions/session-title.md](sessions/session-title.md) — the required, never-empty `title` on every
+  view and snapshot: Claude's own resume-list algorithm over an `(mtime, size)`-memoized whole-file
+  read, one derivation on every surface, off both locks.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip, the reaper's in-lock re-check, and its second caller, the launch-survival watch.
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the

@@ -251,14 +251,14 @@ func TestDeriveLastActivityNoTimestampedRecordInWindowFallsBack(t *testing.T) {
 	}
 }
 
-// The real-transcript shape the summarizer's window is sized for: a message sits within the tail
+// The real-transcript shape the tail window is sized for: a message sits within the tail
 // window of a file far larger than it, behind megabytes of preceding records. The bounded read must
 // still find it (and must not be defeated by the partial leading line it drops).
 func TestDeriveLastActivityLargeTranscriptFindsMessageInWindow(t *testing.T) {
 	home := t.TempDir()
 	var b strings.Builder
 	filler := messageRecord(registryTs.Add(-24*time.Hour), "an ancient filler turn")
-	for b.Len() < 2*summaryTailBytes {
+	for b.Len() < 2*transcriptTailBytes {
 		b.WriteString(filler)
 	}
 	b.WriteString(messageRecord(transcriptTs, "the newest turn"))

@@ -139,7 +139,7 @@ func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
 func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; return f.RetainErr }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
-// ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Status
+// ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
 // returns StatusView unless StatusErr is set (the interactive unified status); Start returns
 // OpResult+StartDeliverable unless StartErr is set; Clear returns OpResult unless ClearErr is set;
 // OpenExisting returns OpenDeliverable unless OpenErr is set; Stop records its calls.
@@ -269,8 +269,8 @@ type FakeDrive struct {
 	EndCalls []string
 
 	ListResp contracts.SessionListResponse
-	// ListLocalResp is the localhost cross-kind list (the summary-enriched, most-recently-active-first
-	// one) GET /local/sessions returns; ListResp is the surface-③ one. They are separate fields so a
+	// ListLocalResp is the localhost cross-kind list (the most-recently-active-first one)
+	// GET /local/sessions returns; ListResp is the surface-③ one. They are separate fields so a
 	// test can prove the two routes read different lists.
 	ListLocalResp contracts.SessionListResponse
 }

@@ -2,9 +2,10 @@
 
 `lastActivityAt` means **when the session's last message landed**. For an interactive session the
 worker derives it from the **message records inside that session's transcript**: the newest
-`timestamp` carried by a record in the file's bounded tail window. The transcript is read through the
-**same** tail scanner the summarizer uses — one reader, one parse, one transcript-resolution and
-cwd-encoding site, so the two can never disagree about where a transcript lives or what is in it.
+`timestamp` carried by a record in the file's bounded tail window (`scanTranscriptTail`). The
+transcript's location is resolved through the **same** single site the title derivation uses
+([session-title.md](session-title.md)) — one path-resolution and cwd-encoding helper, so the two
+derivations can never disagree about where a transcript lives.
 
 ## Not the file's mtime (D164)
 
@@ -63,9 +64,11 @@ regression than it already was.
 `ListLocal`'s most-recently-active-first **sort also runs off the lock and keys on the derived value**:
 a list must be ordered by what it displays, not by the stored timestamp some of its rows fell back to.
 
-The cost, stated plainly and accepted: `List` and `Status` pay one bounded tail read per session, and
-**`ListLocal` reads the same tail twice** — once for this derivation, once for the summarizer's hint.
-Both reads are bounded and off-lock. They stay separate because the two seams are injected and consumed
-independently: `List` and `Status` want the derivation without a summary, and `/status.claudeCode` calls
-it with no manager at all, so folding them would build one combined seam for callers that each want
-half of it. Measure before folding.
+The cost, stated plainly and accepted: every manager surface (`List`, `ListLocal`, `Status`) pays,
+per session, one bounded tail read for this derivation plus the title derivation's read — a stat
+when the title's `(mtime, size)` memo is warm, a whole-file scan only when the transcript changed
+([session-title.md](session-title.md)). Both run off-lock. The two reads stay separate because the
+two seams are injected and consumed independently — `/status.claudeCode` calls this derivation with
+no manager at all — and their read models differ: this one is an uncached bounded tail scan, the
+title a memoized whole-file read, so folding them into one seam would hand one of the two the wrong
+read model. Measure before folding.

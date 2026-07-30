@@ -4,7 +4,7 @@
 # kc session list
 
 ```text
-List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array
+List every session, both kinds (name, mode, state, directory, last activity, title); --output=json emits a JSON array
 
 Usage:
   kc session list [flags]

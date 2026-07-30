@@ -1,0 +1,56 @@
+# The session title
+
+Every session view and every status snapshot the worker serves carries a required, never-empty
+`title` — the display label `kc session list`, the `--ui` Reconnect tab, `kc session status`, the
+bot and the MCP adapter all render verbatim. The worker owns what it resolves to; no consumer
+re-derives or falls back (a client-side `title or name` would be a second implementation of a
+settled rule).
+
+## What it resolves to
+
+The derivation (`TranscriptTitler`, `internal/session/title.go`) is a port of **Claude Code
+v2.1.220's own resume-list title algorithm** — the record fold, the prompt normalizer and the
+precedence chain, extracted verbatim in
+`KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md` — so the label
+KubeCoder shows for a session is the label Claude's own `/resume` list would show. In file order,
+every record contributes to a fold; the chain then resolves `customTitle` → `aiTitle` →
+`lastPrompt` → the record-level `summary` field → the first normalized prompt (with a
+`<command-name>` capture as its first-wins fallback), an empty string at each level falling
+through. A sidechain transcript resolves nothing. When no display string resolves — an empty
+sessionId (the pre-first-report state on the optimistic create path; a headless session before its
+first turn), a missing or unreadable transcript, or a transcript resolving no string — the result
+is the **session's registry name**, which is why the field is never empty and why the derivation
+never errors.
+
+## The read, and the cache
+
+Unlike the last-activity derivation's bounded tail scan, this is a **whole-file** read: the value a
+level needs (an `aiTitle` emitted once, early in a long session) can sit anywhere in the file. Each
+derivation is memoized in the daemon's memory per transcript on the `(mtime, size)` pair — a warm
+call is one `stat`, and a changed transcript is never served stale (the key is captured before the
+read, so a mid-read append can only store newer content under an older key, which the next stat
+invalidates). The cache stores the **chain's** result, not the name-substituted one: a rename
+changes the fallback without invalidating any entry. Transcript location comes from the same single
+resolution site every transcript reader uses (`transcriptPath`/`encodeCwd`, D041) — exactly one
+component in the system knows Claude's on-disk layout, and it is this one (R9: the controller never
+reads the home folder; the title travels north on the wire view instead).
+
+## One derivation, every surface
+
+The title is **not** a localhost-only enrichment: `List` (surface ③), `ListLocal` (the localhost
+list) and `Status` all derive it through the manager's one enrich step, and the headless engine
+derives it on every boundary that hands out a `SessionView` or a `StatusSnapshot` (`ListViews`,
+`Create`, and every `GetSession` return). The controller proxies ③, so the bot and the MCP adapter
+see the same label `kc` shows in-pod. A headless session's title comes from the same derivation,
+keyed by the captured Claude sessionId — transcript-driven and kind-agnostic.
+
+## The lock rule (WK-08)
+
+A derivation is transcript file I/O and **never runs under the manager mutex or the engine lock**.
+Both producers are snapshot-then-enrich: the registry/session-set read happens under the owning
+lock, the lock is released, and the title (like `lastActivityAt`) is derived from that snapshot off
+it. The suites enforce this structurally, not by timing: a fake `TitleDeriver` that re-enters the
+manager (`TestTitleDerivedOffTheManagerMutex`) or the engine (`TestTitleDerivedOffTheEngineMutex`)
+deadlocks if any caller still holds its lock — `-race` proves nothing about lock-hold duration. The
+seam (`session.TitleDeriver`, injectable on both the manager and the engine) exists for those
+guards and so no test ever reads a real `~/.claude`.

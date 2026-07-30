@@ -22,10 +22,10 @@ import (
 // List/ListLocal/Stop/Status. Kept narrow (four methods) so the coordinator depends only on what it
 // uses.
 type Interactive interface {
-	// List returns the interactive session views (each carrying mode = interactive), summary-absent.
+	// List returns the interactive session views (each carrying mode = interactive).
 	List() contracts.SessionListResponse
-	// ListLocal returns the same views SUMMARY-ENRICHED (the best-effort /resume-style hint the
-	// surface-③ List omits) — the localhost half of the cross-kind ListLocal merge.
+	// ListLocal returns the same views ordered most-recently-active first — the interactive half of
+	// the cross-kind ListLocal merge.
 	ListLocal() contracts.SessionListResponse
 	// Stop tears down a tmux session; idempotent (an unknown name is a 204 no-op).
 	Stop(name string) error
@@ -125,8 +125,7 @@ func (c *Coordinator) End(name string) error {
 }
 
 // List merges the interactive and headless views into one cross-kind list, each entry carrying its
-// mode, sorted by name for a stable order. It reaches the interactive List (NOT ListLocal), so the
-// surface-③ list stays summary-absent.
+// mode, sorted by name for a stable order.
 func (c *Coordinator) List() contracts.SessionListResponse {
 	views := c.interactive.List().Sessions
 	views = append(views, c.engine.ListViews()...)
@@ -135,13 +134,12 @@ func (c *Coordinator) List() contracts.SessionListResponse {
 }
 
 // ListLocal is the localhost sub-path's cross-kind list: the SAME merge as List over the SAME two
-// producers, differing in exactly the two ways the localhost list has always differed from surface
-// ③'s — it takes the interactive half from ListLocal (summary-enriched) rather than List
-// (summary-absent), and it orders MOST-RECENTLY-ACTIVE FIRST rather than by name, because the picker
-// renders in list order from this one call. Headless views ride along summary-absent (the engine has
-// no transcript to summarize) and keep the engine's own clock as their lastActivityAt — the
-// transcript derivation is the interactive kind's answer only, and it already happened inside the
-// interactive half.
+// producers, differing in exactly the one way the localhost list differs from surface ③'s — it
+// orders MOST-RECENTLY-ACTIVE FIRST rather than by name, because the picker renders in list order
+// from this one call. Every view of either kind carries its derived title (each producer titles
+// its own views, off its own lock — nothing derives here); headless views keep the engine's own
+// clock as their lastActivityAt — the transcript-derived instant is the interactive kind's answer
+// only, and it already happened inside the interactive half.
 //
 // Both halves are fully computed — each under its OWN lock, released before it returns (the manager
 // mutex in ListLocal, the engine lock in ListViews) — and the merge + sort run over the two results

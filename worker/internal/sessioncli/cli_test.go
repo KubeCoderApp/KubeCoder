@@ -144,8 +144,8 @@ func twoSessions() contracts.SessionListResponse {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	return contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "a", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: older},
-		{Name: "b", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: newer},
+		{Name: "a", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: older, Title: "a"},
+		{Name: "b", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: newer, Title: "b"},
 	}}
 }
 
@@ -155,19 +155,20 @@ func twoDirSessions() contracts.SessionListResponse {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	return contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: older},
-		{Name: "in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: newer},
+		{Name: "in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: older, Title: "in-a"},
+		{Name: "in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: newer, Title: "in-b"},
 	}}
 }
 
-// runningView is a RUNNING SessionView in cwd (the bare routing count keys on running-in-cwd).
+// runningView is a RUNNING SessionView in cwd (the bare routing count keys on running-in-cwd). Its
+// title is its name — the wire field is required and never empty, so every fixture carries one.
 func runningView(name, cwd string, at time.Time) contracts.SessionView {
-	return contracts.SessionView{Name: name, State: contracts.SessionStateRunning, Cwd: cwd, LastActivityAt: at}
+	return contracts.SessionView{Name: name, State: contracts.SessionStateRunning, Cwd: cwd, LastActivityAt: at, Title: name}
 }
 
 // stoppedView is a STOPPED SessionView in cwd (it must count as 0 for the bare routing, Q1).
 func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
-	return contracts.SessionView{Name: name, State: contracts.SessionStateStopped, Cwd: cwd, LastActivityAt: at}
+	return contracts.SessionView{Name: name, State: contracts.SessionStateStopped, Cwd: cwd, LastActivityAt: at, Title: name}
 }
 
 // baseDeps builds Deps with the given client + a scripted picker runner, recording attaches and
@@ -1156,24 +1157,26 @@ func TestAttachedNamesQueriedOncePerInvocation(t *testing.T) {
 // (locked decision 5).
 func TestBuildSessionRowsCrossFolderRunningUnattached(t *testing.T) {
 	at := fixedNow
-	summary := "fix the bug"
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "old-in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at.Add(-2 * time.Hour)},
-		{Name: "new-in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: at, Summary: &summary},
-		{Name: "stopped", State: contracts.SessionStateStopped, Cwd: "/work/a", LastActivityAt: at},
-		{Name: "attached", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at},
-		{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at},
+		{Name: "old-in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at.Add(-2 * time.Hour), Title: "old-in-a"},
+		{Name: "new-in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: at, Title: "fix the bug"},
+		{Name: "stopped", State: contracts.SessionStateStopped, Cwd: "/work/a", LastActivityAt: at, Title: "stopped"},
+		{Name: "attached", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at, Title: "attached"},
+		{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at, Title: "driven"},
 	}}
 
 	rows := buildSessionRows(resp, map[string]bool{"attached": true})
 	if got := rowNames(rows); len(got) != 2 || got[0] != "new-in-b" || got[1] != "old-in-a" {
 		t.Fatalf("rows = %v, want [new-in-b old-in-a] (cross-folder, running + unattached + interactive, newest first)", got)
 	}
-	if rows[0].title != summary {
-		t.Errorf("row title = %q, want the summary %q", rows[0].title, summary)
+	// The row title is the wire title VERBATIM — transcript-derived on one row, the daemon's name
+	// fallback on the other. buildSessionRows adds no fallback of its own (the field is required and
+	// never empty; a second `title or name` here would be dead code).
+	if rows[0].title != "fix the bug" {
+		t.Errorf("row title = %q, want the wire title %q", rows[0].title, "fix the bug")
 	}
 	if rows[1].title != "old-in-a" {
-		t.Errorf("row title = %q, want the session name when there is no summary", rows[1].title)
+		t.Errorf("row title = %q, want the daemon-derived name fallback rendered verbatim", rows[1].title)
 	}
 	if rows[0].cwd != "/work/b" {
 		t.Errorf("row cwd = %q, want the session's OWN absolute cwd (a cross-folder pick opens there)", rows[0].cwd)

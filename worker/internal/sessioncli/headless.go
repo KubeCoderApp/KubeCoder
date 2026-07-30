@@ -335,14 +335,15 @@ func readPrompt(d DriveDeps, promptFile string) (string, error) {
 }
 
 // renderStatus writes the human-readable status render (CT-29): a shared header (name / mode / state /
-// cwd / relative last-activity) then, for a headless session, the load-bearing headless facts. Every
-// field it reads exists on the flat StatusSnapshot.
+// cwd / relative last-activity / title) then, for a headless session, the load-bearing headless
+// facts. Every field it reads exists on the flat StatusSnapshot.
 func renderStatus(w io.Writer, s contracts.StatusSnapshot, now time.Time) {
 	fmt.Fprintf(w, "Session:       %s\n", s.Name)
 	fmt.Fprintf(w, "Mode:          %s\n", s.Mode)
 	fmt.Fprintf(w, "State:         %s\n", stateLine(s))
 	fmt.Fprintf(w, "Directory:     %s\n", displayCwd(s.Cwd))
 	fmt.Fprintf(w, "Last activity: %s\n", humanize(s.LastActivityAt, now))
+	fmt.Fprintf(w, "Title:         %s\n", s.Title)
 	if s.Mode != contracts.SessionModeHeadless {
 		return
 	}

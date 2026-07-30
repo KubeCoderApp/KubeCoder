@@ -19,16 +19,15 @@ import (
 // is 404 (proving the boundary is the bind, not a path check).
 //
 // It reuses the same rt.Sessions / rt.Drive seams as surface ③ — there is no second registry/tmux
-// implementation and no second cross-kind merge — adding only the summary-enriched read path
-// (Drive.ListLocal).
+// implementation and no second cross-kind merge — adding only the most-recently-active-first read
+// path (Drive.ListLocal).
 func NewLocal(rt *runtime.Runtime) http.Handler {
 	mux := http.NewServeMux()
 
-	// GET /local/sessions -> the UNIFIED, summary-enriched list: cross-kind (both the interactive
-	// tmux-backed sessions and the headless driven ones, each view carrying its `mode`) through the
-	// SAME Drive coordinator surface ③'s GET /sessions uses — one merge, two front doors. It differs
-	// from the ③ list only in the two ways the localhost list always has: the interactive views carry
-	// the optional summary ③ omits, and the order is most-recently-active first (picker order from one
+	// GET /local/sessions -> the UNIFIED cross-kind list (both the interactive tmux-backed sessions
+	// and the headless driven ones, each view carrying its `mode` and its derived `title`) through
+	// the SAME Drive coordinator surface ③'s GET /sessions uses — one merge, two front doors. It
+	// differs from the ③ list only in order: most-recently-active first (picker order from one
 	// call). No headless session and an empty registry -> { "sessions": [] }.
 	mux.HandleFunc("GET /local/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, rt.Drive.ListLocal())
@@ -131,9 +130,9 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 
 	// GET /local/sessions/{name} -> the UNIFIED status snapshot for either kind (slice 075): a
 	// StatusSnapshot (interactive `attached`; headless status/turn/sessionId/agent/model), replacing
-	// the old summary-enriched connect-info SessionView (which had no in-repo client consumer — Task
-	// 04's `kc session status` is its first). Optional wake-on-idle waitMs (10 s ceiling). An unknown
-	// name is 404 not-found. The picker's summary-enriched list stays on GET /local/sessions.
+	// the old connect-info SessionView (which had no in-repo client consumer — Task 04's `kc session
+	// status` is its first). Optional wake-on-idle waitMs (10 s ceiling). An unknown name is 404
+	// not-found. The picker's list stays on GET /local/sessions.
 	mux.HandleFunc("GET /local/sessions/{name}", statusUnified(rt))
 
 	// DELETE /local/sessions/{name} -> the UNIFIED end (slice 075), kind-aware + idempotent (an

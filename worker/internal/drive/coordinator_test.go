@@ -13,10 +13,10 @@ import (
 )
 
 // fakeInteractive is a scripted drive.Interactive (the tmux-manager side): List returns views (the
-// summary-absent surface-③ half), ListLocal returns localViews (the summary-enriched localhost half)
-// — two SEPARATE fields, so a test can prove each coordinator list reaches the right manager method
-// and the summarizer never leaks onto ③. Stop records the names it was asked to stop; Status returns
-// a fixed interactive snapshot for a known name or the unknown-session sentinel otherwise.
+// surface-③ half), ListLocal returns localViews (the localhost half) — two SEPARATE fields, so a
+// test can prove each coordinator list reaches the right manager method. Stop records the names it
+// was asked to stop; Status returns a fixed interactive snapshot for a known name or the
+// unknown-session sentinel otherwise.
 type fakeInteractive struct {
 	views      []contracts.SessionView
 	localViews []contracts.SessionView
@@ -91,14 +91,13 @@ func TestListMergesBothKinds(t *testing.T) {
 	}
 }
 
-// TestListLocalMergesBothKinds proves the LOCALHOST list is unified too (slice 087): it carries both
-// kinds, each with its mode, and keeps the interactive half's summary — the enrichment that
-// distinguishes it from the ③ list and that the unification must not lose. The headless view carries
-// no summary (the engine has no transcript to summarize).
+// TestListLocalMergesBothKinds proves the LOCALHOST list is unified (slice 087) and that BOTH kinds
+// carry the required title through the merge (slice 126): the interactive half's transcript-derived
+// title and the headless view's — its name, since a just-created engine session has no transcript
+// yet — both survive verbatim (the coordinator derives nothing).
 func TestListLocalMergesBothKinds(t *testing.T) {
-	hint := "recent work"
 	fi := &fakeInteractive{localViews: []contracts.SessionView{
-		{Name: "claude", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning, Summary: &hint},
+		{Name: "claude", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning, Title: "recent work"},
 	}}
 	c, engine, authority := newCoordinator(t, fi)
 	// Reserve the interactive "claude" through the authority (as Manager.Start does) so the headless
@@ -120,13 +119,13 @@ func TestListLocalMergesBothKinds(t *testing.T) {
 	if got := byName[engineName]; got.Mode != contracts.SessionModeHeadless {
 		t.Errorf("%s mode = %q, want headless", engineName, got.Mode)
 	}
-	// The summary rides on the interactive view (the localhost list's whole point) and never on the
-	// headless one.
-	if got := byName["claude"].Summary; got == nil || *got != hint {
-		t.Errorf("claude summary = %v, want %q (the localhost list stays summary-enriched)", got, hint)
+	// The interactive title survives the merge verbatim; the headless view carries its own derived
+	// title (its name — no transcript yet), so no view on the localhost list is title-less.
+	if got := byName["claude"].Title; got != "recent work" {
+		t.Errorf("claude title = %q, want \"recent work\"", got)
 	}
-	if got := byName[engineName].Summary; got != nil {
-		t.Errorf("%s summary = %q, want absent (the engine has no transcript to summarize)", engineName, *got)
+	if got := byName[engineName].Title; got != engineName {
+		t.Errorf("%s title = %q, want the session name (no transcript yet)", engineName, got)
 	}
 }
 
@@ -161,38 +160,29 @@ func TestListLocalOrdersMostRecentlyActiveFirst(t *testing.T) {
 	}
 }
 
-// TestListLocalSummaryDoesNotLeakToSurface3 is the no-regression guard on the unification: the two
-// coordinator lists must read DIFFERENT manager methods. ListLocal takes the summary-enriched half
-// (ListLocal); List takes the summary-absent one (List), so the pod-IP list stays summary-absent for
-// both kinds. Wiring ③ to the summarizer is the mistake this task could plausibly introduce.
-func TestListLocalSummaryDoesNotLeakToSurface3(t *testing.T) {
-	hint := "recent work"
+// TestListCarriesTitleOnSurface3 is the inversion of the old summary split (slice 126): the
+// surface-③ merge carries the derived title on EVERY view of either kind — the title is not a
+// localhost-only enrichment, it travels north. The interactive half's title arrives verbatim from
+// the manager; the headless view's is its name (no transcript yet).
+func TestListCarriesTitleOnSurface3(t *testing.T) {
 	fi := &fakeInteractive{
 		views: []contracts.SessionView{
-			{Name: "claude", Mode: contracts.SessionModeInteractive},
-		},
-		localViews: []contracts.SessionView{
-			{Name: "claude", Mode: contracts.SessionModeInteractive, Summary: &hint},
+			{Name: "claude", Mode: contracts.SessionModeInteractive, Title: "fix the auth flow"},
 		},
 	}
 	c, engine, authority := newCoordinator(t, fi)
 	authority.Allocate(contracts.SessionModeInteractive)
-	mustCreate(t, engine)
+	engineName := mustCreate(t, engine)
 
+	byName := map[string]contracts.SessionView{}
 	for _, v := range c.List().Sessions {
-		if v.Summary != nil {
-			t.Errorf("surface-③ List %s carries summary %q, want absent (the summarizer must not leak onto the pod-IP list)", v.Name, *v.Summary)
-		}
+		byName[v.Name] = v
 	}
-	local := c.ListLocal()
-	found := false
-	for _, v := range local.Sessions {
-		if v.Name == "claude" && v.Summary != nil && *v.Summary == hint {
-			found = true
-		}
+	if got := byName["claude"].Title; got != "fix the auth flow" {
+		t.Errorf("surface-③ claude title = %q, want \"fix the auth flow\" (the title must travel north)", got)
 	}
-	if !found {
-		t.Errorf("ListLocal = %+v, want the interactive claude carrying its summary", local.Sessions)
+	if got := byName[engineName].Title; got != engineName {
+		t.Errorf("surface-③ %s title = %q, want the session name (no transcript yet)", engineName, got)
 	}
 }
 

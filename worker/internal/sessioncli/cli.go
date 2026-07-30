@@ -368,12 +368,8 @@ func buildSessionRows(resp contracts.SessionListResponse, attached map[string]bo
 
 	rows := make([]sessionRow, 0, len(views))
 	for _, v := range views {
-		title := v.Name
-		if v.Summary != nil && *v.Summary != "" {
-			title = *v.Summary
-		}
 		rows = append(rows, sessionRow{
-			title:          title,
+			title:          v.Title,
 			cwd:            v.Cwd,
 			lastActivityAt: v.LastActivityAt,
 			name:           v.Name,

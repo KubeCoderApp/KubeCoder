@@ -140,6 +140,11 @@ restricted to sessions that are **running**, **not already client-attached** and
 re-sorted most-recently-active first so the order never depends on the caller. It appends no
 synthetic row: an empty result is genuinely empty.
 
+A row's **first line is the session's `title`** — the worker-derived display label on the wire view
+([session-title.md](session-title.md)), rendered verbatim. The field is required and never empty
+(the worker substitutes the session's name itself when the transcript yields nothing), so the tab
+applies no fallback of its own.
+
 **Stopped sessions are therefore not pickable at all**, and that is the deliberate consequence, not
 an oversight. A pick can only ever route into an **open**, and nothing on that path revives a dead
 session: the open-existing route is **signal-only** and creates nothing (D103), and the terminal it

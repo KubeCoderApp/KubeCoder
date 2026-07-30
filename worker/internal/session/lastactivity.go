@@ -8,7 +8,7 @@ import (
 
 // DeriveLastActivity answers "when did this INTERACTIVE session last see a message?" from the
 // RECORDS in its conversation transcript — the newest `timestamp` carried by a record in the file's
-// bounded tail window, read through the shared scanTranscriptTail (summary.go), which locates the
+// bounded tail window, read through scanTranscriptTail (transcript.go), which locates the
 // file from the session's recorded sessionId + absolute cwd via the one transcriptPath (D041). The
 // registry's stored lastActivityAt is written from the SessionStart hook's wall-clock at hook-fire
 // (setup.hookScript, registered on SessionStart alone), so it tracks starts/resumes, not the
@@ -54,9 +54,9 @@ import (
 //     theoretical: 73% of live transcripts exceed the 128 KB window, and in 1 of 80 sampled large
 //     files the window held only bookkeeping (one giant preceding record ate the rest).
 //
-// Like the summarizer's, the contract is deliberately forgiving: it never errors and never panics.
-// The read is on-demand and bounded by summaryTailBytes — nothing is retried, cached, or watched —
-// and the caller is responsible for making it OFF the manager mutex (WK-08).
+// Like the title deriver's, the contract is deliberately forgiving: it never errors and never
+// panics. The read is on-demand and bounded by transcriptTailBytes — nothing is retried, cached,
+// or watched — and the caller is responsible for making it OFF the manager mutex (WK-08).
 //
 // A last-message instant OLDER than the fallback is returned as-is, not clamped: a session resumed
 // just now whose last message predates the resume genuinely was last active at that message, and
@@ -92,7 +92,7 @@ func lastMessageAt(home, sessionId, cwd string) (time.Time, bool) {
 }
 
 // lastActivityDeriver is the manager's injectable seam over DeriveLastActivity, mirroring the
-// summarizer seam (summary.go): it lets the enrich paths derive the field while tests inject a fake
+// TitleDeriver seam (title.go): it lets the enrich paths derive the field while tests inject a fake
 // that never stats a real file. The production implementation is transcriptActivity.
 type lastActivityDeriver interface {
 	// LastActivity returns the instant of the session's last conversation message, or fallback when

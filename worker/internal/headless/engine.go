@@ -133,6 +133,13 @@ type Engine struct {
 	after   func(time.Duration) <-chan time.Time
 	spawn   spawnFunc
 	idleTTL time.Duration
+	// titler derives each view's/snapshot's display title from the session's transcript (the
+	// manager's shared seam; session.TitleDeriver). Every boundary that hands a SessionView or a
+	// StatusSnapshot out of the engine derives it strictly OFF e.mu — a cold derivation is a
+	// whole-file transcript read (WK-08's lock rule, stated for the manager, applies here
+	// identically) — so each producer snapshots the transcript keys under the lock and titles the
+	// result after releasing it. Overridable in tests so they never read a real transcript.
+	titler session.TitleDeriver
 }
 
 // NewEngine builds the engine over the env config (cwd resolution) and the shared name authority.
@@ -145,6 +152,7 @@ func NewEngine(cfg *config.Config, authority *session.NameAuthority) *Engine {
 		after:     time.After,
 		spawn:     osSpawn,
 		idleTTL:   IdleTTL,
+		titler:    session.NewTranscriptTitler(cfg),
 	}
 }
 
@@ -194,7 +202,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	e.mu.Unlock()
 
 	slog.Info("headless session created", "name", name, "cwd", cwd)
-	return snap, nil
+	return e.titled(snap), nil
 }
 
 // Send delivers one message to a session. It rejects a busy/interrupting/starting session with
@@ -513,7 +521,7 @@ func (e *Engine) GetSession(ctx context.Context, name string, waitMs *int) (cont
 	snap := e.snapshotLocked(s)
 	if waitMs == nil || snap.Status == nil || *snap.Status != contracts.HeadlessStatusBusy {
 		e.mu.Unlock()
-		return snap, nil
+		return e.titled(snap), nil
 	}
 	n := s.notify
 	e.mu.Unlock()
@@ -532,7 +540,7 @@ func (e *Engine) GetSession(ctx context.Context, name string, waitMs *int) (cont
 			n = s.notify
 			e.mu.Unlock()
 			if done {
-				return snap, nil
+				return e.titled(snap), nil
 			}
 		}
 	}
@@ -572,11 +580,15 @@ func (e *Engine) End(name string) error {
 }
 
 // ListViews exposes the live headless sessions as SessionViews (mode = headless, state = running)
-// for Task 03 to merge into the unified cross-kind list. Sorted by name for a stable order.
+// for the cross-kind merge, sorted by name for a stable order. The base views + per-session
+// transcript keys are snapshotted under e.mu; the mutex is then RELEASED and each view's title is
+// derived off it — the manager's snapshot-then-enrich shape, built here because the engine's other
+// fields are all in-memory and never needed an off-lock step. The titling runs BEFORE the sort so
+// the parallel id slice still lines up with its view.
 func (e *Engine) ListViews() []contracts.SessionView {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	views := make([]contracts.SessionView, 0, len(e.sessions))
+	ids := make([]string, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		views = append(views, contracts.SessionView{
 			Name:           s.name,
@@ -585,20 +597,42 @@ func (e *Engine) ListViews() []contracts.SessionView {
 			Cwd:            s.cwd,
 			LastActivityAt: s.lastRequest.UTC(),
 		})
+		ids = append(ids, s.sessionID)
+	}
+	e.mu.Unlock()
+
+	for i := range views {
+		views[i].Title = e.titler.Title(views[i].Name, ids[i], views[i].Cwd)
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
 	return views
 }
 
-// snapshot builds a status snapshot for a session under the lock.
+// snapshot builds a status snapshot for a session — the base under the lock, the title derived
+// after it is released.
 func (e *Engine) snapshot(s *sessionState) contracts.StatusSnapshot {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.snapshotLocked(s)
+	snap := e.snapshotLocked(s)
+	e.mu.Unlock()
+	return e.titled(snap)
+}
+
+// titled derives and attaches the snapshot's title. Caller must NOT hold e.mu — a cold derivation
+// reads the whole transcript. The base snapshot itself carries every key the derivation needs
+// (name, cwd, and the captured Claude sessionId — nil until the first turn, which derives to the
+// name), so no producer needs a second under-lock read.
+func (e *Engine) titled(snap contracts.StatusSnapshot) contracts.StatusSnapshot {
+	sessionId := ""
+	if snap.SessionId != nil {
+		sessionId = *snap.SessionId
+	}
+	snap.Title = e.titler.Title(snap.Name, sessionId, snap.Cwd)
+	return snap
 }
 
 // snapshotLocked builds a status snapshot. Caller holds mu. Headless-only fields (status/turn/
-// sessionId/agent/model) are set; interactive-only `attached` stays nil.
+// sessionId/agent/model) are set; interactive-only `attached` stays nil. Title is left empty —
+// every caller derives it off the lock through titled; do not derive it here.
 func (e *Engine) snapshotLocked(s *sessionState) contracts.StatusSnapshot {
 	status := s.status
 	turn := s.turn

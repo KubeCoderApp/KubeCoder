@@ -36,7 +36,7 @@ func localDrive(fd *internaltest.FakeDrive) http.Handler {
 // A create with --agent/--model/--reasoning-effort forwards them all first-class (CT-14) and returns
 // the 200 status snapshot.
 func TestCreateHeadless(t *testing.T) {
-	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless}}
+	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Title: "claude"}}
 	h := server.New(readyDrive(fd))
 	rec := doBodyToken(t, h, "POST", "/sessions/headless", authToken,
 		`{"cwd":"/work/proj","resume":"sess-1","agent":"backend","model":"opus","reasoningEffort":"high"}`)
@@ -45,8 +45,8 @@ func TestCreateHeadless(t *testing.T) {
 	}
 	var snap contracts.StatusSnapshot
 	decode(t, rec, &snap)
-	if snap.Name != "claude" || snap.Mode != contracts.SessionModeHeadless {
-		t.Errorf("snap = %+v, want claude/headless", snap)
+	if snap.Name != "claude" || snap.Mode != contracts.SessionModeHeadless || snap.Title != "claude" {
+		t.Errorf("snap = %+v, want claude/headless with its title", snap)
 	}
 	if len(fd.CreateReqs) != 1 {
 		t.Fatalf("Create calls = %d, want 1", len(fd.CreateReqs))
@@ -171,7 +171,7 @@ func TestUnifiedStatus(t *testing.T) {
 	turn := 3
 	st := contracts.HeadlessStatusBusy
 	fd := &internaltest.FakeDrive{StatusSnap: contracts.StatusSnapshot{
-		Name: "claude", Mode: contracts.SessionModeHeadless, Status: &st, Turn: &turn,
+		Name: "claude", Mode: contracts.SessionModeHeadless, Status: &st, Turn: &turn, Title: "review the diff",
 	}}
 	h := server.New(readyDrive(fd))
 	rec := do(t, h, "GET", "/sessions/claude", authToken)
@@ -182,6 +182,9 @@ func TestUnifiedStatus(t *testing.T) {
 	decode(t, rec, &snap)
 	if snap.Name != "claude" || snap.Mode != contracts.SessionModeHeadless || snap.Status == nil || *snap.Status != contracts.HeadlessStatusBusy {
 		t.Errorf("snap = %+v, want claude/headless/busy", snap)
+	}
+	if snap.Title != "review the diff" {
+		t.Errorf("snap title = %q, want it forwarded verbatim on the unified status", snap.Title)
 	}
 	if fd.StatusName != "claude" {
 		t.Errorf("Status name = %q, want claude", fd.StatusName)
@@ -433,7 +436,7 @@ func TestResponseSSEDrainsOnShutdown(t *testing.T) {
 
 // The localhost headless ops answer unauthenticated (no token, no 401) and reach the same Drive.
 func TestLocalHeadlessRoutes(t *testing.T) {
-	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless}}
+	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Title: "claude"}}
 	h := localDrive(fd)
 
 	if rec := doBody(t, h, "POST", "/local/sessions/headless", `{"agent":"a"}`); rec.Code != http.StatusOK {

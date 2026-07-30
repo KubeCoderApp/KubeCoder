@@ -191,6 +191,10 @@ func TestCreateReturnsIdleSnapshot(t *testing.T) {
 	if snap.Turn == nil || *snap.Turn != 0 {
 		t.Errorf("turn = %v, want 0", snap.Turn)
 	}
+	// The required title, derived at create time: no captured sessionId yet, so it is the name.
+	if snap.Title != "claude" {
+		t.Errorf("title = %q, want the session name (no transcript yet)", snap.Title)
+	}
 }
 
 func TestSendFlipsBusySynchronously(t *testing.T) {
@@ -490,6 +494,9 @@ func TestListViewsCarryHeadlessMode(t *testing.T) {
 		}
 		if v.State != contracts.SessionStateRunning {
 			t.Errorf("view %q state = %q, want running", v.Name, v.State)
+		}
+		if v.Title != v.Name {
+			t.Errorf("view %q title = %q, want the session name (no transcript yet)", v.Name, v.Title)
 		}
 	}
 }

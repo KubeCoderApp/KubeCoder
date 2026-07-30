@@ -19,7 +19,7 @@ func TestClientList(t *testing.T) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sessions":[{"name":"claude","state":"running","cwd":"proj","lastActivityAt":"2026-06-19T12:00:00Z","summary":"hi"}]}`))
+		_, _ = w.Write([]byte(`{"sessions":[{"name":"claude","state":"running","cwd":"proj","lastActivityAt":"2026-06-19T12:00:00Z","title":"fix the auth flow"}]}`))
 	}))
 	defer srv.Close()
 
@@ -31,8 +31,8 @@ func TestClientList(t *testing.T) {
 	if len(resp.Sessions) != 1 || resp.Sessions[0].Name != "claude" {
 		t.Fatalf("resp = %+v, want one claude session", resp)
 	}
-	if resp.Sessions[0].Summary == nil || *resp.Sessions[0].Summary != "hi" {
-		t.Fatalf("summary = %v, want \"hi\"", resp.Sessions[0].Summary)
+	if resp.Sessions[0].Title != "fix the auth flow" {
+		t.Fatalf("title = %q, want \"fix the auth flow\"", resp.Sessions[0].Title)
 	}
 }
 

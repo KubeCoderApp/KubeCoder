@@ -28,7 +28,8 @@ import (
 // a TTY detector, a tmux-attach exec, and a picker runner: `list` opens nothing, so it takes none of
 // them. Production wires NewListDeps; tests inject a fake client + buffers.
 type ListDeps struct {
-	// Client is the localhost sub-path client; List reads the unified, summary-enriched list.
+	// Client is the localhost sub-path client; List reads the unified list (most-recently-active
+	// first).
 	Client localclient.Client
 	// Out / Err are the render / error sinks — this is a CLI, it prints to stdio, never slog (D155).
 	Out io.Writer
@@ -84,18 +85,19 @@ func List(d ListDeps, jsonOutput bool) int {
 }
 
 // listHeader is the column vocabulary, kept consistent with renderStatus's field labels (Session /
-// Mode / State / Directory / Last activity) so the list and the single-session status name the same
-// facts the same way. Summary trails as the free-text column (see renderList).
-var listHeader = []string{"Session", "Mode", "State", "Directory", "Last activity", "Summary"}
+// Mode / State / Directory / Last activity / Title) so the list and the single-session status name
+// the same facts the same way. The title trails as the free-text column (see renderList).
+var listHeader = []string{"Session", "Mode", "State", "Directory", "Last activity", "Title"}
 
 // renderList writes the hand-rolled aligned human columns (the `kc project list` convention): widths
 // measured in a first pass, then one padded line per row. The header row is measured with the data,
 // so a value wider than its label still aligns.
 //
-// The LAST column (the best-effort summary) trails UNPADDED — exactly as `kc project list` trails its
-// free-text description. That is what keeps a long summary from breaking the alignment: it is bounded
-// at 200 runes and newline-free (session.clip), but it is still free text, so it is never measured and
-// nothing is padded after it. Each line is TrimRight'd, so an absent summary leaves no trailing blanks.
+// The LAST column (the title) trails UNPADDED — exactly as `kc project list` trails its free-text
+// description. That is what keeps a long title from breaking the alignment: the wire bounds a
+// transcript-derived title at ~200 UTF-16 units and newlines never survive the derivation, but it
+// is still free text, so it is never measured and nothing is padded after it. Each line is
+// TrimRight'd, so no padding ever trails the final column.
 func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 	rows := make([][]string, 0, len(views)+1)
 	rows = append(rows, listHeader)
@@ -107,11 +109,11 @@ func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 			// StatusSnapshot, so there is no `attached` here and no per-row status call to fill one.
 			displayCwd(v.Cwd),
 			humanize(v.LastActivityAt, now),
-			summaryOf(v),
+			v.Title, // required and never empty on the wire — rendered verbatim, no fallback here
 		})
 	}
 
-	widths := make([]int, len(listHeader)-1) // every column but the trailing free-text summary
+	widths := make([]int, len(listHeader)-1) // every column but the trailing free-text title
 	for _, r := range rows {
 		for i := range widths {
 			if n := len(r[i]); n > widths[i] {
@@ -128,14 +130,4 @@ func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 		b.WriteString(r[len(r)-1])
 		fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
 	}
-}
-
-// summaryOf renders a view's OPTIONAL summary: the text when present, else the empty string. The
-// field is a *string (absent for every headless session, and for an interactive one whose transcript
-// yielded no hint), so it must never reach a %s verb undereferenced — that would print `<nil>`.
-func summaryOf(v contracts.SessionView) string {
-	if v.Summary == nil {
-		return ""
-	}
-	return *v.Summary
 }

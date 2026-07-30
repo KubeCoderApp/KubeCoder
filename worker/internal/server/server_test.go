@@ -320,8 +320,8 @@ func TestCodeTunnelStopIdempotent(t *testing.T) {
 
 func TestListSessions(t *testing.T) { // TS-05-01
 	fake := &internaltest.FakeSessions{ListReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "claude", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: time.Now().UTC()},
-		{Name: "claude-2", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: time.Now().UTC()},
+		{Name: "claude", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: time.Now().UTC(), Title: "fix the auth flow"},
+		{Name: "claude-2", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: time.Now().UTC(), Title: "claude-2"},
 	}}}
 	h := server.New(readyRuntimeWith(defaultOpts(), fake))
 	rec := do(t, h, "GET", "/sessions", authToken)
@@ -336,8 +336,9 @@ func TestListSessions(t *testing.T) { // TS-05-01
 	if list.Sessions[0].State != contracts.SessionStateRunning || list.Sessions[1].State != contracts.SessionStateStopped {
 		t.Errorf("states = %q/%q, want running/stopped", list.Sessions[0].State, list.Sessions[1].State)
 	}
-	if list.Sessions[0].Summary != nil {
-		t.Errorf("summary must be absent on surface ③")
+	// The title is PRESENT on surface ③ (slice 126 — it travels north; the old summary split is gone).
+	if list.Sessions[0].Title != "fix the auth flow" {
+		t.Errorf("surface-③ title = %q, want \"fix the auth flow\"", list.Sessions[0].Title)
 	}
 	// was-running must never appear as a live state.
 	for _, s := range list.Sessions {

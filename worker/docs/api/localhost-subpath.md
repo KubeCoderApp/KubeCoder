@@ -18,18 +18,15 @@ no second registry/tmux implementation.
 
 ## The routes
 
-- `GET /local/sessions` — the **unified, summary-enriched** session list. It is **cross-kind**: both
-  the interactive (tmux-backed) and the headless (driven-engine) sessions, each view carrying its
-  **required `mode`** discriminator, merged by the **same** cross-kind Drive coordinator surface ③'s
-  `GET /sessions` uses ([surface-3.md](surface-3.md)) — one merge, two front doors, no second
-  implementation. It differs from the ③ list in exactly two ways:
-  - **The summary.** Each **interactive** view may carry a best-effort `/resume`-style summary read
-    from a **bounded tail window** of the session's transcript (only the last ~128 KB, so the cost is
-    bounded regardless of transcript size). Headless views carry **none** — the engine has no
-    transcript to summarize. The coordinator takes this half from the manager's summary-enriched read
-    path, while ③'s list takes the summary-absent one, so the pod-IP list stays summary-absent (it
-    does **not** omit the derived `lastActivityAt`, which every surface carrying the field derives
-    identically).
+- `GET /local/sessions` — the **unified** session list. It is **cross-kind**: both the interactive
+  (tmux-backed) and the headless (driven-engine) sessions, each view carrying its **required `mode`**
+  discriminator and its **required `title`** (the worker-derived display label — Claude's own
+  resume-list title read from the session's transcript, else the session's name, so it is never
+  empty; see [../sessions/session-title.md](../sessions/session-title.md)), merged by the **same**
+  cross-kind Drive coordinator surface ③'s `GET /sessions` uses ([surface-3.md](surface-3.md)) — one
+  merge, two front doors, no second implementation. Both transcript-derived fields — the title and
+  `lastActivityAt` — mean the same thing on both listeners; this list differs from ③'s in exactly one
+  way:
   - **The order.** Most-recently-active first (③ sorts by name), so the picker renders in order from
     one call. Interactive views sort on the **derived** `lastActivityAt` (the last message RECORD in
     the transcript, not the file's mtime; see
@@ -38,12 +35,12 @@ no second registry/tmux implementation.
     interactive kind's answer only. The sort spans **both** kinds, so a recently-driven headless
     session outranks every interactive one.
 
-  **Both** interactive transcript reads — the summarize and the last-activity read — run **off** the
-  manager mutex, from a snapshot taken under the lock. The two halves are each computed under their
-  **own** lock (the manager mutex; the engine lock), which is released before either returns; the
-  merge + sort then run over the two results **outside both**, so the path never holds one lock while
-  taking the other. No headless session and an empty registry still yield `{"sessions": []}`, never
-  `null`.
+  **Both** transcript reads — the title derivation and the last-activity read — run **off** the
+  owning lock, from a snapshot taken under it (the manager mutex for interactive views, the engine
+  lock for headless ones). The two halves are each computed under their **own** lock, which is
+  released before either returns; the merge + sort then run over the two results **outside both**, so
+  the path never holds one lock while taking the other. No headless session and an empty registry
+  still yield `{"sessions": []}`, never `null`.
 
   The connect CLI's routing and its Reconnect tab are **interactive-only**, which they keep via a
   **client-side** filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md).
@@ -115,9 +112,10 @@ no second registry/tmux implementation.
   the in-pod client that consumes it is the connect CLI, which fetches the candidates before it
   constructs the picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)).
 - `GET /local/sessions/{name}` — the **unified status snapshot** for either kind. It
-  reshaped from the old summary-enriched connect-info `SessionView` to the `StatusSnapshot` the
+  reshaped from the old connect-info `SessionView` to the `StatusSnapshot` the
   cross-kind Drive coordinator returns (interactive `attached` from the daemon-side tmux-attach
-  detection; headless status/turn/sessionId/agent/model), with the same optional wake-on-idle `waitMs`
+  detection; headless status/turn/sessionId/agent/model; the required `title` on both kinds), with
+  the same optional wake-on-idle `waitMs`
   (10 s ceiling) as ③. An unknown name is 404 `not-found`. `kc session status` (Task 04) is its first
   real in-repo consumer — `localclient.Client` exposed no single-session read before.
 - `DELETE /local/sessions/{name}` — the **unified end**, kind-aware (headless teardown or
@@ -129,7 +127,7 @@ no second registry/tmux implementation.
   /local/sessions/headless/{name}/interrupt` (→ 204). These mirror surface ③ one-for-one over the
   **same** Drive coordinator (one engine, two front doors) — see [surface-3.md](surface-3.md) — but
   unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation), so each is 404 against the
-  surface-③ pod-IP mux. The connect CLI's summary-enriched list stays on `GET /local/sessions`.
+  surface-③ pod-IP mux. The connect CLI's session list stays on `GET /local/sessions`.
 
 ### Open-session push channel + the isolation / deliverability rules (D103)
 

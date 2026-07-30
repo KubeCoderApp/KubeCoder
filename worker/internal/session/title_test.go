@@ -11,7 +11,7 @@ import (
 )
 
 // newTestTitler builds a production titler over a temp home, returning it alongside the home so
-// tests place fixtures at the independently-derived D041 path (writeTranscriptAt, summary_test.go).
+// tests place fixtures at the independently-derived D041 path (writeTranscriptAt, transcript_test.go).
 func newTestTitler(t *testing.T) (*TranscriptTitler, string) {
 	t.Helper()
 	home := t.TempDir()
@@ -254,7 +254,7 @@ func TestTitleWholeFileReadBeyondTailWindow(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(recAiTitle("the early ai title") + "\n")
 	filler := recAssistantText(strings.Repeat("x", 160)) + "\n"
-	for b.Len() < summaryTailBytes+64*1024 {
+	for b.Len() < transcriptTailBytes+64*1024 {
 		b.WriteString(filler)
 	}
 	writeTranscriptAt(t, home, testAbsCwd, "sess-big", b.String())

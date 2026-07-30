@@ -105,15 +105,16 @@ func (f *fakeDriveClient) StreamResponse(ctx context.Context, name string, offse
 	return ch, nil
 }
 
-// headlessSnap / interactiveSnap build the two status-snapshot kinds the tests key on.
+// headlessSnap / interactiveSnap build the two status-snapshot kinds the tests key on. Each
+// carries its name as its title (the wire field is required and never empty).
 func headlessSnap(status contracts.HeadlessStatus) contracts.StatusSnapshot {
 	s := status
-	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj", Status: &s}
+	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj", Status: &s, Title: "claude"}
 }
 
 func interactiveSnap(attached bool) contracts.StatusSnapshot {
 	a := attached
-	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeInteractive, Cwd: "/work/proj", Attached: &a}
+	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeInteractive, Cwd: "/work/proj", Attached: &a, Title: "claude"}
 }
 
 // driveDepsFor builds test DriveDeps over the fake, with stdin/prompt seams the tests override.
@@ -448,6 +449,7 @@ func TestStatusHeadlessRender(t *testing.T) {
 		Name: "claude-2", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj",
 		LastActivityAt: time.Date(2026, 7, 11, 11, 58, 0, 0, time.UTC),
 		Status:         &status, Turn: &turn, SessionId: &sid, Agent: &agent, Model: &model,
+		Title: "review the worker diff",
 	}
 	f := &fakeDriveClient{statusSnap: snap}
 	d, out, _ := driveDepsFor(f)
@@ -455,7 +457,7 @@ func TestStatusHeadlessRender(t *testing.T) {
 		t.Fatalf("Status code = %d, want 0", code)
 	}
 	s := out.String()
-	for _, want := range []string{"headless", "Working", "Status:", "busy", "Turn:", "3", "sess-abc", "reviewer", "opus", "2 minutes ago"} {
+	for _, want := range []string{"headless", "Working", "Status:", "busy", "Turn:", "3", "sess-abc", "reviewer", "opus", "2 minutes ago", "Title:         review the worker diff"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("headless render missing %q; got:\n%s", want, s)
 		}
@@ -465,6 +467,7 @@ func TestStatusHeadlessRender(t *testing.T) {
 func TestStatusInteractiveRender(t *testing.T) {
 	snap := interactiveSnap(true)
 	snap.LastActivityAt = time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
+	snap.Title = "fix the auth flow"
 	f := &fakeDriveClient{statusSnap: snap}
 	d, out, _ := driveDepsFor(f)
 	if code := Status(d, "claude", false); code != 0 {
@@ -473,6 +476,11 @@ func TestStatusInteractiveRender(t *testing.T) {
 	s := out.String()
 	if !strings.Contains(s, "interactive") || !strings.Contains(s, "Connected") {
 		t.Errorf("interactive render = %q, want mode + Connected", s)
+	}
+	// The title line is part of the SHARED header — rendered for the interactive kind exactly as
+	// for the headless one (TestStatusHeadlessRender), verbatim from the snapshot.
+	if !strings.Contains(s, "Title:         fix the auth flow") {
+		t.Errorf("interactive render missing the title line; got:\n%s", s)
 	}
 	if strings.Contains(s, "Turn:") || strings.Contains(s, "Session ID:") {
 		t.Errorf("interactive render leaked headless facts:\n%s", s)

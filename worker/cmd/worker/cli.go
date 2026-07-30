@@ -281,7 +281,7 @@ func newSessionListCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array",
+		Short: "List every session, both kinds (name, mode, state, directory, last activity, title); --output=json emits a JSON array",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(listSessions(listDeps(), output == "json"))

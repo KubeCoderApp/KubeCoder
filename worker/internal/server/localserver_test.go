@@ -22,13 +22,14 @@ func localHandler(sessions *internaltest.FakeSessions) http.Handler {
 	return server.NewLocal(internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, sessions))
 }
 
-// TS-01-01: GET /local/sessions -> 200 + SessionListResponse; present summary surfaces, nil
-// summary is absent (omitempty); state is a live state; no Authorization header.
-func TestLocalListSummaryPresentAndAbsent(t *testing.T) {
+// TS-01-01: GET /local/sessions -> 200 + SessionListResponse; every view's required title reaches
+// the wire verbatim (a transcript-derived one and a name-fallback one alike — the route adds no
+// second fallback); state is a live state; no Authorization header.
+func TestLocalListCarriesTitle(t *testing.T) {
 	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	fake := &internaltest.FakeSessions{ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "claude-2", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: now, Summary: strptr("recent work")},
-		{Name: "claude", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: now},
+		{Name: "claude-2", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: now, Title: "recent work"},
+		{Name: "claude", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: now, Title: "claude"},
 	}}}
 	rec := do(t, localHandler(fake), "GET", "/local/sessions", "")
 	if rec.Code != http.StatusOK {
@@ -39,13 +40,13 @@ func TestLocalListSummaryPresentAndAbsent(t *testing.T) {
 	if len(resp.Sessions) != 2 {
 		t.Fatalf("len = %d, want 2", len(resp.Sessions))
 	}
-	if resp.Sessions[0].Summary == nil || *resp.Sessions[0].Summary != "recent work" {
-		t.Errorf("first summary = %v, want \"recent work\"", resp.Sessions[0].Summary)
+	if resp.Sessions[0].Title != "recent work" {
+		t.Errorf("first title = %q, want \"recent work\"", resp.Sessions[0].Title)
 	}
-	if resp.Sessions[1].Summary != nil {
-		t.Errorf("second summary = %q, want absent", *resp.Sessions[1].Summary)
+	if resp.Sessions[1].Title != "claude" {
+		t.Errorf("second title = %q, want the daemon-derived name fallback \"claude\"", resp.Sessions[1].Title)
 	}
-	// The raw JSON must omit the nil summary (omitempty) and never carry was-running.
+	// The raw JSON must never carry was-running.
 	body := rec.Body.String()
 	if strings.Contains(body, "was-running") {
 		t.Errorf("body leaks was-running: %s", body)
@@ -74,9 +75,8 @@ func TestLocalListEmpty(t *testing.T) {
 }
 
 // TS-03-01 (slice 087): GET /local/sessions is the UNIFIED cross-kind list — both kinds reach the
-// wire, each carrying its own `mode`, the interactive one keeping the summary that distinguishes this
-// list from ③'s and the headless one carrying none. The MERGE is unit-tested against a real
-// drive.Coordinator (internal/drive); this drives the ROUTE through the built handler, and the
+// wire, each carrying its own `mode` and its required `title`. The MERGE is unit-tested against a
+// real drive.Coordinator (internal/drive); this drives the ROUTE through the built handler, and the
 // deliberately-different ListResp proves it reads the localhost cross-kind list (Drive.ListLocal),
 // never the surface-③ one.
 func TestLocalListUnifiedBothKinds(t *testing.T) {
@@ -84,8 +84,8 @@ func TestLocalListUnifiedBothKinds(t *testing.T) {
 	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
 	rt.Drive = &internaltest.FakeDrive{
 		ListLocalResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
-			{Name: "claude-2", State: contracts.SessionStateRunning, Mode: contracts.SessionModeHeadless, Cwd: "proj", LastActivityAt: now},
-			{Name: "claude", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj", LastActivityAt: now.Add(-time.Hour), Summary: strptr("recent work")},
+			{Name: "claude-2", State: contracts.SessionStateRunning, Mode: contracts.SessionModeHeadless, Cwd: "proj", LastActivityAt: now, Title: "claude-2"},
+			{Name: "claude", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj", LastActivityAt: now.Add(-time.Hour), Title: "recent work"},
 		}},
 		ListResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
 			{Name: "surface3-only", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj"},
@@ -113,12 +113,12 @@ func TestLocalListUnifiedBothKinds(t *testing.T) {
 	if got := byName["claude"].Mode; got != contracts.SessionModeInteractive {
 		t.Errorf("claude mode = %q, want interactive", got)
 	}
-	// Summary-enrichment survives the unification on the interactive view; the headless view has none.
-	if got := byName["claude"].Summary; got == nil || *got != "recent work" {
-		t.Errorf("claude summary = %v, want \"recent work\"", got)
+	// BOTH kinds carry the required title — the localhost list has no title-less view.
+	if got := byName["claude"].Title; got != "recent work" {
+		t.Errorf("claude title = %q, want \"recent work\"", got)
 	}
-	if got := byName["claude-2"].Summary; got != nil {
-		t.Errorf("claude-2 summary = %q, want absent", *got)
+	if got := byName["claude-2"].Title; got != "claude-2" {
+		t.Errorf("claude-2 title = %q, want \"claude-2\"", got)
 	}
 	// The route reads the localhost list, not the surface-③ one.
 	if _, ok := byName["surface3-only"]; ok {
@@ -218,7 +218,7 @@ func TestLocalStartNonSurvival500(t *testing.T) {
 }
 
 // TS-01-05: GET /local/sessions/{name} -> 200 + the UNIFIED StatusSnapshot for an interactive name
-// (slice 075: the route reshaped from the old summary-enriched SessionView), no token. The Drive
+// (slice 075: the route reshaped from the old connect-info SessionView), no token. The Drive
 // coordinator dispatches a non-headless name to the interactive Status.
 func TestLocalStatus(t *testing.T) {
 	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
