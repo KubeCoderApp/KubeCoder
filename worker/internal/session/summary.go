@@ -69,8 +69,8 @@ func transcriptPath(home, sessionId, cwd string) string {
 // encodeCwd mirrors Claude's project-dir encoding of an absolute cwd: every character that is
 // not a path-safe component (the path separators and the dots) is replaced with a dash, so
 // "/work/proj" -> "-work-proj". Pinned to one helper (the summarizer's only encoding site).
-// LV-02: the exact scheme (slash/dot handling) is unverified against a real transcript dir —
-// confirm against a live pod's ~/.claude/projects/ layout.
+// Confirmed against a live pod's ~/.claude/projects/ layout: -work-KubeCoder <-> /work/KubeCoder
+// and -home-ubuntu--cache <-> /home/ubuntu/.cache.
 func encodeCwd(cwd string) string {
 	r := strings.NewReplacer("/", "-", ".", "-")
 	return r.Replace(cwd)
