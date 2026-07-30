@@ -559,13 +559,12 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 
-# A session title is free text lifted out of a Claude transcript, and the contract bounds it at
+# A session title is free text lifted out of a Claude transcript and the contract bounds it at
 # nothing: Claude's own derivation truncates only its prompt-derived levels (at 200 units), so a
-# `customTitle` / `aiTitle` arrives whatever length the operator or the model wrote. It is rendered
-# in two places that need different clamps — a Sessions-list button label (plain text, clamped by
-# _clamp_plain) and the session-detail body line (HTML, clamped by _clamp_escaped) — and both use
-# this one budget, so a row and its detail cut at the same point. Sized for the button: a longer
-# label wraps into a keyboard the operator has to scroll past rather than read.
+# `customTitle` / `aiTitle` arrives at whatever length was written. The binding site is the
+# Sessions-list button label (plain text, _clamp_plain), where a long label costs the operator a
+# scroll; the session-detail body line (HTML, _clamp_escaped) shares this budget, so a row and its
+# detail cut at the same point.
 _SESSION_TITLE_BUDGET = 60
 
 
@@ -1151,8 +1150,8 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     Start-new / Refresh / Back. The env list → env detail shape, one level down (#346) — the row
     is the whole entry, so the body is a count header and nothing per-session.
 
-    **The row's label is the session's title**, which is what makes two sessions told apart from
-    the list alone (slice 126 R6). It is the wire value itself, bounded by
+    **The row's label is the session's title**, which is what tells two sessions apart from the
+    list alone (slice 126 R6). It is the wire value itself, bounded by
     :data:`_SESSION_TITLE_BUDGET` through :func:`_clamp_plain` (button text is plain, not
     parse_mode=HTML, so it is clamped without escaping); the wire field is required and never empty
     — an untitled session carries its own name — so there is no fallback here. Keeping the
