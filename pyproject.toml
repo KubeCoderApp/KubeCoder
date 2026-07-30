@@ -22,13 +22,6 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "httpx>=0.27",
-    # Orchestration + code-health tooling (tools/). pathspec drives the
-    # .gitignore/.codehealthignore matching; radon supplies cyclomatic
-    # complexity; complexipy supplies cognitive complexity (replacing the
-    # template's TypeScript sidecar).
-    "pathspec>=0.12",
-    "radon>=6",
-    "complexipy>=3",
 ]
 # The operator manual's MkDocs toolchain (manual/, served at /help/). A dependency
 # GROUP, not a workspace member: the manual is not a Python package, and a member
@@ -49,7 +42,7 @@ manual = [
 # file:line tracebacks on red. Pass -v / --tb=long explicitly when more is needed.
 addopts = "--import-mode=importlib -q --tb=short"
 testpaths = ["packages", "controller", "bot", "mcp-server", "tools/contracts_codegen/tests",
-             "tools/ai_workflow", "tools/code_health"]
+             "tools/ai_workflow"]
 # Put the workspace root on sys.path so tests can import the root-level `tools` namespace
 # (e.g. the contracts-codegen emitter), which is otherwise only importable from cwd.
 pythonpath = ["."]
