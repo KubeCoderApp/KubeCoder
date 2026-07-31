@@ -11,30 +11,37 @@ display. The worker owns what it resolves to; no consumer re-derives it or appli
 
 The derivation (`TranscriptTitler`, `internal/session/title.go`) is a port of **Claude Code
 v2.1.220's own resume-list title algorithm** — the record fold, the prompt normalizer and the
-precedence chain, extracted verbatim in
-`KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md` — so the label
-KubeCoder shows for a session is the label Claude's own `/resume` list would show. In file order,
-every record contributes to a fold; the chain then resolves `customTitle` → `aiTitle` →
-`lastPrompt` → the record-level `summary` field → the first normalized prompt (with a
-`<command-name>` capture as its first-wins fallback), an empty string at each level falling
-through. A sidechain transcript resolves nothing. When no display string resolves — an empty
-sessionId (the pre-first-report state on the optimistic create path; a headless session before its
-first turn), a missing or unreadable transcript, or a transcript resolving no string — the result
-is the **session's registry name**, which is why the field is never empty and why the derivation
-never errors.
+precedence chain (`P4l`), extracted verbatim in
+`KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md`: same fold, same
+precedence, same normalizer as the `/resume` list's own entry builder. The rendered labels are not
+guaranteed identical, though — Claude's direct-from-disk resume path (`opr`) applies that precedence
+to a 64 KB head plus a 64 KB tail, where this reads the whole file, so on a transcript over 128 KB
+whose only title record sits in the middle Claude's scan misses the record this derivation finds.
+
+In file order, every record contributes to a fold; the chain then resolves `customTitle` → `aiTitle`
+→ `lastPrompt` → the record-level `summary` field → the first normalized prompt (with a
+`<command-name>` capture as its first-wins fallback), an empty string at each level falling through.
+A sidechain transcript resolves nothing. When no display string resolves — an empty sessionId (the
+pre-first-report state on the optimistic create path; a headless session before its first turn), a
+missing or unreadable transcript, or a transcript resolving no string — the result is the
+**session's registry name**, which is why the field is never empty and why the derivation never
+errors.
 
 ## The read, and the cache
 
 Unlike the last-activity derivation's bounded tail scan, this is a **whole-file** read: the value a
 level needs (an `aiTitle` emitted once, early in a long session) can sit anywhere in the file. Each
 derivation is memoized in the daemon's memory per transcript on the `(mtime, size)` pair — a warm
-call is one `stat`, and a changed transcript is never served stale (the key is captured before the
-read, so a mid-read append can only store newer content under an older key, which the next stat
-invalidates). The cache stores the **chain's** result, not the name-substituted one: a rename
-changes the fallback without invalidating any entry. Transcript location comes from the same single
-resolution site every transcript reader uses (`transcriptPath`/`encodeCwd`, D041) — exactly one
-component in the system knows Claude's on-disk layout, and it is this one (R9: the controller never
-reads the home folder; the title travels north on the wire view instead).
+call is one `stat`. The transcript is append-only, so every new record moves the size and a grown
+transcript is never served stale; the key is captured before the read, so a mid-read append can only
+store newer content under an older key, which the next stat invalidates. The pair is exact for that
+append-only file, not for arbitrary edits: an in-place rewrite leaving both size and mtime unchanged
+is a cache hit and serves the old title, which `TestTitleCacheOnMtimeAndSize` pins deliberately. The
+cache stores the **chain's** result, not the name-substituted one: a rename changes the fallback
+without invalidating any entry. Transcript location comes from the same single resolution site every
+transcript reader uses (`transcriptPath`/`encodeCwd`, D041) — exactly one component in the system
+knows Claude's on-disk layout, and it is this one (R9: the controller never reads the home folder;
+the title travels north on the wire view instead).
 
 ## One derivation, every surface
 

@@ -73,10 +73,12 @@ func (t *TranscriptTitler) Title(name, sessionId, cwd string) string {
 //
 // Cache protocol: the (mtime, size) key is captured BEFORE the read, so a write landing mid-read
 // can only store content NEWER than its key — the next call re-stats, mismatches, and re-reads.
-// A changed transcript is therefore never served stale; an unchanged one is answered from memory
-// without touching the file beyond the stat. mtime alone has second-or-worse granularity on some
-// filesystems; pairing it with the size makes the check exact for the append-only transcript,
-// which only ever grows. The file read itself runs outside t.mu so derivations of different
+// mtime alone has second-or-worse granularity on some filesystems; pairing it with the size makes
+// the check exact for the append-only transcript, which only ever grows: a grown transcript is
+// therefore never served stale, and an unchanged one is answered from memory without touching the
+// file beyond the stat. The pair is NOT exact for arbitrary edits — an in-place rewrite preserving
+// both size and mtime hits the cache and serves the old title, which TestTitleCacheOnMtimeAndSize
+// pins deliberately. The file read itself runs outside t.mu so derivations of different
 // transcripts never serialize; concurrent derivations of the same transcript may both read, and
 // either result is valid at its key.
 func (t *TranscriptTitler) derive(sessionId, cwd string) string {

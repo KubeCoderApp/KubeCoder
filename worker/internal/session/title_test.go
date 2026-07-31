@@ -307,7 +307,9 @@ func TestTitleSidechainFirstRecordDecides(t *testing.T) {
 	}
 }
 
-// An unchanged transcript is served from memory; a changed one is never served stale.
+// An unchanged transcript is served from memory; a grown one — the only change the append-only
+// transcript makes — re-derives. An in-place rewrite preserving (mtime, size) stays a cache hit:
+// the key is exact for the append-only file, not for arbitrary edits.
 func TestTitleCacheOnMtimeAndSize(t *testing.T) {
 	titler, home := newTestTitler(t)
 	path := writeTranscriptAt(t, home, testAbsCwd, "sess-c", transcript(recAiTitle("cache-A")))

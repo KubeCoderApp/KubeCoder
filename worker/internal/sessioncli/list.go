@@ -93,11 +93,15 @@ var listHeader = []string{"Session", "Mode", "State", "Directory", "Last activit
 // measured in a first pass, then one padded line per row. The header row is measured with the data,
 // so a value wider than its label still aligns.
 //
-// The LAST column (the title) trails UNPADDED — exactly as `kc project list` trails its free-text
-// description. That is what keeps a long title from breaking the alignment: the wire bounds a
-// transcript-derived title at ~200 UTF-16 units and newlines never survive the derivation, but it
-// is still free text, so it is never measured and nothing is padded after it. Each line is
-// TrimRight'd, so no padding ever trails the final column.
+// The title is UNBOUNDED free text: the wire declares it a plain string with no maxLength, and the
+// 200-UTF-16-unit cut and the newline collapse both live inside the prompt normalizer — the chain's
+// LAST level only, so a customTitle, aiTitle, lastPrompt or summary reaches the wire at whatever
+// length and shape it was written. Hence the title is the trailing column and the only unmeasured
+// one, exactly as `kc project list` trails its free-text description: an unbounded value in any
+// earlier column would widen that column on every row, while trailing it costs no other column
+// anything. A long title simply runs past the other lines' ends; a title carrying a newline splits
+// its row across output lines, and nothing here re-flows or escapes it. Each line is TrimRight'd,
+// so no padding ever trails the final column.
 func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 	rows := make([][]string, 0, len(views)+1)
 	rows = append(rows, listHeader)
