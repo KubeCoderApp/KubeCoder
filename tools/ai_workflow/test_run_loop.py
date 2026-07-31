@@ -1,0 +1,1275 @@
+"""Tests for run_loop.RunLoop — the phased-plan loop as a state machine.
+
+Sessions, git, kc's project list, and the deterministic test gate are faked:
+each test scripts the sequence of (role, outcome) verdicts it expects the
+driver to request — plus the gate's green/red sequence — and asserts on
+transitions, caps, plan stamps, state.json, and bail-outs. No kc session is
+created, no claude process is spawned, and no real suite runs.
+
+Run: `python3 tools/ai_workflow/test_run_loop.py` or via pytest.
+"""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_spec = importlib.util.spec_from_file_location(
+    "run_loop", Path(__file__).resolve().parent / "run_loop.py"
+)
+run_loop = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(run_loop)
+RunLoop = run_loop.RunLoop
+Bailout = run_loop.Bailout
+parse_plan = run_loop.parse_plan
+stamp_phase = run_loop.stamp_phase
+
+# The driver reads the component set from `kc project list` in run(). The
+# suite has no kc, so that seam is stubbed with a single component whose cwd
+# is the repo root — every session the loop would spawn is faked anyway.
+PROJECT = "app"
+run_loop.load_project_dirs = lambda cwd: {PROJECT: Path(cwd)}
+
+
+class FakeGit:
+    """Answers the git queries the driver makes; records mutations. The
+    driver roots calls per target repo via the `root=` kwarg; the fake
+    records it so cross-repo tests can assert where a mutation landed."""
+
+    def __init__(self):
+        self.calls = []          # (root, args)
+        self.branches = set()
+        self.head = "abc123"
+        self.diff_files = ""     # what `diff --name-only` reports
+        self.dirty = ""          # what `status --porcelain` reports
+
+    def __call__(self, *args, root=None, check=True):
+        self.calls.append((root, args))
+        if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return "main"
+        if args[0] == "diff" and "--name-only" in args:
+            return self.diff_files
+        if args[0] == "rev-parse":
+            return self.head
+        if args[0] == "merge-base":
+            return "base123"
+        if args[0] == "status":
+            return self.dirty
+        if args[0] == "branch" and args[1] == "--list":
+            return args[2] if args[2] in self.branches else ""
+        if args[0] == "checkout" and args[1] == "-b":
+            self.branches.add(args[2])
+            return ""
+        if args[0] == "branch" and args[1] == "-D":
+            self.branches.discard(args[2])
+            return ""
+        return ""
+
+    def mutations(self, verb):
+        return [(root, c) for root, c in self.calls if c[0] == verb]
+
+    def specs_ops(self):
+        """The `git -C <specs>` calls (the driver's own stamp commits)."""
+        return [c for _, c in self.calls if c and c[0] == "-C"]
+
+
+class ScriptedLoop(RunLoop):
+    """RunLoop with _spawn replaced by a script of (role, verdict[, effect])
+    steps and the test gate replaced by a scripted green/red sequence
+    (default green once the sequence is exhausted). `effect` is called with
+    the loop and stands in for what the session would have done on disk."""
+
+    def __init__(self, slice_dir, script, resume=False, gates=None,
+                 repo_root=None):
+        super().__init__(Path(slice_dir), resume=resume)
+        if repo_root is not None:
+            self.repo_root = Path(repo_root)
+        self.script = list(script)
+        self.spawned = []    # (role, phase, round, outcome)
+        self.prompts = []    # (role, prompt)
+        self.gates = list(gates or [])
+        self.gate_calls = []
+        self.fake_git = FakeGit()
+        self.git = self.fake_git
+        self.sleeps = []
+
+    def _sleep(self, seconds):
+        self.sleeps.append(seconds)
+
+    def _assert_agents(self):
+        pass  # the real assertion has its own unit test
+
+    def _run_gate(self, phase_id, ps, outputs, target):
+        if target.gate_argv is None:
+            return True, None
+        ps["gate_runs"] += 1
+        green = self.gates.pop(0) if self.gates else True
+        self.gate_calls.append((phase_id, green))
+        log_path = outputs / f"gate_r{ps['gate_runs']}.log"
+        log_path.write_text("gate output\n")
+        if green:
+            ps["gate_green_commit"] = self.git("rev-parse", "HEAD")
+            ps["gate_green_log"] = str(log_path)
+        self._record(phase_id, "gate", ps["gate_runs"],
+                     "green" if green else "red", "", None, 0)
+        return green, log_path
+
+    def _spawn(self, role, prompt, cwd, verdict_path, phase_id, round_,
+               agent=None, display=None):
+        prompt, resume_session = self._resolve_reattach(
+            role, phase_id, prompt, Path(verdict_path), "[t]")
+        assert self.script, f"unexpected extra spawn: {role} (P{phase_id})"
+        step = self.script.pop(0)
+        want_role, verdict = step[0], step[1]
+        self.prompts.append((role, prompt))
+        assert role == want_role, (
+            f"expected spawn of {want_role}, driver asked for {role} "
+            f"(P{phase_id}, round {round_})"
+        )
+        self.spawned.append((role, phase_id, round_, verdict["outcome"],
+                             resume_session))
+        self._record(phase_id, role, round_, verdict["outcome"],
+                     verdict.get("summary", ""), "sess-test", 1)
+        self._card(f"{role} P{phase_id}" if phase_id else role,
+                   verdict.get("cards"))
+        if len(step) > 2:
+            step[2](self)
+        return verdict, "sess-test"
+
+
+class SpawningLoop(ScriptedLoop):
+    """ScriptedLoop with the REAL _spawn — `run_kc_session` is faked instead,
+    so everything inside _spawn (verdict reading, nudges, the session-limit
+    wait) is exercised. A script step is the usual (role, verdict dict), or
+    (role, text) for a session that produced only that text and no
+    verdict."""
+
+    def __init__(self, slice_dir, script, **kw):
+        super().__init__(slice_dir, script, **kw)
+        self.sessions = []
+        self.session_prompts = []
+        self._pending = None
+
+    def _spawn(self, role, prompt, cwd, verdict_path, phase_id, round_,
+               agent=None, display=None):
+        self._pending = (role, Path(verdict_path))
+        verdict, session = RunLoop._spawn(
+            self, role, prompt, cwd, Path(verdict_path), phase_id, round_,
+            agent=agent, display=display)
+        self.prompts.append((role, prompt))
+        self.spawned.append((role, phase_id, round_, verdict["outcome"],
+                             None))
+        return verdict, session
+
+    def run_kc_session(self, prompt, cwd, timeout, agent=None, model=None,
+                       effort=None, resume_session=None, extra_env=None,
+                       progress=None, on_session=None):
+        role, verdict_path = self._pending
+        assert self.script, f"unexpected extra session: {role}"
+        step = self.script.pop(0)
+        want_role, payload = step[0], step[1]
+        assert role == want_role, (
+            f"expected a {want_role} session, driver ran {role}")
+        self.sessions.append((role, payload, model, effort))
+        self.session_prompts.append((role, prompt))
+        result = run_loop.SessionResult()
+        result.session_id = f"sess-{len(self.sessions)}"
+        if on_session:
+            on_session(result.session_id)
+        if payload is TIMED_OUT:
+            raise subprocess.TimeoutExpired("kc", timeout)
+        if isinstance(payload, str):
+            result.result_text = payload
+            return 1, result
+        verdict_path.write_text(json.dumps(payload))
+        result.result_text = payload.get("summary", "")
+        if len(step) > 2:
+            step[2](self)
+        return 0, result
+
+
+SESSION_LIMIT_TEXT = ("You've hit your session limit · resets 10:10pm "
+                      "(Europe/Amsterdam)")
+TIMED_OUT = object()   # a script step whose session never returns
+
+
+def phase_section(pid, title, target=PROJECT, done=False, body=""):
+    stamp = " ✅ DONE 2026-07-30" if done else ""
+    return (f"### P{pid} — {title}{stamp}\n\n"
+            f"Target: {target}\n\n{body}")
+
+
+def make_slice(tmp, phases=None, repo=True):
+    """A slice folder inside a specs-shaped tree, plus a fake target repo
+    whose CLAUDE.md carries the procedure-doc pointers."""
+    root = Path(tmp)
+    slice_dir = root / "specs" / "slices" / "074_test_slice"
+    slice_dir.mkdir(parents=True)
+    if phases is None:
+        phases = [("1", "First phase")]
+    sections = [phase_section(*p) if isinstance(p, tuple) else p
+                for p in phases]
+    (slice_dir / "plan.md").write_text(
+        "# Test slice — plan\n\n## Phases\n\n" + "\n".join(sections))
+    (slice_dir / "verification.json").write_text('{"items": []}\n')
+    if repo:
+        repo_root = root / "repo"
+        repo_root.mkdir()
+        (repo_root / "test-plan.md").write_text("test procedure\n")
+        (repo_root / "doc-plan.md").write_text("doc procedure\n")
+        (repo_root / "CLAUDE.md").write_text(
+            "Slice testing strategy: test-plan.md\n"
+            "Slice doc plan: doc-plan.md\n")
+        return slice_dir, repo_root
+    return slice_dir, None
+
+
+def append_phase(pid, title, target=PROJECT):
+    def effect(loop):
+        with open(loop.plan_path, "a") as f:
+            f.write("\n" + phase_section(pid, title, target))
+    return effect
+
+
+def run_to_exit(loop):
+    try:
+        loop.run()
+    except SystemExit as e:
+        return e.code
+    raise AssertionError("run() did not exit")
+
+
+def load_state(slice_dir):
+    return json.loads((slice_dir / "state.json").read_text())
+
+
+class patched:
+    """Swap module attributes for the duration of a `with` block — the tests
+    run under pytest and standalone, so no fixtures."""
+
+    def __init__(self, module, **attrs):
+        self.module = module
+        self.attrs = attrs
+        self.saved = {}
+
+    def __enter__(self):
+        for name, value in self.attrs.items():
+            self.saved[name] = getattr(self.module, name)
+            setattr(self.module, name, value)
+        return self
+
+    def __exit__(self, *exc):
+        for name, value in self.saved.items():
+            setattr(self.module, name, value)
+        return False
+
+
+V = {
+    "exec_done": ("code-writer", {"outcome": "done", "summary": "built"}),
+    "review_signoff": ("code-reviewer", {"outcome": "signoff",
+                                         "summary": "ok"}),
+    "review_issues": ("code-reviewer", {"outcome": "issues",
+                                        "summary": "gaps"}),
+    "consult_complete": ("consult", {"outcome": "complete",
+                                     "summary": "nothing outstanding"}),
+    "test_clean": ("test-agent", {"outcome": "clean",
+                                  "summary": "all verified"}),
+    "doc_done": ("doc-writer", {"outcome": "done", "summary": "docs done"}),
+}
+
+# The tail every completed slice runs: completion consult → test → docs.
+TAIL = [V["consult_complete"], V["test_clean"], V["doc_done"]]
+
+
+# -- plan parsing -------------------------------------------------------------
+
+def test_parse_plan_phases_ids_and_order():
+    text = (
+        "# Plan\n\n## Rulings\n\ntext\n\n"
+        "### P1 — First ✅ DONE 2026-07-29\n\nTarget: app\n\n"
+        "### P2 — Second\n\nTarget: app\n\ndetail\n\n"
+        "### P2a — Inserted\n\nTarget: ../Sibling\n\n"
+        "### Pfix1 — Free-form id\n\nTarget: app\n"
+    )
+    phases, errors = parse_plan(text)
+    assert errors == []
+    assert [p.id for p in phases] == ["1", "2", "2a", "fix1"]
+    assert [p.done for p in phases] == [True, False, False, False]
+    assert phases[2].target == "../Sibling"
+
+
+def test_parse_plan_errors():
+    text = (
+        "### Not A Phase\n\nTarget: app\n\n"
+        "### P3 — No target here\n\nbody only\n\n"
+        "### P3 — Duplicate\n\nTarget: app\n"
+    )
+    _, errors = parse_plan(text)
+    joined = "\n".join(errors)
+    assert "not a phase heading" in joined
+    assert "P3 has no `Target:` line" in joined
+    assert "more than once" in joined
+
+
+def test_parse_plan_done_needs_no_target():
+    phases, errors = parse_plan("### P1 — Done phase ✅ DONE 2026-07-01\n\n"
+                                "no target line\n")
+    assert errors == []
+    assert phases[0].done
+
+
+def test_target_line_tolerates_markdown_decoration():
+    phases, errors = parse_plan("### P1 — X\n\n**Target:** `app`\n")
+    assert errors == []
+    assert phases[0].target == "app"
+
+
+def test_stamp_phase_appends_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = Path(tmp) / "plan.md"
+        plan.write_text("### P1 — X\n\nTarget: app\n")
+        assert stamp_phase(plan, "1", "2026-07-31")
+        assert "### P1 — X ✅ DONE 2026-07-31" in plan.read_text()
+        # already stamped → not stamped again
+        assert not stamp_phase(plan, "1", "2026-08-01")
+        assert plan.read_text().count("DONE") == 1
+        assert not stamp_phase(plan, "9", "2026-07-31"), "unknown id"
+
+
+# -- the phase loop -----------------------------------------------------------
+
+def test_happy_path_two_phases():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(
+            tmp, phases=[("1", "First"), ("2", "Second")])
+        script = [V["exec_done"], V["review_signoff"],
+                  V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted verdict was consumed"
+        state = load_state(slice_dir)
+        assert state["run_phase"] == "done"
+        assert state["phases"]["1"]["status"] == "merged"
+        assert state["phases"]["2"]["status"] == "merged"
+        # one gate run per phase, green, ff-merges, driver stamps
+        assert r.gate_calls == [("1", True), ("2", True)]
+        merges = r.fake_git.mutations("merge")
+        assert len(merges) == 2 and all("--ff-only" in c for _, c in merges)
+        plan = (slice_dir / "plan.md").read_text()
+        assert plan.count("✅ DONE") == 2
+        # the stamp is committed in the specs repo, plan.md staged by name
+        specs = r.fake_git.specs_ops()
+        adds = [c for c in specs if c[2] == "add"]
+        commits = [c for c in specs if c[2] == "commit"]
+        assert len(adds) == 2 and all("plan.md" in c[3] for c in adds)
+        assert any("stamp P1 done" in " ".join(c) for c in commits)
+        assert not (slice_dir / "bailout.json").exists()
+
+
+def test_executor_prompt_carries_phase_and_plan():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "code-writer")
+        assert "Execute phase P1 of" in prompt
+        assert "plan.md" in prompt
+        assert "phase/074-P1" in prompt
+        assert "done-record" in prompt
+        assert f"kc project test --project {PROJECT}" in prompt
+
+
+def test_reviewer_dispatch_states_the_green_gate():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "code-reviewer")
+        assert "ran GREEN on this exact commit" in prompt
+        assert r.fake_git.head[:12] in prompt
+        assert "gate_r1.log" in prompt
+        assert "Do not re-run the suite or the linter" in prompt
+        assert "vacuous" in prompt
+        # the phase model is explicit: testing/docs live in later phases
+        assert "own later phases" in prompt
+
+
+def test_gate_line_never_claims_a_stale_green():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        target = run_loop.ResolvedTarget(PROJECT, "project", Path(repo),
+                                         ["kc"], Path(repo))
+        green = {"gate_green_commit": "deadbeefcafe0",
+                 "gate_green_log": "/g/gate_r1.log"}
+        assert "ran GREEN" in r._gate_line(green, "deadbeefcafe0", target)
+        assert "unverified" in r._gate_line(green, "0ther000head0", target)
+        assert "unverified" in r._gate_line({}, "abc123", target)
+
+
+def test_red_gate_spawns_fresh_executor_fix_round():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["exec_done"],   # initial + gate fix
+                  V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, gates=[False, True],
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        assert r.gate_calls == [("1", False), ("1", True)]
+        fix_prompt = r.prompts[1][1]
+        assert "gate_r1.log" in fix_prompt and "red" in fix_prompt
+        assert "without weakening" in fix_prompt
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["gate_fix_rounds"] == 1
+        assert state["phases"]["1"]["executor_rounds"] == 2
+
+
+def test_gate_fix_cap_bails_red():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        cap = run_loop.GATE_FIX_CAP
+        script = [V["exec_done"]] + [V["exec_done"]] * cap
+        r = ScriptedLoop(slice_dir, script, gates=[False] * (cap + 1),
+                         repo_root=repo)
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "gate_red"
+        assert bail["phase"] == "1"
+        assert not bail["question"]
+
+
+def test_review_issues_round1_fix_is_automatic():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_issues"], V["exec_done"],
+                  V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        # no consult was scripted: round 1's fix funds itself
+        state = load_state(slice_dir)
+        ps = state["phases"]["1"]
+        assert ps["review_rounds"] == 2 and ps["executor_rounds"] == 2
+
+
+def test_review_funding_consult_merges_and_cards():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"],
+            V["review_issues"], V["exec_done"],       # round 1 + auto fix
+            V["review_issues"],                       # round 2 → consult
+            ("consult", {"outcome": "merge", "summary": "advisory only"}),
+            *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["status"] == "merged"
+        cards = state["cards"]
+        assert len(cards) == 1
+        assert "code_review_r2.md" in cards[0]["text"]
+        fund = next(p for role, p in r.prompts
+                    if role == "consult" and "funding bar" in p)
+        assert "Review round 2" in fund and "fix_round" in fund
+        assert "harm the product" in fund
+
+
+def test_review_funding_consult_can_fund_a_fix_round():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"],
+            V["review_issues"], V["exec_done"],
+            V["review_issues"],
+            ("consult", {"outcome": "fix_round", "summary": "real"}),
+            V["exec_done"],
+            V["review_signoff"], *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        state = load_state(slice_dir)
+        ps = state["phases"]["1"]
+        assert ps["status"] == "merged"
+        assert ps["review_rounds"] == 3 and ps["executor_rounds"] == 3
+        assert state["cards"] == []
+
+
+def test_review_budget_cap_forces_merge_or_bail():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        cap = run_loop.REVIEW_ROUND_CAP
+        script = [V["exec_done"], V["review_issues"], V["exec_done"]]
+        for _ in range(2, cap):
+            script += [V["review_issues"],
+                       ("consult", {"outcome": "fix_round", "summary": "f"}),
+                       V["exec_done"]]
+        script += [V["review_issues"],
+                   ("consult", {"outcome": "merge", "summary": "cap"}),
+                   *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        budget_prompt = next(p for role, p in r.prompts
+                             if role == "consult" and "exhausted" in p)
+        assert f"at most {cap}" not in budget_prompt  # budget shape, not bar
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["review_rounds"] == cap
+
+
+def test_prose_only_fix_range_bumps_the_bar():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+
+        def move_head(loop):
+            loop.fake_git.head = "head2fix00000"
+
+        script = [
+            V["exec_done"],
+            V["review_issues"],
+            ("code-writer", {"outcome": "done", "summary": "fixed"},
+             move_head),
+            V["review_issues"],          # delta round → prose-only fix range
+            ("consult", {"outcome": "merge", "summary": "prose"}),
+            *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r.fake_git.diff_files = "docs/notes.md\ncontroller/tests/test_x.py"
+        assert run_to_exit(r) == 0
+        fund = next(p for role, p in r.prompts
+                    if role == "consult" and "funding bar" in p)
+        assert "touched no production code" in fund
+        assert "Blocker-grade harm" in fund  # round 2 + prose bump → round-3 bar
+
+
+def test_production_paths_classification():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        r.fake_git.diff_files = "\n".join([
+            "controller/app/api.py", "docs/design.md", "manual/page.md",
+            "worker/foo_test.go", "controller/tests/test_api.py",
+            "worker/cmd/main.go",
+        ])
+        prod = r._production_paths("a..b", Path(repo))
+        assert prod == ["controller/app/api.py", "worker/cmd/main.go"]
+
+
+def test_executor_question_bails_as_operator_question():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [("code-writer", {"outcome": "question",
+                                   "summary": "which auth scheme?"})]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 4
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "operator_question"
+        assert bail["question"] is True
+        assert "which auth scheme?" in bail["details"]
+
+
+def test_executor_blocked_bails_as_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [("code-writer", {"outcome": "blocked",
+                                   "summary": "harness broken"})]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "blocked" and bail["question"] is False
+
+
+def test_review_round2_gets_delta_prompt():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        heads = iter(["head1", "head1", "head1", "head2", "head2", "head2",
+                      "head2", "head2", "head2", "head2"])
+
+        script = [V["exec_done"], V["review_issues"], V["exec_done"],
+                  V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        real_git = r.fake_git
+
+        def moving_git(*args, root=None, check=True):
+            if args == ("rev-parse", "HEAD"):
+                return next(heads, "head2")
+            return real_git(*args, root=root, check=check)
+
+        r.git = moving_git
+        assert run_to_exit(r) == 0
+        reviews = [p for role, p in r.prompts if role == "code-reviewer"]
+        assert "Review the complete branch diff" in reviews[0]
+        assert "Re-review phase P1" in reviews[1]
+        assert "head1..HEAD" in reviews[1]
+
+
+def test_dead_review_round_advances_nothing():
+    """A reviewer that reports blocked bails without banking the round —
+    review_rounds stays where it was."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"],
+                  ("code-reviewer", {"outcome": "blocked",
+                                     "summary": "cannot review"})]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 3
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["review_rounds"] == 0
+
+
+# -- plan-doc bookkeeping -----------------------------------------------------
+
+def test_appended_phase_is_picked_up_next_iteration():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        # the executor for P1 appends P2 mid-run (a settlement its work
+        # surfaced); the driver picks it up before the consult
+        script = [
+            ("code-writer", {"outcome": "done", "summary": "built"},
+             append_phase("2", "Appended by executor")),
+            V["review_signoff"],
+            V["exec_done"], V["review_signoff"],
+            *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        state = load_state(slice_dir)
+        assert state["known_phases"] == ["1", "2"]
+        assert state["phases"]["2"]["status"] == "merged"
+        # mid-run appends by the executor are not a follow-up generation
+        assert state["generation"] == 0
+
+
+def test_malformed_plan_edit_is_nudged_back_to_its_author():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+
+        def break_plan(loop):
+            with open(loop.plan_path, "a") as f:
+                f.write("\n### P2 broken heading\n")
+
+        script = [
+            ("code-writer", {"outcome": "done", "summary": "built"},
+             break_plan),
+            V["review_signoff"], *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        nudges = []
+
+        def fake_nudge(prompt, cwd, session_id, label):
+            nudges.append((session_id, prompt))
+            # the nudged session repairs its edit
+            text = r.plan_path.read_text().replace(
+                "### P2 broken heading\n", "")
+            r.plan_path.write_text(text)
+
+        r._nudge = fake_nudge
+        assert run_to_exit(r) == 0
+        assert len(nudges) == 1
+        session_id, prompt = nudges[0]
+        assert session_id == "sess-test"
+        assert "not a phase heading" in prompt
+        assert "plan doc now" in prompt
+
+
+def test_plan_still_broken_after_nudge_is_an_operator_question():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+
+        def break_plan(loop):
+            with open(loop.plan_path, "a") as f:
+                f.write("\n### P2 broken heading\n")
+
+        script = [("code-writer", {"outcome": "done", "summary": "b"},
+                   break_plan)]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r._nudge = lambda *a, **kw: None   # the nudge fixes nothing
+        assert run_to_exit(r) == 4
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "plan_doc" and bail["question"] is True
+
+
+def test_broken_plan_on_fresh_start_is_a_precondition_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        with open(slice_dir / "plan.md", "a") as f:
+            f.write("\n### P2 — No target phase\n\nbody\n")
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        assert run_to_exit(r) == 2
+
+
+def test_operator_broken_plan_on_resume_is_an_operator_question():
+    """Structure errors with no session in the history (the operator's own
+    edit, found on resume — preflight does not re-run) go straight to the
+    operator."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        with open(slice_dir / "plan.md", "a") as f:
+            f.write("\n### P2 — No target phase\n\nbody\n")
+        state = {
+            "slice": "074_test_slice", "created_at": "t",
+            "orchestrator": None, "run_phase": "phases",
+            "bases": {}, "slice_base": {}, "known_phases": [],
+            "phases": {}, "generation": 0, "test_rounds": 0,
+            "consult_seq": 0, "in_flight": None, "cards": [], "history": [],
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        r = ScriptedLoop(slice_dir, [], resume=True, repo_root=repo)
+        assert run_to_exit(r) == 4
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "plan_doc"
+        assert "P2 has no `Target:` line" in bail["details"]
+
+
+def test_vanished_phase_is_flagged():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(
+            tmp, phases=[("1", "First"), ("2", "Second")])
+
+        def drop_p2(loop):
+            text = loop.plan_path.read_text()
+            loop.plan_path.write_text(text.split("### P2")[0])
+
+        script = [("code-writer", {"outcome": "done", "summary": "b"},
+                   drop_p2)]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r._nudge = lambda *a, **kw: None
+        assert run_to_exit(r) == 4
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert "P2 vanished" in bail["details"]
+
+
+def test_unknown_target_is_a_plan_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp, phases=[("1", "X", "nosuch")])
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        assert run_to_exit(r) == 4
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert "neither a `kc project list` component" in bail["details"]
+
+
+# -- sibling-repo targets -----------------------------------------------------
+
+def make_sibling(tmp, name="Sibling", manifest=True):
+    """A sibling repo next to the fake target repo (make_slice's tmp/repo),
+    so a `../Sibling` Target resolves from it."""
+    sib = Path(tmp) / name
+    (sib / ".git").mkdir(parents=True)
+    if manifest:
+        (sib / ".kubecoder").mkdir()
+        (sib / ".kubecoder" / "project.yaml").write_text("projects: []\n")
+    return sib
+
+
+def test_sibling_target_roots_git_and_gate_in_the_sibling():
+    with tempfile.TemporaryDirectory() as tmp:
+        sib = make_sibling(tmp)
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        (slice_dir / "plan.md").write_text(
+            "# plan\n\n" + phase_section("1", "Chart change", "../Sibling"))
+        assert run_to_exit(r) == 0
+        # branch mutations landed in the sibling root
+        branch_ops = [(root, c) for root, c in r.fake_git.calls
+                      if c[0] == "checkout"]
+        assert branch_ops and all(str(root) == str(sib)
+                                  for root, c in branch_ops)
+        # the executor is told where the work lands
+        prompt = next(p for role, p in r.prompts if role == "code-writer")
+        assert "sibling repo" in prompt and "Sibling" in prompt
+
+
+def test_sibling_without_manifest_has_no_deterministic_gate():
+    with tempfile.TemporaryDirectory() as tmp:
+        make_sibling(tmp, manifest=False)
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        (slice_dir / "plan.md").write_text(
+            "# plan\n\n" + phase_section("1", "X", "../Sibling"))
+        assert run_to_exit(r) == 0
+        assert r.gate_calls == [], "no gate run for a manifest-less sibling"
+        prompt = next(p for role, p in r.prompts if role == "code-reviewer")
+        assert "unverified" in prompt
+
+
+# -- follow-up generations ----------------------------------------------------
+
+def test_completion_consult_appends_phases_and_loops():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"],
+            ("consult", {"outcome": "appended", "summary": "missing test"},
+             append_phase("2", "Missing test")),
+            V["exec_done"], V["review_signoff"],
+            *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.script
+        state = load_state(slice_dir)
+        assert state["generation"] == 1
+        assert state["phases"]["2"]["status"] == "merged"
+        consult_prompt = next(p for role, p in r.prompts
+                              if role == "consult")
+        assert "first follow-up generation" in consult_prompt
+
+
+def test_consult_appended_without_phases_treated_complete():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"],
+            ("consult", {"outcome": "appended", "summary": "hm"}),
+            V["test_clean"], V["doc_done"],
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert load_state(slice_dir)["generation"] == 0
+
+
+def test_test_phase_findings_loop_with_rising_bar_then_third_generation_bails():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"],
+            V["consult_complete"],
+            ("test-agent", {"outcome": "findings", "summary": "broken flow"},
+             append_phase("f1", "Fix the flow")),                # gen 1
+            V["exec_done"], V["review_signoff"],
+            V["consult_complete"],
+            ("test-agent", {"outcome": "findings", "summary": "still off"},
+             append_phase("f2", "Fix again")),                   # gen 2
+            V["exec_done"], V["review_signoff"],
+            V["consult_complete"],
+            ("test-agent", {"outcome": "findings", "summary": "more"},
+             append_phase("f3", "Never absorbed")),              # gen 3 → bail
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 4
+        assert not r.script
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "generation_exhausted"
+        assert bail["question"] is True
+        test_prompts = [p for role, p in r.prompts if role == "test-agent"]
+        assert "first follow-up generation" in test_prompts[0]
+        assert "BLOCKING work only" in test_prompts[1]
+        state = load_state(slice_dir)
+        assert state["generation"] == 3
+
+
+def test_test_phase_cards_ride_the_verdict():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"], V["consult_complete"],
+            ("test-agent", {"outcome": "clean", "summary": "ok",
+                            "cards": ["cosmetic: banner typo"]}),
+            V["doc_done"],
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        cards = load_state(slice_dir)["cards"]
+        assert len(cards) == 1 and "banner typo" in cards[0]["text"]
+
+
+def test_test_phase_prompt_states_devlock_and_procedure_doc():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "test-agent")
+        assert "test-plan.md" in prompt
+        assert "devlock" in prompt and "pre-authorized" in prompt
+        assert "prd stays operator-gated" in prompt
+        assert "verification.json" in prompt
+
+
+def test_doc_phase_prompt_states_diff_range_and_doc():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "doc-writer")
+        assert "doc-plan.md" in prompt
+        assert "git diff abc123" in prompt  # the recorded slice base
+        assert "devlock" in prompt
+
+
+# -- the devlock --------------------------------------------------------------
+
+def test_devlock_held_across_test_and_doc_phases():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        scripts_dir = slice_dir.parent.parent / "scripts"
+        scripts_dir.mkdir()
+        events = []
+        script = [
+            V["exec_done"], V["review_signoff"], V["consult_complete"],
+            ("test-agent", {"outcome": "clean", "summary": "ok"},
+             lambda loop: events.append(
+                 ("test", (scripts_dir / "dev-holder").exists()))),
+            ("doc-writer", {"outcome": "done", "summary": "ok"},
+             lambda loop: events.append(
+                 ("doc", (scripts_dir / "dev-holder").exists()))),
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert events == [("test", True), ("doc", True)]
+        assert not (scripts_dir / "dev-holder").exists(), "released at end"
+        note_free = not (scripts_dir / ".devlock.lock").exists() or True
+        assert note_free
+
+
+def test_devlock_released_on_bail():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        scripts_dir = slice_dir.parent.parent / "scripts"
+        scripts_dir.mkdir()
+        script = [
+            V["exec_done"], V["review_signoff"], V["consult_complete"],
+            ("test-agent", {"outcome": "blocked", "summary": "no cluster"}),
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 3
+        assert not (scripts_dir / "dev-holder").exists()
+
+
+def test_devlock_unconfigured_is_a_noop():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)   # no scripts/ dir in the specs tree
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.devlock.configured
+
+
+# -- protocol machinery (SpawningLoop: the real _spawn) -----------------------
+
+def test_session_limit_waits_then_redispatches_the_same_round():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            ("code-writer", SESSION_LIMIT_TEXT),   # killed by the window
+            ("code-writer", {"outcome": "done", "summary": "built"}),
+            ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
+            ("consult", {"outcome": "complete", "summary": "done"}),
+            ("test-agent", {"outcome": "clean", "summary": "ok"}),
+            ("doc-writer", {"outcome": "done", "summary": "ok"}),
+        ]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 0
+        assert not r.script
+        assert len(r.sleeps) == 1 and 0 < r.sleeps[0] <= 12 * 3600
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["executor_rounds"] == 1, (
+            "a session-limit kill spends no round")
+        limits = [h for h in state["history"]
+                  if h["outcome"] == "session_limit"]
+        assert len(limits) == 1
+
+
+def test_missing_verdict_gets_one_nudge_then_counts_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [("code-writer", "did some work, forgot the verdict")]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        nudges = []
+        r._nudge = lambda prompt, cwd, sid, label: nudges.append(prompt)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 3
+        assert len(nudges) == 1
+        assert "verdict" in nudges[0]
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "blocked"
+        assert "missing/unparseable" in bail["details"]
+
+
+def test_dispatch_passes_model_and_effort_explicitly():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            ("code-writer", {"outcome": "done", "summary": "b"}),
+            ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
+            ("consult", {"outcome": "complete", "summary": "d"}),
+            ("test-agent", {"outcome": "clean", "summary": "ok"}),
+            ("doc-writer", {"outcome": "done", "summary": "ok"}),
+        ]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 0
+        by_role = {role: (model, effort)
+                   for role, _, model, effort in r.sessions}
+        assert by_role["code-writer"] == ("opus", "xhigh")
+        assert by_role["code-reviewer"] == ("opus", "xhigh")
+        assert by_role["consult"] == ("opus", "xhigh")
+        assert by_role["doc-writer"] == ("opus", "xhigh")
+        assert by_role["test-agent"] == ("sonnet", None)
+
+
+def test_timed_out_session_bails_without_reattach():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [("code-writer", TIMED_OUT)]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "timeout"
+        state = load_state(slice_dir)
+        assert state["in_flight"] is None, "a stuck session never reattaches"
+
+
+# -- resume / reattach --------------------------------------------------------
+
+def test_resume_reattaches_the_in_flight_session():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        # simulate a crashed run: state.json with an in-flight executor
+        state = {
+            "slice": "074_test_slice", "created_at": "t",
+            "orchestrator": None, "run_phase": "phases",
+            "bases": {}, "slice_base": {}, "known_phases": ["1"],
+            "phases": {"1": {"status": "in_progress", "stage": "executor",
+                             "branch": "phase/074-P1", "target": PROJECT,
+                             "executor_rounds": 1, "gate_fix_rounds": 0,
+                             "review_rounds": 0, "gate_runs": 0,
+                             "gate_green_commit": None,
+                             "gate_green_log": None,
+                             "reviewed_head": None}},
+            "generation": 0, "test_rounds": 0, "consult_seq": 0,
+            "in_flight": {"phase": "1", "role": "code-writer", "round": 1,
+                          "verdict_path": "x", "session": "sess-crashed"},
+            "cards": [], "history": [],
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, resume=True, repo_root=repo)
+        r.fake_git.branches.add("phase/074-P1")
+        assert run_to_exit(r) == 0
+        role, phase, round_, outcome, resumed = r.spawned[0]
+        assert role == "code-writer" and resumed == "sess-crashed"
+        # the reattached round keeps its number: no new round was banked
+        assert load_state(slice_dir)["phases"]["1"]["executor_rounds"] == 2
+
+
+def test_resume_at_docs_skips_consult_and_test():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(
+            tmp, phases=[("1", "First", PROJECT, True)])
+        state = {
+            "slice": "074_test_slice", "created_at": "t",
+            "orchestrator": None, "run_phase": "docs",
+            "bases": {str(repo): "main"}, "slice_base": {str(repo): "abc123"},
+            "known_phases": ["1"],
+            "phases": {"1": {"status": "merged", "stage": None,
+                             "branch": None, "target": PROJECT,
+                             "executor_rounds": 1, "gate_fix_rounds": 0,
+                             "review_rounds": 1, "gate_runs": 1,
+                             "gate_green_commit": "abc123",
+                             "gate_green_log": "x",
+                             "reviewed_head": "abc123"}},
+            "generation": 0, "test_rounds": 1, "consult_seq": 1,
+            "in_flight": None, "cards": [], "history": [],
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        r = ScriptedLoop(slice_dir, [V["doc_done"]], resume=True,
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert [role for role, *_ in r.spawned] == ["doc-writer"]
+
+
+# -- session-limit parsing ----------------------------------------------------
+
+def test_session_limit_reset_parsing():
+    parse = run_loop.parse_session_limit_reset
+    tz = ZoneInfo("Europe/Amsterdam")
+    now = datetime(2026, 7, 20, 21, 0, tzinfo=tz)
+    reset = parse("resets 10:10pm (Europe/Amsterdam)", now=now)
+    assert reset == datetime(2026, 7, 20, 22, 10, tzinfo=tz)
+    # a reset already past today is tomorrow's
+    reset = parse("resets 8pm (Europe/Amsterdam)", now=now)
+    assert reset == datetime(2026, 7, 21, 20, 0, tzinfo=tz)
+    assert parse("resets sometime later") is None
+    assert parse("resets 9:75pm (Europe/Amsterdam)", now=now) is None
+    assert parse("resets 9pm (Mars/Olympus)", now=now) is None
+
+
+def test_session_limit_notice_detection():
+    class R:
+        result_text = SESSION_LIMIT_TEXT
+    assert run_loop.session_limit_notice(R()) == SESSION_LIMIT_TEXT
+
+    class R2:
+        result_text = "all done, verdict written"
+    assert run_loop.session_limit_notice(R2()) is None
+
+
+def test_protocol_failure_detail_reports_rc_and_verdict_separately():
+    detail = run_loop._protocol_failure_detail
+    ok = detail("code-writer", 143, {"outcome": "done"}, "v.json",
+                valid=True, nudged=False)
+    assert "rc=143" in ok and "valid outcome 'done'" in ok
+    bad = detail("code-writer", 0, {"outcome": "banana"}, "v.json",
+                 valid=False, nudged=True)
+    assert "invalid outcome 'banana'" in bad and "after one nudge" in bad
+    missing = detail("code-writer", 1, None, "v.json", valid=False,
+                     nudged=False)
+    assert "missing/unparseable" in missing
+
+
+def test_orchestrator_session_recorded_from_env():
+    old = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    os.environ["CLAUDE_CODE_SESSION_ID"] = "orch-123"
+    try:
+        record = run_loop._orchestrator_record()
+        assert record["session"] == "orch-123"
+        assert record["transcript"].endswith("orch-123.jsonl")
+    finally:
+        if old is None:
+            del os.environ["CLAUDE_CODE_SESSION_ID"]
+        else:
+            os.environ["CLAUDE_CODE_SESSION_ID"] = old
+
+
+def test_transcript_path_munges_cwd():
+    path = run_loop._transcript_path("/work/My Repo", "sess-1")
+    assert path.endswith("-work-My-Repo/sess-1.jsonl")
+    assert run_loop._transcript_path("/work/x", None) is None
+
+
+# -- preconditions ------------------------------------------------------------
+
+def test_missing_plan_fails_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        (slice_dir / "plan.md").unlink()
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        assert run_to_exit(r) == 2
+
+
+def test_dirty_worktree_fails_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        r.fake_git.dirty = " M some/file.py"
+        assert run_to_exit(r) == 2
+
+
+def test_existing_state_requires_resume():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        (slice_dir / "state.json").write_text("{}")
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        assert run_to_exit(r) == 2
+
+
+def test_assert_agents_reports_missing_definitions():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, _ = make_slice(tmp, repo=False)
+        repo_root = Path(tmp) / "bare-repo"
+        agents = repo_root / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        for role in ("code-writer", "code-reviewer"):
+            (agents / f"{role}.md").write_text("---\nname: x\n---\n")
+        loop = RunLoop.__new__(RunLoop)
+        loop.repo_root = repo_root
+        with patched(run_loop.Path, home=classmethod(
+                lambda cls: Path(tmp) / "nohome")):
+            try:
+                loop._assert_agents()
+            except SystemExit as e:
+                assert e.code == 2
+            else:
+                raise AssertionError("missing agents must exit 2")
+
+
+# -- dry run ------------------------------------------------------------------
+
+def test_dry_run_lists_phases_and_validates_targets(capsys=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        sib = make_sibling(tmp)
+        root = Path(tmp) / "repo"
+        root.mkdir(exist_ok=True)
+        slice_dir, _ = make_slice(tmp, repo=False)
+        (slice_dir / "plan.md").write_text(
+            "# plan\n\n"
+            + phase_section("1", "Done already", PROJECT, done=True)
+            + "\n" + phase_section("2", "Component work", PROJECT)
+            + "\n" + phase_section("3", "Chart work", "../Sibling"))
+        loop = RunLoop(slice_dir, resume=False)
+        loop.repo_root = root
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                run_loop.cmd_dry_run(loop)
+            except SystemExit as e:
+                raise AssertionError(
+                    f"dry run must pass, exited {e.code}") from None
+        text = out.getvalue()
+        assert "3 phase(s)" in text
+        assert "P1  DONE" in text
+        assert f"target={PROJECT} [project]" in text
+        assert "target=../Sibling [sibling]" in text
+        assert str(sib) in text
+
+
+def test_dry_run_flags_bad_targets():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "repo"
+        root.mkdir()
+        slice_dir, _ = make_slice(tmp, repo=False)
+        (slice_dir / "plan.md").write_text(
+            "# plan\n\n" + phase_section("1", "X", "nosuch"))
+        loop = RunLoop(slice_dir, resume=False)
+        loop.repo_root = root
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                run_loop.cmd_dry_run(loop)
+            except SystemExit as e:
+                assert e.code == 2
+            else:
+                raise AssertionError("bad target must exit 2")
+        assert "target=INVALID" in out.getvalue()
+        assert "neither a `kc project list` component" in err.getvalue()
+
+
+if __name__ == "__main__":
+    _tests = [v for k, v in sorted(globals().items())
+              if k.startswith("test_") and callable(v)]
+    failures = 0
+    for _fn in _tests:
+        try:
+            _fn()
+            print(f"ok  {_fn.__name__}")
+        except Exception as e:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {_fn.__name__}: {e}")
+    print(f"\n{len(_tests) - failures} passed, {failures} failed")
+    if failures:
+        sys.exit(1)

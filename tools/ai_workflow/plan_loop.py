@@ -53,13 +53,13 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# The loop is kc-native and shares the task runner's seams rather than carrying
+# The loop is kc-native and shares the run loop's seams rather than carrying
 # twins: run_kc_session is the one kc dispatch helper (create-headless / send /
 # status / end — see its docstring for the verb mapping), and the target repo's
 # root comes from `git rev-parse --show-toplevel` in the process cwd — not
 # from `__file__`, since the target repo need not be the one these tools are
 # vendored in, and /plan-slice runs the loop from it.
-from task_runner import (  # noqa: E402
+from run_loop import (  # noqa: E402
     SPAWN_ENV,
     _git_toplevel,
     _now_iso,
