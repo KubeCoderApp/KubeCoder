@@ -50,8 +50,8 @@ it does and does not close, is stated once, on the deploy page:
 [config-key-rollout.md](../../../docs/operations/config-key-rollout.md).
 
 **Required-with-no-default stays legal** and buys the residual prd window that page describes
-instead. `externalBaseUrl` and `internalBaseUrl` are that case as it stands: required, chart-
-delivered, and flagged in the chart itself as a coupled config+chart pair, D085-style.
+instead. `externalBaseUrl` and `internalBaseUrl` are that case as it stands: required,
+chart-delivered, and flagged in the chart itself as a coupled config+chart pair, D085-style.
 
 ## Profiles and the dev container (D030)
 

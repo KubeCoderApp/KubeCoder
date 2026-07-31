@@ -28,9 +28,9 @@ each ordering closes. Why the coupling is strict and how it fails is
   — the shared chart default `charts/kubecoder/values.yaml` and the two overlays under
   `configs/prd/kubecoder/{dev,prd}/` ([stages.md](stages.md)) — and it renders verbatim from the
   merged values, so a key declared in the **shared default** is in both stages' ConfigMaps from that
-  one push. `headlampLogsUrl:` in the chart default is that shape (it renders as an explicit null
-  wherever no overlay sets it), as is `max_tunnels:`, which reaches both stages from the default
-  alone. "Put it in the chart" is not precise enough to act on.
+  one push. `max_tunnels:` is the live instance — no overlay sets it, so it reaches dev *and* prd
+  from that one declaration — and `headlampLogsUrl:` is declared there too, rendering as an explicit
+  null wherever an overlay does not set it. "Put it in the chart" is not precise enough to act on.
 
 ## A key that defaults: the ordering that keeps prd out of crashloop (D191)
 
