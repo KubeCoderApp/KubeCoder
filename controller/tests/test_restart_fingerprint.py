@@ -960,8 +960,12 @@ def test_fingerprint_has_exactly_nine_members() -> None:
 # env"): the release ships both a controller image and a chart change, the boot roll recomposes
 # every running env with the new profile, and stopped envs compose fresh on their next start. So the
 # settled compare is post-slice pod vs post-slice candidate — like against like. The roll runs
-# behind the socket bind, so the window before it reaches an env is servable: a sync landing there
-# compares a pre-slice pod, and the 409 restart_required it answers clears when the roll arrives.
+# behind the socket bind, so the window before it reaches an env is servable: a safe sync landing
+# there compares a pre-slice pod and answers 409 restart_required (a full sync recomposes the pod
+# itself), and the roll clears that when it reaches the env. One leg leaves the compare reachable
+# long outside the window: gate 3 skips an env whose job slot a mutating op took ahead of the walk,
+# nothing recomposes its pod afterwards, and `_skip_in_flight` warns with the only remedy — Stop
+# the env, then Start it.
 
 # The shipped profile block task 05 adds (the post-release configuration).
 _PROFILE_ENV = [
@@ -1072,10 +1076,11 @@ def test_pre_slice_pod_against_shipped_profile_reports_env() -> None:
     # The pre-slice-pod case, asserted for what it actually DOES: a pod carrying only the platform
     # env block (SAMPLE_CONFIG's profile declares no `env`, as the chart's did before task 05)
     # against a candidate composed from the shipped profile reports an `env` delta — empty vs two
-    # pairs. That is correct, not a bug, and in practice it is reachable only inside the boot roll's
-    # window (the section header above): a sync that beats the pass to its env sees exactly this and
-    # gets a 409 restart_required, which the roll then clears by recomposing the pod. Encoding the
-    # true behaviour beats encoding a comfortable one.
+    # pairs. That is correct, not a bug. A safe sync that beats the boot roll to its env sees
+    # exactly this and answers 409 restart_required, which the roll then clears by recomposing the
+    # pod; for an env the roll skipped (the section header above) nothing recomposes it, so the
+    # compare stays reachable until the operator Stops and Starts it. Encoding the true behaviour
+    # beats encoding a comfortable one.
     running = _compose_env(None)
     candidate = _compose_env(_PROFILE_ENV)
     assert _running_fp(running).env == ()

@@ -424,10 +424,10 @@ class UpgradeRollService:
         # again the error is re-recorded (CT-10).
         if meta.op not in BRINGUP_OPS:
             return _Outcome.converging_down
-        # Gate 3 — no async job is in flight for it. Two sources feed it: the recovery kick that
-        # runs immediately before this pass CAN submit a teardown (delete-resume), and — the pass
-        # running behind the socket bind — any mutating surface-① op the operator issues against an
-        # env the walk has not reached yet. It sits BEFORE the stamp compare on purpose and stays
+        # Gate 3 — no async job is in flight for it. Two sources feed it: a teardown the boot
+        # recovery kick submitted (delete-resume) can still be running when the walk arrives, and —
+        # the pass running behind the socket bind — any mutating surface-① op the operator issues
+        # against an env the walk has not reached yet. It sits BEFORE the stamp compare and stays
         # there: whatever the stamp says, an env with a live job is not rolled. The stamp only
         # decides which of the two skips this is — benign, or the invariant's loud exception.
         if self._env_service.job_in_flight(env_id) is not None:
