@@ -1589,21 +1589,24 @@ func TestActivationKeySpellingAnchor(t *testing.T) {
 	d, _, _ := baseDeps(rec)
 
 	// TS-04-01: the `execSocket` + `shell` + `skipParityChecks` keys — the isolated build tool's
-	// shape, socket included.
+	// shape. Its socket value is the DEV-side client path (the controller mounts that tool's own
+	// emptyDir at /kubecoderenvtools/var in the tool and here in the client), which is what the
+	// channel carries; the path itself is opaque to cexec.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"kaniko":{"execSocket":"/kubecoderenvtools/var/exec.sock","shell":"sh","skipParityChecks":true}}`), true
+		return []byte(`{"kaniko":{"execSocket":"/run/kubecoder-exec/kaniko/exec.sock","shell":"sh","skipParityChecks":true}}`), true
 	}
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Socket != "/kubecoderenvtools/var/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {…var/exec.sock sh true nil} — exact keys execSocket/shell/skipParityChecks", act, err)
+		act.Socket != "/run/kubecoder-exec/kaniko/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {…kaniko/exec.sock sh true nil} — exact keys execSocket/shell/skipParityChecks", act, err)
 	}
 
-	// TS-04-02: the `activationWrapper` key, on a parity sidecar's socket path.
+	// TS-04-02: the `activationWrapper` key, on a parity sidecar's socket path — the shared
+	// /run/user/<uid> runtime emptyDir both ends mount at the same path, so one string serves both.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"esp-idf":{"execSocket":"/run/user/1000/kubecoder-exec/esp-idf.sock","shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
+		return []byte(`{"esp-idf":{"execSocket":"/run/user/1000/cexec-esp-idf.sock","shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
 	}
 	if act, err := resolveActivation(d, "esp-idf"); err != nil ||
-		act.Socket != "/run/user/1000/kubecoder-exec/esp-idf.sock" || act.Shell != "bash" || act.SkipParityChecks ||
+		act.Socket != "/run/user/1000/cexec-esp-idf.sock" || act.Shell != "bash" || act.SkipParityChecks ||
 		!reflect.DeepEqual(act.Wrapper, []string{"/opt/esp/entrypoint.sh"}) {
 		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {…esp-idf.sock bash false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
 	}

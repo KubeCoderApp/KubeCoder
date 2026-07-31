@@ -1986,6 +1986,29 @@ def test_parity_sidecar_daemon_binds_the_socket_the_channel_advertises() -> None
     assert _mounts_map(_sidecar(composed, "esp-idf"))[RUN_USER_VOLUME] == "/run/user/1000"
 
 
+def test_parity_sidecar_mounts_the_ship_image_where_its_daemon_argv_resolves() -> None:
+    # Slice 125: the parity half of TS-03-02's mount assertion — the shape every tool sidecar but
+    # the isolated build tool takes. The composed command names a binary INSIDE the worker
+    # ImageVolume, so the mount must land the ship image read-only at exactly the prefix that argv
+    # resolves under; a mount path that drifts from the argv ships a sidecar that CrashLoopBackOffs
+    # before the dev container can start. Both ends are pinned as literals, not as the constants
+    # agreeing with themselves.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    for name in ("esp-idf-tool", "esp-idf"):
+        sidecar = _sidecar(composed, name)
+        mount = {m["name"]: m for m in sidecar["volumeMounts"]}[WORKER_VOLUME_NAME]
+        assert mount == {
+            "name": WORKER_VOLUME_NAME,
+            "mountPath": "/opt/kubecoder",
+            "readOnly": True,
+        }
+        assert mount["mountPath"] == WORKER_MOUNT_ROOT  # D121, unchanged for parity sidecars
+        assert sidecar["command"][0] == "/opt/kubecoder/bin/cexecd"
+        assert sidecar["command"][0].startswith(f"{mount['mountPath']}/")
+
+
 def test_only_daemon_bearing_containers_are_on_the_activation_channel() -> None:
     # Slice 125 (ruling): the execSocket key IS reachability — cexec refuses a target that has no
     # entry. So the channel's key set must equal the set of containers that actually run a daemon:
