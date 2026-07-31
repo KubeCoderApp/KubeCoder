@@ -17,10 +17,12 @@ what KubeCoder labels a session with wherever sessions are listed — `kc sessio
 **Reconnect** tab, `kc session status`, Telegram's **Sessions** screens, and the
 [MCP session tools](../using/automation.md#the-tools).
 
-The title is read out of the session's own Claude transcript, by **Claude Code's own `/resume`
-algorithm** — so the label KubeCoder shows for a session is the one Claude's own `/resume` list
-shows for the same conversation. In practice that is the title Claude has given the conversation
-where there is one, and a line of the conversation's own text otherwise.
+The title is read out of the session's own Claude transcript, by a port of **Claude Code's own
+`/resume` algorithm** — the same precedence rules over the same file. In practice that is the title
+Claude has given the conversation where there is one, and a line of the conversation's own text
+otherwise. It is not guaranteed to be character-for-character what `/resume` itself would show for
+the same conversation: the two read the transcript differently, and KubeCoder reads all of it where
+Claude's resume list scans only the head and the tail of a long one.
 
 **A session with nothing to read a title from carries its name instead** — `claude`, `claude-2`, …
 A brand-new session, and a headless one that has not been sent a prompt, both read as their own name
@@ -74,8 +76,11 @@ either way, because an empty environment is not an error. In a script, prefer `-
 emits the list as a JSON array, so nothing has to parse the columns.
 
 [`kc session status <name>`](../reference/cli/kc-session-status.md) is the same facts for **one**
-session, a line each: its name, mode, state, directory, last activity and **Title** — for either
-kind. A headless session then adds its own below those: its status, its turn counter,
+session, a line each: its name, mode, **State**, directory, last activity and **Title** — for either
+kind. **Its `State` line is not the list's `running`/`stopped`**: for an interactive session it is
+`Connected` or `Not connected`, which says whether a terminal is attached; for a headless one it is
+`Working` while a turn is in flight, and that session's own headless status otherwise. A headless
+session then adds its own below those: its status, its turn counter,
 [Claude's own session id](#what-survives-a-pod-restart), and its agent and model. `--output=json`
 emits the raw snapshot instead.
 

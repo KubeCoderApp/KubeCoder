@@ -122,11 +122,15 @@ Conventions worth knowing before writing a session client:
 - **The `session_id` is the session's name** — `claude`, `claude-2` — the same stable handle every
   `kc session` verb takes. It is *not* Claude's own conversation id.
 - **`title` is what to show a human, and both session tools carry it.** `list_sessions` and
-  `get_session` return the same `{session_id, title, cwd, status, mode}` shape, so a client sees one
-  session the same way from either. It is the worker's reading of that session's Claude transcript,
-  and the session's own name where there is nothing to read
-  ([titles](../behavior/sessions.md#titles)) — so it is always there. Branch on the `session_id`;
-  *display* the title.
+  `get_session` return the same `{session_id, title, cwd, status, mode}` fields. `title` is the
+  worker's reading of that session's Claude transcript, and the session's own name where there is
+  nothing to read ([titles](../behavior/sessions.md#titles)) — so it is always there, from either
+  tool. Branch on the `session_id`; *display* the title.
+- **`status` is the field the two do not fill the same way.** From `list_sessions` it is the coarse
+  liveness — `running` or `stopped` — on every session listed. From `get_session` it is a headless
+  session's own fine status, `busy` while a turn is in flight, and the coarse `running` for an
+  interactive one. A busy headless session therefore reads `running` from the list and `busy` from
+  `get_session`, so a client that needs to know whether a turn is running has to ask `get_session`.
 - **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
@@ -178,12 +182,15 @@ reports on stderr, exits nonzero, and leaves the `--response-file` unwritten. An
 never leaves a turn running behind it.
 
 [`status`](../reference/cli/kc-session-status.md) works on both kinds of session — name, mode,
-state, directory, last activity and **Title** on either; for a headless one it also shows the
+**State**, directory, last activity and **Title** on either; for a headless one it also shows the
 status, the turn counter, the **Session ID** — Claude's own conversation id, which appears once the
 first turn starts producing output — then the agent and model. That id is what
 `create-headless --resume` takes, and the thing to write down if the conversation should outlive
 the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
-`--output=json` emits the raw snapshot for parsing.
+`--output=json` emits the raw snapshot for parsing. Its **State** line is not the `running`/`stopped`
+`kc session list` shows: it is `Connected` / `Not connected` for an interactive session and `Working`
+while a headless one's turn is in flight — [the whole
+rule](../behavior/sessions.md#seeing-what-is-there).
 
 [`list`](../reference/cli/kc-session-list.md) enumerates the environment's sessions — both kinds,
 every row carrying its mode and its title — and changes nothing. `--output=json` emits a JSON array
