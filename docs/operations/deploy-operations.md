@@ -86,11 +86,14 @@ re-checked what that image ships.
 
 ## Path 3 — a chart or values change in `/work/HelmCharts`
 
-**A chart push is not a harmless config push.** `IaC/HelmCharts` reconciles every release-stage
-whose chart sources, config tree, `terraform-modules/` or `_providers/` changed — so a one-line
-value tweak under `charts/kubecoder/` reaches *both* stages and costs exactly what an app deploy
-costs. Per-stage values live in `configs/prd/kubecoder/{dev,prd}/values.yaml`; the shared
-Terraform recipe in `configs/prd/kubecoder/_shared/infrastructure.tf`.
+**A chart push is not a harmless config push.** `IaC/HelmCharts` reconciles a release when its chart
+sources, its config tree, `terraform-modules/` or `_providers/` changed — and the config-tree test is
+**not** per stage, so an edit to one stage's overlay reconciles *every* stage of that release. A
+one-line value tweak under `charts/kubecoder/` or under `configs/prd/kubecoder/dev/` alike reaches
+*both* stages and costs exactly what an app deploy costs. Per-stage values live in
+`configs/prd/kubecoder/{dev,prd}/values.yaml`; the shared Terraform recipe in
+`configs/prd/kubecoder/_shared/infrastructure.tf`. What that means for a change that couples a config
+key to a controller field is [config-key-rollout.md](config-key-rollout.md).
 
 Running it by hand needs three things up first, in **one** shell (exports do not survive across
 Bash calls): an authenticated OpenBao session, the Terraform HTTP state backend, and the exported

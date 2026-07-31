@@ -114,8 +114,12 @@ Code and product conventions:
   release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
-- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the four recurring deploy failure
-  modes and the one silent no-op, all following from two structural facts.
+- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the five recurring deploy failure
+  modes and the one silent no-op, all following from two structural facts: the strict config-key
+  coupling in both directions, and the rollout skew window between independently-rolling Deployments.
+- [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled
+  `controllerConfig` key change across the two repos and the two stages: the add and remove orderings
+  a defaulting key allows (D191), what they close, and the residual prd window a required key pays.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
   driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
   route through.

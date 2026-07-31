@@ -137,7 +137,20 @@ channel, feeding it off live state that moves no other trigger.
 
 `EventEmitter` queues each envelope and a daemon thread `POST`s it to every callback URL with
 `Authorization: Bearer <callback-secret>`, so a slow or failing sink never blocks the watch or the
-request path. Each URL is retried independently with exponential backoff and then dropped.
+request path. Each URL is retried independently — five attempts, exponential backoff from 0.5 s, so
+~7.5 s of waiting — and then dropped.
+
+**One class of answer skips the ladder entirely**: a `4xx` other than `408`/`429` drops the envelope
+on the **first** response, logged at `error` with the status. Those two mean *later*; every other
+`4xx` is a verdict on the request as posted, and retrying cannot change a verdict. What makes that
+worth a special case is the rollout skew window — a newer bot answering `400 malformed event` to a
+surviving older controller replica ([deploy-hazards.md](../../../docs/operations/deploy-hazards.md))
+— where the whole burst would otherwise spend the full ladder per envelope on an answer fixed in
+advance. A `3xx` is not special-cased and redirects are not followed, so a redirect answer takes the
+ladder like any other non-`2xx`. The cost is deliberate and is paid per drop: while a bot rollout has
+two pods behind the Service, an envelope one of them rejects and the other would have accepted used
+to get up to five draws across the two endpoints and now gets one — and per D024 each loss leaves a
+stale card until that env's next event.
 
 There is **no server-side event store and no replay** (D024): the bot reconciles from
 `GET /environments`, and an event is an accelerator over that, never the system of record. Each

@@ -20,7 +20,16 @@ outage.
 A pod is an eligible Service endpoint only when *every* container is ready. That single rule decides
 which container gets a readiness probe:
 
-- **`kubecoder-controller`** — readiness `/readyz`, liveness `/healthz`, both on 8080.
+- **`kubecoder-controller`** — readiness `/readyz`, liveness `/healthz`, both on 8080, plus a
+  **`startupProbe`** on `/healthz` (`periodSeconds: 10` × `failureThreshold: 12`) giving the boot a
+  deliberate **~2 min** budget instead of the ~30 s the k8s probe defaults allow. It needs one: the
+  boot passes that scale with the number of envs on the node — the watch baseline, the
+  tunnel-reservation reaper, the recovery kick, the shared-repo GC — all run *before* uvicorn binds
+  `:8080`, so on a full fleet the port is closed for a while (probes get connection-refused, not a
+  `503`) and the default budget would kill the container and crash-loop it mid-boot. A `startupProbe`
+  suspends both probes below it until it first succeeds, so it can only ever make the pod join the
+  Service **later** than `/readyz` alone would have, never earlier. No other container here has a
+  fleet-scaling startup, so none carries one.
 - **`ingress`** — readiness and liveness on its own `= /health` at 8090. Shared fate is correct here:
   if the door is shut the pod genuinely cannot serve anything.
 - **`manual`** — **liveness only**, on `/health` at 8081. A readiness probe would let a crash-looping

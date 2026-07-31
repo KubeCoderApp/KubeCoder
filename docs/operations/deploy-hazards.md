@@ -1,8 +1,9 @@
 # Deploy hazards — the failure modes that recur
 
-Four ways a KubeCoder deploy goes wrong, and one way it silently does not stick. All of them follow
+Five ways a KubeCoder deploy goes wrong, and one way it silently does not stick. All of them follow
 from two structural facts, so start there. The deploy paths themselves are
-[deploy-operations.md](deploy-operations.md).
+[deploy-operations.md](deploy-operations.md); how to sequence a coupled config-key change through
+them is [config-key-rollout.md](config-key-rollout.md).
 
 - **The controller reads its config once, at startup.** `load_config` runs in
   `controller/src/kubecoder_controller/main.py`; there is no file watcher and no hot reload, so a
@@ -10,28 +11,67 @@ from two structural facts, so start there. The deploy paths themselves are
 - **Each stage is reconciled to committed state.** Nothing a deploy applies survives being absent
   from git — the next target-state run overwrites it.
 
-## A required config field and its chart value are one atomic unit
+## A `controllerConfig` key and its chart value are coupled, both ways
 
 The controller's config models derive from `ConfigModel`, which sets `extra="forbid"`
 (`controller/src/kubecoder_controller/config.py`). That makes the coupling between a config *field*
 and the chart *value* that supplies it two-sided and strict:
 
-- New controller image + old ConfigMap (a newly-required field missing) → pydantic rejects the
-  **missing** field → the controller refuses to start.
-- Old controller image + new ConfigMap (an unknown key present) → pydantic rejects the **extra**
-  field → the controller refuses to start.
+- **Unknown key** — old controller image + new ConfigMap → pydantic rejects the **extra** key → the
+  controller refuses to start. `extra="forbid"` rejects it *before* any default is consulted, so
+  this direction is the same outage for every key, defaulting or not.
+- **Missing key** — new controller image + old ConfigMap → pydantic rejects the **required** field
+  that is absent → the controller refuses to start. A field that **defaults** does not reach this at
+  all: it boots on its default.
 
-Removing a field is the same hazard reversed. **So a field and its chart value must land in one
-`helm upgrade`** — they cannot be staged across two deploys.
+Removing a key is the same pair mirrored, and its two orderings fail differently. **App first** (new
+image without the field, ConfigMap still carrying the key) is the unknown-key direction — an outage
+for every key. **Chart first** (ConfigMap without the key, old image still declaring the field) is
+the missing-key direction, so the outcome turns on how the *old* model declared it. A **defaulting**
+old field boots on its default and the loss shows up as degraded function rather than a dead
+controller — drop `headlampLogsUrl` ahead of the image that stops declaring it and `GET /logs/{envId}`
+starts 404ing while everything else serves. A **required, no-default** old field hits the missing-key
+rejection above and refuses startup: an outage, not a degradation.
 
-The chart wires that coupling tight on purpose. `controllerConfig` renders verbatim into the
+So *which* of the two you get is a property of the key, never of the direction alone — and it is the
+same split that decides whether the change can be staged across two deploys at all. A key that
+**defaults** can be, in a direction-dependent order; a **required, no-default** key cannot, and pays
+a residual prd window instead ([config-key-rollout.md](config-key-rollout.md)).
+
+The chart wires the coupling tight on purpose: `controllerConfig` renders verbatim into the
 `kubecoder-controller-config` ConfigMap (`templates/controller-config.yaml`, mounted at
-`/etc/kubecoder/controller.yaml`) and the controller Deployment carries
-`checksum/config: {{ .Values.controllerConfig | toYaml | sha256sum }}`. Any `controllerConfig`
-change therefore rolls the Deployment, and the fresh pod re-parses the config against whatever image
-it happens to be running. Because `controllerConfig` is declared per stage, a field/value pair must
-land in **both** overlays, or in the chart default they share, so neither stage is left
-half-coupled ([stages.md](stages.md)).
+`/etc/kubecoder/controller.yaml`), and the Deployment's
+`checksum/config: {{ .Values.controllerConfig | toYaml | sha256sum }}` annotation ties a change in it
+to a pod roll. The roll does not depend on that annotation, though: the same pod template carries a
+`deployment` annotation re-rendered from `now()` on every helm render, so **any** chart push rolls
+the controller pod, and the fresh pod re-parses the whole config against whatever image it happens to
+be running ([deploy-operations.md](deploy-operations.md)).
+
+## A required contract field between two Deployments has a rollout skew window
+
+The controller, the bot and the MCP adapter are separate Deployments that roll independently, so for
+the length of a handover a newer half really does talk to a surviving older one
+([change-discipline.md](../conventions/change-discipline.md)). **Adding a required field to the
+controller↔bot event contract — or removing one — is therefore a sequencing hazard in both
+directions**: the payload one side sends is a shape the other rejects. It is an observed failure
+shape, not a theoretical one — a required-field add has produced a bot-startup reconcile that failed
+to validate the surviving old controller's payload, followed by a burst of
+`POST /callbacks → 400 malformed event` while that replica kept emitting the old shape.
+
+The contract is **not** relaxed to close it: no optional-with-default on a wire field, D170 stands.
+Two things make the window survivable instead.
+
+- **It is bounded by the controller handover.** `controller.replicas: 1` with no `strategy:` block
+  resolves to `maxUnavailable: 0` / `maxSurge: 1`, so the old pod serves until the new one goes
+  Ready. The corollary is the real hazard: a controller that **cannot** boot never goes Ready, the
+  old one serves indefinitely, and the window stays open for as long as that lasts. The controller
+  container's `startupProbe` budget exists so a slow boot does not become that case
+  ([controller-pod-containers.md](../platform/controller-pod-containers.md)).
+- **Delivery stops paying the retry ladder for it.** A `4xx` other than `408`/`429` drops the
+  envelope on the first response instead of burning five attempts and ~7.5 s of backoff per envelope
+  ([events.md](../../controller/docs/surfaces/events.md)). The drop is loud, and per D024 the bot
+  reconciles only at startup, so an envelope lost in the window leaves a stale card until that env's
+  next event.
 
 ## The two repos deploy independently — a half-deploy crashloops, quietly
 
@@ -47,14 +87,19 @@ pod never does. Nor does CI notice: the pipeline's `deploy wait` step is
 without `--wait`. **A half-deploy leaves a green Jenkins build and a crashlooping ReplicaSet behind a
 still-serving old pod.** Nothing tells you; you have to look.
 
-**Playbook:** push **KubeCoder first** — it builds the new image and moves `dev-latest` — then push
-**HelmCharts**, whose deploy resolves the *new* digest against the *new* chart value and heals
-atomically. `IaC/HelmCharts` sets `disableConcurrentBuilds` and can queue behind the shared IaC
-lock, so the healing deploy may sit for minutes; that is queueing, not a hang.
+**Playbook, and it is direction-dependent.** *Adding* a key: push **KubeCoder first** — it builds the
+new image and moves `dev-latest` — then push **HelmCharts**, whose deploy resolves the *new* digest
+against the *new* chart value and heals atomically. *Removing* a key that **defaults** inverts that:
+the chart push goes first, because the intermediate state that boots is the one where the key is
+absent and the still-current image's model covers it. Removing a **required, no-default** field has
+no clean order in either direction ([config-key-rollout.md](config-key-rollout.md)).
+`IaC/HelmCharts` sets `disableConcurrentBuilds` and can queue behind the shared IaC lock, so the
+healing deploy may sit for minutes; that is queueing, not a hang.
 
 **Verify the heal explicitly**: the new controller ReplicaSet pod is `1/1 Running`, and the live
-`kubecoder-controller-config` ConfigMap in the stage's namespace carries the new field. The same
-pairing reaches prd only when a later `Deploy-PRD` promotes a build that carries both halves.
+`kubecoder-controller-config` ConfigMap in the stage's namespace carries the change. On prd the two
+halves move through two separately-triggered pipelines and cannot land in one action at all — which
+is the whole subject of [config-key-rollout.md](config-key-rollout.md).
 
 ## Concurrent slice sessions share dev
 

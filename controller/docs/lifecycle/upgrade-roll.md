@@ -10,10 +10,19 @@ mechanism of its own. What the pass does when an env *cannot* be rolled is
 [upgrade-roll-failures.md](upgrade-roll-failures.md).
 
 The whole feature is one boot pass — **compare and roll** (`upgrade_roll.py`) — run once at startup
-after the watch has warmed the live cache; where it sits, and why that ordering is a correctness
-requirement, is [startup-and-daemons.md](../architecture/startup-and-daemons.md). Stopped envs stay
-stopped and pick the new version up on their next start, since the pod composed then carries the
-current id by construction.
+after the watch has warmed the live cache, and run **behind uvicorn's socket bind**: the lifespan
+spawns it rather than awaiting it, so the controller answers on `:8080` within seconds of process
+start while the O(fleet) walk proceeds in the background. Where it sits, and why that ordering is a
+correctness requirement, is [startup-and-daemons.md](../architecture/startup-and-daemons.md).
+Stopped envs stay stopped and pick the new version up on their next start, since the pod composed
+then carries the current id by construction.
+
+Running behind the bind is a deliberate trade, not a free one: until the walk reaches an env, the
+**new** controller is serving over a pod that still runs the previous deployment's worker — exactly
+the skew the pass exists to close. That window is bounded by the walk and is loud in the log. The
+alternative it replaces is unbounded: a boot that spends minutes with the port shut is a boot the
+kubelet can kill, and a controller that never goes Ready leaves the *old* one serving the whole
+fleet indefinitely ([deploy-hazards.md](../../../docs/operations/deploy-hazards.md)).
 
 ## The deployment identity, and the stamp
 
@@ -57,13 +66,16 @@ What falls out of them:
   `/start` against a live same-named pod leaves it in place
   ([imperative-client.md](../kubernetes/imperative-client.md)). `stop()` removes it; `start()`
   clears the recorded error and re-drives.
-- **Gate 3 is the invariant's one exception.** At boot the answer is normally `None`, but the
-  recovery kick immediately before the pass can submit a delete-resume teardown, and a later
-  reordering must not silently start fighting a live job. It sits *before* the stamp compare and
-  stays there: an env with a live job is never rolled, whatever its stamp says. The stamp only
-  decides **which** skip it is — a current pod is skipped quietly, a **stale** pod is left running
-  the previous deployment's worker and is loud
-  ([upgrade-roll-failures.md](upgrade-roll-failures.md)).
+- **Gate 3 is the invariant's one exception.** Two things feed it: a teardown the boot recovery kick
+  submitted (delete-resume) can still be running when the walk arrives, and — the pass running with
+  the socket already open — a mutating surface-① op the operator issues against an env the walk has
+  not reached yet. It sits *before* the stamp compare and stays there: an env with a live job is
+  never rolled, whatever its stamp says. The stamp only decides **which** skip it is — a current pod
+  is skipped quietly, a **stale** pod is left running the previous deployment's worker and is loud
+  ([upgrade-roll-failures.md](upgrade-roll-failures.md)). **Nothing re-drives a skipped env**: the
+  pass does not come back, and a bare `start()` against a live same-named pod leaves it in place, so
+  that env keeps the old worker until it is **stopped and then started** — the remedy the warning
+  itself carries.
 
 ## The roll goes through `stop` → `start` — and that is load-bearing
 

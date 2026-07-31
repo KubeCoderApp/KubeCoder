@@ -41,13 +41,14 @@ changing. Plan-writers assemble a slice's required reading from here.
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, recovery,
-  upgrade roll, shared-repo GC, notifications), the three kinds of concurrency, the bring-up
-  executor and `BRINGUP_WORKERS`, and the shutdown order.
+  shared-repo GC, notifications, then the upgrade roll spawned behind the socket bind), the three
+  kinds of concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown order.
 
 ## Configuration (`config/`)
 
 - [config/config-model.md](config/config-model.md) — the chart-delivered values ConfigMap (D058):
-  why config models are not wire models, `extra="forbid"` and what it couples, profiles and the
+  why config models are not wire models, `extra="forbid"` and what it couples — including the
+  standing optional-with-default rule for a chart-delivered key (D191) — profiles and the
   raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
   composition gate (D161), the Samba block (D139), and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
@@ -91,9 +92,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   behind; the rule any controller-initiated pod delete must obey; and writing a verdict back under
   the lock against the op instance it was decided from.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
-  running env (D156): the deployment-id stamp and the boot compare (missing = stale), the predicate
-  that picks exactly which envs roll, why the roll goes through `stop` → `start`, the missing-id
-  fail-soft, and the two-controllers caveat during a rolling helm upgrade.
+  running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
+  background pass behind the socket bind, the predicate that picks exactly which envs roll, why the
+  roll goes through `stop` → `start`, the missing-id fail-soft, and the two-controllers caveat during
+  a rolling helm upgrade.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
   posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
   write so the env never lands in a silent `stopped`, and the two bounded conditions.
@@ -184,7 +186,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   emit chokepoint (D024), the **three** triggers (status transition, involuntary restart, and the
   one detail-re-render comparison over the projected env-detail fields, D166), the
   `environment.updated` snapshot type, the within-pass suppression rule, baselining and
-  disappearance, and the at-least-once unordered fan-out (D025).
+  disappearance, and the at-least-once unordered fan-out (D025) with its no-retry drop for a
+  non-retryable `4xx`.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150) and the project-command proxy (D152), and the error mapping.

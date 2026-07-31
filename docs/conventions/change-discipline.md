@@ -3,9 +3,16 @@
 KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the VS
 Code extension are developed and deployed as one set, and every deploy restarts every running
 environment in the stage it rolls
-([deploy-operations.md](../operations/deploy-operations.md)) — so there is no live pair whose halves
-were built at different times. That single fact licenses the discipline below, which the whole
+([deploy-operations.md](../operations/deploy-operations.md)) — so a live **controller and worker**
+were always built from the same commit. That fact licenses the discipline below, which the whole
 codebase leans on.
+
+The bot and the MCP adapter are the qualification: they are their own Deployments and roll
+independently of the controller's, so for the length of a rollout a newer half really does talk to a
+surviving older one. That is a **deploy-sequencing** hazard, not a licence to keep a compatibility
+shim alive — adding or removing a required field on the controller↔bot contract is sequenced, never
+softened into optional-with-default (D170). The window, what bounds it and how to land such a change
+through it: [deploy-hazards.md](../operations/deploy-hazards.md).
 
 ## Clean breaking changes
 

@@ -23,25 +23,34 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 4. **The recovery kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
    warms: a pre-warm pass reads every environment as pod-less and would mass-error healthy running
    ones ([recovery.md](../lifecycle/recovery.md)).
-5. **The upgrade roll** runs its single pass (D156). Its place is load-bearing three ways: after the
-   watch, or it reads every env pod-less and rolls nothing — the exact miss it exists to prevent;
-   after the recovery kick, so recovery judges "stuck" against the pre-roll world and any teardown
-   it resumed is already in flight and visible to the roll's job-in-flight gate; and before the
-   notification subscribers, so they dial the pods that will still be there
-   ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
-6. **The shared-repo GC** runs a one-shot due-check pass, then its loop starts. After the watch, so
+5. **The shared-repo GC** runs a one-shot due-check pass, then its loop starts. After the watch, so
    the share is mounted; the due-based marker makes the kick a no-op for any clone collected within
    the week ([shared-repos.md](../state/shared-repos.md)).
-7. **The notification subscribers** start last. The cache is warm, so the running set is derivable,
-   and this call actively dials every already-running env's worker SSE stream
-   ([notifications.md](../surfaces/notifications.md)).
+6. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
+   running set is derivable, and this call actively dials every already-running env's worker SSE
+   stream ([notifications.md](../surfaces/notifications.md)).
+7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+   is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
+   *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
+   getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
+   cannot begin until the socket is open ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
 
-Steps 2–6 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
-slow initial list never blocks the event loop the server is about to serve on.
+Two correctness predecessors are what keep the roll after steps 2 and 4 rather than at the top of
+the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
+miss it exists to prevent. Run before the recovery kick, recovery would judge "stuck" against a
+post-roll world, and a teardown recovery resumed would not yet be visible to the roll's
+job-in-flight gate. Its position relative to the notification subscribers carries nothing: that set
+converges through `on_env_changed`.
+
+Steps 2–5 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
+slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
+from inside its task.
 
 `GET /readyz` reports the truth of this sequence rather than a flag: config loaded, the cluster
 reachable, the env cache rebuilt by the watch's initial sync, and the watch threads alive
-(`ControllerContext.readiness`). Any failing check makes it a `503`.
+(`ControllerContext.readiness`). Any failing check makes it a `503`. The background roll is
+deliberately **not** one of its checks — gating readiness on it would put the pod straight back
+behind the window the spawn exists to remove.
 
 ## Three kinds of concurrency
 
@@ -79,7 +88,9 @@ and the watch stop by setting an event, which is non-blocking and order-independ
 does guarantee is dependency: nothing that could still issue a request outlives the client it would
 issue on.
 
-The watch stops first, then the recovery, tunnel-reservation and shared-repo-GC loops. The
+The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
+ops submit to the bring-up executor and emit through the emitter, both of which the lines below shut
+down. The watch stops next, then the recovery, tunnel-reservation and shared-repo-GC loops. The
 notification subscribers are then cancelled and joined under a bounded wait. The emitter stops next
 — after every producer, so a final envelope still drains — by queueing a sentinel and joining its
 thread for up to its post timeout. The bring-up executor is then shut down **without waiting**: a

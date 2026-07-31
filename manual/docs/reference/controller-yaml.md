@@ -118,6 +118,14 @@ Each one is recreated from the config that has just been read. So a catalog edit
 waiting for someone to rebuild an environment: the deploy that delivers it also recreates the pods
 that consume it.
 
+That roll runs **in the background**. The new controller answers requests within seconds of starting
+and works through the environments after that, so for a short window it is serving environments it
+has not recreated yet. One thing follows from that: if an environment is busy with an operation of
+its own when the roll reaches it, the roll leaves it alone rather than fighting the operation — and
+it does not come back for it. That environment keeps its old pod, and says so as the
+[outdated-worker warning](../behavior/lifecycle.md#errors-and-warnings). **Stop it and then Start it
+again** once your operation has finished.
+
 Two things around this are easy to get wrong:
 
 - **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares

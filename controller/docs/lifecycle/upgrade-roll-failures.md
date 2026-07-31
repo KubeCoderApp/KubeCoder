@@ -83,8 +83,10 @@ operator "nothing but you will bring it back" about an env recovery flags minute
 
 ## Containment means contained *and* recorded
 
-One env's failure is logged and the pass moves on — a pass-level failure must never take the
-controller's startup down — but the two failures that can leave an env half-rolled are always
+One env's failure is logged and the pass moves on — and a pass-level failure must never take the
+controller down either: the pass runs as a background task the lifespan joins only at teardown, so
+the backstop logs it there rather than raising into a shutdown — but the two failures that can leave
+an env half-rolled are always
 recorded on the env. The pass's catch-all is a **backstop**, not a proof of innocence: most
 exceptions reaching it were thrown before any mutation, but an env can reach it with its pod already
 gone, because the failure recording reconciles outside its own guard. The one leg that leaves an env

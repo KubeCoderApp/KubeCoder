@@ -36,9 +36,22 @@ is configured and it is an operational setting rather than a file key.
 **`extra="forbid"` couples the chart to the controller.** A key the chart renders must exist on the
 model, and a config that authors a key the model does not define refuses to start rather than
 booting with the operator's intent silently dropped — the two either agree or the controller does
-not run. That same property forces an operator-facing key the chart does not yet render to be
-optional-with-default (`headlampLogsUrl`, `timezone`, `maxTunnels`): a required key would refuse
-startup until the operator-gated chart tail landed.
+not run.
+
+Two consequences follow for a new key, and they are different claims. The narrow one is mechanical:
+a key the chart does not render **at all** is *forced* to be optional-with-default — `timezone` is
+the live instance — because no chart tail could ever supply it, so a required one could never boot.
+The wider one is the standing rule for a key the chart *does* render but whose chart tail is
+operator-gated (**D191**): **declare it optional-with-default.** A default is not a safety guarantee
+on its own — `extra="forbid"` rejects an unknown key *before* any default is consulted, so a default
+answers only the missing-key direction — but a default plus a direction-dependent deploy ordering is
+what keeps a coupled two-repo change out of a prd crashloop. That ordering, and exactly which window
+it does and does not close, is stated once, on the deploy page:
+[config-key-rollout.md](../../../docs/operations/config-key-rollout.md).
+
+**Required-with-no-default stays legal** and buys the residual prd window that page describes
+instead. `externalBaseUrl` and `internalBaseUrl` are that case as it stands: required, chart-
+delivered, and flagged in the chart itself as a coupled config+chart pair, D085-style.
 
 ## Profiles and the dev container (D030)
 
