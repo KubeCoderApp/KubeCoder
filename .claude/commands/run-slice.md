@@ -52,7 +52,8 @@ The loop paused on something only the operator can decide (`bailout.json` carrie
 an executor's `question` verdict, a contested plan edit, an exhausted follow-up generation). Ask
 the operator, then **write the answer into plan.md's requirements/rulings section — in the
 operator's words — and commit it (stage by name) before resuming**: the next executor reads the
-plan, not this chat. Then relaunch with `--resume`.
+plan, not this chat. A ruling that corrects an earlier one **replaces it in place** — no
+correction-chains; git holds the history. Then relaunch with `--resume`.
 
 ## Job 4 — close out (exit 0)
 

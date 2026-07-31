@@ -12,7 +12,10 @@ shipped behavior in view.
   repo). The diff is the work list: docs are written from what actually shipped, never from the
   plan's intent.
 - **The plan doc** — its done-records say what settled beyond the plan's text; its
-  requirements/rulings section carries the operator's decisions worth lodging.
+  requirements/rulings section carries the operator's decisions worth lodging. **That is all
+  the doc steering there is, by design**: the plan carries no doc-deliverable content
+  (plan-template.md holds the rule), and you derive what to write from the diff and the
+  rulings — your own reading of the shipped code, never a pre-written spec.
 - **`verification.json`** — checked off by the test phase; a criterion's evidence often names the
   behavior a page must describe.
 

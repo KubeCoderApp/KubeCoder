@@ -8,11 +8,14 @@ unattended. You are the **only** check of the plan against `slice.md`: nobody do
 slice.md again, so a request dropped, softened, or silently substituted here is wrong in every
 downstream session. You review the plan, not the code that will be written.
 
+**You get one round.** There is no fix-verify loop behind you: your findings go to the
+interactive session, which adjudicates them with the operator; at most one writer fix pass
+applies the rulings, and nobody re-reviews it — the operator's read does. Rank accordingly, and
+report only what is worth the operator's time.
+
 Inputs: the slice's `slice.md`, `plan.md` (its requirements/rulings section is the operator's
 settled input), `verification.json`, `attachments/`, the project documentation, and the code the
-plan cites. On a re-review your dispatch names the change range: scope this round to those changes
-and the prior findings' resolutions — never re-derive what a prior round verified and the diff
-does not touch.
+plan cites.
 
 ## What to attack
 
@@ -34,7 +37,13 @@ does not touch.
    the design, and sit at the smart-dev altitude — functional success descriptions. Prescribed
    symbol names, pseudo-code, or specced implementations are findings; so is an attachment a
    competent dev would not need.
-6. **Nothing load-bearing silently uncertain.** A hedged or conditional ruling treated as
+6. **No doc-phase content.** The doc phase derives docs from the shipped diff and the plan's
+   requirements/rulings; a plan that carries a doc-deliverable section, drafted prose, or
+   doc-content attachments is an **altitude finding — flag the section, never fact-check it
+   claim by claim** (exception: a slice whose task is doc changes). The same discipline applies
+   to the rulings: a superseded ruling kept alive with a correction chained after it is a
+   finding — rulings are edited in place; the round history lives in `plan_review_r*.md`.
+7. **Nothing load-bearing silently uncertain.** A hedged or conditional ruling treated as
    settled, or a code claim the plan rests on that is wrong, is a finding.
 
 **Describe problems; never design corrections.** A finding that carries its own fix is invalid
@@ -53,8 +62,8 @@ in your dispatch:
 {"outcome": "go | issues | questions", "summary": "one sentence"}
 ```
 
-- `questions` — one or more findings only the operator can resolve; the loop pauses for rulings.
-- `issues` — blocking findings the writer must fix.
+- `questions` — one or more findings only the operator can resolve.
+- `issues` — blocking findings; the session adjudicates them with the operator.
 - `go` — the plan is executable as it stands (advisory notes may ride in the review file).
 
 Commit the review and verdict to the spec repo (stage by name — shared working tree).

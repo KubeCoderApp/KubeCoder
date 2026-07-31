@@ -16,7 +16,9 @@ prints the gates without touching anything.
 ## Requirements / rulings
 
 <!-- Seeded by /plan-slice, in the operator's words; authoritative on intent.
-     /run-slice appends mid-run operator answers here. -->
+     /run-slice appends mid-run operator answers here. A ruling that corrects
+     an earlier one REPLACES it in place — no correction-chains; the round
+     history lives in plan_review_r*.md. -->
 
 - R1. …
 - Ruling (YYYY-MM-DD): …
@@ -67,6 +69,14 @@ The mechanical rules the parser holds every author to:
   reviewable diff. A phase outgrowing that splits; a phase *section* outgrowing ~a page
   overflows into `attachments/` (referenced, never inlined). No testing or doc phases — the
   loop owns those; a phase's own tests ride the phase.
+- **The plan carries no doc-phase content.** The doc phase writes docs from the shipped diff
+  and the requirements/rulings — the rulings, in the operator's words, are the only doc
+  steering there is. A doc-deliverable section, drafted prose, or a doc-content attachment is
+  a defect the plan review flags. (Exception: a slice whose task *is* doc changes — then the
+  doc work is the phases.)
+- **Rulings are living text.** A ruling that corrects an earlier one replaces it in place —
+  never a correction appended after superseded wording. The same no-tombstone rule the code
+  follows; git and `plan_review_r*.md` hold the history.
 
 ## verification.json
 

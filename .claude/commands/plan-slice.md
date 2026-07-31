@@ -79,39 +79,44 @@ python3 tools/ai_workflow/plan_loop.py run <spec-repo>/slices/backlog/<SLICE_DIR
 Run it from the **target code repo**, in the background (`run_in_background: true`). Do **not**
 read or tail `plan_log.txt` — the background-task mechanism notifies you on exit. The writer
 completes the plan (phases with `Target:` lines, attachments only where genuinely underivable,
-`verification.json`'s acceptance criteria); the reviewer is the structural check against
-slice.md. Handle the exit:
+`verification.json`'s acceptance criteria); the reviewer is the **one** structural check against
+slice.md — there is no fix-verify loop behind it. Handle the exit:
 
-- **Exit 0 — GO.** The reviewer's verdict is on file and the plan parses as a phase queue.
-  Continue below.
-- **Exit 4 — questions pending.** Read the named questions/review file, ask the operator, write
-  the ruling **into plan.md's requirements/rulings section** (operator's words), commit, rerun.
+- **Exit 0 — plan complete.** A reviewer verdict is on file and the plan parses as a phase
+  queue. Continue below.
+- **Exit 4 — writer questions.** Read the named questions file, ask the operator, write the
+  ruling **into plan.md's requirements/rulings section** (operator's words), commit, rerun.
   Never answer a pending question from your own judgment.
-- **Exit 3 — bailed.** `contested`: the disputed points are the operator's however the reviewer
-  classed them — bring them, record the ruling in plan.md, rerun with `--grant N` on their
-  say-so. `blocked` / `timeout` / `protocol_failure`: diagnose; fix only what is genuinely
-  environmental, otherwise defer to the operator.
+- **Exit 4 — review pending adjudication.** Read the review, bring every finding to the
+  operator, and record the rulings in plan.md's rulings section — **editing a superseded
+  ruling in place, never appending a correction-chain** (the round history lives in
+  `plan_review_r*.md`). Apply the accepted fixes to plan.md/verification.json yourself, or
+  leave them untouched and the rerun dispatches one writer fix pass. Commit, rerun. No review
+  follows the fixes — your sanity-read in §4 is the second look.
+- **Exit 3 — bailed** (`blocked` / `timeout` / `protocol_failure`): diagnose; fix only what is
+  genuinely environmental, otherwise defer to the operator.
 
 ### 4. Promote and present
 
 - Sanity-read the final plan yourself — it is written to be read; a requirement missing from
-  `verification.json` or a ruling not reflected is a correction: edit the rulings section,
-  commit, rerun with `--reopen`.
+  `verification.json` or a ruling not reflected is a correction: record the ruling (in place)
+  and apply it directly, sanity-check with `run_loop.py run <slice-dir> --dry-run`, commit.
 - `git mv <spec-repo>/slices/backlog/NNN_slug <spec-repo>/slices/NNN_slug`; commit the move
   together with the loop-owned `plan_state.json` and `plan_log.txt` (they are the planning run's
   who-did-what record), staging by name; drop a stale `plan_bailout.json`. The slice folder MUST
   be clean after.
 - Move the slice's Kanban card from **To Do** to **Ready**.
 - Report what is now Ready: the phases (id, target, title, one line each), the acceptance
-  criteria, and any A/B decisions made with their grounds. A correction on top of this summary is
-  a ruling — record it in plan.md, rerun with `--reopen`. Do **not** start `/run-slice` — running
-  is a separate operator instruction.
+  criteria, and any A/B decisions made with their grounds. A correction on top of this summary
+  is a ruling — record it in plan.md (in place) and apply it, per §4's first bullet. Do **not**
+  start `/run-slice` — running is a separate operator instruction.
 
 ## Quality checklist
 
 - [ ] Every numbered requirement in `slice.md` → the plan's requirements/rulings section
       (operator's wording) and an outcome-level criterion in `verification.json`.
 - [ ] Every phase opens with a real `Target:`; phases are PR-sized, producers first.
-- [ ] Attachments only where genuinely underivable, at the smart-dev altitude.
-- [ ] The plan loop exited 0 (reviewer `go` verdict on file).
+- [ ] Attachments only where genuinely underivable, at the smart-dev altitude; no doc-phase
+      content anywhere in the plan; rulings edited in place, no correction-chains.
+- [ ] The plan loop exited 0 (reviewer verdict on file; findings adjudicated).
 - [ ] Slice folder committed clean; card moved to Ready.

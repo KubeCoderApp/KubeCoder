@@ -21,7 +21,6 @@ plan_loop = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(plan_loop)
 PlanLoop = plan_loop.PlanLoop
 VERDICTS = plan_loop.VERDICTS
-REVIEW_BUDGET = plan_loop.REVIEW_BUDGET
 
 PLAN_HEADER = """\
 # Test slice — plan
@@ -111,9 +110,9 @@ def write_phases(loop):
     (loop.slice_dir / "verification.json").write_text('{"items": []}\n')
 
 
-def run_to_exit(loop, grant=0, reopen=False):
+def run_to_exit(loop):
     try:
-        loop.run(grant=grant, reopen=reopen)
+        loop.run()
     except SystemExit as e:
         return e.code
     raise AssertionError("run() must exit")
@@ -149,38 +148,40 @@ def test_fresh_slice_happy_path():
         assert "Target:" in writer_prompt
 
 
-def test_review_issues_then_one_fix_round_then_go():
+def test_review_issues_exit_for_adjudication_then_one_fix_pass():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES, W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        assert not loop.script
-        assert load_state(slice_dir)["review_rounds"] == 2
-        fix_prompt = loop.prompts[2][1]
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES])
+        assert run_to_exit(loop) == 4
+        state = load_state(slice_dir)
+        assert state["phase"] == "adjudicating"
+        assert state["pending_review"] == 1
+        assert state["reviewed_hashes"]
+        # Rerun with the artifacts untouched: exactly one writer fix pass,
+        # no confirming review.
+        loop2 = ScriptedLoop(slice_dir, [W_DONE])
+        assert run_to_exit(loop2) == 0
+        assert not loop2.script
+        assert [s[0] for s in loop2.spawned] == ["plan-writer"]
+        assert load_state(slice_dir)["review_rounds"] == 1
+        fix_prompt = loop2.prompts[0][1]
         assert "plan_review_r1.md" in fix_prompt
-        assert "rulings recorded in plan.md" in fix_prompt
-        # the confirming round is delta-scoped
-        second_review = loop.prompts[3][1]
-        assert "diff sha123..HEAD" in second_review
+        assert "rulings recorded in plan.md supersede" in fix_prompt
 
 
-def test_contested_after_the_fix_round_bails_to_the_operator():
+def test_session_applied_fixes_skip_the_fix_pass():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir,
-                            [W_DONE, R_ISSUES, W_DONE, R_ISSUES, W_DONE])
-        assert run_to_exit(loop) == 3
-        bail = json.loads((slice_dir / "plan_bailout.json").read_text())
-        assert bail["reason"] == "contested"
-        assert "--grant" in bail["details"]
-        state = load_state(slice_dir)
-        assert state["review_rounds"] == REVIEW_BUDGET
-        # The fixed plan awaits its confirming round; the operator grants.
-        loop2 = ScriptedLoop(slice_dir, [R_GO])
-        assert run_to_exit(loop2, grant=1) == 0
-        assert not (slice_dir / "plan_bailout.json").exists()
-        state = load_state(slice_dir)
-        assert state["review_budget"] == REVIEW_BUDGET + 1
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES])
+        assert run_to_exit(loop) == 4
+        # The interactive session adjudicates and applies the fixes itself.
+        plan = slice_dir / "plan.md"
+        plan.write_text(plan.read_text()
+                        + "\n- Ruling (2026-07-31): finding rejected.\n")
+        loop2 = ScriptedLoop(slice_dir, [])
+        assert run_to_exit(loop2) == 0
+        assert not loop2.spawned, "no session may be spawned"
+        assert load_state(slice_dir)["phase"] == "done"
 
 
 def test_writer_questions_pause_and_resume():
@@ -198,16 +199,17 @@ def test_writer_questions_pause_and_resume():
         assert load_state(slice_dir)["pending_questions"] is None
 
 
-def test_reviewer_questions_pause_then_rerun_fixes_first():
+def test_reviewer_questions_route_to_adjudication_like_issues():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         loop = ScriptedLoop(slice_dir, [W_DONE, R_Q])
         assert run_to_exit(loop) == 4
         state = load_state(slice_dir)
-        assert state["phase"] == "questions" and state["pending_review"] == 1
-        loop2 = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert state["phase"] == "adjudicating"
+        assert state["pending_review"] == 1
+        loop2 = ScriptedLoop(slice_dir, [W_DONE])
         assert run_to_exit(loop2) == 0
-        assert loop2.spawned[0][0] == "plan-writer"
+        assert [s[0] for s in loop2.spawned] == ["plan-writer"]
         assert "plan_review_r1.md" in loop2.prompts[0][1]
 
 
@@ -241,7 +243,7 @@ def test_go_without_verdict_on_file_is_refused():
         assert run_to_exit(loop) == 3
         bail = json.loads((slice_dir / "plan_bailout.json").read_text())
         assert bail["reason"] == "protocol_failure"
-        assert "without the reviewer's verdict on file" in bail["details"]
+        assert "without the review on file" in bail["details"]
 
 
 def test_go_with_unparseable_plan_bails():
@@ -258,29 +260,16 @@ def test_go_with_unparseable_plan_bails():
         assert "phases" in bail["details"]
 
 
-def test_reopen_after_done():
+def test_rerun_after_done_stays_done():
+    """Post-GO corrections are the session's own plan edits — a rerun of a
+    completed loop spawns nothing and exits 0."""
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
         assert run_to_exit(loop) == 0
-        # A post-GO correction was recorded in plan.md; --reopen buys the fix
-        # pass its confirming review round.
-        loop2 = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop2, reopen=True) == 0
-        state = load_state(slice_dir)
-        assert state["review_budget"] == REVIEW_BUDGET + 1
-        assert state["review_rounds"] == 2
-        assert loop2.spawned[0][0] == "plan-writer"
-        assert "plan_review_r1.md" in loop2.prompts[0][1]
-
-
-def test_reopen_requires_done():
-    with tempfile.TemporaryDirectory() as tmp:
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_Q])
-        assert run_to_exit(loop) == 4
         loop2 = ScriptedLoop(slice_dir, [])
-        assert run_to_exit(loop2, reopen=True) == 2
+        assert run_to_exit(loop2) == 0
+        assert not loop2.spawned
 
 
 def test_missing_slice_md_fails_preflight():

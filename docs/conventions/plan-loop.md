@@ -2,22 +2,27 @@
 
 `tools/ai_workflow/plan_loop.py` is `/plan-slice`'s mechanical half. The interactive
 session pins requirements with the operator and seeds `plan.md`'s header; the loop then runs a
-fresh **plan-writer** pass to complete the plan and a fresh **plan-reviewer** pass to judge it.
-The review is structural, not optional: **GO is refused without a reviewer verdict on file**, and
-it is the only place anything checks the plan against `slice.md` — nobody downstream reads
-slice.md again. Session mechanics and models are [agent-dispatch.md](agent-dispatch.md); the loop
-that executes the result is [run-loop.md](run-loop.md).
+fresh **plan-writer** pass to complete the plan and **one** fresh **plan-reviewer** pass to
+judge it. The review is structural, not optional: **exit 0 is refused without a reviewer
+verdict on file**, and it is the only place anything checks the plan against `slice.md` —
+nobody downstream reads slice.md again. Session mechanics and models are
+[agent-dispatch.md](agent-dispatch.md); the loop that executes the result is
+[run-loop.md](run-loop.md).
 
-One write→review round; when the review finds blocking problems, one fix round and a confirming
-delta-scoped review; **contested after that bails to the operator** — the session brings the
-disputed points, records the ruling in plan.md's rulings section, and reruns with `--grant N` on
-the operator's say-so (never the script's own call). `--reopen` re-enters a completed loop after
-post-GO rulings, buying the fix pass its confirming round.
+**There is no review loop.** A `go` verdict completes the plan. Anything else — blocking
+findings or questions — pauses with the review on file: the interactive session adjudicates
+the findings with the operator and records the rulings in plan.md's rulings section, **edited
+in place** (a ruling that corrects an earlier one replaces it; the round history lives in
+`plan_review_r*.md`). The session applies the accepted fixes itself, or the rerun dispatches
+one writer fix pass that reads the review plus the rulings. Nobody re-reviews the result — the
+operator's read is the second look, and it is the cheapest review pass there is. Post-GO
+corrections are the same move without the loop: edit the plan in place, sanity-check with
+`run_loop.py run <slice-dir> --dry-run`.
 
-Exits: **0** GO (the reviewer's `go` verdict is on file and the plan parses as a phase queue) ·
-**4** questions pending (an agent raised something only the operator can rule on; record the
-ruling in plan.md and rerun — the loop resumes where it paused) · **3** bailed
-(`plan_bailout.json`: `contested`, `blocked`, `timeout`, `protocol_failure`).
+Exits: **0** plan complete (a reviewer verdict is on file and the plan parses as a phase
+queue) · **4** operator input needed (writer questions, or a review pending adjudication;
+handle it, rerun — the loop resumes where it paused) · **3** bailed (`plan_bailout.json`:
+`blocked`, `timeout`, `protocol_failure`).
 
 Every pass is a fresh context reading its inputs from the slice folder; rulings reach agents
 through plan.md only — dispatch prompts carry pointers, never relayed content. Agents must leave
@@ -41,7 +46,10 @@ heading levels, the `Target:` line, done-record shape, the `verification.json` s
   opening with its `Target:` line, **self-sufficient by reference**: outcome, the few constraints
   the executor can't figure out, pointers to attachments. Roughly PR-sized and independently
   reviewable; a phase outgrowing that splits, a section outgrowing ~a page overflows into an
-  attachment. No testing or doc phases — the loop owns those.
+  attachment. No testing or doc phases — the loop owns those — and **no doc-phase content
+  anywhere in the plan**: the doc phase derives docs from the shipped diff and the
+  requirements/rulings; the rulings are the only doc steering there is (exception: a slice
+  whose task is doc changes).
 - **Done-records** are appended under each phase's own heading (never a new `###`): what landed,
   what settled beyond the plan's text, what changes for later phases — hard cap ~25 lines,
   settlements not narration. Finds that affect later phases are edited into those phases, where
@@ -60,6 +68,7 @@ Checked off in the run loop's test phase.
 
 ACs outcome-level and complete against slice.md; detailed designs correct (load-bearing citations
 verified against the code); every phase's `Target:` present and real; phases independently
-reviewable and roughly PR-sized; attachments at the altitude above; nothing load-bearing silently
-uncertain. Findings describe problems, never corrections. Verdicts: `go` / `issues` /
-`questions`.
+reviewable and roughly PR-sized; attachments at the altitude above; no doc-phase content (an
+altitude finding — flagged, never fact-checked claim by claim); no correction-chained rulings;
+nothing load-bearing silently uncertain. Findings describe problems, never corrections. One
+round, ever — the findings go to the operator. Verdicts: `go` / `issues` / `questions`.

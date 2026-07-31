@@ -1,46 +1,52 @@
 #!/usr/bin/env python3
-"""Plan loop — the structural write→review round behind /plan-slice.
+"""Plan loop — the single structural write→review round behind /plan-slice.
 
 The interactive /plan-slice session settles requirements and rulings with the
 operator and seeds plan.md's header sections; this script owns the mechanical
 half: a fresh plan-writer pass completes the plan (phases with `Target:`
 lines, attachments only where the executor genuinely cannot derive the
 design, verification.json's outcome-level acceptance criteria), then a fresh
-plan-reviewer pass judges it. The review is structural, not optional — GO is
-refused without a reviewer verdict on file, and it is the only place anything
-checks the plan against slice.md; nobody downstream reads slice.md again.
+plan-reviewer pass judges it — structurally, in ONE round. The review is not
+optional: exit 0 is refused without a reviewer verdict on file, and it is
+the only place anything checks the plan against slice.md; nobody downstream
+reads slice.md again.
 
-One write→review round; when the review finds blocking problems, one fix
-round and a confirming review; contested after that bails to the operator
-(rerun with --grant N on their say-so — never the script's own call).
+There is no review loop. A `go` verdict completes the plan. Anything else —
+blocking findings or operator questions — exits 4 with the review on file:
+the interactive session adjudicates the findings with the operator, records
+the rulings in plan.md's rulings section (edited in place, never
+correction-chained), and either applies the accepted fixes itself or leaves
+them to the rerun, which dispatches ONE writer fix pass when the artifacts
+are unchanged since the review. No confirming review follows — the
+operator's read is the second look.
 
-  exit 0 — the reviewer signed off (GO): the plan parses as a phase queue,
-           phase `done`.
-  exit 4 — questions pending: an agent raised something only the operator can
-           rule on. The session asks the operator, records the ruling in
-           plan.md's rulings section, then reruns — the loop continues where
-           it paused.
-  exit 3 — bailed (plan_bailout.json): the plan is contested, an agent
-           reported blocked, or a protocol failure.
+  exit 0 — plan complete: a reviewer verdict is on file and the plan parses
+           as run_loop.py's phase queue.
+  exit 4 — operator input needed: writer questions, or a review pending
+           adjudication. Handle it, rerun — the loop continues where it
+           paused.
+  exit 3 — bailed (plan_bailout.json): an agent reported blocked, or a
+           protocol failure.
 
 The loop never resumes an agent session: every pass is a fresh context
-reading its inputs from the slice folder (slice.md, plan.md, the latest
-review). Rulings reach agents through plan.md only — dispatch prompts carry
-pointers, not relayed content. Round counts persist in <slice>/plan_state.json
-across invocations.
+reading its inputs from the slice folder (slice.md, plan.md, the review).
+Rulings reach agents through plan.md only — dispatch prompts carry pointers,
+not relayed content. State persists in <slice>/plan_state.json across
+invocations.
 
 All loop and session output goes to <slice>/plan_log.txt; stdout stays silent
 — one line naming the log — unless -v/--verbose echoes it.
 
 Usage:
-    plan_loop.py run <slice-dir> [--grant N] [--reopen] [--verbose]
+    plan_loop.py run <slice-dir> [--verbose]
     plan_loop.py status <slice-dir>
 
-Exit codes: 0 plan complete · 4 questions pending · 3 bailed
+Exit codes: 0 plan complete · 4 operator input needed · 3 bailed
 (plan_bailout.json written) · 2 usage/precondition error · 1 unexpected error.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -68,9 +74,6 @@ from run_loop import (  # noqa: E402
     run_kc_session,
 )
 
-# One review + one confirming review after the single fix round. --grant
-# extends it, an operator decision relayed by the session.
-REVIEW_BUDGET = 2
 TIMEOUTS = {"plan-writer": 7200, "plan-reviewer": 3600}
 NUDGE_TIMEOUT = 900
 
@@ -124,15 +127,17 @@ to {verdict_path}. Blocking questions go to {questions_path} with verdict
 """
 
 WRITER_FIX_PROMPT = """\
-The plan-reviewer did not sign off on slice {slice_name}'s plan.
-Slice folder: {slice_dir}
+The plan-reviewer's findings on slice {slice_name}'s plan have been
+adjudicated with the operator. Slice folder: {slice_dir}
 
-Read {review_path} and plan.md — rulings recorded in plan.md after the
-review supersede it. Resolve every blocking finding and apply every ruling
-the plan does not yet reflect — the reviewer and the operator state
-problems; the fix design is yours. Commit (stage by name), then write your
-verdict to {verdict_path}. A finding the rulings leave unresolved goes to
-{questions_path} with verdict `questions`.
+Read {review_path} and plan.md — the rulings recorded in plan.md supersede
+the review where they speak. Apply every ruling the plan does not yet
+reflect and resolve every blocking finding the rulings do not overrule —
+the reviewer and the operator state problems; the fix design is yours. This
+is the only fix pass: no review follows it, the operator's read does.
+Commit (stage by name), then write your verdict to {verdict_path}. A
+finding the rulings leave genuinely unresolved goes to {questions_path}
+with verdict `questions`.
 """
 
 WRITER_RESUME_NOTE = """\
@@ -141,22 +146,12 @@ rulings section now holds the answers. Continue that pass with them applied.
 """
 
 REVIEWER_PROMPT = """\
-Review the plan for slice {slice_name} (round {round}).
+Review the plan for slice {slice_name} — the full plan, in your one and
+only round: no fix-verify loop follows; your findings go to the operator.
 Slice folder: {slice_dir}
-
-{scope}
 
 Write your review to {review_path} and your verdict to {verdict_path}.
 """
-
-REVIEWER_SCOPE_FULL = """\
-This is the first review round: review the full plan."""
-
-REVIEWER_SCOPE_DELTA = """\
-Prior rounds are plan_review_r*.md in the slice folder. The changes since
-the last review: `git -C {specs_root} diff {sha}..HEAD -- {slice_dir}`.
-Scope this round to those changes and the prior findings' resolutions; do
-not re-derive what a prior round verified and the diff does not touch."""
 
 VERDICT_NUDGE_PROMPT = """\
 Your session ended without writing a valid verdict file. Do not start new
@@ -235,8 +230,19 @@ class PlanLoop:
             )
         return result.stdout.strip()
 
-    def _specs_root(self) -> str:
-        return self.git("rev-parse", "--show-toplevel")
+    def _artifact_hashes(self) -> dict:
+        """Content hashes of the reviewed artifacts — how a rerun detects
+        that the interactive session already applied the adjudicated fixes
+        (a shared-tree HEAD moves for unrelated reasons; file content does
+        not)."""
+        hashes = {}
+        for name in ("plan.md", "verification.json"):
+            try:
+                data = (self.slice_dir / name).read_bytes()
+            except OSError:
+                data = b""
+            hashes[name] = hashlib.sha256(data).hexdigest()
+        return hashes
 
     def _slice_dirty(self) -> bool:
         return bool(self._slice_dirty_paths())
@@ -379,63 +385,50 @@ class PlanLoop:
             self._exit_questions(questions_path)
         if verdict["outcome"] == "blocked":
             raise Bailout("blocked", details=verdict.get("summary", ""))
-        self.state.update(pending_questions=None, pending_review=None,
-                          phase="reviewing")
+        # The initial pass goes to its one review; the fix pass completes
+        # the plan — no confirming review, the operator's read follows.
+        self.state.update(pending_questions=None,
+                          phase="reviewing" if initial else "done")
         self._save_state()
 
     def _review_round(self) -> None:
-        if self.state["review_rounds"] >= self.state["review_budget"]:
-            raise Bailout(
-                "contested",
-                details=f"{self.state['review_budget']} review round(s) spent "
-                        "without a GO — the plan is contested. Bring the "
-                        "contested points to the operator; record the ruling "
-                        "in plan.md's rulings section and rerun with "
-                        "--grant N on their say-so.",
-            )
         self.state["review_rounds"] += 1
         r = self.state["review_rounds"]
         self._save_state()
         review_path = self.slice_dir / f"plan_review_r{r}.md"
         verdict_path = self.slice_dir / f"plan_review_result_r{r}.json"
-        prev_sha = self.state.get("last_reviewed_sha")
-        scope = (REVIEWER_SCOPE_DELTA.format(
-                     specs_root=self._specs_root(), sha=prev_sha,
-                     slice_dir=self.slice_dir)
-                 if prev_sha else REVIEWER_SCOPE_FULL)
         prompt = REVIEWER_PROMPT.format(
             slice_name=self.slice_name, slice_dir=self.slice_dir,
-            round=r, scope=scope, review_path=review_path,
-            verdict_path=verdict_path)
+            review_path=review_path, verdict_path=verdict_path)
 
         verdict = self._spawn("plan-reviewer", prompt, verdict_path, r)
-        self.state["last_reviewed_sha"] = self.git("rev-parse", "HEAD")
-        if verdict["outcome"] == "questions":
-            self.state.update(pending_review=r, phase="questions")
-            self._save_state()
-            self._exit_questions(review_path)
-        if verdict["outcome"] == "issues":
-            self.state.update(pending_review=r, phase="fixing")
+        if verdict["outcome"] == "go":
+            self.state.update(pending_review=r, phase="done")
             self._save_state()
             return
-        # go
-        self.state.update(pending_review=r, phase="done")
+        # issues / questions: both are the operator's — the interactive
+        # session adjudicates the review; there is no fix-verify loop.
+        self.state.update(pending_review=r, phase="adjudicating",
+                          reviewed_hashes=self._artifact_hashes())
         self._save_state()
+        self._exit_adjudication(review_path)
 
-    # -- the GO gate ---------------------------------------------------------
+    # -- the exit-0 gate -----------------------------------------------------
 
-    def _verify_go_on_file(self) -> None:
-        """GO is refused without a reviewer verdict on file: the exit-0 path
-        re-reads the round's verdict rather than trusting its own state."""
+    def _verify_review_on_file(self) -> None:
+        """Exit 0 is refused without a reviewer verdict on file: the review
+        is the only check of the plan against slice.md. The exit-0 path
+        re-reads the verdict from disk rather than trusting its own state."""
         r = self.state.get("pending_review") or self.state["review_rounds"]
         verdict = _read_json(
             self.slice_dir / f"plan_review_result_r{r}.json")
-        if not verdict or verdict.get("outcome") != "go":
+        if not verdict or verdict.get("outcome") not in \
+                VERDICTS["plan-reviewer"]:
             raise Bailout(
                 "protocol_failure",
                 details=f"phase is done but plan_review_result_r{r}.json "
-                        "does not hold a `go` verdict — GO is refused "
-                        "without the reviewer's verdict on file")
+                        "does not hold a reviewer verdict — exit 0 is "
+                        "refused without the review on file")
 
     def _verify_plan_parses(self) -> None:
         """The GO'd plan must be the queue run_loop.py can drive."""
@@ -461,6 +454,17 @@ class PlanLoop:
         self.log(f"QUESTIONS PENDING — {questions_file}")
         print(f"QUESTIONS PENDING — ask the operator from {questions_file}, "
               "record the ruling in plan.md's rulings section, then rerun.",
+              file=sys.stderr)
+        sys.exit(4)
+
+    def _exit_adjudication(self, review_path: Path) -> None:
+        self.log(f"REVIEW PENDING ADJUDICATION — {review_path}")
+        print(f"REVIEW PENDING ADJUDICATION — read {review_path}, "
+              "adjudicate the findings with the operator, and record the "
+              "rulings in plan.md's rulings section (edit superseded "
+              "rulings in place — no correction-chains). Apply the accepted "
+              "fixes to the plan yourself, or leave them to the rerun's "
+              "single writer fix pass. Commit, then rerun.",
               file=sys.stderr)
         sys.exit(4)
 
@@ -498,7 +502,7 @@ class PlanLoop:
             return False
         return bool(phases) and not errors
 
-    def _init_state(self, grant: int) -> None:
+    def _init_state(self) -> None:
         self.state = _read_json(self.state_path) or {}
         if not self.state:
             self.state = {
@@ -508,19 +512,14 @@ class PlanLoop:
                 "phase": "reviewing" if self._has_phases() else "writing",
                 "writer_rounds": 0,
                 "review_rounds": 0,
-                "review_budget": REVIEW_BUDGET,
                 "pending_review": None,
                 "pending_questions": None,
-                "last_reviewed_sha": None,
+                "reviewed_hashes": None,
                 "history": [],
             }
-        if grant:
-            self.state["review_budget"] += grant
-            self.log(f"review budget extended by {grant} "
-                     f"(now {self.state['review_budget']})")
         self._save_state()
 
-    def run(self, grant: int = 0, reopen: bool = False) -> None:
+    def run(self) -> None:
         if not (self.slice_dir / "slice.md").exists():
             print(f"Error: {self.slice_dir} has no slice.md", file=sys.stderr)
             sys.exit(2)
@@ -538,29 +537,25 @@ class PlanLoop:
             for path in dirty:
                 print(f"  {path}", file=sys.stderr)
             sys.exit(2)
-        self._init_state(grant)
+        self._init_state()
         (self.slice_dir / "plan_bailout.json").unlink(missing_ok=True)
 
-        if reopen:
-            if self.state["phase"] != "done":
-                print("Error: --reopen re-enters a completed loop; this one "
-                      f"is at phase {self.state['phase']!r} — just rerun.",
-                      file=sys.stderr)
-                sys.exit(2)
-            # New rulings were recorded after the GO; a reopen buys the fix
-            # pass its confirming review round.
-            self.state.update(phase="fixing",
-                              pending_review=self.state["review_rounds"],
-                              review_budget=self.state["review_budget"] + 1)
-            self._save_state()
-            self.log("reopened after new rulings (budget "
-                     f"{self.state['review_budget']})")
-
         # A questions exit resumes into the pass that raised (or must absorb)
-        # the questions, now answered in plan.md's rulings section.
+        # the questions, now answered in plan.md's rulings section. An
+        # adjudication exit resumes into the fix pass — unless the session
+        # already applied the fixes (the artifacts changed since the review),
+        # in which case the plan is complete as it stands.
         if self.state["phase"] == "questions":
             self.state["phase"] = ("fixing" if self.state["pending_review"]
                                    else "writing")
+            self._save_state()
+        elif self.state["phase"] == "adjudicating":
+            if self._artifact_hashes() != self.state.get("reviewed_hashes"):
+                self.log("adjudicated fixes already applied (the artifacts "
+                         "changed since the review) — no fix pass")
+                self.state["phase"] = "done"
+            else:
+                self.state["phase"] = "fixing"
             self._save_state()
 
         try:
@@ -577,7 +572,7 @@ class PlanLoop:
                 else:
                     raise Bailout("protocol_failure",
                                   details=f"unknown phase {phase!r}")
-            self._verify_go_on_file()
+            self._verify_review_on_file()
             self._verify_plan_parses()
         except Bailout as bail:
             self._bail(bail)
@@ -587,9 +582,8 @@ class PlanLoop:
             print("Interrupted — rerun to continue.", file=sys.stderr)
             sys.exit(130)
 
-        rounds = self.state["review_rounds"]
-        self.log(f"plan complete: review GO after {rounds} round(s), "
-                 f"{self.state['writer_rounds']} writer pass(es)")
+        self.log(f"plan complete: {self.state['writer_rounds']} writer "
+                 f"pass(es), review on file")
         sys.exit(0)
 
 
@@ -604,7 +598,7 @@ def cmd_run(args) -> None:
         sys.exit(2)
     loop = PlanLoop(slice_dir, verbose=args.verbose)
     print(f"plan loop log: {loop.log_path}", flush=True)
-    loop.run(grant=args.grant, reopen=args.reopen)
+    loop.run()
 
 
 def cmd_status(args) -> None:
@@ -614,12 +608,13 @@ def cmd_status(args) -> None:
         print("no plan_state.json — the plan loop has not run on this slice")
         return
     print(f"slice {state['slice']}  phase={state['phase']}  "
-          f"reviews={state['review_rounds']}/{state['review_budget']}  "
+          f"reviews={state['review_rounds']}  "
           f"writer_passes={state['writer_rounds']}")
     if state.get("pending_questions"):
         print(f"  questions pending: {state['pending_questions']}")
     elif state.get("pending_review") and state["phase"] != "done":
-        print(f"  pending review round: {state['pending_review']}")
+        print(f"  review round {state['pending_review']} on file "
+              f"({state['phase']})")
     for h in state["history"][-8:]:
         print(f"  {h['ts']}  {h['role']} r{h['round']} → {h['outcome']}")
 
@@ -630,13 +625,6 @@ def main() -> None:
 
     run_p = sub.add_parser("run", help="run (or continue) the plan loop")
     run_p.add_argument("slice_dir", help="path to slices/backlog/NNN_slug/")
-    run_p.add_argument("--grant", type=int, default=0, metavar="N",
-                       help="extend the review budget by N rounds "
-                            "(operator decision)")
-    run_p.add_argument("--reopen", action="store_true",
-                       help="re-enter a completed loop after new rulings "
-                            "were recorded in plan.md (adds one review round "
-                            "to the budget)")
     run_p.add_argument("-v", "--verbose", action="store_true",
                        help="echo the log to stdout as well as plan_log.txt")
     run_p.set_defaults(func=cmd_run)
