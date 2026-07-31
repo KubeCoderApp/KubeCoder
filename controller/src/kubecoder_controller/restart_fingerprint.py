@@ -79,13 +79,10 @@ HOME_ENV_VAR = "HOME"
 # one-time intended migration onto the ImageVolume model.)
 _FIXED_INITS = {"home-seed"}
 
-# A tool sidecar's value-normalized content tuple type (image/command/args/tty/workingDir/env/
-# resources), paired with its name in the sorted ``tools`` member.
+# A tool sidecar's value-normalized content tuple type (image/workingDir/env/resources), paired with
+# its name in the sorted ``tools`` member.
 _ToolContent = tuple[
     tuple[str, str | None],  # ("image", image)
-    tuple[str, tuple[str, ...]],  # ("command", command)
-    tuple[str, tuple[str, ...]],  # ("args", args)
-    tuple[str, bool],  # ("tty", tty)
     tuple[str, str | None],  # ("workingDir", working_dir)
     tuple[str, tuple[tuple[str, str], ...]],  # ("env", sorted (name, value))
     tuple[str, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]],  # ("resources", …)
@@ -365,14 +362,17 @@ def _normalized_tool_resources(
 
 
 def _tool_content(container: Any) -> _ToolContent:
-    """One tool sidecar's value-normalized content tuple (slice 023, D6): image, command, args,
-    tty, workingDir, env (sorted ``(name, value)``), resources. Read via ``_get`` so both the
-    model-object (camel/snake) and dict (composed) shapes work; ``working_dir``/``workingDir``
-    duality handled like the rest of the module."""
+    """One tool sidecar's value-normalized content tuple (slice 023, D6): image, workingDir, env
+    (sorted ``(name, value)``), resources. Read via ``_get`` so both the model-object (camel/snake)
+    and dict (composed) shapes work; ``working_dir``/``workingDir`` duality handled like the rest of
+    the module.
+
+    ``command``/``args``/``tty`` are NOT members (slice 125): they left the tool schema with the
+    keep-alive, and the command that replaced them is the composer's own exec-daemon argv, derived
+    from the container name — nothing an author or operator can change. A pre-125 pod and its
+    candidate can therefore compare equal on every member; that is expected, because D156's upgrade
+    roll is what restarts running environments, not the fingerprint."""
     image = _get(container, "image")
-    command = tuple(_get(container, "command") or [])
-    args = tuple(_get(container, "args") or [])
-    tty = bool(_get(container, "tty"))
     working_dir = _get(container, "workingDir")
     if working_dir is None:
         working_dir = _get(container, "working_dir")
@@ -390,9 +390,6 @@ def _tool_content(container: Any) -> _ToolContent:
     env = tuple(sorted(tool_env))
     return (
         ("image", image),
-        ("command", command),
-        ("args", args),
-        ("tty", tty),
         ("workingDir", working_dir),
         ("env", env),
         ("resources", _normalized_tool_resources(container)),

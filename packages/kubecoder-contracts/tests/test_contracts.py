@@ -799,9 +799,6 @@ def test_manifest_tool_full_entry_parses() -> None:
             {
                 "name": "esp-idf",
                 "image": "registry:5000/esp-idf:5.2",
-                "command": ["bash"],
-                "args": ["-l"],
-                "tty": False,
                 "workingDir": "/work",
                 "env": [{"name": "IDF_TARGET", "value": "esp32"}],
                 "resources": {
@@ -815,35 +812,45 @@ def test_manifest_tool_full_entry_parses() -> None:
     tool = manifest.tools[0]
     assert tool.name == "esp-idf"
     assert tool.image == "registry:5000/esp-idf:5.2"
-    assert tool.command == ["bash"]
-    assert tool.args == ["-l"]
-    assert tool.tty is False
     assert tool.working_dir == "/work"
     assert tool.env[0].name == "IDF_TARGET"
     assert tool.env[0].value == "esp32"
     assert tool.resources["limits"]["memory"] == "2Gi"
 
 
-def test_manifest_tool_keep_alive_defaults_apply() -> None:
-    # CN-02/C3: keep-alive defaults are applied in the model when command/tty/args/env omitted.
+def test_manifest_tool_minimal_entry_parses() -> None:
+    # CN-02/C3: name/image/resources is the whole required set; env and workingDir default absent.
     tool = ManifestTool.model_validate(
         {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"limits": {"memory": "2Gi"}}}
     )
-    assert tool.command == ["cat"]
-    assert tool.tty is True
-    assert tool.args == []
     assert tool.env == []
     assert tool.working_dir is None
 
 
-def test_manifest_tool_working_dir_round_trips_and_tty_is_plain() -> None:
-    # workingDir (multi-word) round-trips to working_dir; tty (single word) is a plain key.
+@pytest.mark.parametrize(
+    "key,value", [("command", ["cat"]), ("args", ["-l"]), ("tty", True)]
+)
+def test_manifest_tool_rejects_the_retired_keep_alive_keys(key: str, value: object) -> None:
+    # Slice 125: the container command is the controller's (the exec daemon), so an author who
+    # still declares a keep-alive gets a manifest validation error — never a silently ignored key.
+    with pytest.raises(ValidationError, match=key):
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "resources": {"limits": {"memory": "2Gi"}},
+                key: value,
+            }
+        )
+
+
+def test_manifest_tool_working_dir_round_trips() -> None:
+    # workingDir (multi-word) round-trips to working_dir.
     tool = ManifestTool.model_validate(
         {
             "name": "esp-idf",
             "image": "esp-idf:5.2",
             "workingDir": "/work/firmware",
-            "tty": False,
             "resources": {"limits": {"memory": "2Gi"}},
         }
     )
@@ -851,8 +858,6 @@ def test_manifest_tool_working_dir_round_trips_and_tty_is_plain() -> None:
     wire = tool.model_dump(by_alias=True)
     assert wire["workingDir"] == "/work/firmware"
     assert "working_dir" not in wire
-    assert wire["tty"] is False
-    assert "ttyEnabled" not in wire
     assert ManifestTool.model_validate(wire) == tool
 
 

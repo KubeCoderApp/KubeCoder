@@ -174,7 +174,7 @@ class ExtraRepo(ManifestBase):
     path: str
     ref: str | None = None
     # mount from the shared clone pool instead of a per-env checkout; single word -> no alias
-    # (cf. `tools`/`tty`); controller-consumed only, not projected to the worker
+    # (cf. `tools`); controller-consumed only, not projected to the worker
     shared: bool = False
 
     @model_validator(mode="before")
@@ -325,16 +325,15 @@ class ManifestTool(ManifestBase):
     """An inline tool-sidecar declaration, modeled on the Jenkins `containerTemplate` (D078).
 
     Each tool becomes a native sidecar (controller-composed) sharing /work + the home with the
-    dev container and idling exec-ready for `cexec`. The keep-alive defaults (`command=["cat"]`,
-    `tty=True`) live in this model. `resources` is an opaque k8s mapping the controller consumes
-    raw — only the required `limits.memory` presence is enforced here.
+    dev container and serving `cexec`'s exec socket. The container command is the controller's to
+    author — it is the exec daemon — so this model carries no `command`/`args`/`tty`: a manifest
+    declaring one is a validation error, not a silently ignored key. `resources` is an opaque k8s
+    mapping the controller consumes raw — only the required `limits.memory` presence is enforced
+    here.
     """
 
     name: str  # the cexec selector + pod container name; RFC 1123 DNS label
     image: str
-    command: list[str] = Field(default_factory=lambda: ["cat"])  # keep-alive default
-    args: list[str] = Field(default_factory=list)
-    tty: bool = True  # keep-alive default; single word -> no alias
     working_dir: str | None = Field(default=None, alias="workingDir")
     env: list[ManifestToolEnv] = Field(default_factory=list)
     resources: dict[str, Any]  # raw k8s resources block; required to carry limits.memory

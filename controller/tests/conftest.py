@@ -219,16 +219,18 @@ SAMBA_CONFIG_BLOCK: dict[str, Any] = {
 # shared fixture would grow every composed pod a kaniko sidecar + share-init + volumes and break the
 # byte-for-byte regression tests. Kaniko tests opt in by adding it to the toolchains catalog under a
 # ``kaniko`` key (the ``_compose_kaniko`` helper). camelCase authoring keys match the
-# chart-delivered ToolchainConfig; the raw container carries an explicit keep-alive command, a
-# memory limit, the root ``securityContext`` (root comes from the raw dict — the composer invents no
-# uid), and the CATALOG-supplied ``PATH`` (the controller does NOT synthesize it, so the composition
-# test can assert it verbatim — CT-04, locked test caveat). ``busyboxShareImage`` is an UPSTREAM
-# ref, never via registry:5000 (a general base image; see the root platform/cluster-quirks.md).
+# chart-delivered ToolchainConfig; the raw container carries a memory limit, the root
+# ``securityContext`` (root comes from the raw dict — the composer invents no uid), and the
+# CATALOG-supplied ``PATH`` (the controller does NOT synthesize it, so the composition test can
+# assert it verbatim — CT-04, locked test caveat; the chart's real value carries the relocated
+# ``build.sh`` directory, which is what keeps the bare invocation working). No command/args: the
+# composer authors the exec-daemon argv, and a declared one refuses startup (slice 125).
+# ``busyboxShareImage`` is an UPSTREAM ref, never via registry:5000 (a general base image; see the
+# root platform/cluster-quirks.md).
 KANIKO_TOOLCHAIN_BLOCK: dict[str, Any] = {
     "container": {
         "image": "gcr.io/kaniko-project/executor:debug",
-        "command": ["sleep", "infinity"],
-        "env": [{"name": "PATH", "value": "/usr/local/bin:/kaniko:/busybox"}],
+        "env": [{"name": "PATH", "value": "/kubecoderenvtools/tools:/kaniko:/busybox"}],
         "securityContext": {"runAsUser": 0},
         "resources": {"limits": {"memory": "2Gi"}},
     },

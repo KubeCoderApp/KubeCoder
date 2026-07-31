@@ -164,11 +164,10 @@ class ToolchainConfig(ConfigModel):
     """An operator-curated catalog toolchain (D115), parallel to :class:`ServiceConfig`.
 
     Selected from a repo manifest's ``tools`` list by a ``{use: <name>}`` selector exactly as a
-    service is. One raw k8s ``container`` spec (D029) carries the image / resources / env and the
-    **explicit** keep-alive ``command``/``args`` — a toolchain never defaults ``command`` (unlike an
-    inline ``ManifestTool``, which defaults to ``cat``), and the controller refuses to start if a
-    toolchain omits its ``command`` or its ``resources.limits.memory`` (see
-    :func:`assert_memory_limits`). The structured siblings mirror ``ServiceConfig`` minus the
+    service is. One raw k8s ``container`` spec (D029) carries the image / resources / env, but NOT
+    ``command``/``args``: the composer authors every tool sidecar's command (the exec daemon, slice
+    125), so a declared one is refused at startup — as is a missing ``resources.limits.memory``
+    (see :func:`assert_memory_limits`). The structured siblings mirror ``ServiceConfig`` minus the
     service-data fields: a toolchain has **no** ``subfolder``/``data_path`` (no service data
     folder).
     ``home_overlays`` are env-wide persistent overlays (unioned into the per-env persistent home
@@ -191,7 +190,7 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     ``podcomposer`` / ``docs/kubernetes/build-toolchains.md``.
     """
 
-    container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
+    container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + no command/args
     # One-line operator-facing catalog blurb, served by ``GET /catalog`` / ``kc catalog`` (D183).
     # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod. Empty ("") until
     # the chart populates it.
@@ -221,10 +220,11 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     # false alarm. Default off; delivered onward on the tool-activation channel.
     skip_parity_checks: bool = False
     # The isolated-build-tool pair (D144): a chart ConfigMap name whose ``build.sh`` key is mounted
-    # read-only + executable at ``/usr/local/bin/build.sh``, and the image whose busybox is copied
-    # into the shared ``/busybox`` volume. Present TOGETHER they mark the toolchain isolated (the
-    # ``/work``-only kaniko shape replaces the D117 parity shape); declaring exactly one refuses
-    # startup (see below). Both absent (the default) leaves the parity path untouched (RE-01).
+    # read-only + executable under ``/kubecoderenvtools/tools``, and the image whose busybox is
+    # copied into the shared ``/busybox`` volume. Present TOGETHER they mark the toolchain isolated
+    # (the ``/work``-only kaniko shape replaces the D117 parity shape); declaring exactly one
+    # refuses startup (see below). Both absent (the default) leaves the parity path untouched
+    # (RE-01).
     build_script: str | None = None
     busybox_share_image: str | None = None
 
@@ -586,11 +586,12 @@ def profile_memory_limit(profile: ProfileConfig) -> str:
 
 def assert_memory_limits(config: ControllerConfig) -> None:
     """Startup guards: every profile/service/toolchain container YAML must set
-    ``resources.limits.memory``, AND every toolchain container must declare an explicit
-    ``command`` (toolchains never default ``command``, unlike inline tools — D115). A violation of
-    either refuses startup with a single :class:`ConfigError`."""
+    ``resources.limits.memory``, AND no toolchain container may declare ``command`` or ``args``
+    (slice 125 — the composer authors the exec-daemon argv for every tool sidecar, so a curated
+    keep-alive would fight it and silently leave the container unreachable by ``cexec``). A
+    violation of either refuses startup with a single :class:`ConfigError`."""
     missing_memory: list[str] = []
-    missing_command: list[str] = []
+    declared_command: list[str] = []
     for name, profile in config.profiles.items():
         if container_memory_limit(profile.main_container) is None:
             missing_memory.append(f"profile {name!r} mainContainer")
@@ -600,8 +601,9 @@ def assert_memory_limits(config: ControllerConfig) -> None:
     for name, toolchain in config.toolchains.items():
         if container_memory_limit(toolchain.container) is None:
             missing_memory.append(f"toolchain {name!r} container")
-        if not toolchain.container.get("command"):  # absent, None, or empty list
-            missing_command.append(f"toolchain {name!r} container")
+        for key in ("command", "args"):
+            if key in toolchain.container:
+                declared_command.append(f"toolchain {name!r} container {key}")
     # The samba sidecar's resources (D139): wrap in a container-shaped dict so the same extractor
     # applies. Only checked when the block is present (absent samba = no sidecar to admit).
     if (
@@ -615,10 +617,10 @@ def assert_memory_limits(config: ControllerConfig) -> None:
             "container memory limits are mandatory (resources.limits.memory); missing on: "
             + ", ".join(missing_memory)
         )
-    if missing_command:
+    if declared_command:
         problems.append(
-            "toolchain containers must declare an explicit command (toolchains never default it, "
-            "unlike inline tools); missing on: " + ", ".join(missing_command)
+            "toolchain containers must not declare command or args (the controller composes the "
+            "exec daemon as the container command); declared on: " + ", ".join(declared_command)
         )
     if problems:
         raise ConfigError("; ".join(problems))

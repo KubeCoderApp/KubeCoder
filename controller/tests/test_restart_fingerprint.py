@@ -440,9 +440,6 @@ def _tool(**overrides: Any) -> dict[str, Any]:
     base = {
         "name": "buildtool",
         "image": "registry:5000/buildtool:latest",
-        "command": ["cat"],
-        "args": [],
-        "tty": True,
         "resources": {"limits": {"memory": "1Gi"}},
     }
     base.update(overrides)
@@ -463,18 +460,34 @@ def test_tool_image_change_reports_tools_only() -> None:
     assert _deltas(running, candidate) == [RestartDeltaField.tools]
 
 
-def test_tool_command_args_tty_workingdir_env_changes_report_tools() -> None:
-    # TS-06-02: each of command / args / tty / workingDir / env changes → `tools` (and only it).
+def test_tool_workingdir_and_env_changes_report_tools() -> None:
+    # TS-06-02: each of workingDir / env changes → `tools` (and only it). command/args/tty left the
+    # tool schema with the keep-alive (slice 125), so what an author can still change here is the
+    # image, the working dir, the env and the resources.
     running = _compose({"tools": [_tool()]})
     for override in (
-        {"command": ["sleep", "infinity"]},
-        {"args": ["--flag"]},
-        {"tty": False},
         {"workingDir": "/work/build"},
         {"env": [{"name": "LOG", "value": "debug"}]},
     ):
         candidate = _compose({"tools": [_tool(**override)]})
         assert _deltas(running, candidate) == [RestartDeltaField.tools], override
+
+
+def test_composed_daemon_command_is_not_a_fingerprint_member() -> None:
+    # Slice 125: the exec-daemon argv the composer authors is NOT a `tools` member — a pre-125 pod
+    # whose tool sidecar still carries the retired keep-alive compares EQUAL to its candidate. That
+    # is deliberate: D156's upgrade roll restarts every running env on deploy, so the fingerprint
+    # does not need to notice, and adding a member to compensate would make the roll's own restart
+    # look like a manifest change.
+    running = _compose({"tools": [_tool()]})
+    tool_init = next(
+        c for c in running.pod["spec"]["initContainers"] if c["name"] == "buildtool"
+    )
+    assert tool_init["command"][0].endswith("/cexecd")  # the composed daemon
+    tool_init["command"] = ["cat"]  # the pre-125 keep-alive
+    tool_init["tty"] = True
+    candidate = _compose({"tools": [_tool()]})
+    assert _deltas(running, candidate) == []
 
 
 def test_tool_resources_change_reports_tools() -> None:

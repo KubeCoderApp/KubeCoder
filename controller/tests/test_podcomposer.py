@@ -21,8 +21,13 @@ from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
+    BUILD_SCRIPT_MOUNT_PATH,
+    BUILD_TOOL_EXEC_DAEMON_BINARY,
+    BUILD_TOOL_SOCKET_DIR,
+    BUILD_TOOL_WORKER_MOUNT_PATH,
     CATALOG_UNAVAILABLE_TITLE,
     DEFAULT_TOOL_SHELL,
+    EXEC_DAEMON_BINARY,
     REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
     SA_TOKEN_MOUNT_PATH,
@@ -31,6 +36,8 @@ from kubecoder_controller.podcomposer import (
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
     TOOL_SIDECARS_ANNOTATION,
+    WORKER_MOUNT_ROOT,
+    WORKER_VOLUME_NAME,
     CatalogUnavailable,
     PodComposer,
     degrade_catalog_names,
@@ -1310,15 +1317,18 @@ def test_github_none_omits_gh_token() -> None:
 
 # The dev-container-exclusive base mounts a tool sidecar never carries. run-kubecoder left this
 # set in slice 119: tool-parity sidecars now mount it (read-only), so it is no longer dev-only.
+# The worker ImageVolume left it in slice 125: every tool sidecar mounts it, because the exec
+# daemon it runs as its container command comes from there.
 # The ``sa-token`` SA-credential projection (D136) is dev-container-only, so it belongs here — a
 # tool sidecar that gained it would break the D117 parity subset and the isdisjoint guards below.
-_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "etc-claude-code", "sa-token"}
+_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code", "sa-token"}
 # The base mounts excluded from the byte-equality home-stack parity subset (_home_stack): the
-# dev-only set plus run-kubecoder, which BOTH roles mount but with different specs — writable
+# dev-only set, the worker ImageVolume (a binary delivery, not part of the home stack — asserted
+# on its own), and run-kubecoder, which BOTH roles mount but with different specs — writable
 # {name, mountPath} on dev, read-only {name, mountPath, readOnly} on the sidecar — so it can
-# never join a byte-identical comparison. Doubles as the isolation set the samba/kaniko sidecars
-# assert disjoint from: they carry neither the dev-only mounts nor run-kubecoder.
-_NON_PARITY_BASE_MOUNTS = _DEV_ONLY_MOUNTS | {"run-kubecoder"}
+# never join a byte-identical comparison. Doubles as the isolation set the samba sidecar asserts
+# disjoint from.
+_NON_PARITY_BASE_MOUNTS = _DEV_ONLY_MOUNTS | {"run-kubecoder", WORKER_VOLUME_NAME}
 _SHARED_RUNTIME_MOUNTS = {SHARED_TMP_VOLUME, RUN_USER_VOLUME}
 
 
@@ -1378,13 +1388,12 @@ def _platform_block(tool_name: str) -> list[dict]:
 
 def test_tool_sidecar_native_and_named() -> None:
     # CT-01/CT-03: a declared tool yields a native sidecar named exactly the tool name, carrying its
-    # declared image/args/workingDir/resources + the slice-016 keep-alive defaults, and its env now
-    # carries the authoritative HOME + platform block MERGED with the declared env (block first,
-    # IDF_TARGET preserved — TS-02-01, slice 088).
+    # declared image/workingDir/resources + the composed exec-daemon command (slice 125 — no
+    # keep-alive, no tty, no args), and its env now carries the authoritative HOME + platform block
+    # MERGED with the declared env (block first, IDF_TARGET preserved — TS-02-01, slice 088).
     tool = {
         "name": "esp-idf",
         "image": "registry:5000/esp-idf:latest",
-        "args": ["--flag"],
         "workingDir": "/work/firmware",
         "env": [{"name": "IDF_TARGET", "value": "esp32"}],
         "resources": {"limits": {"memory": "2Gi"}},
@@ -1395,9 +1404,8 @@ def test_tool_sidecar_native_and_named() -> None:
     sidecar = inits["esp-idf"]
     assert sidecar["restartPolicy"] == "Always"  # native sidecar
     assert sidecar["image"] == "registry:5000/esp-idf:latest"
-    assert sidecar["command"] == ["cat"]  # slice-016 keep-alive default
-    assert sidecar["tty"] is True  # slice-016 keep-alive default
-    assert sidecar["args"] == ["--flag"]
+    assert sidecar["command"] == [EXEC_DAEMON_BINARY, "/run/user/1000/cexec-esp-idf.sock"]
+    assert "args" not in sidecar and "tty" not in sidecar  # the keep-alive surface is gone
     assert sidecar["workingDir"] == "/work/firmware"
     assert sidecar["env"] == [
         *_platform_block("esp-idf"),
@@ -1476,15 +1484,16 @@ def test_run_kubecoder_read_only_on_inline_and_toolchain_sidecars() -> None:
 
 def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
-    # .local now (and, since slice 119, run-kubecoder read-only), and only the genuinely
-    # dev-container-exclusive mounts (worker ImageVolume, env-config, state, /etc/claude-code)
-    # remain absent from the sidecar.
+    # .local now (and, since slice 119, run-kubecoder read-only; since slice 125, the worker
+    # ImageVolume), and only the genuinely dev-container-exclusive mounts (env-config, state,
+    # /etc/claude-code, sa-token) remain absent from the sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
     # the overlays + .local ARE present now
     assert {"home", "home-local", "home-cache", "home-vscode-cli-data"} <= mount_names
     assert "run-kubecoder" in mount_names  # read-only since slice 119, asserted in its own test
+    assert WORKER_VOLUME_NAME in mount_names  # the exec daemon's own volume, slice 125
     # the dev-only mounts are NOT
     assert mount_names.isdisjoint(_DEV_ONLY_MOUNTS)
 
@@ -1512,18 +1521,18 @@ def _toolchain_inits(composed) -> dict[str, dict]:
 
 def test_toolchain_sidecar_native_and_named() -> None:
     # TS-POD-01 (CT-03): a {use: esp-idf} selector composes a native sidecar named by the CATALOG
-    # name, with image/command/resources from the raw container dict, restartPolicy Always, and the
-    # full parity stack (work + home stack + shared /tmp + /run/user) — and NO injected cat command
-    # or tty default (the raw dict carries them). Env now carries the authoritative parity HOME +
-    # the platform block (slice 088).
+    # name, with image/resources from the raw container dict, restartPolicy Always, and the full
+    # parity stack (work + home stack + shared /tmp + /run/user). The command is the composer's own
+    # exec daemon (slice 125) — the catalog cannot declare one. Env carries the authoritative parity
+    # HOME + the platform block (slice 088).
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
     inits = _toolchain_inits(composed)
     assert "esp-idf" in inits
     sidecar = inits["esp-idf"]
     assert sidecar["restartPolicy"] == "Always"
     assert sidecar["image"] == "registry:5000/esp-idf:latest"
-    assert sidecar["command"] == ["sleep", "infinity"]  # explicit catalog command, NOT injected cat
-    assert "tty" not in sidecar  # no tty default injected (the raw dict carries none)
+    assert sidecar["command"] == [EXEC_DAEMON_BINARY, "/run/user/1000/cexec-esp-idf.sock"]
+    assert "tty" not in sidecar and "args" not in sidecar
     # The catalog limit passes through; the memory request is booked at 0 by composition (D124).
     assert sidecar["resources"] == {
         "limits": {"memory": "2Gi"},
@@ -1820,9 +1829,9 @@ def _activation_map(composed) -> dict:
 def test_activation_map_object_keyed_by_container_name_with_wrappers() -> None:
     # TS-02-02 (CT-03, slice 073 object form): an inline tool declaring activationWrapper + a
     # {use: esp-idf} toolchain whose catalog declares a wrapper → each value is the per-tool OBJECT
-    # {shell, skipParityChecks, activationWrapper}, keyed by container name (inline .name, toolchain
-    # use). Every entry ALWAYS carries shell + skipParityChecks (defaults here); activationWrapper
-    # is present because both declare one.
+    # {execSocket, shell, skipParityChecks, activationWrapper}, keyed by container name (inline
+    # .name, toolchain use). Every entry ALWAYS carries execSocket + shell + skipParityChecks
+    # (defaults here); activationWrapper is present because both declare one.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
     tool = {**_TOOL_RENAMED, "activationWrapper": ["/opt/tool/env.sh", "--quiet"]}
@@ -1831,11 +1840,13 @@ def test_activation_map_object_keyed_by_container_name_with_wrappers() -> None:
     )
     assert _activation_map(composed) == {
         "esp-idf-tool": {
+            "execSocket": "/run/user/1000/cexec-esp-idf-tool.sock",
             "shell": "bash",
             "skipParityChecks": False,
             "activationWrapper": ["/opt/tool/env.sh", "--quiet"],
         },
         "esp-idf": {
+            "execSocket": "/run/user/1000/cexec-esp-idf.sock",
             "shell": "bash",
             "skipParityChecks": False,
             "activationWrapper": ["/opt/esp/export.sh"],
@@ -1854,10 +1865,15 @@ def test_activation_map_omits_wrapper_key_but_keeps_defaults_object() -> None:
     )
     activation = _activation_map(composed)
     # the no-wrapper inline tool gets a defaults object with NO activationWrapper key
-    assert activation["esp-idf-tool"] == {"shell": "bash", "skipParityChecks": False}
+    assert activation["esp-idf-tool"] == {
+        "execSocket": "/run/user/1000/cexec-esp-idf-tool.sock",
+        "shell": "bash",
+        "skipParityChecks": False,
+    }
     assert "activationWrapper" not in activation["esp-idf-tool"]
     # the toolchain that declares a wrapper carries it alongside the defaults
     assert activation["esp-idf"] == {
+        "execSocket": "/run/user/1000/cexec-esp-idf.sock",
         "shell": "bash",
         "skipParityChecks": False,
         "activationWrapper": ["/opt/esp/export.sh"],
@@ -1868,7 +1884,13 @@ def test_activation_map_is_empty_object_when_no_tool_sidecar_is_composed() -> No
     # TS-02-04 (CT-03, semantics INVERTED): a no-wrapper TOOL now yields an object (not an empty
     # map); the whole map is {} when composition emits no tool sidecar at all.
     with_tool = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
-    assert _activation_map(with_tool) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
+    assert _activation_map(with_tool) == {
+        "esp-idf": {
+            "execSocket": "/run/user/1000/cexec-esp-idf.sock",
+            "shell": "bash",
+            "skipParityChecks": False,
+        }
+    }
     # a no-tools manifest → the key is ALWAYS present and equals {}
     assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
     # ...and so does a manifest whose every entry is a selector dropped for naming no catalog
@@ -1888,7 +1910,13 @@ def test_activation_map_run_properties_reach_channel() -> None:
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
     )
-    assert _activation_map(composed) == {"esp-idf": {"shell": "sh", "skipParityChecks": True}}
+    assert _activation_map(composed) == {
+        "esp-idf": {
+            "execSocket": "/run/user/1000/cexec-esp-idf.sock",
+            "shell": "sh",
+            "skipParityChecks": True,
+        }
+    }
 
 
 def test_default_tool_shell_stays_in_lockstep_with_config_default() -> None:
@@ -1925,6 +1953,102 @@ def test_activation_map_stays_off_worker_env_json() -> None:
     keys = " ".join(env_json).lower()
     assert "activation" not in keys
     assert "toolActivation" not in env_json and "tool_activation" not in env_json
+
+
+# --- slice 125: the exec daemon as every tool sidecar's container command ---------------
+
+
+def _daemon_socket(container: dict) -> str:
+    """The socket path a composed sidecar's exec-daemon command binds."""
+    binary, socket = container["command"]
+    assert binary.endswith("/cexecd"), binary
+    return socket
+
+
+def test_parity_sidecar_daemon_binds_the_socket_the_channel_advertises() -> None:
+    # Slice 125 (R3/R4): one derivation feeds both sides — the socket the composer tells the daemon
+    # to bind IS the path cexec reads off the activation channel, so the two cannot drift. For a
+    # parity sidecar both ends see the same shared /run/user/<uid> emptyDir, so it is one string.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    activation = _activation_map(composed)
+    for name in ("esp-idf-tool", "esp-idf"):
+        sidecar = _sidecar(composed, name)
+        assert sidecar["command"][0] == EXEC_DAEMON_BINARY  # out of the mounted ship image
+        assert _daemon_socket(sidecar) == activation[name]["execSocket"]
+        assert _daemon_socket(sidecar) == f"/run/user/1000/cexec-{name}.sock"
+    # named for the container it serves → two tools never collide on one socket
+    assert len({activation[n]["execSocket"] for n in activation}) == 2
+    # and the directory holding them is the shared runtime mount BOTH ends already carry
+    dev_mounts = _mounts_map(composed.pod["spec"]["containers"][0])
+    assert dev_mounts[RUN_USER_VOLUME] == "/run/user/1000"
+    assert _mounts_map(_sidecar(composed, "esp-idf"))[RUN_USER_VOLUME] == "/run/user/1000"
+
+
+def test_only_daemon_bearing_containers_are_on_the_activation_channel() -> None:
+    # Slice 125 (ruling): the execSocket key IS reachability — cexec refuses a target that has no
+    # entry. So the channel's key set must equal the set of containers that actually run a daemon:
+    # tool + toolchain sidecars, including the isolated build tool. Service sidecars, samba, the
+    # busybox share-init and the home-seed init run their own workloads, get no daemon and no
+    # socket, and are deliberately no longer reachable by cexec.
+    composed = _compose_kaniko(
+        manifest_dict={
+            **SAMPLE_MANIFEST,
+            "tools": [_TOOL_RENAMED, {"use": "esp-idf"}, {"use": "kaniko"}],
+        },
+        config_dict={**_kaniko_config_dict(), "samba": SAMBA_CONFIG_BLOCK},
+    )
+    with_daemon = {
+        c["name"]
+        for c in composed.pod["spec"]["initContainers"]
+        if c.get("command", [""])[0].endswith("/cexecd")
+    }
+    assert with_daemon == {"esp-idf-tool", "esp-idf", "kaniko"}
+    assert set(_activation_map(composed)) == with_daemon
+    # the untouched containers keep their own command and gain neither the worker image nor a socket
+    for name in ("minio", "postgres", "samba", "kaniko-busybox-share", "home-seed"):
+        other = _sidecar(composed, name)
+        mounts = {m["name"] for m in other.get("volumeMounts", [])}
+        assert WORKER_VOLUME_NAME not in mounts, name
+        assert not any(n.startswith("execsock-") for n in mounts), name
+
+
+def test_isolated_build_tool_socket_volume_is_dedicated_and_reaches_the_dev_container() -> None:
+    # Slice 125: the isolated build tool mounts none of the shared scratch (D144), so its socket
+    # rides a DEDICATED per-tool emptyDir holding nothing else — mounted at /kubecoderenvtools/var
+    # in the tool and at an ordinary /run literal in the dev container, which is what gates the
+    # nonstandard prefix to the minimal container. The two mounts are the same volume, so the bind
+    # path and the client path name ONE file.
+    composed = _compose_kaniko()
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols["execsock-kaniko"] == {"name": "execsock-kaniko", "emptyDir": {}}
+    dev_mount = next(
+        m
+        for m in composed.pod["spec"]["containers"][0]["volumeMounts"]
+        if m["name"] == "execsock-kaniko"
+    )
+    assert dev_mount == {"name": "execsock-kaniko", "mountPath": "/run/kubecoder-exec/kaniko"}
+    bind = _daemon_socket(_sidecar(composed, "kaniko"))
+    client = _activation_map(composed)["kaniko"]["execSocket"]
+    assert bind == f"{BUILD_TOOL_SOCKET_DIR}/exec.sock"
+    assert client == f"{dev_mount['mountPath']}/exec.sock"
+    # exactly two containers mount that volume: the tool that binds and the client that dials
+    holders = {
+        c["name"]
+        for c in composed.pod["spec"]["initContainers"] + composed.pod["spec"]["containers"]
+        if any(m["name"] == "execsock-kaniko" for m in c.get("volumeMounts", []))
+    }
+    assert holders == {"kaniko", composed.pod["spec"]["containers"][0]["name"]}
+
+
+def test_no_isolated_build_tool_means_no_socket_volume_or_dev_mount() -> None:
+    # The per-tool socket volume + its dev mount are gated on SELECTION, like the busybox share and
+    # the build-script ConfigMap: an env with only parity tools composes neither.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
+    assert not any(v["name"].startswith("execsock-") for v in composed.pod["spec"]["volumes"])
+    dev = composed.pod["spec"]["containers"][0]
+    assert not any(m["name"].startswith("execsock-") for m in dev["volumeMounts"])
 
 
 # --- parity scope exclusion + no-tools (CT-10 / RE-02; TS-07) --------------------------
@@ -2001,15 +2125,21 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
 def test_inline_tool_no_new_fields_composes_with_parity_and_no_shm() -> None:
     # TS-07-03 (slice 073 clean break): an inline ManifestTool with neither activationWrapper nor
     # shmSize composes with the parity stack and no /dev/shm mount; its tool-activation entry is the
-    # defaults object (shell bash, skipParityChecks false, NO activationWrapper key) — every tool
-    # now gets an object, not just wrapper-declaring ones.
+    # defaults object (its socket, shell bash, skipParityChecks false, NO activationWrapper key) —
+    # every tool now gets an object, not just wrapper-declaring ones.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
     sidecar = _sidecar(composed, "esp-idf")
     mounts = _mounts_map(sidecar)
     assert mounts[SHARED_TMP_VOLUME] == "/tmp"
     assert not any(m["mountPath"] == "/dev/shm" for m in sidecar["volumeMounts"])
     assert not any(v["name"].startswith("shm-") for v in composed.pod["spec"]["volumes"])
-    assert _activation_map(composed) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
+    assert _activation_map(composed) == {
+        "esp-idf": {
+            "execSocket": "/run/user/1000/cexec-esp-idf.sock",
+            "shell": "bash",
+            "skipParityChecks": False,
+        }
+    }
 
 
 # --- new pod volume-name uniqueness (REQ-14; TS-08) ------------------------------------
@@ -2109,7 +2239,8 @@ def test_unknown_toolchain_use_composes_as_if_it_had_never_been_selected() -> No
     # test is a checklist that silently stops covering the next one added.
     #
     # The kaniko catalog is used deliberately: an isolated build tool is the richest selector there
-    # is (sidecar + share-init + two volumes), so the comparison has the most to catch. The ghost is
+    # is (sidecar + share-init + three volumes + a dev mount), so the comparison has the most to
+    # catch. The ghost is
     # declared BETWEEN two surviving entries, which is what makes this an ordering assertion too —
     # a drop that left a gap, or shifted the init containers, would not compare equal.
     clean = _compose_kaniko(
@@ -3188,24 +3319,39 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
 
 def test_kaniko_sidecar_root_image_command_restartpolicy() -> None:
     # TS-03-01 (CT-04): a {use: kaniko} selector composes a sidecar with the catalog image verbatim,
-    # the explicit keep-alive command, restartPolicy Always (a keep-alive native sidecar), and
-    # securityContext {runAsUser:0} sourced from the RAW container securityContext — not a
-    # controller-set uid.
+    # the exec daemon as its command — resolved under the /kubecoderenvtools prefix, one `bin`
+    # deeper than the mount because the whole ship-image root lands there — restartPolicy Always,
+    # and securityContext {runAsUser:0} sourced from the RAW container securityContext, not a
+    # controller-set uid. The daemon runs as root here and chmods its socket, which is what lets the
+    # uid-1000 client connect.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     assert sidecar["image"] == "gcr.io/kaniko-project/executor:debug"
-    assert sidecar["command"] == ["sleep", "infinity"]
+    assert sidecar["command"] == [
+        "/kubecoderenvtools/bin/bin/cexecd",
+        "/kubecoderenvtools/var/exec.sock",
+    ]
+    assert sidecar["command"][0] == BUILD_TOOL_EXEC_DAEMON_BINARY
     assert sidecar["restartPolicy"] == "Always"
     assert sidecar["securityContext"] == {"runAsUser": 0}
 
 
-def test_kaniko_sidecar_mounts_exactly_work_busybox_build_script() -> None:
+def test_kaniko_sidecar_mounts_exactly_the_five_isolated_mounts() -> None:
     # TS-03-02 (CT-04/CT-07): the kaniko sidecar's mount-name set is EXACTLY {work, busybox-kaniko,
-    # build-script-kaniko} — /work; the busybox share read-only at /busybox; the build.sh subPath
-    # read-only at /usr/local/bin/build.sh — disjoint from every parity / dev-only / shared-runtime
-    # name.
+    # build-script-kaniko, worker, execsock-kaniko} — /work; the busybox share read-only at
+    # /busybox; the relocated build.sh subPath read-only under /kubecoderenvtools/tools; the worker
+    # ship image read-only at /kubecoderenvtools/bin; and its own socket emptyDir at
+    # /kubecoderenvtools/var. Everything a repeat build touches is a mount (kaniko --cleanup deletes
+    # the ephemeral root fs). The three /kubecoderenvtools paths are SIBLINGS: nothing can be
+    # mounted inside the read-only ImageVolume.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     mounts = {m["name"]: m for m in sidecar["volumeMounts"]}
-    assert set(mounts) == {"work", "busybox-kaniko", "build-script-kaniko"}
+    assert set(mounts) == {
+        "work",
+        "busybox-kaniko",
+        "build-script-kaniko",
+        WORKER_VOLUME_NAME,
+        "execsock-kaniko",
+    }
     assert mounts["work"] == {"name": "work", "mountPath": "/work"}
     assert mounts["busybox-kaniko"] == {
         "name": "busybox-kaniko",
@@ -3214,14 +3360,26 @@ def test_kaniko_sidecar_mounts_exactly_work_busybox_build_script() -> None:
     }
     assert mounts["build-script-kaniko"] == {
         "name": "build-script-kaniko",
-        "mountPath": "/usr/local/bin/build.sh",
+        "mountPath": "/kubecoderenvtools/tools/build.sh",
         "subPath": "build.sh",
         "readOnly": True,
     }
+    assert mounts["build-script-kaniko"]["mountPath"] == BUILD_SCRIPT_MOUNT_PATH
+    assert mounts[WORKER_VOLUME_NAME] == {
+        "name": WORKER_VOLUME_NAME,
+        "mountPath": BUILD_TOOL_WORKER_MOUNT_PATH,
+        "readOnly": True,
+    }
+    assert mounts[WORKER_VOLUME_NAME]["mountPath"] != WORKER_MOUNT_ROOT  # the gated prefix
+    assert mounts["execsock-kaniko"] == {
+        "name": "execsock-kaniko",
+        "mountPath": BUILD_TOOL_SOCKET_DIR,
+    }
     names = set(mounts)
-    # no worker/env-config/state/etc-claude-code AND no run-kubecoder — the isolated build tool
+    # no env-config/state/etc-claude-code/sa-token AND no run-kubecoder — the isolated build tool
     # stays outside the slice-119 parity extension (D144)
-    assert names.isdisjoint(_NON_PARITY_BASE_MOUNTS)
+    assert names.isdisjoint(_DEV_ONLY_MOUNTS)
+    assert "run-kubecoder" not in names
     assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
     assert not any(n.startswith("home") for n in names)  # no home base / home-* overlay
     assert not any(n.startswith("shm-") for n in names)  # no /dev/shm volume
@@ -3234,7 +3392,9 @@ def test_kaniko_sidecar_env_verbatim_with_path_no_home() -> None:
     # HOME injection and NO platform block (unlike a parity sidecar's _tool_sidecar_env merge) —
     # the isolated build tool stays structurally outside the slice-088 projection.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
-    assert sidecar["env"] == [{"name": "PATH", "value": "/usr/local/bin:/kaniko:/busybox"}]
+    assert sidecar["env"] == [
+        {"name": "PATH", "value": "/kubecoderenvtools/tools:/kaniko:/busybox"}
+    ]
     assert not any(e["name"] == "HOME" for e in sidecar["env"])
     assert not any(e["name"].startswith("KUBECODER_") for e in sidecar["env"])
 
@@ -3266,7 +3426,7 @@ def test_kaniko_sidecar_no_parity_or_secret_leakage() -> None:
 
 def test_kaniko_sidecar_drops_raw_declared_volume_mounts() -> None:
     # TS-03 edge (CT-04, §8): a raw-declared volumeMount on the kaniko catalog container is DROPPED
-    # (strict /work-only isolation — the isolated path sets volumeMounts to EXACTLY the three,
+    # (strict /work-only isolation — the isolated path sets volumeMounts to EXACTLY its own five,
     # unlike the parity path which prepends raw-declared mounts).
     cfg = _kaniko_config_dict()
     cfg["toolchains"]["kaniko"]["container"]["volumeMounts"] = [
@@ -3274,7 +3434,13 @@ def test_kaniko_sidecar_drops_raw_declared_volume_mounts() -> None:
     ]
     composed = _compose_kaniko(config_dict=cfg)
     mounts = {m["name"]: m for m in _sidecar(composed, "kaniko")["volumeMounts"]}
-    assert set(mounts) == {"work", "busybox-kaniko", "build-script-kaniko"}
+    assert set(mounts) == {
+        "work",
+        "busybox-kaniko",
+        "build-script-kaniko",
+        WORKER_VOLUME_NAME,
+        "execsock-kaniko",
+    }
     assert mounts["work"] == {"name": "work", "mountPath": "/work"}  # /custom dropped
 
 
@@ -3438,7 +3604,13 @@ def test_bash_toolchain_channel_entry_is_defaults_object() -> None:
     # TS-02-05 (RE-01): a manifest selecting the stock esp-idf bash toolchain (no new fields) → its
     # channel entry resolves to EXACTLY the defaults object.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
-    assert _activation_map(composed) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
+    assert _activation_map(composed) == {
+        "esp-idf": {
+            "execSocket": "/run/user/1000/cexec-esp-idf.sock",
+            "shell": "bash",
+            "skipParityChecks": False,
+        }
+    }
 
 
 # --- slice 083: the deployment stamp on every env pod (D156) ----------------------------

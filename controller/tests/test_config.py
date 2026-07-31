@@ -64,31 +64,27 @@ def test_missing_toolchain_memory_limit_refuses_start(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data))
 
 
-def test_missing_toolchain_command_refuses_start(tmp_path: Path) -> None:
-    # TS-CFG-02: a toolchain whose container omits an explicit command refuses startup — toolchains
-    # never default command (unlike inline tools, which default to cat).
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    del data["toolchains"]["esp-idf"]["container"]["command"]
-    with pytest.raises(ConfigError, match="explicit command") as exc:
-        load_config(_write(tmp_path, data))
-    assert "esp-idf" in str(exc.value)
-
-
-def test_empty_toolchain_command_refuses_start(tmp_path: Path) -> None:
-    # TS-CFG-02: an explicit-but-empty command is rejected the same as an absent one.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["toolchains"]["esp-idf"]["container"]["command"] = []
-    with pytest.raises(ConfigError, match="explicit command"):
-        load_config(_write(tmp_path, data))
+@pytest.mark.parametrize("key", ["command", "args"])
+def test_toolchain_declaring_command_or_args_refuses_start(tmp_path: Path, key: str) -> None:
+    # TS-CFG-02 (INVERTED by slice 125): the composer authors every tool sidecar's command — the
+    # exec daemon — so a catalog toolchain that still declares its own keep-alive refuses startup,
+    # naming the toolchain and the offending key. An empty list is a declaration too: it is what an
+    # operator would leave behind mid-edit, and it would compose a container with no command at all.
+    for value in ([], ["sleep", "infinity"]):
+        data = copy.deepcopy(SAMPLE_CONFIG)
+        data["toolchains"]["esp-idf"]["container"][key] = value
+        with pytest.raises(ConfigError, match="must not declare command or args") as exc:
+            load_config(_write(tmp_path, data))
+        assert f"toolchain 'esp-idf' container {key}" in str(exc.value)
 
 
 def test_valid_toolchain_parses(tmp_path: Path) -> None:
-    # TS-CFG-03: a valid toolchains entry parses — raw container (with command + memory), camelCase
-    # homeOverlays -> snake_case, ports as ServicePort, and NO subfolder/data_path field.
+    # TS-CFG-03: a valid toolchains entry parses — raw container (memory, no command/args),
+    # camelCase homeOverlays -> snake_case, ports as ServicePort, and NO subfolder/data_path field.
     config = load_config(_write(tmp_path, SAMPLE_CONFIG))
     tc = config.toolchains["esp-idf"]
     assert isinstance(tc, ToolchainConfig)
-    assert tc.container["command"] == ["sleep", "infinity"]
+    assert "command" not in tc.container and "args" not in tc.container
     assert tc.container["resources"]["limits"]["memory"] == "2Gi"
     assert tc.home_overlays == [".espressif"]
     assert tc.ports == [ServicePort(port=8080, type=PortType.tcp)]
