@@ -25,9 +25,31 @@ archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hin
 
 ## Cross-cutting conventions (`conventions/`)
 
-The development workflow (slices, the plan loop, the task runner, grounding) is the **`dev` plugin's**
-— its contract docs ship with the plugin (`aiworkflow` marketplace), not this repo. What lives here
-is only what is KubeCoder-specific:
+The development workflow is **vendored back into this repo** for the redesign
+(`../KubeCoderSpecs/ai-workflow-redesign/`): the skills in `.claude/commands/`, the agents in
+`.claude/agents/`, the scripts in `tools/ai_workflow/`, and the eight contract docs below. Start at
+`task-workflow.md`. (Its home is the `dev` plugin, on the `aiworkflow` marketplace — disabled in
+this environment while the rebuild runs.)
+
+- [conventions/task-workflow.md](conventions/task-workflow.md) — the contract the whole workflow
+  shares: the slice folder layout, the three operator-initiated sessions, the task rules, the verdict
+  schema, and who escalates to whom.
+- [conventions/project-contract.md](conventions/project-contract.md) — the five things a repo must
+  provide to be drivable: the manifest, the three `CLAUDE.md` lines, and the host conventions.
+- [conventions/preflight.md](conventions/preflight.md) — `preflight.py`: the `--for triage|plan|run`
+  profiles each skill runs as step one, and what each exit code means.
+- [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: how `/plan-slice`'s
+  mechanical half drives fresh plan-writer and plan-reviewer sessions to a reviewed breakdown.
+- [conventions/task-runner.md](conventions/task-runner.md) — `task_runner.py`: the bounded per-task
+  loop, the gates it enforces, and the decision sessions it consults on its own.
+- [conventions/runner-state.md](conventions/runner-state.md) — the runner's run record: `state.json`,
+  `bailout.json` and the exit code are the entire interface a `/run-slice` session reads.
+- [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
+  sessions over `kc session`, which model each role runs on (D177), and the nested-delegation rule.
+- [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the claim→source ledgers: the
+  `G-NNN` entry format, the greppable anchors, `grounding_check.py`, and the tiered drift handling.
+
+KubeCoder-specific:
 
 - [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — planning a task whose change
   lands in HelmCharts, DockerImages or Ansible: what the runner's machinery does not reach, and the
