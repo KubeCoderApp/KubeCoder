@@ -2,7 +2,7 @@
 """Task runner — drives a slice's tasks through the bounded dev loop.
 
 The runner is a state machine, not a judge (see
-docs/conventions/task-workflow.md — the canonical contract). Per
+docs/conventions/task-runner.md — the canonical contract). Per
 task, in order: branch → code-writer → gate+fix loop (the runner runs the
 component's deterministic test gate itself; a red gate spawns a test-fixer,
 cap 3) → code-reviewer loop (round 1's fix is automatic; from round 2 a
@@ -48,9 +48,6 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from grounding_dispatch import commit_ledger, run_check  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -114,17 +111,6 @@ NUDGE_TIMEOUT = 900
 
 # Ephemeral sessions must not pay the 1-hour cache-write premium.
 SPAWN_ENV = {"FORCE_PROMPT_CACHING_5M": "1"}
-
-# The deterministic grounding freshness check (its format, statuses and tiers
-# are normative in docs/conventions/grounding-ledger.md; the dispatch
-# mechanics are grounding_dispatch.py). The runner runs it at every task's
-# initial dispatch and once per checkpoint; its JSON report is an input to a
-# prompt, never a reason to stop the run.
-GROUNDING_COMMIT_MSG = "grounding: repair drifted citations (task {task} dispatch)"
-GROUNDING_DRIFT_STATUSES = ("MOVED", "MISSING", "GONE")
-# MISSING/GONE at dispatch means "treat these entries as unverified", not
-# "stop": tier-2/3 escalation is /run-slice's preflight job.
-GROUNDING_UNVERIFIED_STATUSES = ("MISSING", "GONE")
 
 # The account's session-limit window: a session killed by it surfaces the
 # API's notice ("You've hit your session limit · resets 10:10pm
@@ -235,39 +221,6 @@ def parse_session_limit_reset(text: str,
     if reset <= now:
         reset += timedelta(days=1)
     return reset
-
-
-def _stamp_text(stamp: dict | None) -> str:
-    """The ledger's `verified:` stamp as `Repo@sha12` pairs."""
-    if not stamp:
-        return "(no stamp)"
-    return ", ".join(f"{name}@{sha[:12]}" for name, sha in stamp.items())
-
-
-def _drifted_text(entries: list[dict]) -> str:
-    return ", ".join(f"{e.get('id')} ({e.get('file') or '?'}, {e.get('status')})"
-                     for e in entries)
-
-
-def grounding_line(report: dict | None) -> str:
-    """The freshness paragraph a code-writer's initial dispatch carries.
-
-    Three mutually exclusive shapes, one per outcome the checker can report:
-    no mechanical check (legacy ledger, or no report at all), anchors hold, or
-    some cited entries no longer anchor. The drift shape names exactly the
-    entries the writer must re-check, so everything it does not name stays
-    verified fact — a blanket "re-verify the grounding" would cost the whole
-    saving the ledger exists to make."""
-    if not report or report.get("legacy"):
-        return GROUNDING_LEGACY_LINE
-    drifted = [e for e in report.get("entries", [])
-               if e.get("status") in GROUNDING_UNVERIFIED_STATUSES]
-    if drifted:
-        return GROUNDING_DRIFT_LINE.format(
-            summary=report.get("summary", ""), drifted=_drifted_text(drifted))
-    return GROUNDING_TRUST_LINE.format(
-        stamp=_stamp_text(report.get("stamp")),
-        summary=report.get("summary", ""))
 
 
 def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
@@ -523,36 +476,8 @@ Task folder: {task_dir}
 
 Read task.json and plan.md there, then implement the task in this project.
 
-{grounding_line}
-
 When done: commit all your work (code in this repo; task-folder artifacts in
-the specs repo, staged by name). If the task produced prose that describes
-system behavior, {task_dir}/grounding.md must be current (your contract has
-the rule). Then write your verdict to {verdict_path}.
-"""
-
-# The three shapes of the grounding freshness line (grounding_line() picks
-# one). Only the initial implementation dispatch carries it: a fix round's
-# contract is to re-open the sources its fixes touch, so a trust line there
-# would contradict it.
-GROUNDING_LEGACY_LINE = """\
-grounding.md predates the ledger format — no mechanical freshness check ran;
-treat plan citations as approximate where sources changed since planning.\
-"""
-
-GROUNDING_TRUST_LINE = """\
-Deterministic fact from the runner: the slice ledger was verified at {stamp};
-grounding_check.py re-anchored the entries this task's plan cites against HEAD
-just now — {summary}. Treat cited entries as verified fact: re-open a source
-only where your edits touch it; do not re-derive the rest.\
-"""
-
-GROUNDING_DRIFT_LINE = """\
-Deterministic fact from the runner: grounding_check.py re-anchored this task's
-cited entries against HEAD — {summary}. These entries no longer anchor in
-current source: {drifted}. Treat exactly those as unverified — re-check them
-against the source before relying on them; every other cited entry is verified
-fact.\
+the specs repo, staged by name). Then write your verdict to {verdict_path}.
 """
 
 WRITER_RETRY_NOTE = """\
@@ -568,8 +493,8 @@ Task folder: {task_dir}
 The test-fixer escalated gate failures it must not fix itself: read
 {results_path}. task.json and plan.md in the task folder carry the task's
 intent; the branch's work so far is git diff {merge_base}..HEAD. Fix the
-escalated failures. Commit your fixes, update grounding.md if any behavioral
-claims changed, then write your verdict to {verdict_path}.
+escalated failures. Commit your fixes, then write your verdict to
+{verdict_path}.
 """
 
 WRITER_REVIEW_FIX_PROMPT = """\
@@ -585,8 +510,7 @@ For a finding about prose (contract docs, design docs, comments) the default
 fix is deleting or narrowing the claim, not rewording it — a fix that grows
 the section is suspect, and every new sentence is new surface for the next
 review. Fix the false clause; never rewrite the paragraph around it.
-Update the grounding.md entries your fixes touch — re-open the source for
-each. Commit your fixes, then write your verdict to {verdict_path}.
+Commit your fixes, then write your verdict to {verdict_path}.
 """
 
 WRITER_ORIGIN_NOTE = """\
@@ -623,10 +547,6 @@ from the plan's approach while meeting the requirements is not a finding; a
 missed planned edge behavior or a broken pinned interface is. The slice spans
 multiple tasks — only this task's scope is under review.
 
-When the task produced behavior-describing prose, {task_dir}/grounding.md is
-the writer's claim→source ledger: verify the citations rather than re-deriving
-every claim from scratch (your contract has the rule).
-
 {gate_line}
 
 Write your review to {task_dir}/code_review_r{round}.md and your verdict to
@@ -646,8 +566,7 @@ the code, do not take the writer's writeup on faith — and review the fix
 commits themselves for new problems, including interactions with the branch
 code they touch. The requirements are unchanged: {slice_dir}/slice.md,
 {task_dir}/task.json, {task_dir}/plan.md, and the relevant acceptance
-criteria in {slice_dir}/acceptance_criteria.json. Re-verify the grounding.md
-entries the fixes touched.
+criteria in {slice_dir}/acceptance_criteria.json.
 
 {gate_line}
 
@@ -795,14 +714,6 @@ inserts between 04 and 05; commit specs-repo changes by name) and answer
 `amend`. If everything holds, answer `proceed`.\
 """
 
-# Appended to the checkpoint situation: the drift checker's own reading of the
-# whole slice ledger at the merged HEAD. A remaining task's premise breaking is
-# exactly what this makes visible without the consult opening a diff.
-CHECKPOINT_DRIFT_INPUT = """
-
-Deterministic drift input for the remaining tasks: {summary}{drifted}\
-"""
-
 VERDICT_NUDGE_PROMPT = """\
 Your session ended without writing a valid verdict file. Do not start new
 work: if any of your work is uncommitted, commit it, then write your verdict
@@ -843,10 +754,6 @@ class Runner:
         # name → effective cwd, from `kc project list --output=json`; loaded in
         # run() (both fresh and resume need it before any task dispatch).
         self.project_dirs: dict[str, Path] = {}
-        # Per-task grounding freshness lines: the checker runs once per task
-        # per run (see _grounding_line), and every WRITER_PROMPT dispatch for
-        # that task carries the same fact.
-        self._grounding_lines: dict[str, str] = {}
 
     # -- state ---------------------------------------------------------------
 
@@ -1062,60 +969,6 @@ class Runner:
         if self._grade_model(meta) != "sonnet":
             return ""
         return "\n" + WRITER_ORIGIN_NOTE
-
-    # -- grounding freshness ---------------------------------------------------
-
-    def _grounding_line(self, task_id: str, task_dir: Path) -> str:
-        """The grounding freshness paragraph for this task's WRITER_PROMPT.
-
-        Computed once per task per run: grounding_check.py re-anchors the
-        entries this task's plan cites, `--repair` fixes MOVED line numbers
-        (and the repaired ledger is committed in the specs repo), and the
-        resulting line tells the writer what it may treat as verified fact.
-        MISSING/GONE does not stop the dispatch — the drift line names exactly
-        those entries and the checkpoint reports them; tier-2/3 escalation
-        happens at /run-slice's preflight, before the runner ever starts.
-        """
-        if task_id in self._grounding_lines:
-            return self._grounding_lines[task_id]
-        token = task_id.split("_")[0]
-        report = run_check(self.slice_dir, task=token, repair=True)
-        if report is None:
-            self.log(f"[task {task_id}] grounding check produced no report — "
-                     "dispatching with the unverified line")
-        else:
-            self.log(f"[task {task_id}] "
-                     + report.get("summary", "grounding: (no summary)"))
-            if any(e.get("repaired") for e in report.get("entries", [])):
-                committed = commit_ledger(
-                    self.slice_dir, GROUNDING_COMMIT_MSG.format(task=token))
-                self.log(f"[task {task_id}] grounding.md repaired"
-                         + (" and committed" if committed
-                            else " — the commit failed (see the specs repo)"))
-        line = grounding_line(report)
-        self._grounding_lines[task_id] = line
-        return line
-
-    def _checkpoint_drift(self) -> str:
-        """The whole-ledger drift paragraph the checkpoint consult gets as
-        deterministic input. No `--repair` here: the checkpoint reports what
-        the merge moved for the remaining tasks, it does not rewrite the
-        ledger. Empty when the checker produced nothing — the checkpoint is
-        never blocked on it."""
-        report = run_check(self.slice_dir)
-        if not report:
-            return ""
-        drifted = [e for e in report.get("entries", [])
-                   if e.get("status") in GROUNDING_DRIFT_STATUSES]
-        block = ""
-        if drifted:
-            lines = [f"  {e.get('id')} {e.get('status')}  "
-                     f"{e.get('file')}:{e.get('cited_line')} — "
-                     f"{e.get('claim', '')}" for e in drifted]
-            block = ("\nEntries that no longer anchor where the ledger cites "
-                     "them:\n" + "\n".join(lines))
-        return CHECKPOINT_DRIFT_INPUT.format(
-            summary=report.get("summary", ""), drifted=block)
 
     # -- session spawning ------------------------------------------------------
 
@@ -1362,7 +1215,6 @@ class Runner:
             return WRITER_PROMPT.format(
                 task_id=task_id, slice_name=self.slice_name,
                 task_dir=task_dir, verdict_path=verdict_path,
-                grounding_line=self._grounding_line(task_id, task_dir),
             )
 
         def spawn_writer(build_prompt, model: str | None = None) -> dict:
@@ -1650,8 +1502,7 @@ class Runner:
             "checkpoint",
             CHECKPOINT_SITUATION.format(
                 task_id=task_id, tasks_dir=self.tasks_dir,
-                merge_stat="\n".join(stat_lines) or "(no diff stat available)")
-            + self._checkpoint_drift(),
+                merge_stat="\n".join(stat_lines) or "(no diff stat available)"),
             {
                 "proceed": "the remaining breakdown holds",
                 "amend": "you adjusted/added task folders; the runner "
@@ -1762,10 +1613,6 @@ class Runner:
         prompt = WRITER_PROMPT.format(
             task_id=task_id, slice_name=self.slice_name, task_dir=task_dir,
             verdict_path=task_dir / f"writer_result_r{ts['writer_rounds'] + 1}.json",
-            # This round re-implements from the same plan, so it carries the
-            # same freshness fact as the initial dispatch — cached, so the
-            # checker does not run (or repair) a second time for this task.
-            grounding_line=self._grounding_line(task_id, task_dir),
         ) + "\n" + WRITER_RETRY_NOTE.format(prior_state=prior) \
             + self._origin_note(meta)
         ts["writer_session"] = None

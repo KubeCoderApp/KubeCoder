@@ -8,7 +8,6 @@ no claude process is spawned.
 Run: `python3 tools/ai_workflow/test_plan_loop.py` or via pytest.
 """
 
-import contextlib
 import importlib.util
 import json
 import tempfile
@@ -119,84 +118,6 @@ R_Q = ("plan-reviewer", {"outcome": "questions", "material": 1,
 W_LINT_NOOP = ("plan-writer", {"outcome": "done", "summary": "nothing fixed"})
 
 
-# -- grounding_check.py stand-ins -------------------------------------------
-#
-# The loop reaches the checker through grounding_dispatch.run_check; these
-# build reports in the checker's published JSON shape (legacy · stamp ·
-# entries[].status/repaired · summary · pruned) so the tests pin the
-# integration, not the checker's internals.
-
-_UNSET = object()
-
-LEGACY_REPORT = {
-    "legacy": True, "stamp": None, "entries": [], "commits_since": {},
-    "plan_citations": {"total": 0, "invalid": [],
-                       "files_touched_since_stamp": 0},
-    "pruned": [], "tier": 0,
-    "summary": "grounding: legacy ledger — no mechanical check",
-}
-
-
-def ledger_entry(id_, status="OK", repaired=False,
-                 file="app/api.py", line=12):
-    return {"id": id_, "claim": "a claim", "file": file, "cited_line": line,
-            "cited_end": line, "anchor": "anchor", "status": status,
-            "new_line": None, "repaired": repaired}
-
-
-def make_report(entries=(), stamp=None, pruned=(), summary="grounding: fine"):
-    return {
-        "legacy": False, "stamp": stamp or {"MyApp": "1a2b3c4d5e6f7890"},
-        "entries": list(entries), "commits_since": {"MyApp": 2},
-        "plan_citations": {"total": 3, "invalid": [],
-                           "files_touched_since_stamp": 1},
-        "pruned": list(pruned), "tier": 0, "summary": summary,
-    }
-
-
-@contextlib.contextmanager
-def checker(read=_UNSET, repair=_UNSET, prune=_UNSET):
-    """Replace the loop's grounding_dispatch.run_check with a scripted
-    responder, keyed by what the loop asks for: `repair` at every
-    writer/reviewer dispatch, `prune` at GO, a plain read for the lint's ledger
-    read. Unset kinds answer with a legacy report; an explicit None is a
-    checker that produced nothing. Yields the recorded call kinds, in order."""
-    calls = []
-    by_kind = {"prune": prune, "repair": repair, "read": read}
-
-    def responder(slice_dir, *, task=None, repair=False, prune=False):
-        kind = "prune" if prune else "repair" if repair else "read"
-        calls.append(kind)
-        report = by_kind[kind]
-        return LEGACY_REPORT if report is _UNSET else report
-
-    original = plan_loop.run_check
-    plan_loop.run_check = responder
-    try:
-        yield calls
-    finally:
-        plan_loop.run_check = original
-
-
-@contextlib.contextmanager
-def ledger_commits():
-    """Record the messages the loop commits grounding.md under. The commit
-    itself belongs to grounding_dispatch (stage AND commit by name, tested
-    there); what the loop owns is when it fires and what it says."""
-    messages = []
-    original = plan_loop.commit_ledger
-
-    def recorder(slice_dir, message):
-        messages.append(message)
-        return True
-
-    plan_loop.commit_ledger = recorder
-    try:
-        yield messages
-    finally:
-        plan_loop.commit_ledger = original
-
-
 def test_fresh_slice_happy_path():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
@@ -286,10 +207,8 @@ def test_hygiene_pass_runs_unreviewed():
         hygiene_prompt = loop.prompts[2][1]
         assert "hygiene" in hygiene_prompt and "plan_review_r1.md" in hygiene_prompt
         # The pass is line-scoped: research inside it is a material round in
-        # disguise, and it carries no grounding freshness line to invite one.
+        # disguise.
         assert "no new research" in hygiene_prompt
-        assert "Deterministic fact from the loop" not in hygiene_prompt
-        assert plan_loop.GROUNDING_LEGACY_LINE not in hygiene_prompt
 
 
 def test_existing_breakdown_enters_at_review():
@@ -477,103 +396,13 @@ def test_protocol_failure_detail_reports_rc_and_verdict_separately():
     assert "invalid outcome" not in missing
 
 
-# -- grounding freshness line ------------------------------------------------
-
-def test_legacy_ledger_line_reaches_writer_and_reviewer():
-    with tempfile.TemporaryDirectory() as tmp, checker() as calls:
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        assert [role for role, _ in loop.prompts] == ["plan-writer",
-                                                      "plan-reviewer"]
-        for _, prompt in loop.prompts:
-            assert plan_loop.GROUNDING_LEGACY_LINE in prompt
-        # One repairing check per dispatch, both before the session.
-        assert calls.count("repair") == 2
-
-
-def test_clean_ledger_line_states_the_stamp_without_drift():
-    report = make_report(
-        entries=[ledger_entry("G-001"), ledger_entry("G-002")],
-        summary="grounding: 2 entries: 2 OK")
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report):
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        for _, prompt in loop.prompts:
-            assert "grounding.md was verified at MyApp@1a2b3c4d5e6f;" in prompt
-            assert "grounding: 2 entries: 2 OK" in prompt
-            assert "scope any Explore dispatches to declared gaps, never" in prompt
-            assert "no longer anchor" not in prompt
-            assert plan_loop.GROUNDING_LEGACY_LINE not in prompt
-
-
-def test_drifted_entries_are_named_in_the_dispatch_line():
-    report = make_report(entries=[
-        ledger_entry("G-001"),
-        ledger_entry("G-004", status="MISSING",
-                     file="app/api.py", line=88),
-        ledger_entry("G-009", status="GONE", file="web/gone.ts", line=3),
-    ])
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report):
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        prompt = loop.prompts[0][1]
-        assert ("These entries no longer anchor and are unverified: "
-                "G-004 MISSING (app/api.py:88), "
-                "G-009 GONE (web/gone.ts:3)." in prompt)
-        assert "declared gaps and the drift listed above, never" in prompt
-        assert "G-001" not in prompt
-
-
-def test_repair_commits_grounding_md():
-    report = make_report(entries=[
-        ledger_entry("G-001", status="MOVED", repaired=True),
-        ledger_entry("G-002"),
-    ])
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report), \
-            ledger_commits() as messages:
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        # one per dispatch, since the stub keeps reporting the repair
-        assert messages == [
-            "grounding: repair drifted citations (plan loop)"] * 2
-
-
-def test_unrepaired_check_commits_nothing():
-    report = make_report(entries=[ledger_entry("G-001"),
-                                  ledger_entry("G-002", status="MISSING")])
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report), \
-            ledger_commits() as messages:
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        assert messages == []
-
-
-def test_checker_failure_falls_back_to_the_legacy_line():
-    # A checker that produces no report (crash, timeout, exit 2) must not end
-    # the planning cycle.
-    with tempfile.TemporaryDirectory() as tmp, checker(read=None, repair=None,
-                                                       prune=None):
-        slice_dir = make_slice(tmp)
-        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
-        assert run_to_exit(loop) == 0
-        assert plan_loop.GROUNDING_LEGACY_LINE in loop.prompts[0][1]
-        assert load_state(slice_dir)["phase"] == "done"
-
-
-# -- cross-reference lint + prune at GO --------------------------------------
+# -- cross-reference lint at GO ----------------------------------------------
 
 def test_lint_accepts_defined_ids():
-    ledger = make_report(entries=[ledger_entry("G-001")])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger):
+    with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01 [G-001].\n")
-        write_plan(slice_dir, "02_second", "Covers CT-02 [G-001].\n")
+        write_plan(slice_dir, "01_first", "Covers CT-01.\n")
+        write_plan(slice_dir, "02_second", "Covers CT-02.\n")
         loop = ScriptedLoop(slice_dir, [R_GO])
         assert run_to_exit(loop) == 0
         assert not loop.script
@@ -583,15 +412,13 @@ def test_lint_accepts_defined_ids():
 def test_lint_catches_a_dangling_ct_and_fixes_it_in_one_pass():
     # Slice 110: CT-34 was cited by two plans and defined nowhere; the lint
     # catches it before the loop exits instead of costing a --reopen cycle.
-    ledger = make_report(entries=[ledger_entry("G-001")])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger):
+    with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01 and CT-34 [G-001].\n")
+        write_plan(slice_dir, "01_first", "Covers CT-01 and CT-34.\n")
         write_plan(slice_dir, "02_second", "Also CT-34.\n")
 
         def fix(_loop):
-            write_plan(slice_dir, "01_first", "Covers CT-01 [G-001].\n")
+            write_plan(slice_dir, "01_first", "Covers CT-01.\n")
             write_plan(slice_dir, "02_second", "Also CT-02.\n")
 
         loop = ScriptedLoop(slice_dir, [R_GO, W_LINT_NOOP + (fix,)])
@@ -608,39 +435,10 @@ def test_lint_catches_a_dangling_ct_and_fixes_it_in_one_pass():
         assert (slice_dir / "verification.json").exists()
 
 
-def test_lint_catches_a_dangling_g():
-    ledger = make_report(entries=[ledger_entry("G-001"),
-                                  ledger_entry("G-002")])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger):
-        slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01 [G-002] [G-007].\n")
-
-        def fix(_loop):
-            write_plan(slice_dir, "01_first", "Covers CT-01 [G-002].\n")
-
-        loop = ScriptedLoop(slice_dir, [R_GO, W_LINT_NOOP + (fix,)])
-        assert run_to_exit(loop) == 0
-        lint_prompt = loop.prompts[-1][1]
-        assert "G-007 (cited by tasks/01_first/plan.md)" in lint_prompt
-        assert "G-002" not in lint_prompt
-
-
-def test_lint_skips_the_g_check_on_a_legacy_ledger():
-    with tempfile.TemporaryDirectory() as tmp, checker():
-        slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01 [G-777].\n")
-        loop = ScriptedLoop(slice_dir, [R_GO])
-        assert run_to_exit(loop) == 0
-        assert [s[0] for s in loop.spawned] == ["plan-reviewer"]
-
-
 def test_dangling_ids_surviving_the_fix_pass_bail():
-    ledger = make_report(entries=[ledger_entry("G-001")])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger):
+    with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-34 [G-001].\n")
+        write_plan(slice_dir, "01_first", "Covers CT-34.\n")
         loop = ScriptedLoop(slice_dir, [R_GO, W_LINT_NOOP])
         assert run_to_exit(loop) == 3
         bail = json.loads((slice_dir / "plan_bailout.json").read_text())
@@ -648,36 +446,6 @@ def test_dangling_ids_surviving_the_fix_pass_bail():
         assert "CT-34 (cited by tasks/01_first/plan.md)" in bail["details"]
         # A bail before seeding: the breakdown is not handed on as complete.
         assert not (slice_dir / "verification.json").exists()
-
-
-def test_prune_runs_after_the_lint_and_commits_what_it_dropped():
-    ledger = make_report(entries=[ledger_entry("G-001")])
-    pruned = make_report(entries=[ledger_entry("G-001")],
-                         pruned=["G-005", "G-006"])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger,
-                                                       prune=pruned) as calls, \
-            ledger_commits() as messages:
-        slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01, CT-02 [G-001].\n")
-        loop = ScriptedLoop(slice_dir, [R_GO])
-        assert run_to_exit(loop) == 0
-        assert calls[-1] == "prune", "the prune is the last check at GO"
-        assert "grounding: prune entries no plan cites" in messages
-
-
-def test_prune_that_dropped_nothing_commits_nothing():
-    ledger = make_report(entries=[ledger_entry("G-001")])
-    with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
-                                                       repair=ledger,
-                                                       prune=ledger) as calls, \
-            ledger_commits() as messages:
-        slice_dir = make_slice(tmp)
-        write_plan(slice_dir, "01_first", "Covers CT-01, CT-02 [G-001].\n")
-        loop = ScriptedLoop(slice_dir, [R_GO])
-        assert run_to_exit(loop) == 0
-        assert "prune" in calls
-        assert messages == []
 
 
 if __name__ == "__main__":

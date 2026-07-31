@@ -27,13 +27,10 @@ archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hin
 
 The development workflow is **vendored back into this repo** for the redesign
 (`../KubeCoderSpecs/ai-workflow-redesign/`): the skills in `.claude/commands/`, the agents in
-`.claude/agents/`, the scripts in `tools/ai_workflow/`, and the eight contract docs below. Start at
-`task-workflow.md`. (Its home is the `dev` plugin, on the `aiworkflow` marketplace — disabled in
-this environment while the rebuild runs.)
+`.claude/agents/`, the scripts in `tools/ai_workflow/`, and the contract docs below. (Its home is
+the `dev` plugin, on the `aiworkflow` marketplace — disabled in this environment while the rebuild
+runs.)
 
-- [conventions/task-workflow.md](conventions/task-workflow.md) — the contract the whole workflow
-  shares: the slice folder layout, the three operator-initiated sessions, the task rules, the verdict
-  schema, and who escalates to whom.
 - [conventions/project-contract.md](conventions/project-contract.md) — the five things a repo must
   provide to be drivable: the manifest, the three `CLAUDE.md` lines, and the host conventions.
 - [conventions/preflight.md](conventions/preflight.md) — `preflight.py`: the `--for triage|plan|run`
@@ -45,9 +42,7 @@ this environment while the rebuild runs.)
 - [conventions/runner-state.md](conventions/runner-state.md) — the runner's run record: `state.json`,
   `bailout.json` and the exit code are the entire interface a `/run-slice` session reads.
 - [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
-  sessions over `kc session`, which model each role runs on (D177), and the nested-delegation rule.
-- [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the claim→source ledgers: the
-  `G-NNN` entry format, the greppable anchors, `grounding_check.py`, and the tiered drift handling.
+  sessions over `kc session`, which model each role runs on, and the nested-delegation rule.
 
 KubeCoder-specific:
 
