@@ -3,8 +3,8 @@
 Every session view and every status snapshot the worker serves carries a required, never-empty
 `title` — the display label `kc session list`, the `--ui` Reconnect tab and `kc session status`
 render it verbatim, and the MCP adapter's `SessionInfo` passes it through unchanged. The bot reads
-the same wire value on its session-list button and its detail screen, escaping and length-capping
-it for display. The worker owns what it resolves to; no consumer re-derives it or applies a second
+the same wire value on its session-list button and its detail screen, length-capping it for
+display. The worker owns what it resolves to; no consumer re-derives it or applies a second
 `title or name` fallback (that would be a second implementation of a settled rule).
 
 ## What it resolves to
