@@ -39,9 +39,10 @@ expecting, just brings the intro back. (Deliberately, the bot registers no nativ
 command menu — the action bar is the menu.)
 
 Back controls are always labelled exactly **« Back**, and take you one step up: from an
-environment's card to the list, from a confirm dialog back to the card, from a picker to where
-you came from. Not every screen needs one — the environment list, for one, has no back button;
-the action bar is always there to move on with.
+environment's card to the list, from a session's screen to the Sessions list, from a confirm dialog
+back to the screen that raised it, from a picker to where you came from. Not every screen needs
+one — the environment list, for one, has no back button; the action bar is always there to move on
+with.
 
 And you cannot get trapped: the action bar keeps working even in the middle of a flow. Tapping
 **Create** mid-create starts the flow over; **Envs** or **Capacity** abandon it and do their job.
@@ -100,7 +101,7 @@ session opening or ending, a warning appearing or clearing. When something happe
 card for (one created by automation, say), the bot posts a fresh one.
 
 There is **no Refresh button on the card** — the only one in the bot is on the [Sessions](#sessions)
-view. A card keeps itself current for the things it watches, but not for everything on it — a
+list. A card keeps itself current for the things it watches, but not for everything on it — a
 rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md), or
 [automation](automation.md)) leaves the old name sitting there. Re-open the environment from
 **Envs** to render it fresh. And because the bot tracks which message is an
@@ -155,9 +156,17 @@ message, and there is only one of it.
 
 ### Sessions
 
-**Sessions** (on a running environment) lists the environment's Claude sessions — name, state,
-folder, last activity — with a **Stop `<name>`** and a **Clear `<name>`** button per session,
-plus **Start new** and **Refresh**.
+**Sessions** (on a running environment) lists the environment's Claude sessions as buttons — **one
+row per session, labelled with the session's title** — plus **Start new** and **Refresh**. The title
+is what tells two sessions apart from the list alone, which `claude` and `claude-2` do not
+([what a title is](../behavior/sessions.md#titles)); a long one is cut to 60 characters with a
+trailing `…`.
+
+Tapping a row opens that **session's own screen** — the list → detail shape the environment list and
+its card already have, one level down. It shows the session's name and state, its title, its working
+directory (written relative to `/work`) and how long ago it was last active, and it is where the
+session's verbs live: **Stop**, **Clear** and **« Back** to the list. A session with no title of its
+own carries its name, so its screen reads that name twice, once on each line.
 
 - **Start new** asks *where* — a **Launch folder** picker with one row per candidate folder. It
   appears whenever the environment reports at least one candidate, so the ordinary single-repo
@@ -166,10 +175,11 @@ plus **Start new** and **Refresh**.
 - **Stop** ends the session for good — the slot is not restored. **Clear** abandons the
   conversation and starts a fresh one under the same name, in the same folder. Both confirm first,
   and the confirm text says exactly that: *This removes the session and its slot; it won't be
-  restored* / *This abandons the conversation and starts a fresh one with a new id.*
+  restored* / *This abandons the conversation and starts a fresh one with a new id.* Each confirm's
+  **« Back** returns you to that session's screen, and a confirmed tap lands you back on it,
+  re-rendered — or on the Sessions list when the session is gone from it.
 
-Each row shows the session's name, its state, its working directory (written relative to `/work`)
-and how long ago it was last active. The bot shows no transcript and no live output — see
+The bot shows no transcript and no live output — see
 [what the bot does not do](#what-the-bot-does-not-do).
 
 The full story of sessions — the two kinds, what survives a restart, what VS Code reopens — is
@@ -279,8 +289,9 @@ on it.
 Worth knowing before you go looking for it:
 
 - **There is no conversation with the agent here.** The bot manages sessions — list, start, stop,
-  clear — and shows you no transcript, no thinking, no tool use and no output. To *talk* to a
-  session, attach to it: the [tunnel](../behavior/tunnel.md) in your editor, or
+  clear — and shows you no transcript, no thinking, no tool use and no output. A session's
+  **title** is the one thing it surfaces out of the conversation, and that is a label, not content.
+  To *talk* to a session, attach to it: the [tunnel](../behavior/tunnel.md) in your editor, or
   [`kc session`](../behavior/sessions.md) in a pod shell.
 - **No files move through the chat.** The bot uploads and downloads nothing — no logs, no
   artefacts, no documents. Files come off the environment over [the SMB share](files.md) or the

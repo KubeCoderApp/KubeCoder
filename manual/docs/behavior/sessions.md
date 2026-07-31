@@ -10,6 +10,30 @@ Sessions are named `claude`, `claude-2`, `claude-3`, … — the lowest free nam
 session is created. The scheme is **shared**: a name belongs to exactly one session, whatever kind
 it is, so `claude-2` is never ambiguous. When a session ends, its name becomes free again.
 
+## Titles
+
+A name says *which* session; a **title** says what it is about. Every session carries one, and it is
+what KubeCoder labels a session with wherever sessions are listed — `kc session list`, the picker's
+**Reconnect** tab, `kc session status`, Telegram's **Sessions** screens, and the
+[MCP session tools](../using/automation.md#the-tools).
+
+The title is read out of the session's own Claude transcript, by **Claude Code's own `/resume`
+algorithm** — so the label KubeCoder shows for a session is the one Claude's own `/resume` list
+shows for the same conversation. In practice that is the title Claude has given the conversation
+where there is one, and a line of the conversation's own text otherwise.
+
+**A session with nothing to read a title from carries its name instead** — `claude`, `claude-2`, …
+A brand-new session, and a headless one that has not been sent a prompt, both read as their own name
+until there is a conversation to name them. That is why a title is never blank, and never something
+you have to handle the absence of.
+
+Two things follow:
+
+- **The title follows the conversation**, so it changes as the conversation moves on. It is a label
+  for what a session is doing, not a record of what it was started for.
+- **The title is not a handle.** The **name** is: every `kc session` verb, every MCP tool and every
+  button takes the name.
+
 ## The two kinds
 
 **Interactive** sessions run Claude in a terminal (a `tmux` session inside the pod). You attach a
@@ -43,7 +67,7 @@ recently active first:
 | State | `running` or `stopped` |
 | Directory | where the session is working |
 | Last activity | how long ago it was last active (`5 minutes ago`) |
-| Summary | a short hint at what the conversation is about, where one can be derived — interactive sessions only |
+| Title | what the conversation is about — [the session's title](#titles), on either kind |
 
 Unlike the picker, it **hides nothing**: headless sessions are listed beside interactive ones, which
 makes it the one place you see everything `status`, `send` and `end` can act on. That is what the
@@ -52,6 +76,12 @@ makes it the one place you see everything `status`, `send` and `end` can act on.
 With no sessions at all it prints `no sessions` — and `--output=json` prints `[]` — exiting **0**
 either way, because an empty environment is not an error. In a script, prefer `--output=json`: it
 emits the list as a JSON array, so nothing has to parse the columns.
+
+[`kc session status <name>`](../reference/cli/kc-session-status.md) is the same facts for **one**
+session, a line each: its name, mode, state, directory, last activity and **Title** — for either
+kind. A headless session then adds its own below those: its status, its turn counter, its agent and
+model, and [Claude's own session id](#what-survives-a-pod-restart). `--output=json` emits the raw
+snapshot instead.
 
 ### Driving an interactive session
 
@@ -88,6 +118,9 @@ when your directory has something to reconnect to. It holds **two tabs**, both l
 | --- | --- |
 | **New** | the environment's known project folders — Enter starts a session in the highlighted one |
 | **Reconnect** | the environment's live *interactive* sessions that no other terminal has open — Enter opens the highlighted one |
+
+A **Reconnect** row is headed by the session's [title](#titles), with how long ago it was last
+active and its folder beneath — so the tab reads as a list of conversations rather than of slots.
 
 The two entry points differ in where they drop you — and, with it, in which session Reconnect starts
 on. `--ui` always opens on **New**, and arrowing over to Reconnect leaves the cursor on the most
@@ -211,9 +244,11 @@ the result in the terminal that ran it. That is what retires the per-project
 `kc session --attach --cwd .` entries that used to be copied into every repository's task file: one
 global entry does the job of all of them.
 
-From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**,
-plus **Stop** and **Clear** per session. *Clear* relaunches the session under the same name in the
-same directory with a clean context — one fresh session in the same slot.
+From Telegram, the **Sessions** view on a running environment lists them one row per session, each
+labelled with its [title](#titles), plus **Start new** and **Refresh**. Tapping a row opens that
+session's own screen — its name and state, its title, its folder and how long ago it was last active
+— and that is where **Stop** and **Clear** live. *Clear* relaunches the session under the same name
+in the same directory with a clean context — one fresh session in the same slot.
 
 **Start new** does ask **where**, and it asks almost always — unlike `kc`, where the folder list only
 appears on `kc session --ui`'s **New** tab. Tapping it opens a **Launch folder** screen listing the

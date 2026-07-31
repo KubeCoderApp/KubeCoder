@@ -109,8 +109,8 @@ as errors.
 | --- | --- |
 | `start_session` | start an **interactive** session — the kind Telegram and `kc session` show |
 | `start_headless_session` | start a **headless** session — the drivable kind |
-| `list_sessions` | both kinds: `{session_id, cwd, status, mode}` per session |
-| `get_session` | one session's state, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
+| `list_sessions` | both kinds: `{session_id, title, cwd, status, mode}` per session |
+| `get_session` | one session's state in that same shape, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
 | `end_session` | end either kind; idempotent |
 | `send_session_message` | send a prompt to an idle headless session |
 | `get_session_response` | fetch the turn's answer (a long-poll — see below) |
@@ -121,6 +121,12 @@ Conventions worth knowing before writing a session client:
 
 - **The `session_id` is the session's name** — `claude`, `claude-2` — the same stable handle every
   `kc session` verb takes. It is *not* Claude's own conversation id.
+- **`title` is what to show a human, and both session tools carry it.** `list_sessions` and
+  `get_session` return the same `{session_id, title, cwd, status, mode}` shape, so a client sees one
+  session the same way from either. It is the worker's reading of that session's Claude transcript,
+  and the session's own name where there is nothing to read
+  ([titles](../behavior/sessions.md#titles)) — so it is always there, but it moves with the
+  conversation. Branch on the `session_id`; *display* the title.
 - **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
@@ -171,16 +177,18 @@ reports on stderr, exits nonzero, and leaves the `--response-file` unwritten. An
 (Ctrl-C, a job timeout) fires an interrupt at the session on the way out, so an abandoned script
 never leaves a turn running behind it.
 
-[`status`](../reference/cli/kc-session-status.md) works on both kinds of session; for a headless
-one it shows the status, the turn counter, the agent and model — and the **Session ID**, Claude's
-own conversation id, which appears once the first turn starts producing output. That id is what
+[`status`](../reference/cli/kc-session-status.md) works on both kinds of session — name, mode,
+state, directory, last activity and **Title** on either; for a headless one it also shows the
+status, the turn counter, the agent and model — and the **Session ID**, Claude's own conversation
+id, which appears once the first turn starts producing output. That id is what
 `create-headless --resume` takes, and the thing to write down if the conversation should outlive
 the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
 `--output=json` emits the raw snapshot for parsing.
 
 [`list`](../reference/cli/kc-session-list.md) enumerates the environment's sessions — both kinds,
-every row carrying its mode — and changes nothing. `--output=json` emits a JSON array (`[]` when
-there are none, never `null`), which is what a script should branch on rather than the columns.
+every row carrying its mode and its title — and changes nothing. `--output=json` emits a JSON array
+(`[]` when there are none, never `null`), which is what a script should branch on rather than the
+columns; `title` is a field on it, so a script can read it without parsing the `Title` column.
 
 [`interrupt`](../reference/cli/kc-session-interrupt.md) stops the in-flight turn (headless only);
 [`end`](../reference/cli/kc-session-end.md) tears the session down and is idempotent — ending a
