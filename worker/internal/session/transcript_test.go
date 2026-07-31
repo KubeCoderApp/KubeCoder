@@ -12,7 +12,10 @@ import (
 // truncated-trailing-line and beyond-the-window cases) and the title derivation's whole-file read
 // (title_test.go). The retired summarizer's bounded-tail-equals-full-scan property retired with
 // it, deliberately: the title derivation replaced the bounded read with a cached whole-file one,
-// whose own property tests live in title_test.go (TestTitleWholeFileReadBeyondTailWindow).
+// whose own property tests live in title_test.go (TestTitleWholeFileReadBeyondTailWindow). The
+// retired TestSummarizerOnlyTruncatedLine (a file whose only line is truncated yields nothing) is
+// rehomed, not retired: TestTitleMissesYieldSessionName's sess-halfline case (title_test.go)
+// covers the same file-truncated-to-one-partial-record shape and asserts the same fallback.
 
 // testAbsCwd is the canonical ABSOLUTE cwd the registry stores (D081) — the same absolute
 // path Claude launches from and keys its transcript dir off (D041). The transcript readers are fed
@@ -43,6 +46,10 @@ func TestEncodeCwd(t *testing.T) {
 	}
 	if got := encodeCwd("/work/my.app"); got != "-work-my-app" {
 		t.Fatalf("encodeCwd(/work/my.app) = %q, want -work-my-app", got)
+	}
+	// A non-/work absolute cwd (TS-03-02 / V20-RE-06): encoded verbatim, no WorkRoot join.
+	if got := encodeCwd("/home/ubuntu/.cache"); got != "-home-ubuntu--cache" {
+		t.Fatalf("encodeCwd(/home/ubuntu/.cache) = %q, want -home-ubuntu--cache", got)
 	}
 }
 

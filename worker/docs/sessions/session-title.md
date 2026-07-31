@@ -1,10 +1,11 @@
 # The session title
 
 Every session view and every status snapshot the worker serves carries a required, never-empty
-`title` — the display label `kc session list`, the `--ui` Reconnect tab, `kc session status`, the
-bot and the MCP adapter all render verbatim. The worker owns what it resolves to; no consumer
-re-derives or falls back (a client-side `title or name` would be a second implementation of a
-settled rule).
+`title` — the display label `kc session list`, the `--ui` Reconnect tab and `kc session status`
+render it verbatim, and the MCP adapter's `SessionInfo` passes it through unchanged. The bot reads
+the same wire value on its session-list button and its detail screen, escaping and length-capping
+it for display. The worker owns what it resolves to; no consumer re-derives it or applies a second
+`title or name` fallback (that would be a second implementation of a settled rule).
 
 ## What it resolves to
 
@@ -37,12 +38,14 @@ reads the home folder; the title travels north on the wire view instead).
 
 ## One derivation, every surface
 
-The title is **not** a localhost-only enrichment: `List` (surface ③), `ListLocal` (the localhost
-list) and `Status` all derive it through the manager's one enrich step, and the headless engine
-derives it on every boundary that hands out a `SessionView` or a `StatusSnapshot` (`ListViews`,
-`Create`, and every `GetSession` return). The controller proxies ③, so the bot and the MCP adapter
-see the same label `kc` shows in-pod. A headless session's title comes from the same derivation,
-keyed by the captured Claude sessionId — transcript-driven and kind-agnostic.
+The title is **not** a localhost-only enrichment: `List` (surface ③) and `ListLocal` (the localhost
+list) both derive it through the manager's one enrich step; `Status` derives it at its own site,
+after `statusTarget` returns and releases the lock; and the headless engine derives it on every
+boundary that hands out a `SessionView` or a `StatusSnapshot` (`ListViews`, `Create`, and every
+`GetSession` return). All three manager paths call the same `TitleDeriver` off the same lock, so
+they can never disagree. The controller proxies ③, so the bot and the MCP adapter see the same
+label `kc` shows in-pod. A headless session's title comes from the same derivation, keyed by the
+captured Claude sessionId — transcript-driven and kind-agnostic.
 
 ## The lock rule (WK-08)
 
