@@ -134,6 +134,14 @@ def test_plan_and_run_gate_on_the_control_plane_and_triage_does_not():
     assert "kc_status" not in preflight.PROFILES["triage"]
 
 
+def test_run_gates_on_both_procedure_doc_pointers():
+    """The run loop resolves its test and doc phases through these pointers;
+    a missing one is caught here, before any session is spawned."""
+    assert "testing_strategy" in preflight.PROFILES["run"]
+    assert "doc_plan" in preflight.PROFILES["run"]
+    assert "Slice doc plan" in preflight.ENTRIES
+
+
 def test_triage_never_shells_out_to_kc_status():
     """A broken control plane cannot stop intake: triage goes straight from the
     PATH check to the repo (here a failing `git rev-parse`, its own exit 2)."""

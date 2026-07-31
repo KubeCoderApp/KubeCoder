@@ -7,10 +7,16 @@ builds anything is [ci-gates.md](ci-gates.md); the failure modes that recur are
 
 ## The gate
 
-**Pushing to a remote and deploying to prd always require the operator's explicit green light.**
-A finished slice, a green suite, or "merge with origin" is *not* that green light: the repos are
-shared by parallel sessions and a push rolls a live instance. Prepare, propose the exact command,
-then wait for an unambiguous yes.
+**Deploying to prd always requires the operator's explicit green light.** A finished slice, a
+green suite, or a validated dev build is *not* that green light: prd advances only through the
+manual promotion below, on an unambiguous yes.
+
+**Pushing `main` rolls dev, and the devlock — not a permission ask — is its coordination**
+(D179; the lease and its semantics: [slice-test-plan.md](slice-test-plan.md) §1). The run loop
+holds the lock itself across its test and doc phases, under which pushing and rolling dev for
+verification is pre-authorized; a hand-driven push-and-validate cycle takes the same lock first.
+The repos are shared by parallel sessions — never push from a lagging clone
+([deploy-hazards.md](deploy-hazards.md)).
 
 Below the push line the orchestrator is free: recreating envs, cycling pods, and reading
 pods/logs/events need no per-action confirmation, and the kubeconfigs that reach them are in

@@ -1,113 +1,96 @@
-# Slice test plan — the deploy verification a slice closes out with
+# Slice test plan — the test phase's procedure
 
-KubeCoder's deploy-verification procedure: what `/run-slice` runs as its final close-out step, once
-a slice's tasks are all merged and the sandbox suites are green. This doc owns the whole strategy —
-the gate, the devlock lease that serializes dev occupancy, the steps, and how findings resolve.
+KubeCoder's deploy-verification procedure. The run loop's **test phase** executes this doc: once a
+slice's phases are all merged, the driver dispatches a test-phase session whose instruction is
+"read this doc and execute it". The procedure, the gate semantics, and how findings route live
+here, not in the dispatch prompt.
 
 **Why a slice validates on `kubecoder@dev`.** The sandbox suites prove the code against faked and
 in-process seams; the only place the full controller→worker→bot→cluster stack runs for real is a
-live KubeCoder, and `kubecoder@dev` is a full parallel instance with its own env pods that a push to
-`main` rolls. **prd is never touched by this plan** — it moves only through the gated `Deploy-PRD`
-promotion (§5). The pre-push side is the runner's final-verification full-suite pass, which is
-already a close-out precondition; there is no separate sandbox E2E harness, so everything below is
-post-push.
+live KubeCoder, and `kubecoder@dev` is a full parallel instance with its own env pods that a push
+to `main` rolls. **prd is never touched by this plan** — it moves only through the gated
+`Deploy-PRD` promotion (§5).
 
-## 1. Gate — request permission to execute the plan
+## 1. Coordination — the driver-held devlock, no permission gate
 
-Executing this plan **pushes to `origin/main`, which rolls `kubecoder@dev`**, and pushing always
-requires the operator's explicit green light (root `CLAUDE.md`). The whole plan therefore sits
-behind **one** gate: summarize what will be pushed and which live checks will run against dev, then
-ask. Nothing below happens without an unambiguous yes — and that single permission covers the push
-*and* the live dev tests. There is no second gate inside the plan.
+**The driver holds the devlock for the whole test-and-doc window** (D179): the `flock` is taken in
+the `run_loop.py` process before this phase is dispatched and released only after the doc phase —
+a driver crash releases it via fd close. Under that hold, **pushing `origin/main` and rolling
+`kubecoder@dev` for this slice's verification is pre-authorized — the lock *is* the coordination;
+there is no operator ask and no permission gate in this plan.** Parallel sessions block on the
+same flock (`scripts/devlock.sh` in the spec repo; `devlock.sh status` names the holder), so two
+sessions can never validate on dev at once ([deploy-hazards.md](deploy-hazards.md)).
 
-## 2. Hold the devlock, then fetch, rebase, push, wait for CI
+What stays outside the pre-authorization: anything touching **prd**, OpenBao/ESO secret changes,
+and standalone `terraform`/`ansible-playbook` runs — operator territory, per
+[deploy-operations.md](deploy-operations.md).
 
-1. **Take the devlock before occupying `kubecoder@dev`** (D179). Parallel `/run-slice` sessions
-   share the one dev instance, and every push redeploys it and rolls its env pods, so two sessions
-   validating at once clobber each other ([deploy-hazards.md](deploy-hazards.md)). Run the holder
-   backgrounded:
+## 2. Fetch, rebase, push, wait for CI
 
-   ```bash
-   KubeCoderSpecs/scripts/devlock.sh hold --purpose "slice NNN <what>"
-   ```
+1. **Fetch and rebase onto `origin/main`**, so the image you ship is a superset of what is already
+   live on dev — a push from a lagging clone can revert another session's live dev change
+   ([deploy-hazards.md](deploy-hazards.md)). A conflicted rebase goes to the `rebase-agent`
+   sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a finding, not yours
+   to resolve.
 
-   It blocks on `flock` until the instance is free, prints `ACQUIRED`, and holds the lease until
-   killed; a second session's `hold` blocks until the first releases. `devlock.sh status` reports
-   whether dev is held and prints the holder note (session, purpose, timestamp, pid).
-
-   Sessions coordinate **only** through the shared `KubeCoderSpecs` mount — there is no
-   cross-process visibility, so the lease is a `flock` on a fixed inode beside the script. Liveness
-   is the kernel's: killing the holder, or a session crash, closes its fd and releases the lease.
-   No TTL, no heartbeat, no stale-reclaim. It is cooperative — nothing enforces it at the push
-   boundary — and has one failure mode: a holder the harness never reaps keeps the lease with no
-   auto-recovery, so read the holder note's timestamp to decide whether to break it by hand.
-   **Release it** by killing the backgrounded holder once the cycle below is done.
-
-2. **Fetch and rebase onto `origin/main`**, so the image you ship is a superset of what is already
-   live on dev. A push from a lagging clone can revert another session's live dev change
-   ([deploy-hazards.md](deploy-hazards.md)).
-
-3. **Worker-shared contracts changed? Regenerate the Go contracts and commit them first**, or the
+2. **Worker-shared contracts changed? Regenerate the Go contracts and commit them first**, or the
    CI drift gate rejects the push before any image builds ([ci-gates.md](ci-gates.md)).
 
-4. **Re-validate the rebased tree.** The suites went green on the pre-rebase tree; the rebase
+3. **Re-validate the rebased tree.** The suites went green on the pre-rebase tree; the rebase
    produced a tree nothing has run against, and the next check otherwise is CI — after the push.
    Re-run `kc project build` and `kc project test` (the full cross-component sweep including the
-   manual's `mkdocs build --strict`); a red result is resolved before anything is pushed. Slice 099 pushed three rebase-only breaks this way; one reached prd and took
-   IoTSupport down for ~25 minutes.
+   manual's `mkdocs build --strict`); a red result is resolved before anything is pushed —
+   mechanical breakage goes to the `test-fixer` sub-agent, anything else routes as a finding
+   (§4). Slice 099 pushed three rebase-only breaks this way; one reached prd and took IoTSupport
+   down for ~25 minutes.
 
-5. **Push**, using the inline credential helper form in
+4. **Push**, using the inline credential helper form in
    [deploy-operations.md](deploy-operations.md).
 
-6. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
-   [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red build
-   is a finding: route it per §4 before any live check.
+5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
+   [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red
+   build routes per §4 before any live check.
 
-## 3. Live tests on `kubecoder@dev` — no separate gate
+## 3. Live tests on `kubecoder@dev`
 
-With the new digest deployed, dispatch the `test-agent` to run the slice's live checks against
-`kubecoder@dev`: the deploy-owed verification named at planning time (the live-verification
-residuals in `verification.json`, plus "the original symptom no longer reproduces" for a fix slice).
-Hand it [live-verification.md](live-verification.md) as a pointer — the test-agent reads it, the
-orchestrating session does not. This step needs no fresh permission; the §1 gate covered it.
-Release the devlock when the checks are done.
+With the new digest deployed, run the slice's live checks against `kubecoder@dev`: every
+verification item the sandbox suites could not prove (live-deploy residuals in
+`verification.json`, plus "the original symptom no longer reproduces" for a fix slice). The
+access spine — port-forward, bearer token, env-pod naming — is
+[live-verification.md](live-verification.md); read it rather than re-deriving access.
 
-**The dispatch is a prompt, not a file.** Name the checks, the target and the artifact paths in the
-sub-agent's prompt, the way the runner's in-sandbox pass does (`TEST_AGENT_PROMPT` in the `dev`
-plugin's `task_runner.py`). Do not write the briefing to disk first: re-typing the access
-spine — port-forward, bearer token, env-pod naming — duplicates
-[live-verification.md](live-verification.md), which the test-agent is already reading, and leaves an
-instruction file loose in the tree that reads like a record.
+**Check off `verification.json` as you go**: per item, a verdict with the evidence that earned it.
 
-**The artifacts go in the slice folder**, alongside the in-sandbox pass's `test_findings.md`, so the
-evidence moves to `slices/completed/` with the slice:
+**The artifacts go in the slice folder**, so the evidence moves to `slices/completed/` with the
+slice:
 
 - findings → `<slice_dir>/live_verification_r<n>.md`
-- verdict → `<slice_dir>/live_agent_result_r<n>.json`
+- the check-off → `verification.json` itself (committed, staged by name)
 
-`<n>` is the live round, starting at 1 and incrementing each time §4 sends the slice back through a
-fix-and-revalidate cycle. Nothing about this pass belongs in `../KubeCoderSpecs/handovers/` — that
-folder is for transient docs that get deleted ([card-overflow-docs.md](../conventions/card-overflow-docs.md)),
-and a slice's live evidence is the opposite: it is the durable proof the slice worked, and later
-slices cite it. Evidence parked there has already been lost once (a deleted `077` handover left
-slice 100's sourcing dangling).
+`<n>` is the test round, starting at 1 and incrementing each time §4 sends the slice back through
+a fix-and-revalidate cycle. Nothing about this pass belongs in `../KubeCoderSpecs/handovers/` —
+a slice's live evidence is durable proof later slices cite, not a transient doc.
 
-## 4. Findings
+## 4. Findings — the generation bar routes them
 
-Resolve findings, don't just record them:
+Your dispatch states the generation bar for this pass. Route every finding through it:
 
-- **Significant breakage** — the slice's work is broken, or it broke something else, in a way that
-  matters to correct functioning (especially when the slice caused it) → fix **within the slice**:
-  author fix task(s) (`/write-task`) and relaunch the runner. The fix re-runs this plan, so it needs
-  a **fresh push gate** (§1) and a **fresh devlock hold** (§2) — expect several across a slice that
-  iterates toward a clean live pass.
-- **Minor or cosmetic** — don't hold the slice: raise a Triage Inbox card tagged `KubeCoder`, to be
-  pulled into a related slice later.
-- **When in doubt, defer the decision to the operator.**
+- **Clears the bar** (the first pass absorbs small in-scope touch-ups; later passes blocking
+  breakage only) → append a phase to the slice's `plan.md` (`### P<id> — <title>` heading +
+  `Target:` line, placed in document order) describing the outcome needed — evidence in, fix
+  design out. Report `findings`; the loop re-enters, executes the appended phases, and re-runs
+  this plan as the next round.
+- **Below the bar** (minor, cosmetic, out of scope) → one line in your verdict's `cards` list;
+  the close-out files it on the issue tracker.
+- **Never fix product code in this phase**, and never make a gate green by weakening what it
+  checks. Mechanical *suite* breakage (a stale assertion, a lint finding) is the `test-fixer`
+  sub-agent's; everything else is a finding.
+- **When in doubt whether something blocks, report `findings` with the phase appended** — the
+  reviewer of that phase is a cheaper judge than a shipped regression.
 
 ## 5. Promoting a validated build to prd
 
 This plan proves a build on dev; it does **not** roll prd. Advancing prd is the separate, gated
-`Deploy-PRD` promotion, which the operator runs — its own explicit green light, decoupled from the
+`Deploy-PRD` promotion, which the operator runs — an explicit green light, decoupled from the
 per-slice cycle, so one promotion can batch several validated slices. Mechanics:
 [deploy-operations.md](deploy-operations.md).

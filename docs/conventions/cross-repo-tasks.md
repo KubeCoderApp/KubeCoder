@@ -1,59 +1,40 @@
-# Cross-repo tasks — HelmCharts, DockerImages, Ansible
+# Cross-repo phases — HelmCharts, DockerImages, Ansible
 
 The chart (`/work/HelmCharts`), the images (`/work/DockerImages`) and the node's provisioning
 (`/work/Ansible`) are separate repos with their own deploy triggers. A slice that needs them plans
-them as ordinary tasks, but the task runner's machinery reaches only `/work/KubeCoder` — so the
-plan must supply everything the runner does not. The workflow itself is the `dev` plugin's
-`docs/task-workflow.md`; what a chart or image change costs once it *is* deployed is
+them as ordinary phases whose `Target:` names the sibling repo (`../HelmCharts`); the run loop
+roots its branch, merge and dirty-checks there ([run-loop.md](run-loop.md)). What a chart or
+image change costs once it *is* deployed is
 [deploy-operations.md](../operations/deploy-operations.md).
 
-## What the runner does, and does not, do
+## What the loop does, and does not, do there
 
-- **`project: root`.** `task.json`'s `project` must name one of the manifest's components
-  (`kc project list`), all inside `/work/KubeCoder`; there is no component for a sibling repo.
-  `root` is the one that fits — it also puts the writer's cwd at the repo root, so the session loads
-  **KubeCoder's** `CLAUDE.md`, not the sibling's. Name the sibling's `CLAUDE.md` in the task's
-  required reading.
-- **No branch, no merge, no dirty-check.** Every git call the runner makes runs with `cwd` at the
-  KubeCoder root — the `task/<slice>-<id>` branch, the fast-forward merge, and the "an agent left
-  uncommitted changes" bail all cover KubeCoder alone. A sibling repo is never branched, staged,
-  reset or merged, and **a dirty sibling tree is invisible**: nothing but the plan will catch it.
-- **The gate never runs there.** The gate is `kc project test --project <name>` — the manifest's
-  curated statements for the named component, KubeCoder-only. The reviewer's dispatch says as much:
-  its green line carves out "work this task landed in a sibling repo … is outside it and yours to
-  verify".
-- **The review diff is empty.** The reviewer gets the KubeCoder branch's diff. For a task whose
-  whole change is in a sibling repo that diff is empty — **state in the plan that this is
-  expected**, or the review reads it as an unimplemented task. Specs-repo edits (`decisions.md`)
-  are invisible the same way and take the same artifact below.
+- **Branch, merge, dirty-check: yes.** The driver branches `phase/<slice>-P<id>` in the sibling
+  repo, ff-merges it into that repo's base branch, and bails on an uncommitted sibling tree at an
+  agent boundary — the sibling is a first-class target.
+- **The gate follows the sibling's own conventions.** A sibling with a `.kubecoder/project.yaml`
+  gates through `kc project test` from its own root. **HelmCharts, DockerImages and Ansible carry
+  no manifest**, so there is no deterministic gate: the reviewer is told the test state is
+  unverified, and the *phase's verification recipe below is the gate* — the executor runs it, the
+  reviewer re-runs it.
+- **The session still spawns in KubeCoder.** Agent definitions resolve from the invoking repo, so
+  the executor's session cwd is the KubeCoder root and the dispatch names the sibling path. The
+  sibling's `CLAUDE.md` is not auto-loaded — the phase's plan section points at it when its rules
+  matter.
 
-## Shaping the tasks
+## Shaping the phases
 
-- **One repo per task** — never a sibling-repo edit mixed with KubeCoder code, by the same rule
-  that stops a task spanning two projects.
-- **Producer first.** The sibling change that creates what the KubeCoder side consumes goes in the
-  earlier task, with the interface — exact paths, names, keys — pinned in its `plan.md` and
-  restated verbatim in the consumer's. The typical shape runs image, then the chart overlays that
-  declare the paths the image exposes, then the controller change that reads them, then docs.
+- **One repo per phase** — never a sibling-repo edit mixed with KubeCoder code.
+- **Producer first.** The sibling change that creates what the KubeCoder side consumes goes in
+  the earlier phase, with the interface — exact paths, names, keys — stated in the plan where
+  both phases' executors read it. The typical shape runs image, then the chart overlays that
+  declare the paths the image exposes, then the controller change that reads them.
 - **Ordering buys reviewability, not live consistency.** Nothing in a sibling repo takes effect
-  until the operator green-lights a push and a deploy, so the intermediate states between tasks
-  never run anywhere. Where two halves must reach the cluster in one deploy, say so as a
-  requirement in `slice.md` rather than encoding it in task order.
-
-## Executing: commit in the sibling repo, record it in the task folder
-
-- **Commit there, straight to its `main`**, as its own commit, **staging files by name** — the
-  sibling repos are working trees shared with parallel sessions, so `git add -A` sweeps up other
-  people's work.
-- **Never push, never deploy.** Both need the operator's explicit green light; the task stops at
-  prepared and committed.
-- **Write a `<thing>_change.md` in the task folder** before the verdict — `chart_change.md`,
-  `image_change.md`, `specs_change.md` and `script_change.md` are the names in use. It carries the
-  repo, the commit sha, the files touched, the `git -C <repo> show <sha>` command, and the
-  **verbatim output** of the verification below. Pre-existing dirt in the sibling tree is named
-  there and left alone.
-- **Give the reviewer its job**: read the artifact, inspect the commit, re-run the check. A missing
-  artifact, a dirty sibling tree, or a failing assertion is a finding.
+  until a push and a deploy, so the intermediate states between phases never run anywhere. Where
+  two halves must reach the cluster in one deploy, say so in the plan's requirements rather than
+  encoding it in phase order.
+- Commits in a sibling repo go **straight to its `main`** on merge, **staged by name** — the
+  sibling repos are working trees shared with parallel sessions.
 
 ## HelmCharts: render → extract → load
 
@@ -95,7 +76,7 @@ before/after render — first normalising the `deployment.timestamp` pod annotat
 The sandbox has no docker daemon and no `registry:5000` access, so an image change is verified
 **statically**: the exact `ENV`/`COPY` lines and their paths, what the image deliberately does
 *not* bake (an overlay masks whatever sits at its path), and what a downstream image inherits via
-`FROM`. The runtime confirmation is a deploy-gated live check. Record which checks ran and say
-plainly that the build was infeasible; never skip it silently.
+`FROM`. The runtime confirmation lands in the test phase's live checks. Record which checks ran
+and say plainly that the build was infeasible; never skip it silently.
 
 `/work/Ansible` carries no verification recipe of its own; everything above applies unchanged.

@@ -5,16 +5,19 @@ KubeCoder runs per-project dev environments in Kubernetes. Six components live i
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
 bot's twin), the shared **`kubecoder-contracts`** package, and the **vscode-extension** (session
 restore). The chart that deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`;
-the node it runs on is provisioned in `/work/Ansible` — a task that lands in one of those follows
+the node it runs on is provisioned in `/work/Ansible` — a phase that lands in one of those follows
 [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md). The MVP is done;
 the repo runs in maintenance mode.
 
-**Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
-`/dev:run-slice` (the `dev` plugin's; its contract docs ship with the plugin). Do not edit
-application code ad hoc unless the operator explicitly tells you to.
+**Every code change goes through the slice workflow** — `/triage` → `/plan-slice` → `/run-slice`
+(vendored in this repo: skills in `.claude/commands/`, agents in `.claude/agents/`, scripts in
+`tools/ai_workflow/`, contract docs in `docs/conventions/` — start at
+[`docs/conventions/run-loop.md`](docs/conventions/run-loop.md)). Do not edit application code ad
+hoc unless the operator explicitly tells you to.
 
 - Spec repo: ../KubeCoderSpecs
 - Slice testing strategy: docs/operations/slice-test-plan.md
+- Slice doc plan: docs/operations/slice-doc-plan.md
 - Design philosophy: docs/conventions/change-discipline.md
 
 ## Specs + layout
@@ -33,11 +36,12 @@ lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sess
 right before appending. A parallel session's commit that sweeps up your specs files is an
 accident of the shared tree, not another agent working your change.
 
-**HARD RULE: pushing to a remote and deploying to prd always require the operator's *explicit*
-green light.** "Merge with origin", a finished slice, or a green suite is not that green light —
-parallel sessions share these repos and a push rolls dev, from which prd is promoted. Prepare and
-propose, then wait for an unambiguous "push" / "deploy". Mechanics and hazards:
-[`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md).
+**Pushing `main` rolls `kubecoder@dev`; the devlock is the coordination.** Take the spec repo's
+devlock before any push-and-validate cycle (the run loop holds it itself across its test and doc
+phases); under that hold, pushing and rolling dev needs no operator ask. **Deploying to prd
+always requires the operator's explicit green light** — that gate lives in
+[`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md), with the
+mechanics and hazards.
 
 ## Documentation
 

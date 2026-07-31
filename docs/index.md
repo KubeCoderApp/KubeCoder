@@ -35,20 +35,22 @@ runs.)
   provide to be drivable: the manifest, the three `CLAUDE.md` lines, and the host conventions.
 - [conventions/preflight.md](conventions/preflight.md) — `preflight.py`: the `--for triage|plan|run`
   profiles each skill runs as step one, and what each exit code means.
-- [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: how `/plan-slice`'s
-  mechanical half drives fresh plan-writer and plan-reviewer sessions to a reviewed breakdown.
-- [conventions/task-runner.md](conventions/task-runner.md) — `task_runner.py`: the bounded per-task
-  loop, the gates it enforces, and the decision sessions it consults on its own.
-- [conventions/runner-state.md](conventions/runner-state.md) — the runner's run record: `state.json`,
-  `bailout.json` and the exit code are the entire interface a `/run-slice` session reads.
+- [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: the structural
+  write→review round behind `/plan-slice`, and the plan.md / attachments / verification.json
+  format it produces.
+- [conventions/run-loop.md](conventions/run-loop.md) — `run_loop.py`: the phased-plan queue, the
+  per-phase dev round, the consult/test/doc ladder, and the generation bar.
+- [conventions/runner-state.md](conventions/runner-state.md) — the run loop's run record:
+  `state.json`, `bailout.json` and the exit code are the entire interface a `/run-slice` session
+  reads.
 - [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
   sessions over `kc session`, which model each role runs on, and the nested-delegation rule.
 
 KubeCoder-specific:
 
-- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — planning a task whose change
-  lands in HelmCharts, DockerImages or Ansible: what the runner's machinery does not reach, and the
-  verification recipes that replace it.
+- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — phases whose `Target:` is
+  HelmCharts, DockerImages or Ansible: what the loop's rooting covers there, and the per-repo
+  verification recipes that stand in for a manifest gate.
 - [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card exceeds
   its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
   frontmatter format and the card pointer.
@@ -104,17 +106,18 @@ Code and product conventions:
 ## Operations (`operations/`)
 
 - [operations/deploy-operations.md](operations/deploy-operations.md) — the three paths that move
-  KubeCoder onto the cluster and the operator gate in front of all of them. Read with CLAUDE.md's
-  HARD RULE.
+  KubeCoder onto the cluster, the devlock coordination on dev, and the operator gate on prd.
 - [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: what the derived
   release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
 - [operations/deploy-hazards.md](operations/deploy-hazards.md) — the four recurring deploy failure
   modes and the one silent no-op, all following from two structural facts.
-- [operations/slice-test-plan.md](operations/slice-test-plan.md) — the deploy verification `/run-slice`
-  closes out with: the push gate, the devlock lease that serializes dev occupancy (D179), the steps,
-  and how findings route.
+- [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
+  driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
+  route through.
+- [operations/slice-doc-plan.md](operations/slice-doc-plan.md) — the run loop's doc phase: one
+  diff-based writer over the whole slice, the doc surfaces, the gates, and the second dev roll.
 - [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
   change on a running instance: the per-instance matrix, the controller-API path, and the
   wire-proof ≠ UX-proof caution.

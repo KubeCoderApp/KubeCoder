@@ -1,0 +1,56 @@
+# Slice doc plan — the doc phase's procedure
+
+KubeCoder's documentation pass. The run loop's **doc phase** executes this doc: after the test
+phase completes, the driver dispatches one doc-writer session whose instruction is "read this doc
+and execute it". This is the slice's **only** prose-doc writer — the executors were told to write
+none — so every doc surface the slice's behavior touches is updated here, once, with the whole
+shipped behavior in view.
+
+## 1. Inputs
+
+- **The slice's diff** — the dispatch names the range(s) (`git diff <slice-base>..HEAD`, per
+  repo). The diff is the work list: docs are written from what actually shipped, never from the
+  plan's intent.
+- **The plan doc** — its done-records say what settled beyond the plan's text; its
+  requirements/rulings section carries the operator's decisions worth lodging.
+- **`verification.json`** — checked off by the test phase; a criterion's evidence often names the
+  behavior a page must describe.
+
+## 2. The pass — one writer, whole-slice view
+
+Walk the diff and collect every affected doc surface, then update them all in a single pass:
+
+1. **The user-facing manual** (`manual/`, D158). The binding rule is
+   [operator-manual.md](../conventions/operator-manual.md): a slice that changed user-visible
+   behavior — `config.yaml`/`project.yaml` keys, bot controls, `kc` commands, sync/lifecycle
+   semantics — updates the manual page that covers it. The manual restates freely; ground every
+   behavioral claim in the source before writing it.
+2. **The dev docs** (`docs/` at every affected scope — root and per-subproject). The rules are
+   [documentation-model.md](../documentation-model.md): small topic docs, one fact stated once,
+   the index a pure fan-out. Delete or narrow claims the slice falsified; state the current
+   design as if it had always been true — no supersession notices, no change narration.
+3. **Decisions.** A decision the slice established (a new invariant, a changed convention) lands
+   in the owning topic doc with a `DNNN` anchor and one line in the spec repo's `decisions.md`
+   index, per the documentation model.
+4. **Generated reference surfaces** (contracts projection, CLI reference) are already current —
+   the phase gates enforced them. Do not regenerate by hand; a stale one here is a finding for
+   your verdict, not silent repair work.
+
+## 3. Gates
+
+Run what the changes touch:
+
+- `kc project test --project manual` — the `mkdocs build --strict` gate; a broken anchor or
+  nav entry fails it.
+- The affected components' gates where doc-comment surfaces or doc-adjacent code changed.
+
+Mechanical suite breakage goes to the `test-fixer` sub-agent; anything non-mechanical is a
+`question`/`blocked` hand-back, never a workaround.
+
+## 4. Landing it — the second dev roll
+
+Commit on `main` (specs-repo edits staged **by name**). The driver still holds the devlock: push
+per [slice-test-plan.md](slice-test-plan.md) §2's mechanics (fetch/rebase — the `rebase-agent`
+for conflicts — re-validate, push, `track_build.py`). The resulting dev roll for public doc
+changes is an accepted cost; the manual image (`kubecoder-manual`) only reaches
+`https://kubecoder.home/help/` through it. prd stays untouched, as everywhere.
