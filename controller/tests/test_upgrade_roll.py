@@ -61,6 +61,10 @@ REPO = "pvginkel/DesignAssistant"
 # The previous deployment's id — shaped like the real one (the chart's UTC helm-render stamp), since
 # the id is opaque and compared verbatim.
 OLD = "2026-07-01 08:00:00Z"
+# Every cross-thread wait in the lifespan tests below is bounded by this. The suite configures no
+# pytest timeout, so an unbounded wait would HANG the run on the very regression those tests exist
+# to catch (a re-awaited roll never reaches the release) instead of failing it.
+WAIT = 10.0
 
 
 # --- harness -------------------------------------------------------------------------------
@@ -210,7 +214,8 @@ class RecordingExecutor(InlineExecutor):
 class BlockingRoll:
     """Stands in for :meth:`UpgradeRollService.roll` in the lifespan, holding the pass open until
     the test releases it — the seam that makes "the startup does not wait for it" and "the teardown
-    does" observable. Every wait here blocks on an ``Event``, so nothing sleeps or polls."""
+    does" observable. Every wait here blocks on an ``Event`` (bounded by ``WAIT``), so nothing
+    sleeps or polls."""
 
     def __init__(self, executor: RecordingExecutor) -> None:
         # The executor the pass's start() ops submit to — one of the things the teardown closes.
@@ -222,7 +227,7 @@ class BlockingRoll:
 
     def roll(self) -> None:
         self.entered.set()
-        self.release.wait()
+        self.release.wait(WAIT)
         self.saw_executor_alive = not self._executor.shut_down
         self.finished.set()
 
@@ -253,7 +258,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     # spawned as a BACKGROUND pass behind the socket bind. Leaving the lifespan joins that pass, so
     # the assertions below read a completed roll with no sleep and no poll.
     with TestClient(create_app(context)) as client:
-        assert client.get("/healthz").status_code == 200  # the app serves WHILE the fleet rolls
+        assert client.get("/healthz").status_code == 200
 
     assert sorted(_pod_deletes(core)) == sorted(stale)  # the current env is NOT touched
     for env_id in stale:
@@ -1134,15 +1139,14 @@ def test_cause_names_a_k8s_failure_caps_every_type_and_leaves_a_problem_alone() 
 def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-13, the two guards that are CORRECTNESS and survive the move behind the socket bind:
+    # CT-13, the two guards that are CORRECTNESS:
     #   - the pass runs AFTER watch.start() warmed the cache — hoist it above and every env reads
     #     pod-less, so the stale env below would NOT be rolled (a missed roll, the exact hole the
     #     slice closes). The delete + recreate assertion fails on a swapped order.
     #   - the recovery kick's own ordering guard still holds: a healthy running env past grace is
     #     not mass-errored, and the roll does not error it either.
-    # The third guard — the pass ahead of the notification dial — is deliberately gone: the
-    # subscriber set self-heals through on_env_changed, so it was efficiency, not correctness, and
-    # a background pass cannot precede the dial.
+    # The pass carries no ordering against the notification dial: the subscriber set converges
+    # through on_env_changed.
     past_grace = datetime.now(UTC) - timedelta(seconds=GRACE + 10)
     core = FakeCoreV1()
     write_env(metadata_store, "env-stale", REPO, op=EnvOp.start, op_set_at=past_grace)
@@ -1179,13 +1183,11 @@ def test_the_startup_does_not_wait_for_the_roll(
     context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
 
     with TestClient(create_app(context)) as client:
-        roll.entered.wait()  # the pass really is in flight…
-        assert not roll.finished.is_set()
+        assert roll.entered.wait(WAIT)
+        assert not roll.finished.is_set()  # the pass really is in flight…
         assert client.get("/healthz").status_code == 200  # …and the controller already serves
         assert client.get("/readyz").status_code == 200  # readiness never waits for the roll
         roll.release.set()
-
-    assert roll.finished.is_set()  # leaving the lifespan joined the pass
 
 
 def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
@@ -1203,7 +1205,7 @@ def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
     context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
     client = TestClient(create_app(context))
     client.__enter__()
-    roll.entered.wait()
+    assert roll.entered.wait(WAIT)
     torn_down = threading.Event()
 
     def _shutdown() -> None:
@@ -1214,7 +1216,7 @@ def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
     shutdown.start()
     assert not torn_down.is_set()  # the teardown cannot get past the join…
     roll.release.set()
-    shutdown.join()
+    shutdown.join(WAIT)
 
     assert torn_down.is_set()
     assert roll.saw_executor_alive  # …and the pass finished against a LIVE executor…

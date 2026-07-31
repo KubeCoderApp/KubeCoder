@@ -305,8 +305,7 @@ class UpgradeRollService:
     against the pre-roll world and any teardown it resumes is already in flight and visible to gate
     3). It is the lifespan's one **background** pass: O(fleet) work runs behind uvicorn's socket
     bind, so the controller answers probes while it rolls, and the subscriber set converges through
-    ``on_env_changed`` rather than by ordering the pass ahead of the dial. See
-    ``architecture/wiring.md``.
+    ``on_env_changed``. See ``architecture/wiring.md``.
 
     It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
     executor, and that bring-up rides the pod's termination grace exactly as the full-sync restart
@@ -425,12 +424,12 @@ class UpgradeRollService:
         # again the error is re-recorded (CT-10).
         if meta.op not in BRINGUP_OPS:
             return _Outcome.converging_down
-        # Gate 3 — no async job is in flight for it. At boot this is normally ``None``; the gate
-        # exists because the recovery kick that runs immediately before this pass CAN submit a
-        # teardown (delete-resume), and because a later reordering must not silently start fighting
-        # a live job. It sits BEFORE the stamp compare on purpose and stays there: whatever the
-        # stamp says, an env with a live job is not rolled. The stamp only decides which of the two
-        # skips this is — benign, or the invariant's loud exception.
+        # Gate 3 — no async job is in flight for it. Two sources feed it: the recovery kick that
+        # runs immediately before this pass CAN submit a teardown (delete-resume), and — the pass
+        # running behind the socket bind — any mutating surface-① op the operator issues against an
+        # env the walk has not reached yet. It sits BEFORE the stamp compare on purpose and stays
+        # there: whatever the stamp says, an env with a live job is not rolled. The stamp only
+        # decides which of the two skips this is — benign, or the invariant's loud exception.
         if self._env_service.job_in_flight(env_id) is not None:
             return self._skip_in_flight(env_id, pod.deployment_id)
         # Gate 4 — its pod's stamped deployment id differs from this controller's own. A MISSING

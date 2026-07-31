@@ -141,8 +141,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         #     roll refreshes op_set_at via set_op) and any teardown it resumes is already in flight
         #     and visible to the roll's job-in-flight gate. The two act on disjoint sets, so this is
         #     legibility, not a race.
-        # It no longer precedes notifications.start(): the subscriber set self-heals through
-        # on_env_changed, so that ordering was efficiency and log hygiene, never correctness.
+        # Its position relative to notifications.start() carries nothing: the subscriber set
+        # converges through on_env_changed. The open socket does reach the pass, though — a mutating
+        # surface-① op can take an env's job slot ahead of the walk, and gate 3 then skips that env
+        # (loudly, if its pod is stale) rather than fighting the job.
         roll = asyncio.create_task(_run_upgrade_roll(context))
         try:
             yield
