@@ -1317,6 +1317,57 @@ func TestDispatchCexecShortCircuit(t *testing.T) {
 	}
 }
 
+// Slice 125: invoked as `cexecd`, dispatch runs the tool-sidecar exec daemon with argv[1:] verbatim
+// (the socket path the composer authors) and maps its result the way the `worker` arm does — nil →
+// 0, error → 1, NEVER the cobra usage→2 path. It builds no cobra tree and it never serves the env
+// daemon: the two daemon names are distinct exact matches.
+func TestDispatchExecDaemonName(t *testing.T) {
+	cases := []struct {
+		name     string
+		argv     []string
+		runErr   error
+		wantArgs []string
+		wantCode int
+	}{
+		{"bare name", []string{"cexecd", "/run/kubecoder/exec/tool.sock"}, nil, []string{"/run/kubecoder/exec/tool.sock"}, 0},
+		{"full path", []string{"/kubecoderenvtools/bin/cexecd", "/kubecoderenvtools/var/kaniko.sock"}, nil, []string{"/kubecoderenvtools/var/kaniko.sock"}, 0},
+		{"failure → exit 1", []string{"cexecd", "/bad"}, errTest, []string{"/bad"}, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origExecd, origRun, origCexec := runExecDaemon, runServe, cexecRun
+			t.Cleanup(func() { runExecDaemon, runServe, cexecRun = origExecd, origRun, origCexec })
+			var gotArgs []string
+			ran := 0
+			runExecDaemon = func(args []string) error { ran++; gotArgs = args; return c.runErr }
+			served := false
+			runServe = func() error { served = true; return nil }
+			cexecd := false
+			cexecRun = func(cexec.Deps, []string) int { cexecd = true; return 0 }
+
+			code, exited, _ := runDispatch(t, c.argv)
+			if !exited {
+				t.Fatalf("dispatch(%v) did not call exit", c.argv)
+			}
+			if ran != 1 {
+				t.Errorf("dispatch(%v) ran the exec daemon %d times, want exactly 1", c.argv, ran)
+			}
+			if served {
+				t.Errorf("dispatch(%v) served the env daemon — `cexecd` is a different mode", c.argv)
+			}
+			if cexecd {
+				t.Errorf("dispatch(%v) fell into the cexec CLIENT arm; the symlink match is exact", c.argv)
+			}
+			if !equalSlice(gotArgs, c.wantArgs) {
+				t.Errorf("dispatch(%v) passed the exec daemon %#v, want %#v (verbatim argv[1:])", c.argv, gotArgs, c.wantArgs)
+			}
+			if code != c.wantCode {
+				t.Errorf("dispatch(%v) exit = %d, want %d", c.argv, code, c.wantCode)
+			}
+		})
+	}
+}
+
 // TS-01: an empty argv (only reachable from a test) must NOT panic — it routes to the CLI arm and
 // never serves.
 func TestDispatchEmptyArgvRoutesToCLI(t *testing.T) {

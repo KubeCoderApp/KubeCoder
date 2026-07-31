@@ -12,6 +12,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
+	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -33,6 +34,9 @@ var exit = os.Exit
 // a test swaps the seam for a fake that records its inputs or returns a scripted exit code.
 var (
 	runServe = run
+	// runExecDaemon is the `cexecd` arm's seam (slice 125): the in-pod exec daemon a tool sidecar
+	// runs as its container command, binding the socket path passed as its single argument.
+	runExecDaemon = execsock.RunDaemon
 	// connectSession is the ONE interactive connect entrypoint: bare `kc session` plus its
 	// --new/--ui modes, which the RunE resolves into the sessioncli.ConnectMode it passes here.
 	connectSession = sessioncli.Connect
@@ -81,9 +85,25 @@ var (
 // isCexecSymlink reports whether the binary was invoked through the slice-017 `cexec` symlink
 // (basename of argv[0] is `cexec`). This is checked BEFORE cobra construction/resolution (WK-07):
 // the symlink argv carries the container as the first arg after argv[0], with no `worker`/`cexec`
-// command token, so cobra would misresolve it.
+// command token, so cobra would misresolve it. It is an exact `==`, so the `cexecd` daemon name
+// (which shares the prefix) can never fall into the client arm.
 func isCexecSymlink(argv0 string) bool {
 	return filepath.Base(argv0) == "cexec"
+}
+
+// execDaemonName is the invocation name that selects the tool-sidecar exec daemon (D125). It is the
+// argv[0] the pod composer authors as a tool container's command, with the socket path to bind as
+// its single argument.
+const execDaemonName = "cexecd"
+
+// isExecDaemonInvocation reports whether argv selects the exec daemon: basename(argv[0]) is EXACTLY
+// `cexecd`. Exact, like the `worker` match, so an unknown basename can never fall through to a
+// daemon. An empty argv (only reachable from a test) is not the daemon.
+func isExecDaemonInvocation(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return filepath.Base(argv[0]) == execDaemonName
 }
 
 // newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached

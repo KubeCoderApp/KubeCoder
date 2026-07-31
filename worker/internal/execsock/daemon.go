@@ -1,0 +1,321 @@
+package execsock
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+// socketMode is what the daemon chmods its socket to after binding. Connecting to a unix socket
+// needs WRITE permission on it, and the isolated build tool's daemon runs as root while its client
+// is uid 1000 — a root-created socket under the default umask grants the group none, so the mode is
+// set explicitly rather than inherited from whatever umask the container started with. Setting the
+// umask instead would be wrong: children of this daemon inherit it and would create their build
+// output with it. World-writable is the honest expression of the design's own policy — the socket
+// exists only where its volume is mounted, and filesystem reachability is the whole boundary; there
+// is no peer-credential check, token or uid gate on it.
+const socketMode = 0o666
+
+// RunDaemon is the `cexecd` invocation name's arm (D125): it binds the exec socket named by args
+// and serves it until SIGTERM/SIGINT. Serving is what holds the tool container open — the daemon IS
+// the container's foreground process, which is what retires the keep-alive it replaces.
+//
+// It reaps its own children and nothing else: the env pod shares one PID namespace across every
+// container (D117), so this process is never pid 1 and an orphan is the infrastructure container's
+// to collect.
+func RunDaemon(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: cexecd <socket-path> (got %d arguments)", len(args))
+	}
+	srv, err := Listen(args[0])
+	if err != nil {
+		return err
+	}
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sig)
+	served := make(chan struct{})
+	defer close(served)
+	go func() {
+		select {
+		case <-sig:
+			_ = srv.Close()
+		case <-served:
+		}
+	}()
+
+	slog.Info("exec daemon serving", "socket", args[0])
+	return srv.Serve()
+}
+
+// Server is one container's exec socket.
+type Server struct {
+	ln *net.UnixListener
+	wg sync.WaitGroup
+}
+
+// Listen binds the exec socket at path. Binding is unlink-then-bind: a container restart leaves the
+// previous socket file behind in a volume that outlives it, so the daemon has to claim its path
+// rather than fail on it.
+//
+// The mode is set after the bind, which leaves a window in which the socket exists unconnectable.
+// That window is at daemon startup, before the container is running anything a client can reach it
+// through, and the alternative (a process-wide umask) would follow every command the daemon later
+// spawns.
+func Listen(path string) (*Server, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale exec socket %s: %w", path, err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, socketMode); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("set exec socket mode: %w", err)
+	}
+	return &Server{ln: ln.(*net.UnixListener)}, nil
+}
+
+// Serve accepts connections until Close, serving each on its own goroutine, and returns once every
+// in-flight command has finished. A daemon that outlives one client goes back to accepting.
+func (s *Server) Serve() error {
+	for {
+		c, err := s.ln.AcceptUnix()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				break
+			}
+			return err
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			serveConn(c)
+		}()
+	}
+	s.wg.Wait()
+	return nil
+}
+
+// Close stops accepting. Go's unix listener removes the socket file as it closes.
+func (s *Server) Close() error { return s.ln.Close() }
+
+// serveConn runs the one command a connection carries, from the request through to the final status.
+func serveConn(c *net.UnixConn) {
+	defer func() { _ = c.Close() }()
+
+	var req Request
+	fds, err := readFrame(c, &req)
+	if err != nil {
+		// The client vanished or spoke nonsense before the command existed; there is nobody left to
+		// tell about a read failure, and nothing was started.
+		slog.Warn("exec request could not be read", "error", err)
+		return
+	}
+
+	proc, fail := startProcess(req, fds)
+	if fail != nil {
+		slog.Warn("exec command did not start", "reason", fail.Reason, "error", fail.Message)
+		if err := writeFrame(c, Reply{Kind: ReplyFailed, Reason: fail.Reason, Error: fail.Message}, nil); err != nil {
+			slog.Warn("exec failure reply could not be sent", "error", err)
+		}
+		return
+	}
+
+	// The argv is deliberately NOT logged: it carries the caller's command body, which for the `-s`
+	// script form is an arbitrary script. The executable, the working directory and the outcome are
+	// what the daemon has to say about a command.
+	slog.Info("exec command started", "argv0", req.Argv[0], "dir", req.Dir, "tty", req.TTY, "pid", proc.cmd.Process.Pid)
+
+	var startFDs []int
+	if proc.master != nil {
+		startFDs = []int{int(proc.master.Fd())}
+	}
+	sendErr := writeFrame(c, Reply{Kind: ReplyStarted}, startFDs)
+	if proc.master != nil {
+		// The daemon must not keep a copy of a stream it has handed on: a retained master keeps the
+		// pty open after the child exits, so the client's read never ends.
+		_ = proc.master.Close()
+	}
+	if sendErr != nil {
+		slog.Warn("exec started reply could not be sent", "error", sendErr)
+		killGroup(proc.cmd.Process.Pid)
+		_ = proc.cmd.Wait()
+		return
+	}
+
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		_ = proc.cmd.Wait()
+	}()
+
+	// The client disconnecting ends the command. Nothing is sent after the request, so this read
+	// exists only to observe the connection ending; anything that does arrive is discarded.
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		buf := make([]byte, 64)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-exited:
+		st := status(proc.cmd.ProcessState)
+		slog.Info("exec command finished", "pid", proc.cmd.Process.Pid, "signaled", st.Signaled, "signal", st.Signal, "code", st.Code)
+		rep := Reply{Kind: ReplyExited, Signaled: st.Signaled, Signal: st.Signal, Code: st.Code}
+		if err := writeFrame(c, rep, nil); err != nil {
+			slog.Warn("exec status reply could not be sent", "error", err)
+		}
+	case <-gone:
+		slog.Info("exec client disconnected; killing the command's process group", "pid", proc.cmd.Process.Pid)
+		killGroup(proc.cmd.Process.Pid)
+		<-exited
+	}
+}
+
+// process is a started command plus, for a terminal command, the daemon's copy of the pty master
+// until it has been handed to the client.
+type process struct {
+	cmd    *exec.Cmd
+	master *os.File
+}
+
+// failure is a ReplyFailed in the making: what went wrong, and which class it belongs to.
+type failure struct {
+	Reason  FailReason
+	Message string
+}
+
+func failf(reason FailReason, format string, args ...any) *failure {
+	return &failure{Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+// startProcess starts the request's command in this container. It takes ownership of fds: every
+// return path has closed the daemon's copy of each one, because a retained duplicate of a stream
+// handed to the child is what silently breaks end-of-input propagation.
+//
+// The child is given a process group of its own — through Setsid for a terminal command, which also
+// makes it the session leader that can claim the pty, and through Setpgid otherwise — so that
+// killing it on a client disconnect reaches its descendants and not just the shell.
+func startProcess(req Request, fds []int) (*process, *failure) {
+	files := make([]*os.File, len(fds))
+	for i, fd := range fds {
+		files[i] = os.NewFile(uintptr(fd), fmt.Sprintf("execsock-fd-%d", i))
+	}
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+
+	if len(req.Argv) == 0 {
+		return nil, failf(FailSetup, "exec request carries no command")
+	}
+	for _, kv := range req.Env {
+		if !strings.Contains(kv, "=") {
+			return nil, failf(FailSetup, "exec request carries a malformed environment entry %q", kv)
+		}
+	}
+	if req.TTY && len(files) != 0 {
+		return nil, failf(FailSetup, "exec request asked for a terminal and passed %d descriptors; a terminal request passes none", len(files))
+	}
+	if !req.TTY && len(files) != 3 {
+		return nil, failf(FailSetup, "exec request passed %d descriptors; a request without a terminal passes stdin, stdout and stderr", len(files))
+	}
+
+	// The executable is resolved against the DAEMON's own PATH, which is the tool image's: the
+	// request's environment is a layer over the container's, and PATH is denylisted from the mirror
+	// precisely so the image's own value wins.
+	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
+	cmd.Dir = req.Dir
+	cmd.Env = layerEnv(os.Environ(), req.Env)
+
+	if !req.TTY {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			return nil, failf(FailStart, "%s", err)
+		}
+		return &process{cmd: cmd}, nil
+	}
+
+	master, slave, err := openPTY()
+	if err != nil {
+		return nil, failf(FailSetup, "%s", err)
+	}
+	defer func() { _ = slave.Close() }()
+	if err := setWinsize(master, req.Rows, req.Cols); err != nil {
+		_ = master.Close()
+		return nil, failf(FailSetup, "%s", err)
+	}
+	// The child sees a real terminal on all three streams, so stderr is merged onto it exactly as a
+	// remote pty merged it before. Ctty is the descriptor number in the CHILD, after os/exec has
+	// duplicated the slave onto 0, 1 and 2.
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		_ = master.Close()
+		return nil, failf(FailStart, "%s", err)
+	}
+	return &process{cmd: cmd, master: master}, nil
+}
+
+// layerEnv applies the request's "K=V" pairs OVER the daemon's own container environment: a name
+// the container already sets is replaced in place, a new one is appended, and everything else is
+// carried through untouched. This is the rule the whole transport rests on — `cexec` sends a
+// deliberate subset and cannot know the container's own environment, so a daemon that replaced it
+// would strip the target's native PATH, its kubelet-set KUBECODER_* block and every image- or
+// catalog-declared variable.
+func layerEnv(base, over []string) []string {
+	out := make([]string, len(base))
+	copy(out, base)
+	at := make(map[string]int, len(base))
+	for i, kv := range base {
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			at[name] = i
+		}
+	}
+	for _, kv := range over {
+		name, _, _ := strings.Cut(kv, "=")
+		if i, ok := at[name]; ok {
+			out[i] = kv
+			continue
+		}
+		at[name] = len(out)
+		out = append(out, kv)
+	}
+	return out
+}
+
+// killGroup kills the command's whole process group, which is what a client disconnect means. The
+// child leads its own group, so the negated pid addresses it and its descendants. A kill that finds
+// nothing is the ordinary race of a command that exited between the select and the signal.
+func killGroup(pid int) {
+	_ = unix.Kill(-pid, unix.SIGKILL)
+}
+
+// status reads the command's final disposition off its wait status: a signal-killed command reports
+// the signal, anything else its exit code.
+func status(st *os.ProcessState) Status {
+	if ws, ok := st.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return Status{Signaled: true, Signal: int(ws.Signal())}
+	}
+	return Status{Code: st.ExitCode()}
+}

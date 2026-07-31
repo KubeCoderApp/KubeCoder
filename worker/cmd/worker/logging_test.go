@@ -81,6 +81,23 @@ func TestDispatchDaemonKeepsSlog(t *testing.T) {
 	}
 }
 
+// The exec daemon is a DAEMON, so it keeps the logging channel (D155): `cexecd` serves a socket and
+// logs what it starts and how it ended, while the `cexec` client on the other end of that socket
+// stays on the dead handler.
+func TestDispatchExecDaemonKeepsSlog(t *testing.T) {
+	origExecd := runExecDaemon
+	t.Cleanup(func() { runExecDaemon = origExecd })
+	runExecDaemon = func([]string) error { return nil }
+
+	_, _, logger := runDispatch(t, []string{"cexecd", "/run/kubecoder/exec/tool.sock"})
+	if !logger.Enabled(context.Background(), slog.LevelInfo) {
+		t.Error("dispatch(cexecd) left slog disabled at Info; the exec daemon is a daemon and logs")
+	}
+	if _, ok := logger.Handler().(*slog.TextHandler); !ok {
+		t.Errorf("dispatch(cexecd) installed a %T; a daemon logs through a text handler", logger.Handler())
+	}
+}
+
 // The daemon channel's SINK: a record actually lands, in the text format, at Info.
 func TestModeHandlerDaemonWritesTextRecords(t *testing.T) {
 	var buf bytes.Buffer

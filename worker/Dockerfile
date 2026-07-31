@@ -36,15 +36,17 @@ COPY worker/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
     go build -ldflags="-s -w" -o /out/bin/worker ./cmd/worker
 
-# Bake the relative cexec + kc symlinks into the staged bin/ dir. The target is the bare relative
-# name `worker` (not an absolute path), so the links are mount-path-agnostic and a tree COPY into the
-# scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile).
-RUN cd /out/bin && ln -s worker cexec && ln -s worker kc
+# Bake the relative cexec + cexecd + kc symlinks into the staged bin/ dir. The target is the bare
+# relative name `worker` (not an absolute path), so the links are mount-path-agnostic and a tree COPY
+# into the scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile). `cexecd` is
+# the exec daemon a tool sidecar runs as its container command; the composer launches it by that name
+# because the mode is the argv[0] basename (D125).
+RUN cd /out/bin && ln -s worker cexec && ln -s worker cexecd && ln -s worker kc
 
 # ---- ship: a self-contained scratch ImageVolume ---------------------------------------
 FROM scratch
 
-# A tree COPY of the staged bin/ preserves the relative cexec symlink.
+# A tree COPY of the staged bin/ preserves the relative symlinks.
 COPY --from=build /out/bin /bin
 # The packaged extension rides from the kaniko build context (repo root) into the image.
 COPY worker/build/extension.vsix /share/extension.vsix

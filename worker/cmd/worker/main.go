@@ -1,7 +1,8 @@
 // Command worker is the single static Go binary that selects its mode from its argv[0] basename
-// (D125): invoked as `worker` it runs the env server (the daemon); invoked as `cexec` it is the
-// cexec short-circuit; invoked under any other name (canonically `kc`) it is the user-facing
-// connect/exec CLI. dispatch (below) owns that selection.
+// (D125): invoked as `worker` it runs the env server (the daemon); invoked as `cexecd` it runs the
+// tool-sidecar exec daemon, serving the exec socket named by its single argument; invoked as
+// `cexec` it is the cexec short-circuit; invoked under any other name (canonically `kc`) it is the
+// user-facing connect/exec CLI. dispatch (below) owns that selection.
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
 // control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
@@ -24,8 +25,9 @@
 // worker itself writes no tasks file.
 //
 // slog is the DAEMON's channel (D155): dispatch installs a text handler at Info on stderr for the
-// `worker` name and a fully silent handler for every other arm, so the `kc` CLI (cobra tree and
-// cexec symlink alike) emits no log records and speaks to the user on stdout/stderr only.
+// two daemon names (`worker` and `cexecd`) and a fully silent handler for every other arm, so the
+// `kc` CLI (cobra tree and cexec symlink alike) emits no log records and speaks to the user on
+// stdout/stderr only.
 package main
 
 import (
@@ -80,7 +82,8 @@ func main() {
 // interleave with the terse status output).
 func dispatch(argv []string) {
 	daemon := isDaemonInvocation(argv)
-	slog.SetDefault(slog.New(modeHandler(daemon, os.Stderr)))
+	execDaemon := isExecDaemonInvocation(argv)
+	slog.SetDefault(slog.New(modeHandler(daemon || execDaemon, os.Stderr)))
 
 	// cexec symlink short-circuit (D079): checked BEFORE the basename switch and cobra, because the
 	// symlink argv carries the container as the first arg after argv[0] with no command token, so
@@ -99,6 +102,20 @@ func dispatch(argv []string) {
 	if daemon {
 		if err := runServe(); err != nil {
 			slog.Error("worker failed", "error", err)
+			exit(1)
+			return
+		}
+		exit(0)
+		return
+	}
+
+	// The `cexecd` invocation name is the tool-sidecar exec daemon (slice 125): it binds the exec
+	// socket named by its single argument and serves it until SIGTERM, which is what holds the tool
+	// container open. Like the `worker` arm it builds no cobra tree and maps a failure to exit 1
+	// EXPLICITLY, so a daemon failure can never collapse into cobra's usage→2 path.
+	if execDaemon {
+		if err := runExecDaemon(argv[1:]); err != nil {
+			slog.Error("exec daemon failed", "error", err)
 			exit(1)
 			return
 		}
@@ -140,10 +157,11 @@ func isDaemonInvocation(argv []string) bool {
 	return filepath.Base(argv[0]) == "worker"
 }
 
-// modeHandler returns the logging channel for the selected mode (D155): the daemon logs — a text
+// modeHandler returns the logging channel for the selected mode (D155): a daemon logs — a text
 // handler at Info, on w (os.Stderr in production, unchanged in level, destination, and format) — and
-// every other mode gets the silent channel. w is a parameter so a test can assert what each channel
-// actually writes to its sink.
+// every other mode gets the silent channel. BOTH daemons take the live channel: the env daemon and
+// the `cexecd` exec daemon are servers, while `cexec` and `kc` keep the dead handler. w is a
+// parameter so a test can assert what each channel actually writes to its sink.
 func modeHandler(daemon bool, w io.Writer) slog.Handler {
 	if daemon {
 		return slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
