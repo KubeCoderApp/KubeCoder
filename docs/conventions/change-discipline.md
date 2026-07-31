@@ -2,17 +2,24 @@
 
 KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the VS
 Code extension are developed and deployed as one set, and every deploy restarts every running
-environment in the stage it rolls
-([deploy-operations.md](../operations/deploy-operations.md)) — so a live **controller and worker**
-were always built from the same commit. That fact licenses the discipline below, which the whole
-codebase leans on.
+environment in the stage it rolls ([deploy-operations.md](../operations/deploy-operations.md)) — so
+a pair whose halves were built at different times is a state the system **closes**, never one it
+accommodates. That fact licenses the discipline below, which the whole codebase leans on.
 
-The bot and the MCP adapter are the qualification: they are their own Deployments and roll
-independently of the controller's, so for the length of a rollout a newer half really does talk to a
-surviving older one. That is a **deploy-sequencing** hazard, not a licence to keep a compatibility
-shim alive — adding or removing a required field on the controller↔bot contract is sequenced, never
-softened into optional-with-default (D170). The window, what bounds it and how to land such a change
-through it: [deploy-hazards.md](../operations/deploy-hazards.md).
+Two windows exist while it closes, and neither one buys a shim.
+
+- **Controller↔worker**: the boot upgrade roll walks the fleet *behind* the new controller's socket
+  bind, so until the walk reaches an env, that env runs the previous deployment's worker against the
+  new controller ([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md)). The walk is
+  what closes it, and an env it could not roll is reported rather than tolerated.
+- **Controller↔bot and controller↔MCP**: those are their own Deployments and roll independently of
+  the controller's, so for the length of a rollout a newer half really does talk to a surviving
+  older one.
+
+Both are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
+contract is sequenced, never softened into optional-with-default (D170); what bounds the window and
+how to land such a change through it is
+[deploy-hazards.md](../operations/deploy-hazards.md).
 
 ## Clean breaking changes
 
