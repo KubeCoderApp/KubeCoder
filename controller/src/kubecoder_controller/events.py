@@ -4,7 +4,8 @@ Two collaborators:
 
 - :class:`EventEmitter` — fan-out ``POST`` of each event to every configured callback URL with
   ``Authorization: Bearer <callback-secret>``; at-least-once, retried with backoff, then
-  dropped (the bot reconciles via ``GET /environments`` — D024). A background thread drains a
+  dropped (the bot reconciles via ``GET /environments`` — D024), except that a deterministic
+  client error is dropped on the first response. A background thread drains a
   queue so a slow/failing sink never blocks the watch or the request path. Events are
   idempotent by ``id`` (a uuid) so a redelivery is a no-op for the sink (D025).
 
@@ -52,6 +53,9 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 0.5
 POST_TIMEOUT_SECONDS = 10.0
+# The only two 4xx a sink can answer differently a moment later. Every other client error is a
+# verdict on the payload itself, and the retry re-posts a byte-identical body.
+_RETRYABLE_CLIENT_ERRORS = frozenset({408, 429})
 _SENTINEL = object()
 
 
@@ -126,6 +130,15 @@ class EventEmitter:
             try:
                 status = self._send(url, body, headers)
                 if 200 <= status < 300:
+                    return
+                if 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
+                    logger.error(
+                        "dropping event %s → %s: %s — a deterministic client error, "
+                        "retrying cannot change it",
+                        eid,
+                        url,
+                        status,
+                    )
                     return
                 logger.warning("event %s → %s returned %s (try %d)", eid, url, status, attempt)
             except Exception as exc:  # noqa: BLE001 — transport failure; retry then drop

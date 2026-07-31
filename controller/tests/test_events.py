@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
+
+import pytest
 
 from kubecoder_contracts import (
     EnvironmentDeletedData,
@@ -1112,6 +1115,73 @@ def test_deliver_drops_after_max_attempts() -> None:
     )
     emitter.deliver(_envelope())  # never raises
     assert attempts["n"] == 4
+
+
+def test_deliver_drops_a_deterministic_4xx_on_the_first_response(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The 085-rollout shape: a new bot answers a surviving old controller's payload with the
+    # `400 malformed event` it will answer every time.
+    attempts = {"n": 0}
+    slept: list[float] = []
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        attempts["n"] += 1
+        return 400
+
+    emitter = EventEmitter(["http://a/cb"], None, send=send, sleep=slept.append)
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.events"):
+        emitter.deliver(_envelope())
+
+    assert attempts["n"] == 1
+    assert slept == []  # no backoff spent on an answer that cannot change
+    dropped = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(dropped) == 1
+    assert "400" in dropped[0].getMessage()
+    assert "evt-1" in dropped[0].getMessage()
+    assert len(caplog.records) == 1  # the drop line is the whole story, no retry warnings
+
+
+def test_a_deterministic_4xx_on_one_sink_still_delivers_to_the_others() -> None:
+    seen: list[str] = []
+
+    def send(url: str, _body: str, _headers: dict[str, str]) -> int:
+        seen.append(url)
+        return 400 if url == "http://a/cb" else 200
+
+    emitter = EventEmitter(["http://a/cb", "http://b/cb"], None, send=send, sleep=lambda _s: None)
+    emitter.deliver(_envelope())
+
+    assert seen == ["http://a/cb", "http://b/cb"]
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_deliver_keeps_the_ladder_for_a_non_deterministic_4xx(status: int) -> None:
+    attempts = {"n": 0}
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        attempts["n"] += 1
+        return status
+
+    emitter = EventEmitter(
+        ["http://a/cb"], None, send=send, max_attempts=3, sleep=lambda _s: None
+    )
+    emitter.deliver(_envelope())
+    assert attempts["n"] == 3
+
+
+def test_deliver_keeps_the_ladder_for_a_5xx() -> None:
+    attempts = {"n": 0}
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        attempts["n"] += 1
+        return 500
+
+    emitter = EventEmitter(
+        ["http://a/cb"], None, send=send, max_attempts=3, sleep=lambda _s: None
+    )
+    emitter.deliver(_envelope())
+    assert attempts["n"] == 3
 
 
 def test_disabled_emitter_is_noop() -> None:
