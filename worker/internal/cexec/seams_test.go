@@ -85,18 +85,25 @@ func (p *pipedTransport) exec(t *testing.T) func(ExecPlan) (execsock.Status, err
 
 // realDeps wires Run onto a real daemon: the target is reachable through the socket, runs `sh`, and
 // declares skip-parity so the REAL preflight probe (also a real round-trip over the same socket)
-// stays quiet about the sandbox's own passwd/HOME shape.
+// stays quiet about the sandbox's own passwd/HOME shape. Pwd/Home default to a real temp dir rather
+// than an assumed-to-exist absolute path, so a caller that forgets to override them still gets a
+// directory the exec daemon can actually chdir into; callers that need a specific (or deliberately
+// missing) directory still set d.Pwd/d.Home themselves afterward.
 func realDeps(t *testing.T, socket string, tr *pipedTransport) (Deps, *strings.Builder) {
 	t.Helper()
 	var errb strings.Builder
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
 	return Deps{
 		Stdin:      strings.NewReader(""),
 		Out:        io.Discard,
 		Err:        &errb,
 		Term:       func() TermState { return TermState{} },
 		Env:        map[string]string{},
-		Pwd:        "/work",
-		Home:       "/work",
+		Pwd:        dir,
+		Home:       dir,
 		Activation: activation(map[string]activationEntry{"tool": {ExecSocket: socket, Shell: "sh", SkipParityChecks: true}}),
 		Probe:      probeExec,
 		Exec:       tr.exec(t),
