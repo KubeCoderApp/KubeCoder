@@ -3,7 +3,6 @@ package cexec
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,36 +10,34 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 )
 
-// WK-04 — a REAL-busybox exercise of the shell-invocation forms cexec assembles. It self-provisions a
-// pinned static busybox into t.TempDir(), verifies its sha256, and feeds the PURE-builder body strings
-// (assembleBody, shell=sh) to a locally spawned real busybox `sh`, asserting on real stdout. This
-// covers the one hard-to-fake surface — the tool image's `sh` — that the seam-faked k8s exec cannot
-// prove (fake-only-what-we-don't-control; the interim external-surface-probe floor in
-// docs/conventions/real-implementation-testing.md).
+// WK-04 — a REAL-busybox exercise of the shell invocation cexec assembles, over the REAL transport it
+// assembles it for. It self-provisions a pinned static busybox into t.TempDir(), verifies its
+// sha256, and runs the PURE-builder body strings (assembleBody, shell=sh) as `sh -lc <body>` through
+// an in-process exec daemon, with the working directory and the mirrored environment applied
+// natively exactly as the daemon applies them in a tool sidecar. Nothing here is faked: the tier
+// covers the two surfaces expectations cannot prove — the tool image's own `sh`, and the interaction
+// between a native process environment and a login profile.
 //
-// Boundary (important): this does NOT go through Run/Deps.Exec (the k8s exec seam is faked, LV-only) —
-// it runs the assembled body under a locally spawned busybox `sh`. It exercises ONLY the
-// shell-invocation seam and must NOT assert passwd/HOME/skip-parity semantics against local busybox:
-// the sandbox has a host `getent` on PATH and a uid-1000 passwd entry, so the passwd proxy reports
-// PASSWD_OK locally even though kaniko:debug would report missing — a sandbox artifact, not the kaniko
-// environment. Those semantics live on the faked-probe unit tests (TestInterpretPreflight and the
-// TS-03 Run tests). The assertions below are shaped from real captured output, re-confirmed in the
-// sandbox on 2026-07-05 (see plan.md's External-surface probe log).
+// That interaction is the class this tier exists to catch, and the transport swap CHANGED it: the
+// retired body exported the mirror INSIDE the login shell, so an export ran AFTER the profile was
+// sourced and won; a native environment is sourced OVER, so the profile wins. TestBusyboxLoginProfile*
+// pins both halves of that — the profile-established PATH is what resolves the command, and a
+// profile that assigns a mirrored name overrides the mirror.
 //
-// PATH resolution (WK-04 CI fix): the assertions that `build.sh` resolves on PATH model the REAL
-// kaniko:debug env — build.sh resolves because its directory is on the PATH the LOGIN shell ends up
-// with, NOT because an ambient injected PATH happened to survive the login profile. busybox `ash -l`
-// sources /etc/profile FIRST then $HOME/.profile LAST, so runLC stages a $HOME/.profile (the test
-// controls HOME) that FIRST resets PATH — mirroring the Debian golang:1.24-bookworm /etc/profile that
-// clobbered the injected env PATH in CI build #139 — THEN prepends the stub-tool dir (mirroring
-// /usr/local/bin/build.sh on the container PATH). The spawned command's ambient PATH deliberately
-// EXCLUDES that dir (ambientPATH), so build.sh is resolvable ONLY via the PATH the profile
-// establishes. That way the "login profile clobbers PATH, then the build-tool dir is re-established"
-// path is walked on EVERY run — sandbox and CI alike, regardless of the host /etc/profile (the
-// sandbox's has no PATH line) — so the test cannot false-green the way build #139 did.
+// PATH resolution: the assertions that `build.sh` resolves on PATH model the REAL kaniko:debug env —
+// build.sh resolves because its directory is on the PATH the LOGIN shell ends up with. busybox
+// `ash -l` sources /etc/profile FIRST then $HOME/.profile LAST, so the staged $HOME/.profile (the
+// request supplies HOME, as the mirror does) FIRST resets PATH — mirroring the Debian
+// golang:1.24-bookworm /etc/profile that clobbered the injected env PATH in CI build #139 — THEN
+// prepends the stub-tool dir (mirroring /usr/local/bin/build.sh on the container PATH). binDir is a
+// fresh temp dir, so it is on no ambient PATH and build.sh is resolvable ONLY via the PATH the
+// profile establishes; the test cannot false-green the way build #139 did.
 
 const (
 	busyboxURL = "https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox"
@@ -57,9 +54,9 @@ const (
 // executable, and stages a self-contained bin directory: the busybox binary, a `sh` symlink to it (so
 // argv[0] is `sh`, faithful to a container's /bin/sh → busybox), plus stub `build.sh` and `wrap.sh`
 // helpers. It returns the path to the `sh` symlink and the bin directory (established on PATH by the
-// login profile runLC stages, so the inner PATH-resolved `sh` in the wrapper heredoc form is ALSO
-// busybox). Any download or checksum failure is
-// a HARD test failure (t.Fatal) — never t.Skip: the test must actually run wherever the suite runs.
+// login profile runBody stages, so the inner PATH-resolved `sh` in the wrapper heredoc form is ALSO
+// busybox). Any download or checksum failure is a HARD test failure (t.Fatal) — never t.Skip: the
+// test must actually run wherever the suite runs.
 func provisionBusybox(t *testing.T) (shPath, binDir string) {
 	t.Helper()
 	binDir = t.TempDir()
@@ -107,43 +104,102 @@ func writeStub(t *testing.T, path, body string) {
 }
 
 // debianResetPATH is the PATH the Debian golang:1.24-bookworm /etc/profile sets — it RESETS PATH,
-// which is what clobbered the injected env PATH in CI build #139. The test's own $HOME/.profile
-// replays this reset FIRST (it deliberately EXCLUDES binDir) so the reset-then-restore path is walked
-// on every run, regardless of the host /etc/profile.
+// which is what clobbered the injected env PATH in CI build #139. The staged $HOME/.profile replays
+// this reset FIRST (it deliberately EXCLUDES binDir) so the reset-then-restore path is walked on
+// every run, regardless of the host /etc/profile.
 const debianResetPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// ambientPATH is the PATH handed to the spawned busybox `sh -lc` command. It deliberately EXCLUDES
-// binDir, so `build.sh` is resolvable ONLY via the PATH the login profile establishes — never via an
-// ambient injected PATH surviving the login profile (the false-green root cause of CI build #139).
-const ambientPATH = "/usr/bin:/bin"
+// busyboxDaemon starts a real exec daemon on a socket in the test's own temp dir. The bodies below
+// travel the same transport cexec uses in production, so the native working directory and the native
+// environment layer are exercised for real.
+func busyboxDaemon(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "exec.sock")
+	srv, err := execsock.Listen(path)
+	if err != nil {
+		t.Fatalf("Listen(%s): %v", path, err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	return path
+}
 
-// runLC runs `<sh> -lc <body>` as a LOGIN shell against a private HOME whose $HOME/.profile
-// establishes binDir on PATH, requiring rc==0 and returning combined stdout+stderr. This is the exact
-// outer invocation cexec's real exec seam performs (Command = [<shell>, -lc, <body>]), only against a
-// locally spawned busybox instead of the faked k8s exec. The child env sets HOME and PATH explicitly
-// (ambientPATH, which excludes binDir), so `build.sh` resolves solely through the profile — faithful
-// to the real kaniko:debug env where build.sh sits on the login shell's PATH, and robust to a
-// PATH-resetting login profile.
-func runLC(t *testing.T, shPath, binDir, body string) string {
+// runBody runs `<sh> -lc <body>` as a LOGIN shell over a real exec daemon, in dir and with env
+// applied natively over the daemon's own environment — the exact shape attachExec sends. HOME is
+// supplied through env (as the mirror always does) and points at a private home whose .profile
+// establishes binDir on PATH. It returns the combined stdout+stderr and the final status.
+func runBody(t *testing.T, shPath, binDir, body, dir string, env []string) (string, execsock.Status) {
 	t.Helper()
 	home := t.TempDir()
 	writeProfile(t, home, binDir)
-	cmd := exec.Command(shPath, "-lc", body)
-	cmd.Env = childEnv(map[string]string{"HOME": home, "PATH": ambientPATH})
-	out, err := cmd.CombinedOutput()
+
+	null, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
 	if err != nil {
-		t.Fatalf("busybox `sh -lc <body>` failed: %v\nbody=%q\noutput=%q", err, body, out)
+		t.Fatalf("open %s: %v", os.DevNull, err)
 	}
-	return string(out)
+	defer func() { _ = null.Close() }()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+
+	sess, startErr := execsock.Start(busyboxDaemon(t), execsock.Command{
+		Argv:   []string{shPath, "-lc", body},
+		Dir:    dir,
+		Env:    append([]string{"HOME=" + home}, env...),
+		Stdin:  null,
+		Stdout: outW,
+		Stderr: outW,
+	})
+	_ = outW.Close()
+	if startErr != nil {
+		_ = outR.Close()
+		t.Fatalf("starting `sh -lc <body>`: %v\nbody=%q", startErr, body)
+	}
+
+	var wg sync.WaitGroup
+	var out []byte
+	wg.Add(1)
+	go func() { defer wg.Done(); out, _ = io.ReadAll(outR) }()
+
+	st, err := sess.Wait()
+	wg.Wait()
+	_ = outR.Close()
+	if err != nil {
+		t.Fatalf("waiting for `sh -lc <body>`: %v", err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return string(out), st
+}
+
+// runOK is runBody for the cases that must succeed: it fails the test on a non-zero status and
+// returns the output.
+func runOK(t *testing.T, shPath, binDir, body, dir string, env []string) string {
+	t.Helper()
+	out, st := runBody(t, shPath, binDir, body, dir, env)
+	if st != (execsock.Status{}) {
+		t.Fatalf("busybox `sh -lc <body>` = %+v, want a clean exit\nbody=%q\noutput=%q", st, body, out)
+	}
+	return out
 }
 
 // writeProfile stages the login shell's $HOME/.profile so that build.sh resolves the way it does in
-// the real kaniko:debug env: via the PATH the login shell ends up with, NOT via an ambient injected
-// PATH that happened to survive. busybox `ash -l` sources /etc/profile FIRST then $HOME/.profile LAST,
-// so this file wins over any /etc/profile PATH reset. It RESETS PATH first (mirroring the Debian
-// /etc/profile that clobbered CI build #139) THEN prepends binDir (mirroring /usr/local/bin/build.sh
-// on the container PATH), both exported — so the reset-then-restore path is walked on EVERY run,
-// sandbox and CI alike, and the test cannot false-green on a benign host /etc/profile.
+// the real kaniko:debug env: via the PATH the login shell ends up with, NOT via an ambient PATH that
+// happened to survive. busybox `ash -l` sources /etc/profile FIRST then $HOME/.profile LAST, so this
+// file wins over any /etc/profile PATH reset. It RESETS PATH first (mirroring the Debian /etc/profile
+// that clobbered CI build #139) THEN prepends binDir (mirroring /usr/local/bin/build.sh on the
+// container PATH), both exported — so the reset-then-restore path is walked on EVERY run, sandbox and
+// CI alike, and the test cannot false-green on a benign host /etc/profile.
 func writeProfile(t *testing.T, home, binDir string) {
 	t.Helper()
 	// binDir is single-quoted so a TMPDIR with a space or shell metacharacter can't misparse the
@@ -156,37 +212,17 @@ func writeProfile(t *testing.T, home, binDir string) {
 	}
 }
 
-// childEnv returns os.Environ() with the given keys set to the given values, dropping any pre-existing
-// entry for those keys first — so the override is unambiguous rather than relying on duplicate-key
-// last-wins precedence when appending to os.Environ().
-func childEnv(overrides map[string]string) []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		key := kv
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			key = kv[:i]
-		}
-		if _, ok := overrides[key]; ok {
-			continue
-		}
-		env = append(env, kv)
-	}
-	for k, v := range overrides {
-		env = append(env, k+"="+v)
-	}
-	return env
-}
-
-// TS-05-01: the login command form — assembleBody's `cd '<t>' && build.sh --context=/work/x` under
-// `sh -lc`, with a stub build.sh on PATH — runs cleanly and resolves build.sh on PATH.
+// TS-05-01: the login command form — assembleBody's `build.sh --context=/work/x` under `sh -lc`,
+// with a stub build.sh on the profile's PATH — runs cleanly, resolves build.sh on PATH, and starts in
+// the natively-applied working directory rather than a `cd` clause.
 func TestBusyboxLoginCommandForm(t *testing.T) {
 	shPath, binDir := provisionBusybox(t)
-	work := t.TempDir()
+	work := realTempDir(t)
 
 	body, attachStdin, err := assembleBody(
 		Deps{Stdin: strings.NewReader("")},
 		Invocation{Container: "kaniko", RemoteArgv: []string{"build.sh", "--context=/work/x"}},
-		work, "", toolActivation{Shell: "sh"},
+		toolActivation{Shell: "sh"},
 	)
 	if err != nil {
 		t.Fatalf("assembleBody: %v", err)
@@ -195,9 +231,40 @@ func TestBusyboxLoginCommandForm(t *testing.T) {
 		t.Error("command form should report attachStdin=true")
 	}
 
-	out := runLC(t, shPath, binDir, body)
+	out := runOK(t, shPath, binDir, body+"; pwd", work, nil)
 	if !strings.Contains(out, "BUILD_OK ctx=--context=/work/x") {
 		t.Errorf("stdout = %q, want the build.sh marker BUILD_OK ctx=--context=/work/x", out)
+	}
+	if !strings.Contains(out, work) {
+		t.Errorf("stdout = %q, want the command to have started in the request's directory %s", out, work)
+	}
+}
+
+// The mirrored environment reaches the command NATIVELY, and the login profile is sourced OVER it:
+// a mirrored name the profile does not touch arrives intact, while one the profile assigns loses to
+// the profile. That second half is the behaviour change this transport makes — the retired export
+// clause ran after the profile and won — and PATH is the name it matters for: the tool image's own
+// login-shell PATH must keep resolving the command, which is why PATH is denylisted from the mirror
+// in the first place.
+func TestBusyboxLoginProfileWinsOverTheNativeEnvironment(t *testing.T) {
+	shPath, binDir := provisionBusybox(t)
+	work := realTempDir(t)
+
+	out := runOK(t, shPath, binDir,
+		`echo "MIRRORED=$CEXEC_MIRRORED"; echo "CLOBBERED=$PATH"; build.sh --context=/work/w`,
+		work,
+		// A var the profile never mentions, and PATH — which the mirror never carries, so the value
+		// below is the hostile case: even if one leaked across, the profile's reset would win.
+		[]string{"CEXEC_MIRRORED=from-the-mirror", "PATH=/nonexistent"},
+	)
+	if !strings.Contains(out, "MIRRORED=from-the-mirror") {
+		t.Errorf("stdout = %q, want the mirrored variable applied natively to the command", out)
+	}
+	if strings.Contains(out, "CLOBBERED=/nonexistent") {
+		t.Errorf("stdout = %q, want the login profile's PATH to win over the process environment", out)
+	}
+	if !strings.Contains(out, "BUILD_OK ctx=--context=/work/w") {
+		t.Errorf("stdout = %q, want build.sh still resolvable through the profile's PATH", out)
 	}
 }
 
@@ -207,18 +274,18 @@ func TestBusyboxLoginCommandForm(t *testing.T) {
 // received argv word.
 func TestBusyboxArgvRoundTrip(t *testing.T) {
 	shPath, binDir := provisionBusybox(t)
-	work := t.TempDir()
+	work := realTempDir(t)
 
 	hostile := `a b'c && rm $(id) $HOME`
 	body, _, err := assembleBody(
 		Deps{Stdin: strings.NewReader("")},
 		Invocation{Container: "kaniko", RemoteArgv: []string{"build.sh", hostile}},
-		work, "", toolActivation{Shell: "sh"},
+		toolActivation{Shell: "sh"},
 	)
 	if err != nil {
 		t.Fatalf("assembleBody: %v", err)
 	}
-	out := runLC(t, shPath, binDir, body)
+	out := runOK(t, shPath, binDir, body, work, nil)
 	if !strings.Contains(out, "BUILD_OK ctx="+hostile) {
 		t.Errorf("stdout = %q, want the hostile argument as ONE literal argv word: BUILD_OK ctx=%s", out, hostile)
 	}
@@ -226,43 +293,35 @@ func TestBusyboxArgvRoundTrip(t *testing.T) {
 
 // D191: the field-report incident — `cexec tool sh -c 'exit 7'` must exit 7. Under the retired
 // flattening it collapsed to `sh -c exit 7` ($0=7, exit 0); argv-exact quoting preserves the
-// wrapper, and the remote exit code passes through the `-lc` body.
+// wrapper, and the remote exit code travels the socket back verbatim.
 func TestBusyboxShCExitCode(t *testing.T) {
 	shPath, binDir := provisionBusybox(t)
-	work := t.TempDir()
+	work := realTempDir(t)
 
 	body, _, err := assembleBody(
 		Deps{Stdin: strings.NewReader("")},
 		Invocation{Container: "kaniko", RemoteArgv: []string{"sh", "-c", "exit 7"}},
-		work, "", toolActivation{Shell: "sh"},
+		toolActivation{Shell: "sh"},
 	)
 	if err != nil {
 		t.Fatalf("assembleBody: %v", err)
 	}
-	home := t.TempDir()
-	writeProfile(t, home, binDir)
-	cmd := exec.Command(shPath, "-lc", body)
-	cmd.Env = childEnv(map[string]string{"HOME": home, "PATH": ambientPATH})
-	out, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("`sh -c 'exit 7'` body err = %v (output %q), want an ExitError", err, out)
-	}
-	if code := exitErr.ExitCode(); code != 7 {
-		t.Errorf("exit code = %d, want 7 (the inner sh -c wrapper must not collapse)", code)
+	out, st := runBody(t, shPath, binDir, body, work, nil)
+	if st != (execsock.Status{Code: 7}) {
+		t.Errorf("status = %+v (output %q), want exit code 7 (the inner sh -c wrapper must not collapse)", st, out)
 	}
 }
 
-// TS-05-02: the no-wrapper -s form — assembleBody's multi-line `cd '<t>'\n<script>` run via `sh -lc`
-// — is accepted by busybox sh and resolves build.sh on PATH.
+// TS-05-02: the no-wrapper -s form — assembleBody's script, verbatim — is accepted by busybox sh as
+// an `-lc` body, runs in the request's working directory, and resolves build.sh on PATH.
 func TestBusyboxNoWrapperScriptForm(t *testing.T) {
 	shPath, binDir := provisionBusybox(t)
-	work := t.TempDir()
+	work := realTempDir(t)
 
 	body, attachStdin, err := assembleBody(
 		Deps{Stdin: strings.NewReader("echo S_LINE_OK pwd=$(pwd)\nbuild.sh --context=/work/z\n")},
 		Invocation{Container: "kaniko", ScriptStdin: true},
-		work, "", toolActivation{Shell: "sh"},
+		toolActivation{Shell: "sh"},
 	)
 	if err != nil {
 		t.Fatalf("assembleBody: %v", err)
@@ -271,7 +330,7 @@ func TestBusyboxNoWrapperScriptForm(t *testing.T) {
 		t.Error("-s form should report attachStdin=false (stdin consumed into the body)")
 	}
 
-	out := runLC(t, shPath, binDir, body)
+	out := runOK(t, shPath, binDir, body, work, nil)
 	if !strings.Contains(out, "S_LINE_OK pwd="+work) {
 		t.Errorf("stdout = %q, want the script marker S_LINE_OK pwd=%s", out, work)
 	}
@@ -298,18 +357,18 @@ func TestBusyboxScriptStdinForm(t *testing.T) {
 	}
 }
 
-// TS-05-04: the wrapper + -s heredoc form — assembleBody's `cd '<t>' && '<wrap>' sh -s <<'SENTINEL'…`
-// — runs the wrapper, then the inner `sh -s` reads the heredoc script and resolves build.sh, all under
-// real busybox. The markers must appear in order: wrapper pre-marker, then the heredoc script output.
+// TS-05-04: the wrapper + -s heredoc form — assembleBody's `'<wrap>' sh -s <<'SENTINEL'…` — runs the
+// wrapper, then the inner `sh -s` reads the heredoc script and resolves build.sh, all under real
+// busybox. The markers must appear in order: wrapper pre-marker, then the heredoc script output.
 func TestBusyboxWrapperScriptForm(t *testing.T) {
 	shPath, binDir := provisionBusybox(t)
-	work := t.TempDir()
+	work := realTempDir(t)
 	wrapPath := filepath.Join(binDir, "wrap.sh")
 
 	body, attachStdin, err := assembleBody(
 		Deps{Stdin: strings.NewReader("echo " + heredocMarker + "\nbuild.sh --context=/work/y\n")},
 		Invocation{Container: "kaniko", ScriptStdin: true},
-		work, "", toolActivation{Shell: "sh", Wrapper: []string{wrapPath}},
+		toolActivation{Shell: "sh", Wrapper: []string{wrapPath}},
 	)
 	if err != nil {
 		t.Fatalf("assembleBody: %v", err)
@@ -322,7 +381,7 @@ func TestBusyboxWrapperScriptForm(t *testing.T) {
 		t.Fatalf("assembled body = %q, want the inner `sh -s <<'SENTINEL'` heredoc shape", body)
 	}
 
-	out := runLC(t, shPath, binDir, body)
+	out := runOK(t, shPath, binDir, body, work, nil)
 	wrapIdx := strings.Index(out, wrapMarker)
 	heredocIdx := strings.Index(out, heredocMarker)
 	buildIdx := strings.Index(out, "BUILD_OK ctx=--context=/work/y")
@@ -332,4 +391,15 @@ func TestBusyboxWrapperScriptForm(t *testing.T) {
 	if !(wrapIdx < heredocIdx && heredocIdx < buildIdx) {
 		t.Errorf("stdout = %q, want order %s < %s < BUILD_OK", out, wrapMarker, heredocMarker)
 	}
+}
+
+// realTempDir is t.TempDir() with its symlinks resolved: the working directory now travels natively,
+// so `pwd` in the child reports the real path (on macOS-style /tmp symlinks the two differ).
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	return dir
 }

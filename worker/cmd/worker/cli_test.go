@@ -1429,13 +1429,12 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 	cexecDeps = func() cexec.Deps {
 		out.Reset()
 		return cexec.Deps{
-			Out:       &out,
-			Err:       &bytes.Buffer{},
-			Term:      func() cexec.TermState { return cexec.TermState{} },
-			Env:       map[string]string{},
-			PodName:   func() (string, error) { return "", nil }, // discovery fails → 255 if reached
-			Namespace: func() (string, error) { return "", nil },
-			ConfigOK:  func() error { return nil },
+			Out:  &out,
+			Err:  &bytes.Buffer{},
+			Term: func() cexec.TermState { return cexec.TermState{} },
+			Env:  map[string]string{},
+			// No activation file → no container has an exec socket → 255 if the run is reached.
+			Activation: func() ([]byte, bool) { return nil, false },
 		}
 	}
 

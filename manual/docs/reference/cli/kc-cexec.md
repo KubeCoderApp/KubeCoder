@@ -4,7 +4,7 @@
 # kc cexec
 
 ```text
-cexec execs into a sibling tool container in the same env pod.
+cexec runs a command in a sibling tool container in the same env pod.
 
 Usage:
   cexec [-t|-T] <container> [-s | <command> [args…]]
@@ -23,13 +23,17 @@ features (compound commands, remote-side globs) use sh -c '…', or -s to feed a
 stdin. A bare compound string without sh -c (cexec frontend 'cd web && npm run build') is a single
 argument — the tool will look for a command literally named that, and fail.
 
-The command runs under the tool's per-tool login shell (default bash; a near-scratch image may
-declare sh). The cwd is mirrored, and the dev container's environment is mirrored into the tool
-image minus the KUBECODER_* platform vars (the controller sets those on the tool sidecar directly)
-and a curated denylist (PATH and other bookkeeping, k8s service-links, toolchain-poisoning vars).
-When the target declares an activation wrapper it is prepended to the command, and a cheap
-on-connect preflight warns on parity gaps (no passwd entry, unwritable HOME — muted for a tool that
-declares skip-parity) and fails when a declared wrapper can't be run.
+The command travels over the target container's exec socket, so the containers you can reach are
+exactly the tool sidecars that run the exec daemon; naming any other container fails as a usage
+error. It runs under the tool's per-tool login shell (default bash; a near-scratch image may declare
+sh). The cwd and the dev container's environment are applied to the remote process directly — never
+written into the command line — and the environment is a LAYER over the tool container's own: it
+carries the dev container's ambient vars minus the KUBECODER_* platform vars (the controller sets
+those on the tool sidecar directly) and a curated denylist (PATH and other bookkeeping, k8s
+service-links, toolchain-poisoning vars), so the tool image's own PATH and toolchain still win. When
+the target declares an activation wrapper it is prepended to the command, and a cheap on-connect
+preflight warns on parity gaps (no passwd entry, unwritable HOME — muted for a tool that declares
+skip-parity) and fails when a declared wrapper can't be run.
 
 Usage:
   kc cexec <container> [-s | <command> [args…]] [flags]

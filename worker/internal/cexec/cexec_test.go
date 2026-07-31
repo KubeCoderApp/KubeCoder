@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"reflect"
 	"sort"
@@ -14,34 +13,24 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 )
 
 // --- fakes ---
 
-// fakeExitErr is a test CodeExitError: a remote non-zero whose ExitStatus is propagated verbatim.
-type fakeExitErr struct{ code int }
-
-func (e fakeExitErr) Error() string {
-	return fmt.Sprintf("command terminated with exit code %d", e.code)
-}
-func (e fakeExitErr) ExitStatus() int { return e.code }
-
-// recordedExec captures the plan + streams the seam was asked to attach and returns a canned
-// result. cancelCalls records how many times Run cancelled the stream ctx (A7).
+// recordedExec captures the plan the seam was asked to run and returns a canned status/error.
 type recordedExec struct {
-	plan      ExecPlan
-	stdin     io.Reader
-	called    bool
-	ret       error
-	ctxAtCall context.Context
+	plan   ExecPlan
+	called bool
+	status execsock.Status
+	ret    error
 }
 
-func (r *recordedExec) run(ctx context.Context, plan ExecPlan, stdin io.Reader, _, _ io.Writer) error {
+func (r *recordedExec) run(plan ExecPlan) (execsock.Status, error) {
 	r.called = true
 	r.plan = plan
-	r.stdin = stdin
-	r.ctxAtCall = ctx
-	return r.ret
+	return r.status, r.ret
 }
 
 // recordedProbe captures the ProbeRequest the preflight seam was asked to run and returns a scripted
@@ -68,14 +57,23 @@ func healthyProbe(context.Context, ProbeRequest) (string, error) {
 	return "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper ok\n", nil
 }
 
-// absentActivation is the default Activation: the file is absent → no wrapper for anyone, so bodies
-// stay byte-identical to today.
+// absentActivation is the absent-file Activation: no container has a known socket, so every target
+// is unreachable.
 func absentActivation() ([]byte, bool) { return nil, false }
 
-// baseDeps builds a Deps wired with passing discovery seams + a recording exec seam and
-// bytes.Buffer sinks, plus a healthy default Probe and an absent default Activation so every
-// Run-driven test still reaches the real Exec with an unchanged body. Override individual seams in
-// the test after the call.
+// socketFor is the exec socket the controller writes for a daemon-bearing container — one per
+// container, named for the container it serves.
+func socketFor(container string) string { return "/run/kubecoder/exec/" + container + ".sock" }
+
+// defaultActivation is the default Activation seam: the two containers the tests target are
+// reachable tool sidecars at every other default (bash shell, no skip, no wrapper).
+func defaultActivation() ([]byte, bool) {
+	return activation(map[string]activationEntry{"esp-idf": {}, "kaniko": {}})()
+}
+
+// baseDeps builds a Deps wired with a recording exec seam and bytes.Buffer sinks, plus a healthy
+// default Probe and a default Activation that makes the tests' targets reachable. Override
+// individual seams in the test after the call.
 func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
@@ -86,10 +84,7 @@ func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 		Env:        map[string]string{},
 		Pwd:        "/work/proj",
 		Home:       "/home/coder",
-		PodName:    func() (string, error) { return "kc-pod", nil },
-		Namespace:  func() (string, error) { return "kubecoder-prd", nil },
-		ConfigOK:   func() error { return nil },
-		Activation: absentActivation,
+		Activation: defaultActivation,
 		Probe:      healthyProbe,
 		Exec:       rec.run,
 	}
@@ -97,10 +92,18 @@ func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 }
 
 // activation is a test helper Activation seam returning the given object-form JSON map bytes with
-// ok=true — the IC-02 per-tool object form ({shell, skipParityChecks, activationWrapper}). Well-formed
-// cases marshal through activationEntry; the exact controller key spelling is anchored separately by
+// ok=true — the IC-02 per-tool object form ({execSocket, shell, skipParityChecks,
+// activationWrapper}). An entry that declares no socket gets the one its container would carry, so a
+// test only spells the socket out when reachability is what it is about. Well-formed cases marshal
+// through activationEntry; the exact controller key spelling is anchored separately by
 // TestActivationKeySpellingAnchor with verbatim JSON literals.
 func activation(m map[string]activationEntry) func() ([]byte, bool) {
+	for container, entry := range m {
+		if entry.ExecSocket == "" {
+			entry.ExecSocket = socketFor(container)
+			m[container] = entry
+		}
+	}
 	data, err := json.Marshal(m)
 	if err != nil {
 		panic(err)
@@ -204,52 +207,62 @@ func TestDecideCwd(t *testing.T) {
 	}
 }
 
-// TS-03-01: the assembled command body cd's to the mirrored cwd before the quoted command.
-func TestBodyMirrorsCwd(t *testing.T) {
+// TS-03-01: the mirrored cwd is a REQUEST FIELD the daemon applies natively — it is not a `cd`
+// clause in the body any more, and the body carries only the quoted command.
+func TestPlanCarriesTheMirroredCwdNatively(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
+	if rec.plan.Dir != "/work/proj" {
+		t.Errorf("plan.Dir = %q, want the mirrored cwd", rec.plan.Dir)
+	}
 	body := bodyOf(t, rec.plan)
-	// The cd target AND each command argv element are single-quoted (argv-exact, D191).
-	if body != "cd '/work/proj' && 'idf.py' 'build'" {
-		t.Errorf("body = %q, want %q", body, "cd '/work/proj' && 'idf.py' 'build'")
+	// Each command argv element is single-quoted (argv-exact, D191); nothing else is in the body.
+	if body != "'idf.py' 'build'" {
+		t.Errorf("body = %q, want %q", body, "'idf.py' 'build'")
+	}
+	if strings.Contains(body, "cd ") {
+		t.Errorf("body = %q still carries a cd clause — the cwd travels as a request field", body)
 	}
 }
 
 // TS-03-03: a dev-only cwd warns on stderr and runs from home, command still composes.
-func TestBodyDevOnlyCwdWarns(t *testing.T) {
+func TestPlanDevOnlyCwdWarns(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, errb := baseDeps(rec)
 	d.Pwd = "/usr/local/share"
 	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	body := bodyOf(t, rec.plan)
-	if body != "cd '/home/coder' && 'ls'" {
-		t.Errorf("body = %q, want it to run from home", body)
+	if rec.plan.Dir != "/home/coder" {
+		t.Errorf("plan.Dir = %q, want the home fallback", rec.plan.Dir)
+	}
+	if body := bodyOf(t, rec.plan); body != "'ls'" {
+		t.Errorf("body = %q, want just the quoted command", body)
 	}
 	if !strings.Contains(errb.String(), "/usr/local/share") || !strings.Contains(errb.String(), "running from /home/coder") {
 		t.Errorf("stderr = %q, want a cwd-fallback warning", errb.String())
 	}
 }
 
-// A cwd containing shell metacharacters is single-quote-escaped so it cannot break out of the
-// `cd` and inject a command into the bash -lc body (security/R5/D031). os.Getwd() returns such a
-// path verbatim for a hostile directory name; quoting it is the guard.
-func TestBodyEscapesMetacharacterCwd(t *testing.T) {
+// A cwd carrying shell metacharacters — os.Getwd() returns a hostile directory name verbatim —
+// crosses as an opaque request field and reaches the body NOWHERE. Under the retired transport it
+// was a single-quoted `cd` operand, one quoting bug away from injecting into the `-lc` body; the
+// native field removes the class rather than escaping it (R5/D031).
+func TestMetacharacterCwdNeverReachesTheBody(t *testing.T) {
 	// A directory name carrying every dangerous shell metacharacter, under /work (so it is
 	// mirrored verbatim, not the home fallback). A newline is included to defeat naive line splits.
 	evil := "/work/proj; rm -rf ~ #$(id)&`whoami`\nls"
 	for _, form := range []struct {
 		name string
 		argv []string
-		want string // the exact prefix the body must carry (cd to the quoted target)
+		want string // the body, in full
 	}{
-		{"command form", []string{"esp-idf", "idf.py", "build"}, "cd '" + escSingle(evil) + "' && 'idf.py' 'build'"},
-		{"script form", []string{"esp-idf", "-s"}, "cd '" + escSingle(evil) + "'\n"},
+		{"command form", []string{"esp-idf", "idf.py", "build"}, "'idf.py' 'build'"},
+		{"script form", []string{"esp-idf", "-s"}, "echo scripted\n"},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			rec := &recordedExec{}
@@ -259,28 +272,19 @@ func TestBodyEscapesMetacharacterCwd(t *testing.T) {
 			if code := Run(d, form.argv); code != 0 {
 				t.Fatalf("Run = %d, want 0", code)
 			}
+			if rec.plan.Dir != evil {
+				t.Errorf("plan.Dir = %q, want the hostile cwd verbatim %q", rec.plan.Dir, evil)
+			}
 			body := bodyOf(t, rec.plan)
-			if !strings.HasPrefix(body, form.want) {
-				t.Fatalf("body = %q\nwant prefix %q", body, form.want)
+			if body != form.want {
+				t.Errorf("body = %q, want exactly %q", body, form.want)
 			}
-			// Falsifiable: the metacharacters must be INSIDE the single-quoted cd target, never as
-			// bare shell. The `cd` operand is one single-quoted word, so the only place the literal
-			// `; rm -rf` appears is between the opening quote and its matching close — i.e. the raw
-			// `cd /work/proj; rm` sequence (unquoted) must NOT appear.
-			if strings.Contains(body, "cd /work/proj;") || strings.Contains(body, "cd /work/proj ") {
-				t.Errorf("body = %q leaks an UNQUOTED cd target — shell injection", body)
-			}
-			// The `cd` must be the only top-level statement before `&&`/the script: a `\n`, bare
-			// `;`, or `$(`/backtick that escaped the quote would be outside the quoted operand.
-			afterCd := body[len("cd '"):]
-			closeIdx := indexUnescapedQuote(afterCd)
-			if closeIdx < 0 {
-				t.Fatalf("body = %q has no closing single quote on the cd target", body)
-			}
-			// Everything that follows the closing quote must begin with the legitimate joiner.
-			tail := afterCd[closeIdx+1:]
-			if !strings.HasPrefix(tail, " && ") && !strings.HasPrefix(tail, "\n") {
-				t.Errorf("body tail after the quoted cd = %q, want a clean joiner (no injected shell)", tail)
+			// Falsifiable: no fragment of the hostile path is in the shell text at all — not quoted,
+			// not escaped, not present.
+			for _, fragment := range []string{"rm -rf", "$(id)", "whoami"} {
+				if strings.Contains(body, fragment) {
+					t.Errorf("body = %q carries the cwd fragment %q — the cwd must never reach shell text", body, fragment)
+				}
 			}
 		})
 	}
@@ -325,7 +329,7 @@ func TestQuoteArgvRoundTripShapes(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "sh", "-c", "exit 7"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && 'sh' '-c' 'exit 7'" {
+	if body := bodyOf(t, rec.plan); body != "'sh' '-c' 'exit 7'" {
 		t.Errorf("body = %q, want the sh -c wrapper preserved as three argv words", body)
 	}
 
@@ -357,25 +361,20 @@ func TestScriptStdinForm(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	body := bodyOf(t, rec.plan)
-	// cwd-mirroring still applies (A3): the body cd's to /work/proj (single-quoted) before the
-	// script lines.
-	if !strings.HasPrefix(body, "cd '/work/proj'\n") {
-		t.Errorf("body = %q, want it to start by cd'ing to the mirrored cwd", body)
+	// cwd-mirroring still applies (A3) — as a request field, not a `cd` line ahead of the script.
+	if rec.plan.Dir != "/work/proj" {
+		t.Errorf("plan.Dir = %q, want the mirrored cwd", rec.plan.Dir)
 	}
-	if !strings.Contains(body, "echo hello\nidf.py build\n") {
-		t.Errorf("body = %q, want the stdin script embedded", body)
+	if body := bodyOf(t, rec.plan); body != "echo hello\nidf.py build\n" {
+		t.Errorf("body = %q, want the stdin script verbatim", body)
 	}
-	// stdin is NOT attached to the stream — it was already consumed into the body.
+	// stdin is NOT attached — it was already consumed into the body.
 	if rec.plan.Stdin {
 		t.Errorf("plan.Stdin = true, want false for the -s form (stdin already read)")
 	}
-	if rec.stdin != nil {
-		t.Errorf("seam stdin = %v, want nil for the -s form", rec.stdin)
-	}
 }
 
-// The command form DOES attach the local stdin to the stream (a piped command or a PTY).
+// The command form DOES attach the caller's own stdin (a piped command or a PTY).
 func TestCommandFormAttachesStdin(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
@@ -384,9 +383,6 @@ func TestCommandFormAttachesStdin(t *testing.T) {
 	}
 	if !rec.plan.Stdin {
 		t.Errorf("plan.Stdin = false, want true for the command form")
-	}
-	if rec.stdin == nil {
-		t.Errorf("seam stdin = nil, want the attached local stdin for the command form")
 	}
 }
 
@@ -568,22 +564,23 @@ func TestPlanEnvMirrored(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	keys := keySet(rec.plan.EnvVars)
+	keys := keySet(rec.plan.Env)
 	for _, k := range []string{"TERM", "HOME", "GH_TOKEN"} {
 		if !keys[k] {
-			t.Errorf("plan.EnvVars missing %s: %v", k, rec.plan.EnvVars)
+			t.Errorf("plan.Env missing %s: %v", k, rec.plan.Env)
 		}
 	}
 	if keys["PATH"] {
-		t.Errorf("plan.EnvVars leaked a denied bookkeeping var (PATH): %v", rec.plan.EnvVars)
+		t.Errorf("plan.Env leaked a denied bookkeeping var (PATH): %v", rec.plan.Env)
 	}
 }
 
-// TS-02-02 / WK-01: the mirrored env is exported INTO the bash -lc body (the exec subresource cannot
-// set env vars) — HOME + terminal/locale + the surviving secret (GH_TOKEN) are exported, while a
-// denied bookkeeping var (PATH) AND every KUBECODER_* platform var (delivered natively — slice 088,
-// including the ambient-only KUBECODER_SESSION_NAME) are NOT.
-func TestBodyExportsMirroredEnv(t *testing.T) {
+// TS-02-02 / WK-01 / R7: the mirrored env travels as REQUEST FIELDS the daemon applies natively —
+// HOME + terminal/locale + the surviving secret (GH_TOKEN) are in plan.Env, a denied bookkeeping var
+// (PATH) and every KUBECODER_* platform var (delivered natively — slice 088, including the
+// ambient-only KUBECODER_SESSION_NAME) are not, and NOTHING of the mirror reaches the `-lc` body,
+// which is what keeps every mirrored value off the tool process's argv.
+func TestPlanCarriesMirroredEnvNativelyAndNeverInTheBody(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
@@ -599,47 +596,28 @@ func TestBodyExportsMirroredEnv(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	body := bodyOf(t, rec.plan)
-	if !strings.HasPrefix(body, "export ") {
-		t.Errorf("body = %q, want a leading export clause", body)
+	want := []string{"GH_TOKEN=ghp_secret", "HOME=/home/coder", "LANG=en_US.UTF-8", "TERM=xterm"}
+	if !reflect.DeepEqual(rec.plan.Env, want) {
+		t.Errorf("plan.Env = %v, want EXACTLY %v (PATH denied, the KUBECODER_* block dropped)", rec.plan.Env, want)
 	}
-	// HOME + terminal/locale + the surviving secret are all exported (single-quoted).
-	for _, want := range []string{"TERM='xterm'", "LANG='en_US.UTF-8'", "HOME='/home/coder'", "GH_TOKEN='ghp_secret'"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body = %q, want it to export %q", body, want)
+	body := bodyOf(t, rec.plan)
+	if body != "'idf.py' 'build'" {
+		t.Errorf("body = %q, want only the quoted command", body)
+	}
+	// Falsifiable, and the whole point of the transport: no mirrored NAME, VALUE or `export` keyword
+	// is anywhere in the shell text — a secret in the body would be a secret on /proc/<pid>/cmdline.
+	for _, unwanted := range []string{"export", "TERM", "LANG", "HOME", "GH_TOKEN", "ghp_secret", "en_US.UTF-8"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("body = %q carries %q — the mirror must never be rendered into shell text", body, unwanted)
 		}
 	}
-	if !strings.Contains(body, "cd '/work/proj' && 'idf.py' 'build'") {
-		t.Errorf("body = %q, want the cwd + quoted command after the exports", body)
-	}
-	// a denied bookkeeping var is NOT exported (so the tool image's own PATH wins).
-	if strings.Contains(body, "PATH=") {
-		t.Errorf("body = %q exported the denied PATH", body)
-	}
-	// no KUBECODER_* platform var is exported — the controller sets it natively, so a mirrored copy
-	// would only export-shadow the authoritative value (slice 088).
-	if strings.Contains(body, "KUBECODER_") {
-		t.Errorf("body = %q exported a KUBECODER_* platform var (must not cross the mirror)", body)
-	}
 }
 
-// exportPrefix single-quote-escapes a value with shell metacharacters so it is passed literally.
-func TestExportPrefixEscapesValues(t *testing.T) {
-	got := exportPrefix([]string{"LC_ALL=en US 'x'"})
-	want := `export LC_ALL='en US '\''x'\'''; `
-	if got != want {
-		t.Errorf("exportPrefix = %q, want %q", got, want)
-	}
-	if exportPrefix(nil) != "" {
-		t.Errorf("exportPrefix(nil) = %q, want empty", exportPrefix(nil))
-	}
-}
-
-// A malicious env KEY (a non-POSIX name carrying shell metacharacters) is DROPPED by the POSIX-name
-// guard, so it can never be written raw into an `export KEY=…` statement and inject a command. POSIX
-// name validation runs BEFORE both the KUBECODER_ prefix exclusion and the denylist, and is the
-// injection guard (security/R5/D031, WK-03) — including for a malformed KUBECODER_-prefixed key,
-// which the guard drops FIRST so the prefix check is never the thing keeping shell out of the clause.
+// A malformed env KEY (a non-POSIX name) is DROPPED by the POSIX-name guard, which runs BEFORE both
+// the KUBECODER_ prefix exclusion and the denylist — including for a malformed KUBECODER_-prefixed
+// key, which the guard drops FIRST. The guard's original job was keeping shell out of the retired
+// `export KEY=…` clause; mirror MEMBERSHIP is deliberately unchanged by the transport swap, so it
+// still gates every key.
 func TestForwardEnvDropsMalformedKey(t *testing.T) {
 	got := forwardEnv(map[string]string{
 		"LC_ALL":                  "C", // legitimate — kept
@@ -655,44 +633,28 @@ func TestForwardEnvDropsMalformedKey(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("forwardEnv = %v, want EXACTLY %v (every malformed key dropped)", got, want)
 	}
-	// Falsifiable: assembling the export prefix from the kept set yields a body with no injected
-	// command word — `echo PWNED` must not appear as bare shell anywhere.
-	body := exportPrefix(got)
-	if strings.Contains(body, "PWNED") || strings.Contains(body, "$(id)") || strings.Contains(body, "echo pwn") {
-		t.Errorf("export prefix = %q leaked a malicious key fragment", body)
-	}
-	if body != "export LC_ALL='C'; " {
-		t.Errorf("export prefix = %q, want exactly %q", body, "export LC_ALL='C'; ")
-	}
 }
 
-// End-to-end: a malicious env key AND a metacharacter-bearing value both fail to inject into the
-// assembled bash -lc body. The key is dropped; the value is single-quote-escaped.
-func TestBodyNotInjectableViaEnv(t *testing.T) {
+// End-to-end: a malformed env key is dropped, a metacharacter-bearing VALUE crosses VERBATIM (no
+// quoting, because nothing renders it into shell), and neither reaches the `-lc` body.
+func TestHostileEnvCrossesAsDataNotShell(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
 	d.Env = map[string]string{
-		"LC_evil; echo PWNED": "x",                  // malicious KEY — dropped
-		"LC_CTYPE":            "$(touch /tmp/pwn)`", // malicious VALUE — single-quote-escaped, kept
+		"LC_evil; echo PWNED": "x",                  // malformed KEY — dropped
+		"LC_CTYPE":            "$(touch /tmp/pwn)`", // metacharacter VALUE — crosses as data
 		"TERM":                "xterm",
 	}
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	body := bodyOf(t, rec.plan)
-	// The malicious key never reaches the body.
-	if strings.Contains(body, "PWNED") {
-		t.Errorf("body = %q leaked a malicious env KEY", body)
+	want := []string{"LC_CTYPE=$(touch /tmp/pwn)`", "TERM=xterm"}
+	if !reflect.DeepEqual(rec.plan.Env, want) {
+		t.Errorf("plan.Env = %v, want EXACTLY %v (the value verbatim, the malformed key gone)", rec.plan.Env, want)
 	}
-	// The malicious value is present only as a literal, single-quoted operand of LC_CTYPE — it
-	// must not appear as bare shell (`export LC_CTYPE='$(touch /tmp/pwn)`...`).
-	if !strings.Contains(body, "LC_CTYPE='$(touch /tmp/pwn)`'") {
-		t.Errorf("body = %q, want the metacharacter value single-quote-escaped under LC_CTYPE", body)
-	}
-	// Only the kept, POSIX-valid keys are exported.
-	if !strings.Contains(body, "TERM='xterm'") {
-		t.Errorf("body = %q, want TERM exported", body)
+	if body := bodyOf(t, rec.plan); body != "'idf.py' 'build'" {
+		t.Errorf("body = %q, want only the quoted command — no env of any shape reaches shell text", body)
 	}
 }
 
@@ -701,18 +663,29 @@ func TestBodyNotInjectableViaEnv(t *testing.T) {
 func TestExitMapping(t *testing.T) {
 	cases := []struct {
 		name     string
+		status   execsock.Status
 		ret      error
 		wantCode int
 		wantErr  string // substring required on stderr (empty = none required)
 	}{
-		{"success", nil, 0, ""},                                 // TS-05-01
-		{"remote exit 1 passthrough", fakeExitErr{1}, 1, ""},    // TS-05-02
-		{"remote exit 42 passthrough", fakeExitErr{42}, 42, ""}, // TS-05-03
-		{"transport error -> 125 + distinguisher", fmt.Errorf("EOF"), exitTransport, "connection/stream failed"}, // TS-05-04
+		// TS-05-01..03: the remote status passes through verbatim.
+		{name: "success", wantCode: 0},
+		{name: "remote exit 1 passthrough", status: execsock.Status{Code: 1}, wantCode: 1},
+		{name: "remote exit 42 passthrough", status: execsock.Status{Code: 42}, wantCode: 42},
+		// A signal-killed remote command reports 128+N, the way a shell reports one.
+		{name: "remote SIGKILL -> 137", status: execsock.Status{Signaled: true, Signal: 9}, wantCode: 137},
+		// TS-05-04: a socket transport failure keeps 125 AND its distinguishing stderr line, so it is
+		// never mistaken for a remote command that happened to exit 125.
+		{name: "transport error -> 125 + distinguisher", ret: fmt.Errorf("EOF"), wantCode: exitTransport, wantErr: "exec socket transport failed"},
+		// The daemon REFUSING the request is cexec's own setup class…
+		{name: "daemon refusal -> 255", ret: &execsock.Failure{Reason: execsock.FailSetup, Message: "exec request carries no command"}, wantCode: exitSetup, wantErr: "carries no command"},
+		// …while a command that could not START keeps the remote-command-failure class it had when
+		// the cwd travelled as a `cd '<t>' && …` clause (the ruling).
+		{name: "start failure -> 1, not 255", ret: &execsock.Failure{Reason: execsock.FailStart, Message: "chdir /work/gone: no such file or directory"}, wantCode: exitStart, wantErr: "no such file or directory"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rec := &recordedExec{ret: c.ret}
+			rec := &recordedExec{status: c.status, ret: c.ret}
 			d, _, errb := baseDeps(rec)
 			code := Run(d, []string{"esp-idf", "cmd"})
 			if code != c.wantCode {
@@ -721,70 +694,49 @@ func TestExitMapping(t *testing.T) {
 			if c.wantErr != "" && !strings.Contains(errb.String(), c.wantErr) {
 				t.Errorf("stderr = %q, want it to contain %q", errb.String(), c.wantErr)
 			}
-			if c.wantErr == "" && strings.Contains(errb.String(), "connection/stream failed") {
-				t.Errorf("stderr = %q, must NOT inject a transport line for a non-transport result", errb.String())
+			if c.ret == nil && errb.Len() != 0 {
+				t.Errorf("stderr = %q, want nothing said about a command that simply ran", errb.String())
+			}
+			if c.wantCode != exitTransport && strings.Contains(errb.String(), "transport failed") {
+				t.Errorf("stderr = %q, must NOT inject the transport line for a non-transport result", errb.String())
 			}
 		})
 	}
 }
 
-// TS-05-05: a missing POD_NAME is a setup error (255), and the exec seam is never called.
-func TestSetupErrorMissingPodName(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
-	d.PodName = func() (string, error) { return "", nil }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("Run = %d, want %d", code, exitSetup)
+// Reachability IS the exec socket: a container with no socket in the activation channel is not an
+// exec target, and cexec says so as a setup error (255) instead of failing opaquely at dial time.
+// Three shapes mean the same thing — an absent file, an unknown container, and an entry that carries
+// every other setting but no socket (a service sidecar, which this slice deliberately stops
+// reaching).
+func TestUnreachableContainerIsASetupError(t *testing.T) {
+	cases := []struct {
+		name       string
+		activation func() ([]byte, bool)
+	}{
+		{"absent activation file", absentActivation},
+		{"container not in the map", activation(map[string]activationEntry{"kaniko": {}})},
+		{"entry with no exec socket", func() ([]byte, bool) {
+			return []byte(`{"esp-idf":{"shell":"bash","skipParityChecks":false}}`), true
+		}},
 	}
-	if rec.called {
-		t.Error("exec seam was called despite a setup error")
-	}
-	if !strings.Contains(errb.String(), "POD_NAME not set") {
-		t.Errorf("stderr = %q, want a POD_NAME message", errb.String())
-	}
-}
-
-// TS-05-06: an InClusterConfig failure is a setup error (255).
-func TestSetupErrorConfig(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
-	d.ConfigOK = func() error { return fmt.Errorf("no KUBERNETES_SERVICE_HOST") }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("Run = %d, want %d", code, exitSetup)
-	}
-	if rec.called {
-		t.Error("exec seam was called despite a config setup error")
-	}
-	if !strings.Contains(errb.String(), "not running in-cluster") {
-		t.Errorf("stderr = %q, want a not-in-cluster message", errb.String())
-	}
-}
-
-// TS-05-08: an empty or failing namespace read is a distinct setup error (255).
-func TestSetupErrorNamespace(t *testing.T) {
-	// empty namespace
-	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
-	d.Namespace = func() (string, error) { return "", nil }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("empty-ns Run = %d, want %d", code, exitSetup)
-	}
-	if !strings.Contains(errb.String(), "service-account namespace") {
-		t.Errorf("stderr = %q, want a namespace message", errb.String())
-	}
-
-	// failing namespace read
-	rec2 := &recordedExec{}
-	d2, _, errb2 := baseDeps(rec2)
-	d2.Namespace = func() (string, error) { return "", fmt.Errorf("permission denied") }
-	if code := Run(d2, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("ns-error Run = %d, want %d", code, exitSetup)
-	}
-	if rec2.called {
-		t.Error("exec seam was called despite a namespace setup error")
-	}
-	if !strings.Contains(errb2.String(), "service-account namespace") {
-		t.Errorf("stderr = %q, want a namespace message", errb2.String())
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &recordedExec{}
+			d, _, errb := baseDeps(rec)
+			d.Activation = c.activation
+			var probed bool
+			d.Probe = func(context.Context, ProbeRequest) (string, error) { probed = true; return "", nil }
+			if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+				t.Fatalf("Run = %d, want %d", code, exitSetup)
+			}
+			if rec.called || probed {
+				t.Error("an unreachable target must fail before anything dials a socket")
+			}
+			if !strings.Contains(errb.String(), "esp-idf") || !strings.Contains(errb.String(), "no exec socket") {
+				t.Errorf("stderr = %q, want it to name the container and say it has no exec socket", errb.String())
+			}
+		})
 	}
 }
 
@@ -803,37 +755,19 @@ func TestUsageErrorMapsTo255(t *testing.T) {
 	}
 }
 
-// TS-05-07: the stream context is cancelled on every exit path (A7). Run passes a cancelable ctx
-// to the seam; after Run returns it must be Done (the deferred cancel fired).
-func TestContextCancelledOnEveryExitPath(t *testing.T) {
-	for _, ret := range []error{nil, fakeExitErr{1}, fmt.Errorf("transport")} {
-		rec := &recordedExec{ret: ret}
-		d, _, _ := baseDeps(rec)
-		_ = Run(d, []string{"esp-idf", "cmd"})
-		if rec.ctxAtCall == nil {
-			t.Fatalf("ret=%v: exec seam was not called", ret)
-		}
-		select {
-		case <-rec.ctxAtCall.Done():
-			// good: Run's deferred cancel fired on this exit path.
-		default:
-			t.Errorf("ret=%v: stream ctx was NOT cancelled after Run returned (A7 leak)", ret)
-		}
-	}
-}
-
-// The resolved plan carries the discovered namespace/pod/container through to the seam.
-func TestPlanDiscoveryFields(t *testing.T) {
+// The resolved plan carries the target and the socket it resolved from the activation channel — the
+// only thing either side needs, since the socket is named for the container it serves.
+func TestPlanCarriesTheTargetAndItsSocket(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	if rec.plan.Namespace != "kubecoder-prd" || rec.plan.Pod != "kc-pod" || rec.plan.Container != "esp-idf" {
-		t.Errorf("plan discovery = (ns %q, pod %q, container %q), want (kubecoder-prd, kc-pod, esp-idf)",
-			rec.plan.Namespace, rec.plan.Pod, rec.plan.Container)
+	if rec.plan.Container != "esp-idf" || rec.plan.Socket != socketFor("esp-idf") {
+		t.Errorf("plan target = (container %q, socket %q), want (esp-idf, %s)",
+			rec.plan.Container, rec.plan.Socket, socketFor("esp-idf"))
 	}
-	want := []string{"bash", "-lc", "cd '/work/proj' && 'ls'"}
+	want := []string{"bash", "-lc", "'ls'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
@@ -924,13 +858,14 @@ func TestWatchTerminatingSignalDonePathSkipsCleanup(t *testing.T) {
 // --- TS-02: activation-map read + parse (Activation seam, parseActivation, resolveActivation) ---
 
 func TestParseActivation(t *testing.T) {
-	// present object value carrying all three fields
-	m, err := parseActivation([]byte(`{"esp-idf":{"shell":"bash","skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh","--x"]}}`))
+	// present object value carrying all four fields
+	m, err := parseActivation([]byte(`{"esp-idf":{"execSocket":"/run/kubecoder/exec/esp-idf.sock","shell":"bash","skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh","--x"]}}`))
 	if err != nil {
 		t.Fatalf("parseActivation(present) err = %v", err)
 	}
 	got := m["esp-idf"]
-	if got.Shell != "bash" || got.SkipParityChecks || !reflect.DeepEqual(got.ActivationWrapper, []string{"/opt/esp/entrypoint.sh", "--x"}) {
+	if got.ExecSocket != "/run/kubecoder/exec/esp-idf.sock" || got.Shell != "bash" || got.SkipParityChecks ||
+		!reflect.DeepEqual(got.ActivationWrapper, []string{"/opt/esp/entrypoint.sh", "--x"}) {
 		t.Errorf("parseActivation = %+v, want the esp-idf object", got)
 	}
 	// empty object → empty map, no error
@@ -952,39 +887,39 @@ func TestParseActivation(t *testing.T) {
 }
 
 // TS-02: resolveActivation reads the widened per-tool object value and normalizes it to a defaulted
-// toolActivation (shell/skip/wrapper), with all-defaults on an absent key/file and a malformed/array
-// value surfaced as an error.
+// toolActivation (socket/shell/skip/wrapper), with an error on every unreachable-target shape and on
+// a malformed/array value.
 func TestResolveActivation(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 
-	// TS-02-01: present object with shell/skip/wrapper → resolved verbatim.
+	// TS-02-01: present object with socket/shell/skip/wrapper → resolved verbatim.
 	d.Activation = activation(map[string]activationEntry{
-		"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/w"}},
+		"kaniko": {ExecSocket: "/kubecoderenvtools/var/exec.sock", Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/w"}},
 	})
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Shell != "sh" || !act.SkipParityChecks || !reflect.DeepEqual(act.Wrapper, []string{"/w"}) {
-		t.Errorf("resolveActivation(present) = (%+v, %v), want {sh true [/w]}", act, err)
+		act.Socket != "/kubecoderenvtools/var/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks ||
+		!reflect.DeepEqual(act.Wrapper, []string{"/w"}) {
+		t.Errorf("resolveActivation(present) = (%+v, %v), want {…var/exec.sock sh true [/w]}", act, err)
 	}
 
-	// TS-02-02: present object with an empty/zero-value shell → shell normalizes to bash (skip/nil kept).
+	// TS-02-02: present object with an empty/zero-value shell → shell normalizes to bash (socket,
+	// skip and the nil wrapper kept).
 	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true}})
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Shell != "bash" || !act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(empty shell) = (%+v, %v), want {bash true nil}", act, err)
+		act.Socket != socketFor("kaniko") || act.Shell != "bash" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(empty shell) = (%+v, %v), want {…kaniko.sock bash true nil}", act, err)
 	}
 
-	// TS-02-03: present map without the target container key → all-defaults, no error.
-	if act, err := resolveActivation(d, "other"); err != nil ||
-		act.Shell != "bash" || act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(missing key) = (%+v, %v), want all-defaults", act, err)
+	// TS-02-03: present map without the target container key → unreachable, not defaults.
+	if _, err := resolveActivation(d, "other"); err == nil {
+		t.Error("resolveActivation(missing key) err = nil, want an unreachable-target error")
 	}
 
-	// TS-02-04: absent/unreadable file (ok=false) → all-defaults, no error, proceed (A4).
+	// TS-02-04: absent/unreadable file (ok=false) → unreachable: nothing knows any socket.
 	d.Activation = absentActivation
-	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Shell != "bash" || act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(absent) = (%+v, %v), want all-defaults", act, err)
+	if _, err := resolveActivation(d, "kaniko"); err == nil {
+		t.Error("resolveActivation(absent) err = nil, want an unreachable-target error")
 	}
 
 	// malformed present file → error.
@@ -1051,7 +986,9 @@ func TestRunOldArrayFormActivationIsSetupError(t *testing.T) {
 
 // --- TS-04: activation-wrapper prepend (assembleBody / wrapperPrefix) ---
 
-// TS-04-01: the wrapper is prepended AFTER the exports and the cd, before the command.
+// TS-04-01: the wrapper is prepended to the command, and it is now the whole body — the environment
+// and the cwd are applied before the login shell starts, so the wrapper's activation still runs
+// after them and still ahead of the command.
 func TestBodyWrapperCommandForm(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
@@ -1062,9 +999,12 @@ func TestBodyWrapperCommandForm(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	want := "export TERM='xterm'; cd '/work/proj' && '/opt/esp/entrypoint.sh' 'idf.py' 'build'"
+	want := "'/opt/esp/entrypoint.sh' 'idf.py' 'build'"
 	if body != want {
 		t.Errorf("body = %q\nwant %q", body, want)
+	}
+	if rec.plan.Dir != "/work/proj" || !reflect.DeepEqual(rec.plan.Env, []string{"TERM=xterm"}) {
+		t.Errorf("plan = (dir %q, env %v), want the cwd + mirror carried as request fields", rec.plan.Dir, rec.plan.Env)
 	}
 }
 
@@ -1079,7 +1019,7 @@ func TestBodyWrapperPerElementQuoting(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	want := "cd '/work/proj' && 'my wrapper' '--flag' 'a'\\''b' 'idf.py' 'build'"
+	want := "'my wrapper' '--flag' 'a'\\''b' 'idf.py' 'build'"
 	if body != want {
 		t.Errorf("body = %q\nwant %q", body, want)
 	}
@@ -1097,19 +1037,16 @@ func TestBodyWrapperScriptForm(t *testing.T) {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
-	want := "cd '/work/proj' && '/opt/esp/entrypoint.sh' bash -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
+	want := "'/opt/esp/entrypoint.sh' bash -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
 	if body != want {
 		t.Errorf("body = %q\nwant %q", body, want)
 	}
 	if rec.plan.Stdin {
 		t.Error("plan.Stdin = true, want false for the -s wrapper form (stdin already read)")
 	}
-	if rec.stdin != nil {
-		t.Errorf("seam stdin = %v, want nil for the -s wrapper form", rec.stdin)
-	}
 }
 
-// TS-04-04: with NO wrapper declared the body is byte-identical to today (both forms).
+// TS-04-04: with NO wrapper declared the body is the bare command / the bare script (both forms).
 func TestBodyNoWrapperUnchanged(t *testing.T) {
 	// command form
 	rec := &recordedExec{}
@@ -1118,7 +1055,7 @@ func TestBodyNoWrapperUnchanged(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("command Run = %d, want 0", code)
 	}
-	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && 'idf.py' 'build'" {
+	if body := bodyOf(t, rec.plan); body != "'idf.py' 'build'" {
 		t.Errorf("command body = %q, want the no-wrapper body (no wrapper clause prepended)", body)
 	}
 
@@ -1130,26 +1067,26 @@ func TestBodyNoWrapperUnchanged(t *testing.T) {
 	if code := Run(d2, []string{"esp-idf", "-s"}); code != 0 {
 		t.Fatalf("-s Run = %d, want 0", code)
 	}
-	if body := bodyOf(t, rec2.plan); body != "cd '/work/proj'\necho hi\n" {
+	if body := bodyOf(t, rec2.plan); body != "echo hi\n" {
 		t.Errorf("-s body = %q, want the unchanged no-wrapper -s body", body)
 	}
 }
 
 // --- TS-05: preflight pure layer (probeBody / parseProbe / interpretPreflight) ---
 
-// TS-05-01: probeBody starts with the export prefix, checks passwd + HOME, and only includes the
-// `command -v` wrapper check when a wrapper argv0 is given (quoted).
+// TS-05-01: probeBody checks passwd + HOME, carries NO export prefix of its own (HOME rides the
+// request), and only includes the `command -v` wrapper check when a wrapper argv0 is given (quoted).
 func TestProbeBody(t *testing.T) {
-	withWrapper := probeBody("export TERM='xterm'; ", "/opt/esp/entrypoint.sh")
-	if !strings.HasPrefix(withWrapper, "export TERM='xterm'; ") {
-		t.Errorf("probeBody = %q, want it to start with the export prefix", withWrapper)
+	withWrapper := probeBody("/opt/esp/entrypoint.sh")
+	if strings.Contains(withWrapper, "export ") {
+		t.Errorf("probeBody = %q, want no export clause — the probe's HOME is an ordinary request variable", withWrapper)
 	}
 	for _, want := range []string{"getent passwd", "CEXEC_PF passwd", "CEXEC_PF home", "command -v -- '/opt/esp/entrypoint.sh'", "CEXEC_PF wrapper"} {
 		if !strings.Contains(withWrapper, want) {
 			t.Errorf("probeBody = %q, want it to contain %q", withWrapper, want)
 		}
 	}
-	noWrapper := probeBody("", "")
+	noWrapper := probeBody("")
 	if strings.Contains(noWrapper, "command -v") || strings.Contains(noWrapper, "CEXEC_PF wrapper") {
 		t.Errorf("probeBody(no wrapper) = %q, want the wrapper check omitted", noWrapper)
 	}
@@ -1356,10 +1293,11 @@ func TestPreflightProbeErrorIsAdvisory(t *testing.T) {
 	}
 }
 
-// TS-06-07: the probe runs `bash -lc <body>` at the discovered target, and its export prefix carries
-// HOME ALONE — NOT the real command's full mirror. The absence of a representative non-HOME var
-// (TERM) and of a secret-shaped one (GH_TOKEN) from the probe body is the security value of the
-// narrowing; the `command -v` check for the declared argv0 is still present.
+// TS-06-07: the probe rides the same transport as the real command — same socket, same container,
+// same `bash -lc` shell — and its request carries HOME ALONE, NOT the real command's full mirror.
+// The absence of a representative non-HOME var (TERM) and of a secret-shaped one (GH_TOKEN) from the
+// probe is the security value of the narrowing; the `command -v` check for the declared argv0 is
+// still present.
 func TestPreflightProbeRequestShape(t *testing.T) {
 	rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper ok\n"}
 	rec := &recordedExec{}
@@ -1373,30 +1311,29 @@ func TestPreflightProbeRequestShape(t *testing.T) {
 	if !rp.called {
 		t.Fatal("probe seam was not called")
 	}
-	if rp.req.Namespace != "kubecoder-prd" || rp.req.Pod != "kc-pod" || rp.req.Container != "esp-idf" {
-		t.Errorf("probe target = (ns %q, pod %q, container %q), want the discovered target", rp.req.Namespace, rp.req.Pod, rp.req.Container)
+	if rp.req.Container != "esp-idf" || rp.req.Socket != socketFor("esp-idf") {
+		t.Errorf("probe target = (container %q, socket %q), want the resolved target", rp.req.Container, rp.req.Socket)
 	}
 	if len(rp.req.Command) != 3 || rp.req.Command[0] != "bash" || rp.req.Command[1] != "-lc" {
 		t.Fatalf("probe Command = %v, want [bash -lc <body>]", rp.req.Command)
 	}
-	probe := rp.req.Command[2]
-	// The probe exports HOME and ONLY HOME.
-	if !strings.HasPrefix(probe, "export HOME='/home/coder'; ") {
-		t.Errorf("probe body = %q, want it to start with a HOME-only export prefix", probe)
+	// The probe's request carries HOME and ONLY HOME.
+	if !reflect.DeepEqual(rp.req.Env, []string{"HOME=/home/coder"}) {
+		t.Errorf("probe Env = %v, want exactly [HOME=/home/coder]", rp.req.Env)
 	}
 	// The real command still mirrors the full set — so this proves the probe was NARROWED relative to
 	// the real run, not that the mirror itself shrank.
-	realPrefix := exportPrefix(rec.plan.EnvVars)
-	if !strings.Contains(realPrefix, "TERM='xterm'") || !strings.Contains(realPrefix, "GH_TOKEN='ghp_secret'") {
-		t.Fatalf("real export prefix = %q, want it to still carry TERM + the secret (mirror unchanged)", realPrefix)
+	realEnv := keySet(rec.plan.Env)
+	if !realEnv["TERM"] || !realEnv["GH_TOKEN"] {
+		t.Fatalf("real plan.Env = %v, want it to still carry TERM + the secret (mirror unchanged)", rec.plan.Env)
 	}
-	// The security value of the change: NEITHER a representative non-HOME var NOR a secret-shaped one
-	// appears anywhere in the diagnostic probe body.
-	if strings.Contains(probe, "TERM=") {
-		t.Errorf("probe body = %q leaked a non-HOME mirrored var (TERM) — the probe must carry HOME only", probe)
-	}
-	if strings.Contains(probe, "GH_TOKEN") || strings.Contains(probe, "ghp_secret") {
-		t.Errorf("probe body = %q leaked a secret-bearing mirrored var (GH_TOKEN) — the security value of the narrowing", probe)
+	// The security value of the narrowing: neither a representative non-HOME var nor a secret-shaped
+	// one appears anywhere in the probe — request or body.
+	probe := rp.req.Command[2]
+	for _, unwanted := range []string{"TERM", "GH_TOKEN", "ghp_secret"} {
+		if strings.Contains(probe, unwanted) {
+			t.Errorf("probe body = %q leaked %q — the probe carries HOME only", probe, unwanted)
+		}
 	}
 	// … and the command -v check for the declared argv0 is still present.
 	if !strings.Contains(probe, "command -v -- '/opt/esp/entrypoint.sh'") {
@@ -1471,7 +1408,7 @@ func TestShellThreadingDefaultBash(t *testing.T) {
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	want := []string{"bash", "-lc", "cd '/work/proj' && 'idf.py' 'build'"}
+	want := []string{"bash", "-lc", "'idf.py' 'build'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
@@ -1487,7 +1424,7 @@ func TestShellThreadingCommandFormSh(t *testing.T) {
 	if code := Run(d, []string{"kaniko", "build.sh", "--context=/work/x"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	want := []string{"sh", "-lc", "cd '/work/proj' && 'build.sh' '--context=/work/x'"}
+	want := []string{"sh", "-lc", "'build.sh' '--context=/work/x'"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
 	}
@@ -1514,7 +1451,7 @@ func TestShellThreadingInnerScriptShell(t *testing.T) {
 				t.Fatalf("Run = %d, want 0", code)
 			}
 			body := bodyOfShell(t, rec.plan, c.shell)
-			want := "cd '/work/proj' && '/opt/esp/entrypoint.sh' " + c.shell + " -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
+			want := "'/opt/esp/entrypoint.sh' " + c.shell + " -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
 			if body != want {
 				t.Errorf("body = %q\nwant %q", body, want)
 			}
@@ -1642,30 +1579,33 @@ func TestRunSkipParityWrapperHardErrorFires(t *testing.T) {
 
 // --- TS-04: IC-02 exact-key-spelling anchor (verbatim JSON literals) ---
 
-// TS-04-01/02: cexec reads the EXACT controller key spellings shell / skipParityChecks /
-// activationWrapper — proven by feeding resolveActivation raw JSON literals (NOT a Go-struct marshal,
-// which would hide a key-spelling drift). This is the joined-contract anchor for the off-wire IC-02
-// pair whose producer (controller) lives in a different module.
+// TS-04-01/02: cexec reads the EXACT controller key spellings execSocket / shell / skipParityChecks
+// / activationWrapper — proven by feeding resolveActivation raw JSON literals (NOT a Go-struct
+// marshal, which would hide a key-spelling drift). This is the joined-contract anchor for the
+// off-wire IC-02 pair whose producer (controller) lives in a different module, and `execSocket` is
+// the load-bearing member: misspell it and every container is unreachable.
 func TestActivationKeySpellingAnchor(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 
-	// TS-04-01: the `shell` + `skipParityChecks` keys.
+	// TS-04-01: the `execSocket` + `shell` + `skipParityChecks` keys — the isolated build tool's
+	// shape, socket included.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"kaniko":{"shell":"sh","skipParityChecks":true}}`), true
+		return []byte(`{"kaniko":{"execSocket":"/kubecoderenvtools/var/exec.sock","shell":"sh","skipParityChecks":true}}`), true
 	}
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {sh true nil} — exact keys shell/skipParityChecks", act, err)
+		act.Socket != "/kubecoderenvtools/var/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {…var/exec.sock sh true nil} — exact keys execSocket/shell/skipParityChecks", act, err)
 	}
 
-	// TS-04-02: the `activationWrapper` key.
+	// TS-04-02: the `activationWrapper` key, on a parity sidecar's socket path.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"esp-idf":{"shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
+		return []byte(`{"esp-idf":{"execSocket":"/run/user/1000/kubecoder-exec/esp-idf.sock","shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
 	}
 	if act, err := resolveActivation(d, "esp-idf"); err != nil ||
-		act.Shell != "bash" || act.SkipParityChecks || !reflect.DeepEqual(act.Wrapper, []string{"/opt/esp/entrypoint.sh"}) {
-		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {bash false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
+		act.Socket != "/run/user/1000/kubecoder-exec/esp-idf.sock" || act.Shell != "bash" || act.SkipParityChecks ||
+		!reflect.DeepEqual(act.Wrapper, []string{"/opt/esp/entrypoint.sh"}) {
+		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {…esp-idf.sock bash false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
 	}
 }
 
@@ -1696,31 +1636,4 @@ func keySet(kvs []string) map[string]bool {
 		}
 	}
 	return m
-}
-
-// escSingle mirrors shellSingleQuote's interior escaping (each ' becomes '\”) WITHOUT the wrapping
-// quotes — used by the cwd-injection test to build the expected single-quoted-operand interior.
-func escSingle(s string) string {
-	return strings.ReplaceAll(s, "'", `'\''`)
-}
-
-// indexUnescapedQuote returns the index of the first single quote that CLOSES a single-quoted
-// shell word: a lone `'` that is not part of the POSIX `'\”` escape sequence. It scans the
-// interior of a quoted operand (the text after the opening quote) and returns the offset of the
-// real closing quote, or -1 if none is found.
-func indexUnescapedQuote(s string) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] != '\'' {
-			continue
-		}
-		// A `'\''` escape appears as: close-quote, backslash, quote, open-quote. If the quote at i
-		// is immediately followed by `\''`, it is the close of an escape pair, not the operand's
-		// terminator — skip past the whole `'\''` sequence.
-		if strings.HasPrefix(s[i:], `'\''`) {
-			i += len(`'\''`) - 1
-			continue
-		}
-		return i
-	}
-	return -1
 }
