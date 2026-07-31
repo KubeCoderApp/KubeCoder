@@ -47,10 +47,14 @@ Run what the changes touch:
 Mechanical suite breakage goes to the `test-fixer` sub-agent; anything non-mechanical is a
 `question`/`blocked` hand-back, never a workaround.
 
-## 4. Landing it — the second dev roll
+## 4. Landing it — the driver's job, not yours
 
-Commit on `main` (specs-repo edits staged **by name**). The driver still holds the devlock: push
-per [slice-test-plan.md](slice-test-plan.md) §2's mechanics (fetch/rebase — the `rebase-agent`
-for conflicts — re-validate, push, `track_build.py`). The resulting dev roll for public doc
-changes is an accepted cost; the manual image (`kubecoder-manual`) only reaches
-`https://kubecoder.home/help/` through it. prd stays untouched, as everywhere.
+The phase lands in **one pass**: write everything, gate, commit on the dispatch's doc branch
+(specs-repo edits staged **by name**) — late finds are more commits on the branch before your
+hand-back, never a reason to land twice. **Never push — any repo, any branch.** After your
+hand-back the driver runs the full `kc project test` sweep (a red sweep comes back to your
+session as a nudge), rebases the branch onto `origin/main`, fast-forwards `main` and pushes.
+The dev roll that push triggers is deliberately not tracked: the sweep's `mkdocs --strict`
+gate already proved the manual builds, and the manual image (`kubecoder-manual`) reaches
+`https://kubecoder.home/help/` when the roll lands on its own. prd stays untouched, as
+everywhere.

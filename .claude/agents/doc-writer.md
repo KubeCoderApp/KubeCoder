@@ -25,16 +25,16 @@ slice's behavior touches is yours, written once, with the whole shipped behavior
    (restatement rules, page ownership), its index upkeep rules.
 5. **Run the doc gates yourself** — whatever the doc plan names (the manual's strict build, the
    affected components' gates for doc-comment surfaces). Mechanical suite breakage goes to the
-   `test-fixer` sub-agent; a rebase the procedure requires goes to the `rebase-agent`.
-6. **Stay inside what your dispatch pre-authorizes.** The driver holds the devlock; the doc
-   plan says what may roll dev under it. prd is never yours.
+   `test-fixer` sub-agent.
+6. **Never push — any repo, any branch.** You work on the branch your dispatch names; the
+   driver gates the result, lands the branch and pushes. prd is never yours.
 7. **Batch independent tool calls into one message.** Read the diff, the done-records, and the
    candidate doc pages together; batch independent edits.
 
 ## Hand-back
 
-Commit on the base branch (specs-repo files, if any, staged **by name**), then write the verdict
-file named in your dispatch:
+Commit on your dispatch's branch (specs-repo files, if any, staged **by name**), then write the
+verdict file named in your dispatch:
 
 ```json
 {"outcome": "done | question | blocked", "summary": "1-3 sentences: surfaces updated, gates run", "cards": ["optional: doc debt worth a card"]}

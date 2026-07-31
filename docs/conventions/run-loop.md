@@ -74,8 +74,10 @@ itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id
   come back as appended phases; sub-bar findings as cards; `verification.json` is checked off.
 - **Doc phase** — after test-complete: one `doc-writer` session told to read the slice-doc-plan
   doc (`CLAUDE.md`'s `Slice doc plan:` pointer) and execute it — diff-based over the whole
-  slice, single pass, manual + dev docs together; the second dev roll for public doc changes is
-  accepted. Rebases along the way are the Sonnet `rebase-agent`'s.
+  slice, single pass, manual + dev docs together, on its own branch, **never pushing**. The
+  driver then runs the full `kc project test` sweep (red is nudged back to the writer's
+  session), rebase-merges the branch onto the base branch and pushes; the dev roll that push
+  triggers is left to land on its own, untracked.
 
 **The generation bar** terminates the append loop: the first follow-up generation absorbs small
 in-scope touch-ups (absorbed beats carded), the second appends blocking work only, a third

@@ -890,11 +890,23 @@ Deterministic facts from the driver:
 - The slice's shipped work is {diff_ranges} — write docs from that diff with
   the whole shipped behavior in view.
 - The slice folder is {slice_dir}; the plan is {plan_path}.
-- The driver still holds the devlock; a dev roll for public doc changes per
-  the doc's procedure is pre-authorized.
+- Work on branch {branch}, which is checked out. Never push — any repo, any
+  branch. After your hand-back the driver runs the full `kc project test`
+  sweep (a red sweep comes back to this session), rebase-merges the branch
+  onto {base_branch} and pushes; the dev roll that push triggers is left to
+  land on its own.
 
-Work directly on {base_branch}, run the doc gates the doc names yourself,
-commit, then write your verdict to {verdict_path}.
+Run the doc gates the doc names yourself as you work, commit, then write
+your verdict to {verdict_path}.
+"""
+
+DOC_GATE_NUDGE_PROMPT = """\
+The driver's full test sweep is red after your doc-phase commits (nudge
+{round} of {cap}): `kc project test`, output in {gate_log}. The sweep is
+fail-fast, so the log ends at the FIRST failing statement — there may be
+more behind it. Fix what broke on branch {branch} without weakening any
+gate — mechanical suite breakage may go to the `test-fixer` sub-agent —
+commit, and do not push. Do not start other work.
 """
 
 CONSULT_PROMPT = """\
@@ -1906,8 +1918,16 @@ class RunLoop:
 
     def _doc_phase(self) -> None:
         """The doc phase, after test-complete: one writer, diff-based over
-        the whole slice, working directly on the base branch."""
+        the whole slice, on its own branch — the writer never pushes. The
+        driver gates the result with the full `kc project test` sweep (red
+        is nudged back to the writer's session), then rebase-merges the
+        branch onto the base branch and pushes. The dev roll that push
+        triggers is deliberately not tracked: the sweep already proved the
+        tree, and the roll lands on its own."""
         self.state["run_phase"] = "docs"
+        ds = self.state.setdefault(
+            "doc_phase", {"stage": "writer", "gate_runs": 0, "nudges": 0,
+                          "session": None})
         self._save_state()
         doc_plan_doc = claude_md_entry(self.repo_root, DOC_PLAN_LABEL)
         if not doc_plan_doc:
@@ -1916,22 +1936,152 @@ class RunLoop:
                 details=f"CLAUDE.md has no `{DOC_PLAN_LABEL}:` pointer — "
                         "the doc phase has no procedure doc to execute")
         base = self._base_branch(self.repo_root)
-        ranges = []
-        for root, sha in self.state["slice_base"].items():
-            ranges.append(f"`git diff {sha[:12]}..HEAD` in {root}")
-        verdict_path = self.slice_dir / "doc_phase_result.json"
-        verdict, session = self._spawn(
-            "doc-writer",
-            DOC_PHASE_PROMPT.format(
-                slice_name=self.slice_name, doc_plan_doc=doc_plan_doc,
-                diff_ranges="; ".join(ranges) or "(no recorded range)",
-                slice_dir=self.slice_dir, plan_path=self.plan_path,
-                base_branch=base, verdict_path=verdict_path),
-            self.repo_root, verdict_path, None, 1, agent="doc-writer",
-            display="doc-phase",
-        )
-        self._ensure_committed(None, "doc-writer", session, self.repo_root)
-        self._handle_executor_terminals(verdict, None)
+        root = self.repo_root
+        branch = f"phase/{self.slice_num}-docs"
+
+        # Branch setup (fresh or resume; a resume past the writer stage
+        # keeps the branch and the work on it). A landing-stage resume with
+        # no branch means the merge landed before the crash — only the push
+        # is owed.
+        existing = self.git("branch", "--list", branch, root=root)
+        if ds["stage"] == "writer" and not (
+                self._reattach and self._reattach.get("role") == "doc-writer"):
+            if existing:
+                self.git("checkout", base, root=root)
+                self.git("branch", "-D", branch, root=root)
+            self.git("checkout", "-b", branch, base, root=root)
+        elif existing:
+            self.git("checkout", branch, root=root)
+        elif ds["stage"] != "landing":
+            ds.update(stage="writer", session=None)
+            self.git("checkout", "-b", branch, base, root=root)
+        self._save_state()
+
+        if ds["stage"] == "writer":
+            ranges = []
+            for repo, sha in self.state["slice_base"].items():
+                ranges.append(f"`git diff {sha[:12]}..HEAD` in {repo}")
+            verdict_path = self.slice_dir / "doc_phase_result.json"
+            verdict, session = self._spawn(
+                "doc-writer",
+                DOC_PHASE_PROMPT.format(
+                    slice_name=self.slice_name, doc_plan_doc=doc_plan_doc,
+                    diff_ranges="; ".join(ranges) or "(no recorded range)",
+                    slice_dir=self.slice_dir, plan_path=self.plan_path,
+                    branch=branch, base_branch=base,
+                    verdict_path=verdict_path),
+                self.repo_root, verdict_path, None, 1, agent="doc-writer",
+                display="doc-phase",
+            )
+            self._ensure_committed(None, "doc-writer", session, root)
+            self._handle_executor_terminals(verdict, None)
+            ds.update(stage="gate", session=session)
+            self._save_state()
+
+        if ds["stage"] == "gate":
+            self._doc_gate_until_green(ds, branch)
+            ds["stage"] = "landing"
+            self._save_state()
+
+        if ds["stage"] == "landing":
+            self._land_doc_branch(branch, base)
+            ds["stage"] = "done"
+            self._save_state()
+
+    def _doc_gate_until_green(self, ds: dict, branch: str) -> None:
+        """The driver's own full-sweep gate on the doc branch. Red is
+        nudged back to the writer's session (a fix in place, committed,
+        never pushed), capped; still red at the cap bails."""
+        while True:
+            green, log_path = self._run_doc_gate(ds)
+            if green:
+                return
+            session = ds.get("session")
+            if ds["nudges"] >= GATE_FIX_CAP or not session:
+                raise Bailout(
+                    "gate_red",
+                    details="`kc project test` still red after the doc phase"
+                            + (f" and {ds['nudges']} nudge(s)"
+                               if ds["nudges"] else "")
+                            + f" (latest output: {log_path})")
+            ds["nudges"] += 1
+            self._save_state()
+            self._nudge(
+                DOC_GATE_NUDGE_PROMPT.format(
+                    round=ds["nudges"], cap=GATE_FIX_CAP, gate_log=log_path,
+                    branch=branch),
+                self.repo_root, session, "[doc-phase]")
+            self._ensure_committed(None, "doc-writer", session,
+                                   self.repo_root)
+
+    def _run_doc_gate(self, ds: dict) -> tuple[bool, Path]:
+        """The full cross-component sweep, run by the driver — the doc
+        phase's deterministic gate. Output goes to doc_gate_r<N>.log in the
+        slice folder."""
+        ds["gate_runs"] += 1
+        n = ds["gate_runs"]
+        self._save_state()
+        log_path = self.slice_dir / f"doc_gate_r{n}.log"
+        argv = ["kc", "project", "test"]
+        self.log(f"[doc-phase] gate #{n} running ({' '.join(argv)})")
+        t0 = time.monotonic()
+        try:
+            with open(log_path, "w") as log_file:
+                result = subprocess.run(
+                    argv, cwd=self.repo_root,
+                    stdout=log_file, stderr=subprocess.STDOUT,
+                    timeout=GATE_TIMEOUT,
+                )
+        except subprocess.TimeoutExpired:
+            raise Bailout(
+                "timeout",
+                details=f"doc-phase gate `{' '.join(argv)}` exceeded "
+                        f"{GATE_TIMEOUT}s (output in {log_path})",
+            ) from None
+        duration_s = int(time.monotonic() - t0)
+        green = result.returncode == 0
+        tail = ""
+        try:
+            lines = [ln for ln in log_path.read_text().splitlines()
+                     if ln.strip()]
+            tail = lines[-1] if lines else ""
+        except OSError:
+            pass
+        self._record(None, "doc-gate", n, "green" if green else "red",
+                     tail, None, duration_s)
+        self.log(f"[doc-phase] gate #{n} → "
+                 f"{'green' if green else 'RED'} ({duration_s}s) {tail[:120]}")
+        return green, log_path
+
+    def _land_doc_branch(self, branch: str, base: str) -> None:
+        """Rebase-merge the gated doc branch and push — no build tracking;
+        the sweep proved the tree, and the resulting dev roll lands on its
+        own."""
+        root = self.repo_root
+        if self._worktree_dirty(root):
+            raise Bailout(
+                "protocol_failure",
+                details="worktree dirty at doc landing — an agent left "
+                        "changes outside its commit boundary")
+        if self.git("branch", "--list", branch, root=root):
+            self.git("fetch", "origin", root=root)
+            self.git("checkout", branch, root=root)
+            try:
+                self.git("rebase", f"origin/{base}", root=root)
+            except Bailout:
+                self.git("rebase", "--abort", root=root, check=False)
+                raise Bailout(
+                    "blocked",
+                    details=f"the doc branch {branch} does not rebase "
+                            f"cleanly onto origin/{base} — resolve by hand, "
+                            "then resume",
+                ) from None
+            self.git("checkout", base, root=root)
+            self.git("merge", "--ff-only", branch, root=root)
+            self.git("branch", "-D", branch, root=root)
+        self.git("push", "origin", base, root=root)
+        self.log(f"[doc-phase] merged into {base} and pushed — the dev roll "
+                 "is not tracked")
 
     # -- top level -----------------------------------------------------------
 

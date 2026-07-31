@@ -85,7 +85,7 @@ class ScriptedLoop(RunLoop):
     the loop and stands in for what the session would have done on disk."""
 
     def __init__(self, slice_dir, script, resume=False, gates=None,
-                 repo_root=None):
+                 doc_gates=None, repo_root=None):
         super().__init__(Path(slice_dir), resume=resume)
         if repo_root is not None:
             self.repo_root = Path(repo_root)
@@ -94,6 +94,8 @@ class ScriptedLoop(RunLoop):
         self.prompts = []    # (role, prompt)
         self.gates = list(gates or [])
         self.gate_calls = []
+        self.doc_gates = list(doc_gates or [])
+        self.doc_gate_calls = []
         self.fake_git = FakeGit()
         self.git = self.fake_git
         self.sleeps = []
@@ -116,6 +118,16 @@ class ScriptedLoop(RunLoop):
             ps["gate_green_commit"] = self.git("rev-parse", "HEAD")
             ps["gate_green_log"] = str(log_path)
         self._record(phase_id, "gate", ps["gate_runs"],
+                     "green" if green else "red", "", None, 0)
+        return green, log_path
+
+    def _run_doc_gate(self, ds):
+        ds["gate_runs"] += 1
+        green = self.doc_gates.pop(0) if self.doc_gates else True
+        self.doc_gate_calls.append(green)
+        log_path = self.slice_dir / f"doc_gate_r{ds['gate_runs']}.log"
+        log_path.write_text("doc gate output\n")
+        self._record(None, "doc-gate", ds["gate_runs"],
                      "green" if green else "red", "", None, 0)
         return green, log_path
 
@@ -359,7 +371,10 @@ def test_happy_path_two_phases():
         # one gate run per phase, green, ff-merges, driver stamps
         assert r.gate_calls == [("1", True), ("2", True)]
         merges = r.fake_git.mutations("merge")
-        assert len(merges) == 2 and all("--ff-only" in c for _, c in merges)
+        phase_merges = [c for _, c in merges if any(
+            f"phase/074-P{p}" in a for p in ("1", "2") for a in c)]
+        assert len(phase_merges) == 2
+        assert all("--ff-only" in c for _, c in merges)
         plan = (slice_dir / "plan.md").read_text()
         assert plan.count("✅ DONE") == 2
         # the stamp is committed in the specs repo, plan.md staged by name
@@ -784,9 +799,11 @@ def test_sibling_target_roots_git_and_gate_in_the_sibling():
         (slice_dir / "plan.md").write_text(
             "# plan\n\n" + phase_section("1", "Chart change", "../Sibling"))
         assert run_to_exit(r) == 0
-        # branch mutations landed in the sibling root
+        # the phase's branch mutations landed in the sibling root (the doc
+        # phase's branch lives in the invoking repo, by design)
         branch_ops = [(root, c) for root, c in r.fake_git.calls
-                      if c[0] == "checkout"]
+                      if c[0] == "checkout"
+                      and any("phase/074-P1" in a for a in c)]
         assert branch_ops and all(str(root) == str(sib)
                                   for root, c in branch_ops)
         # the executor is told where the work lands
@@ -912,7 +929,92 @@ def test_doc_phase_prompt_states_diff_range_and_doc():
         prompt = next(p for role, p in r.prompts if role == "doc-writer")
         assert "doc-plan.md" in prompt
         assert "git diff abc123" in prompt  # the recorded slice base
-        assert "devlock" in prompt
+        assert "phase/074-docs" in prompt
+        assert "Never push" in prompt
+
+
+def test_doc_phase_runs_on_branch_and_driver_lands_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        # the driver's sweep ran green once, then the branch was landed
+        assert r.doc_gate_calls == [True]
+        checkouts = r.fake_git.mutations("checkout")
+        assert any("phase/074-docs" in c for _, c in checkouts)
+        rebases = r.fake_git.mutations("rebase")
+        assert any("origin/main" in c for _, c in rebases)
+        merges = r.fake_git.mutations("merge")
+        assert any("phase/074-docs" in c and "--ff-only" in c
+                   for _, c in merges)
+        pushes = r.fake_git.mutations("push")
+        assert pushes and pushes[-1][1] == ("push", "origin", "main")
+        state = load_state(slice_dir)
+        assert state["doc_phase"]["stage"] == "done"
+
+
+def test_red_doc_sweep_is_nudged_back_to_the_writer():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, doc_gates=[False, True],
+                         repo_root=repo)
+        nudges = []
+        r._nudge = lambda prompt, cwd, sid, label: nudges.append(
+            (sid, prompt))
+        assert run_to_exit(r) == 0
+        assert r.doc_gate_calls == [False, True]
+        assert len(nudges) == 1
+        sid, prompt = nudges[0]
+        assert sid == "sess-test"
+        assert "kc project test" in prompt
+        assert "doc_gate_r1.log" in prompt
+        assert "do not push" in prompt
+        # still landed after the nudge made it green
+        assert r.fake_git.mutations("push")
+
+
+def test_doc_sweep_red_past_cap_bails_without_pushing():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        cap = run_loop.GATE_FIX_CAP
+        r = ScriptedLoop(slice_dir, script, doc_gates=[False] * (cap + 1),
+                         repo_root=repo)
+        r._nudge = lambda *a, **kw: None
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "gate_red"
+        assert not r.fake_git.mutations("push")
+
+
+def test_doc_landing_resume_with_merged_branch_only_pushes():
+    """A crash between the doc merge and the push resumes into a landing
+    stage whose branch is gone — the driver must only push, never reset to
+    the writer stage."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        state = {
+            "slice": "074_test_slice", "created_at": "t",
+            "orchestrator": None, "run_phase": "docs",
+            "bases": {str(repo): "main"}, "slice_base": {str(repo): "abc123"},
+            "known_phases": ["1"],
+            "phases": {"1": {"status": "merged", "stage": None,
+                             "executor_rounds": 1, "review_rounds": 1,
+                             "gate_runs": 1, "gate_fix_rounds": 0}},
+            "generation": 0, "test_rounds": 1, "consult_seq": 1,
+            "in_flight": None, "cards": [], "history": [],
+            "doc_phase": {"stage": "landing", "gate_runs": 1, "nudges": 0,
+                          "session": "sess-old"},
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        r = ScriptedLoop(slice_dir, [], resume=True, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert not r.spawned, "no session may be spawned on this resume"
+        pushes = r.fake_git.mutations("push")
+        assert pushes and pushes[-1][1] == ("push", "origin", "main")
+        assert not r.fake_git.mutations("rebase")
 
 
 # -- the devlock --------------------------------------------------------------
