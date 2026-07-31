@@ -1178,12 +1178,14 @@ class PodComposer:
         for entry in _catalog_tools(manifest, self._config):
             if isinstance(entry, ToolchainSelector):
                 toolchain = selected[entry.use]
-                # An isolated build tool's native sidecar (``restartPolicy: Always``) runs its
-                # ``sleep`` out of the share-populated ``/busybox``; k8s requires each native
-                # sidecar to reach *Started* before the NEXT init runs, so the run-to-completion
-                # ``<use>-busybox-share`` init that populates ``/busybox`` MUST be emitted
-                # immediately BEFORE the sidecar it feeds — otherwise the sidecar can never Start
-                # and the share-init never runs (deadlock). Gated on selection; in selector order.
+                # The shared ``/busybox`` holds the ONLY shell an isolated build tool has: every
+                # cexec'd body runs ``<shell> -lc`` and its catalog shell resolves nowhere else.
+                # The ``<use>-busybox-share`` init is run-to-completion, so it fills ``/busybox``
+                # before the dev container — the only cexec client — starts; it is emitted
+                # immediately BEFORE the native sidecar it feeds so each selected tool is paired
+                # with its own share. The sidecar itself Starts with the share still empty: its
+                # command is an absolute path into the worker ship ImageVolume, not a shell.
+                # Gated on selection; in selector order.
                 if _is_isolated_build_tool(toolchain):
                     init_containers.append(self._busybox_share_init(entry.use, toolchain))
                 init_containers.append(
