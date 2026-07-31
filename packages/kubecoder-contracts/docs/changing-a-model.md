@@ -20,6 +20,12 @@ A field added, renamed, retyped, or removed lands in the same commit as:
 4. **The Go worker**, if the model is in the worker closure — by regenerating the projection, never
    by editing the Go. See [go-codegen.md](go-codegen.md).
 
+Adding or removing a **required** field on a controller↔bot model is additionally a *rollout*
+concern, not only a code one: those two are separate Deployments and roll independently, so the
+change opens a skew window in which the newer half meets a payload shape it rejects. It is sequenced
+rather than softened — the window and what bounds it are
+[deploy-hazards.md](../../../docs/operations/deploy-hazards.md).
+
 ## What actually proves you found them all
 
 Two languages, two gates. Neither one covers the other.
