@@ -21,8 +21,7 @@ The title is read out of the session's own Claude transcript, by a port of **Cla
 `/resume` algorithm** — the same precedence rules over the same file. In practice that is the title
 Claude has given the conversation where there is one, and a line of the conversation's own text
 otherwise. It is not guaranteed to be character-for-character what `/resume` itself would show for
-the same conversation: the two read the transcript differently, and KubeCoder reads all of it where
-Claude's resume list scans only the head and the tail of a long one.
+the same conversation.
 
 **A session with nothing to read a title from carries its name instead** — `claude`, `claude-2`, …
 A brand-new session, and a headless one that has not been sent a prompt, both read as their own name

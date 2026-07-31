@@ -128,9 +128,10 @@ Conventions worth knowing before writing a session client:
   tool. Branch on the `session_id`; *display* the title.
 - **`status` is the field the two do not fill the same way.** From `list_sessions` it is the coarse
   liveness — `running` or `stopped` — on every session listed. From `get_session` it is a headless
-  session's own fine status, `busy` while a turn is in flight, and the coarse `running` for an
-  interactive one. A busy headless session therefore reads `running` from the list and `busy` from
-  `get_session`, so a client that needs to know whether a turn is running has to ask `get_session`.
+  session's own fine status, `busy` while a turn is in flight, and `running` for an interactive one
+  whether or not it is still live. A busy headless session therefore reads `running` from the list
+  and `busy` from `get_session`, so a client that needs to know whether a turn is running has to
+  ask `get_session`.
 - **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
