@@ -1117,11 +1117,11 @@ def test_deliver_drops_after_max_attempts() -> None:
     assert attempts["n"] == 4
 
 
-def test_deliver_drops_a_deterministic_4xx_on_the_first_response(
+def test_deliver_drops_a_non_retryable_4xx_on_the_first_response(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # The 085-rollout shape: a new bot answers a surviving old controller's payload with the
-    # `400 malformed event` it will answer every time.
+    # The 085-rollout shape: a new bot answers a surviving old controller's payload with
+    # `400 malformed event`.
     attempts = {"n": 0}
     slept: list[float] = []
 
@@ -1134,7 +1134,7 @@ def test_deliver_drops_a_deterministic_4xx_on_the_first_response(
         emitter.deliver(_envelope())
 
     assert attempts["n"] == 1
-    assert slept == []  # no backoff spent on an answer that cannot change
+    assert slept == []
     dropped = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(dropped) == 1
     assert "400" in dropped[0].getMessage()
@@ -1142,7 +1142,7 @@ def test_deliver_drops_a_deterministic_4xx_on_the_first_response(
     assert len(caplog.records) == 1  # the drop line is the whole story, no retry warnings
 
 
-def test_a_deterministic_4xx_on_one_sink_still_delivers_to_the_others() -> None:
+def test_a_non_retryable_4xx_on_one_sink_still_delivers_to_the_others() -> None:
     seen: list[str] = []
 
     def send(url: str, _body: str, _headers: dict[str, str]) -> int:
@@ -1156,7 +1156,7 @@ def test_a_deterministic_4xx_on_one_sink_still_delivers_to_the_others() -> None:
 
 
 @pytest.mark.parametrize("status", [408, 429])
-def test_deliver_keeps_the_ladder_for_a_non_deterministic_4xx(status: int) -> None:
+def test_deliver_keeps_the_ladder_for_a_retryable_4xx(status: int) -> None:
     attempts = {"n": 0}
 
     def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
