@@ -166,7 +166,7 @@ Tapping a row opens that **session's own screen** — the list → detail shape 
 its card already have, one level down. It shows the session's name and state, its title, its working
 directory (written relative to `/work`) and how long ago it was last active, and it is where the
 session's verbs live: **Stop**, **Clear** and **« Back** to the list. A session with no title of its
-own carries its name, so its screen reads that name twice, once on each line.
+own carries its name, so its screen reads that name twice.
 
 - **Start new** asks *where* — a **Launch folder** picker with one row per candidate folder. It
   appears whenever the environment reports at least one candidate, so the ordinary single-repo

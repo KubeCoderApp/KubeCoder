@@ -27,12 +27,8 @@ A brand-new session, and a headless one that has not been sent a prompt, both re
 until there is a conversation to name them. That is why a title is never blank, and never something
 you have to handle the absence of.
 
-Two things follow:
-
-- **The title follows the conversation**, so it changes as the conversation moves on. It is a label
-  for what a session is doing, not a record of what it was started for.
-- **The title is not a handle.** The **name** is: every `kc session` verb, every MCP tool and every
-  button takes the name.
+**The title is not a handle.** The **name** is: every `kc session` verb, every MCP tool and every
+button takes the name.
 
 ## The two kinds
 
@@ -79,9 +75,9 @@ emits the list as a JSON array, so nothing has to parse the columns.
 
 [`kc session status <name>`](../reference/cli/kc-session-status.md) is the same facts for **one**
 session, a line each: its name, mode, state, directory, last activity and **Title** — for either
-kind. A headless session then adds its own below those: its status, its turn counter, its agent and
-model, and [Claude's own session id](#what-survives-a-pod-restart). `--output=json` emits the raw
-snapshot instead.
+kind. A headless session then adds its own below those: its status, its turn counter,
+[Claude's own session id](#what-survives-a-pod-restart), and its agent and model. `--output=json`
+emits the raw snapshot instead.
 
 ### Driving an interactive session
 

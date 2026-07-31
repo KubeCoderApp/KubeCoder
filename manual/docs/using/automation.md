@@ -125,8 +125,8 @@ Conventions worth knowing before writing a session client:
   `get_session` return the same `{session_id, title, cwd, status, mode}` shape, so a client sees one
   session the same way from either. It is the worker's reading of that session's Claude transcript,
   and the session's own name where there is nothing to read
-  ([titles](../behavior/sessions.md#titles)) — so it is always there, but it moves with the
-  conversation. Branch on the `session_id`; *display* the title.
+  ([titles](../behavior/sessions.md#titles)) — so it is always there. Branch on the `session_id`;
+  *display* the title.
 - **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
@@ -179,8 +179,8 @@ never leaves a turn running behind it.
 
 [`status`](../reference/cli/kc-session-status.md) works on both kinds of session — name, mode,
 state, directory, last activity and **Title** on either; for a headless one it also shows the
-status, the turn counter, the agent and model — and the **Session ID**, Claude's own conversation
-id, which appears once the first turn starts producing output. That id is what
+status, the turn counter, the **Session ID** — Claude's own conversation id, which appears once the
+first turn starts producing output — then the agent and model. That id is what
 `create-headless --resume` takes, and the thing to write down if the conversation should outlive
 the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
 `--output=json` emits the raw snapshot for parsing.
