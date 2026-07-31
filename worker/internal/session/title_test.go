@@ -263,6 +263,21 @@ func TestTitleWholeFileReadBeyondTailWindow(t *testing.T) {
 	}
 }
 
+// The successor to the retired TestSummarizerResolvesNonWorkAbsoluteCwd (TS-03-02 / V20-RE-06): an
+// absolute cwd OUTSIDE /work resolves end-to-end. The fixture sits at the independently-derived
+// D041 dir for that cwd (writeTranscriptAt, never transcriptPath) and the titler is fed the SAME
+// cwd, so a reader that re-rooted it under a work root would look under
+// encodeCwd("/work/home/ubuntu/.cache"), find nothing, and fall back to the session name — and the
+// expected string is one only the transcript can supply.
+func TestTitleResolvesNonWorkAbsoluteCwd(t *testing.T) {
+	const nonWorkCwd = "/home/ubuntu/.cache"
+	titler, home := newTestTitler(t)
+	writeTranscriptAt(t, home, nonWorkCwd, "sess-nonwork", transcript(recAiTitle("title from outside /work")))
+	if got := titler.Title("claude-1", "sess-nonwork", nonWorkCwd); got != "title from outside /work" {
+		t.Fatalf("non-/work cwd title = %q, want the transcript's ai-title (a WorkRoot join misses and yields claude-1)", got)
+	}
+}
+
 // The sidechain verdict is FIRST-record-only: the first record in file order decides — true or
 // false, an absent key reading false — and nothing after it can change the verdict.
 func TestTitleSidechainFirstRecordDecides(t *testing.T) {
