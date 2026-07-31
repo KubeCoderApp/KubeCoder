@@ -1601,8 +1601,7 @@ def test_toolchain_raw_declared_volume_mounts_are_prepended() -> None:
 def test_tool_sidecar_platform_block_matches_dev_container() -> None:
     # CT-01/CT-03/CT-04: BOTH tool forms carry the full block; the four plain vars carry the SAME
     # values as the dev container's, and the two token refs are structurally EQUAL to the dev
-    # container's control-Secret refs (the kubelet resolves them — no value is copied anywhere and
-    # the pod's ServiceAccount gains no RBAC).
+    # container's control-Secret refs (the kubelet resolves them — no value is copied anywhere).
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
     )

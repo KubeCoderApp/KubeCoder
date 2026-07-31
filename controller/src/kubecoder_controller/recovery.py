@@ -2,7 +2,7 @@
 the ``create``/``start`` it is under (slice 023, #60; slice 082).
 
 A bring-up runs fire-and-forget on a worker thread (``EnvironmentService._bring_up``): it
-applies the ConfigMap/Secret/RBAC/Service then creates the pod. If the process dies between
+applies the ConfigMap/Secret/Service then creates the pod. If the process dies between
 the object-apply and the pod-create, the env is left with objects applied, **no pod**, and —
 because the failure was a process death, not an exception — **no recorded error**. Status is
 a pure function of the op + live pod (status.py), so such an env re-derives
@@ -97,7 +97,7 @@ def _no_pod_error(time: datetime) -> EnvIssue:
     deliberately **absent**, because the pass cannot make them either:
 
     * *the environment's objects are in place* — it reads ``metadata.json`` and the live **pod**
-      cache, and nothing else: it never looks at the ConfigMap / Secret / Service / RBAC. The very
+      cache, and nothing else: it never looks at the ConfigMap / Secret / Service. The very
       failure it is describing is a process death *during* the object-apply → pod-create span, which
       can land **between** two object applies and leave the objects partial.
     * *no bring-up is running for it* — all it has is ``job_in_flight(env_id) != JobKind.bringup``,

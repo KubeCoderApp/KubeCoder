@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 POD_DELETE_WAIT_SECONDS = 60.0
 POD_DELETE_POLL_SECONDS = 0.5
 
-# Per-call request deadline on every imperative CoreV1/RbacV1 call (#85). Without it a wedged
+# Per-call request deadline on every imperative call (#85). Without it a wedged
 # TCP connection to the API server blocks its anyio thread-pool slot forever, so a full
 # API-server outage burns every slot with no fail-fast. ``_request_timeout`` is the generic kwarg
 # every generated ``kubernetes`` client method accepts (the watch already passes it). Mirrors the

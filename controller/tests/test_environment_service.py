@@ -1584,7 +1584,7 @@ def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
 
 def test_delete_during_bringup_reaps_applied_objects(tmp_path: Path) -> None:
     # TS-02-04 (CT-A3): a real ThreadPoolExecutor. The bring-up parks at before_pod holding the
-    # slot with the Secret/Service/RBAC/ConfigMap applied (no pod). A superseding delete submits a
+    # slot with the Secret/Service/ConfigMap applied (no pod). A superseding delete submits a
     # teardown that blocks on the slot; once the bring-up aborts and frees the slot, the teardown
     # reaps the applied objects and removes the folder — the real R-001 orphan-reaping under I2.
     core = FakeCoreV1()
