@@ -118,9 +118,10 @@ func (f *Failure) Error() string { return f.Message }
 // length header from turning into an enormous allocation.
 const maxFrame = 1 << 20
 
-// maxFDs is the most descriptors any message in this protocol carries (stdin, stdout, stderr). The
-// receive buffer is always sized for that many, so an unexpected descriptor arrives intact and can
-// be rejected and closed rather than silently truncated (and leaked) by the kernel.
+// maxFDs is the most descriptors any message in this protocol carries (stdin, stdout, stderr), and
+// the receive buffer is sized for exactly that many. A sender that attaches more truncates the
+// control message: the kernel installs the ones that fit and closes only the remainder, so the
+// descriptors that did land are the receiver's to close before it rejects the message.
 const maxFDs = 3
 
 // writeFrame sends one JSON message as a 4-byte big-endian length header plus the payload, with fds
@@ -164,16 +165,17 @@ func writeFrame(c *net.UnixConn, v any, fds []int) error {
 func readFrame(c *net.UnixConn, v any) ([]int, error) {
 	hdr := make([]byte, 4)
 	oob := make([]byte, unix.CmsgSpace(maxFDs*4))
-	n, oobn, flags, _, err := c.ReadMsgUnix(hdr, oob)
+	n, oobn, flags, err := readMsg(c, hdr, oob)
 	if err != nil {
 		return nil, err
-	}
-	if flags&unix.MSG_CTRUNC != 0 {
-		return nil, errors.New("exec message carried more descriptors than the protocol allows")
 	}
 	fds, err := parseRights(oob[:oobn])
 	if err != nil {
 		return nil, err
+	}
+	if flags&unix.MSG_CTRUNC != 0 {
+		closeFDs(fds)
+		return nil, errors.New("exec message carried more descriptors than the protocol allows")
 	}
 	if n < len(hdr) {
 		if _, err := io.ReadFull(c, hdr[n:]); err != nil {
@@ -198,10 +200,39 @@ func readFrame(c *net.UnixConn, v any) ([]int, error) {
 	return fds, nil
 }
 
-// parseRights extracts the descriptors from a received control-message buffer and marks each
-// close-on-exec. Without that mark a descriptor received for one command would leak into every
-// child the daemon forks for a concurrent one, which is exactly what silently breaks end-of-input
-// propagation. Anything other than SCM_RIGHTS is a protocol violation and fails loudly.
+// readMsg receives one message and its rights, asking the KERNEL to mark the descriptors
+// close-on-exec as it installs them. net.UnixConn's ReadMsgUnix cannot pass MSG_CMSG_CLOEXEC, and
+// setting the flag afterwards leaves a window in which a fork from another connection's goroutine
+// inherits the descriptor — the daemon is the one place in the product where two unrelated commands
+// fork out of one address space, so that window is real. Going through the raw connection keeps the
+// runtime poller in charge of readiness: the callback asks to be re-run while the socket has nothing.
+func readMsg(c *net.UnixConn, p, oob []byte) (n, oobn, flags int, err error) {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var recvErr error
+	ctlErr := rc.Read(func(fd uintptr) bool {
+		n, oobn, flags, _, recvErr = unix.Recvmsg(int(fd), p, oob, unix.MSG_CMSG_CLOEXEC)
+		return recvErr != unix.EAGAIN && recvErr != unix.EINTR
+	})
+	if ctlErr != nil {
+		return 0, 0, 0, ctlErr
+	}
+	if recvErr != nil {
+		return 0, 0, 0, recvErr
+	}
+	if n == 0 && oobn == 0 {
+		return 0, 0, 0, io.EOF
+	}
+	return n, oobn, flags, nil
+}
+
+// parseRights extracts the descriptors from a received control-message buffer. They are already
+// close-on-exec, because readMsg received them that way; without that mark a descriptor received for
+// one command would leak into every child the daemon forks for a concurrent one, which is exactly
+// what silently breaks end-of-input propagation. Anything other than SCM_RIGHTS is a protocol
+// violation and fails loudly.
 func parseRights(oob []byte) ([]int, error) {
 	if len(oob) == 0 {
 		return nil, nil
@@ -217,10 +248,7 @@ func parseRights(oob []byte) ([]int, error) {
 			closeFDs(fds)
 			return nil, fmt.Errorf("exec message carried a non-descriptor control message: %w", err)
 		}
-		for _, fd := range got {
-			unix.CloseOnExec(fd)
-			fds = append(fds, fd)
-		}
+		fds = append(fds, got...)
 	}
 	return fds, nil
 }

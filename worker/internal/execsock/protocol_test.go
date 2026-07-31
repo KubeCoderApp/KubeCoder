@@ -121,6 +121,50 @@ func TestReceivedDescriptorsAreCloseOnExec(t *testing.T) {
 	}
 }
 
+// A message carrying more descriptors than the receive buffer holds is rejected — and the ones the
+// kernel did install on the way in are closed. The kernel installs as many as fit and drops only the
+// remainder, so a rejection that returns without closing leaks them; the daemon never exits, so that
+// leak is monotonic and ends at RLIMIT_NOFILE with the container's whole exec surface dead.
+func TestFrameRejectingTooManyDescriptorsClosesTheOnesThatArrived(t *testing.T) {
+	client, server := connPair(t)
+
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer func() { _ = null.Close() }()
+
+	fds := make([]int, 2*maxFDs)
+	for i := range fds {
+		fds[i] = int(null.Fd())
+	}
+
+	before := openFDCount(t)
+	if err := writeFrame(client, Request{Argv: []string{"true"}}, fds); err != nil {
+		t.Fatalf("writeFrame: %v", err)
+	}
+	var got Request
+	received, err := readFrame(server, &got)
+	closeFDs(received)
+	if err == nil {
+		t.Fatal("readFrame accepted a message carrying more descriptors than the protocol allows")
+	}
+	if after := openFDCount(t); after > before {
+		t.Errorf("the rejected message left %d descriptors open in this process", after-before)
+	}
+}
+
+// openFDCount counts this process's open descriptors. Daemon and client share one process in these
+// tests, so a descriptor the kernel installed and nobody closed shows up here.
+func openFDCount(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatalf("read /proc/self/fd: %v", err)
+	}
+	return len(entries)
+}
+
 // A payload larger than one socket write round-trips intact: the rights ride with the first byte and
 // the remainder is an ordinary write, so the reader must not assume one message is one read.
 func TestFrameSurvivesAPayloadLargerThanTheSocketBuffer(t *testing.T) {

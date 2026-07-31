@@ -2,7 +2,9 @@ package execsock
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -388,6 +390,133 @@ func TestClientDisconnectKillsTheCommandsProcessGroup(t *testing.T) {
 	if n != 0 {
 		t.Errorf("read %q after disconnect, want nothing to have run past the kill", buf[:n])
 	}
+}
+
+// Two commands on one daemon are two goroutines in one process sharing an fd table — the axis this
+// transport introduces, where pods/exec gave each `cexec` its own kubelet exec. Every session is
+// started before any is let go (each child blocks in `cat` until its OWN stdin closes), so the daemon
+// forks each child while every other session's descriptors are in flight. A stream reaching
+// end-of-file is the proof no other session retained a copy of it — the failure this catches is the
+// quiet one, a client that hangs with no error and no log — and the distinct exit codes prove each
+// status went back to its own client.
+func TestConcurrentSessionsKeepTheirStreamsAndStatusesApart(t *testing.T) {
+	sock := newDaemon(t)
+	const sessions = 8
+
+	type live struct {
+		in, out *os.File
+		sess    *Session
+	}
+	all := make([]live, 0, sessions)
+	for i := 0; i < sessions; i++ {
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		sess, err := Start(sock, Command{
+			Argv:   []string{"sh", "-c", fmt.Sprintf("cat; echo done-%d; exit %d", i, i+1)},
+			Stdin:  inR,
+			Stdout: outW,
+			Stderr: outW,
+		})
+		_ = inR.Close()
+		_ = outW.Close()
+		if err != nil {
+			t.Fatalf("Start session %d: %v", i, err)
+		}
+		if err := outR.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		all = append(all, live{in: inW, out: outR, sess: sess})
+	}
+
+	for i, s := range all {
+		go func(i int, in *os.File) {
+			_, _ = io.WriteString(in, fmt.Sprintf("line-%d\n", i))
+			_ = in.Close()
+		}(i, s.in)
+	}
+
+	for i, s := range all {
+		out, err := io.ReadAll(s.out)
+		if err != nil {
+			t.Fatalf("session %d never reached end-of-file (%v): its stdout is still held somewhere", i, err)
+		}
+		_ = s.out.Close()
+		st, err := s.sess.Wait()
+		if err != nil {
+			t.Fatalf("session %d Wait: %v", i, err)
+		}
+		if err := s.sess.Close(); err != nil {
+			t.Fatalf("session %d Close: %v", i, err)
+		}
+		if want := fmt.Sprintf("line-%d\ndone-%d\n", i, i); string(out) != want {
+			t.Errorf("session %d read %q, want %q", i, out, want)
+		}
+		if want := (Status{Code: i + 1}); st != want {
+			t.Errorf("session %d status = %+v, want %+v", i, st, want)
+		}
+	}
+}
+
+// The daemon's log is the one place the mirrored environment becomes observable outside the command:
+// the request carries the whole mirror, tokens included, and this is the first daemon in the product
+// that ever holds it. Neither a mirrored value nor the command body — an arbitrary script under
+// `cexec -s` — may reach the tool container's log.
+func TestDaemonLogCarriesNeitherTheEnvironmentNorTheCommandBody(t *testing.T) {
+	records := captureSlog(t)
+
+	const secret = "execsock-sentinel-token"
+	const body = "execsock-sentinel-body"
+	got := run(t, newDaemon(t), Command{
+		Argv: []string{"sh", "-c", "echo " + body},
+		Env:  []string{"GH_TOKEN=" + secret},
+	}, "")
+	if got.stdout != body+"\n" {
+		t.Fatalf("stdout = %q, want the command to have run", got.stdout)
+	}
+
+	logged := records.String()
+	if !strings.Contains(logged, "exec command started") {
+		t.Fatalf("the daemon said nothing about the command it ran: %q", logged)
+	}
+	for _, unwanted := range []string{secret, body} {
+		if strings.Contains(logged, unwanted) {
+			t.Errorf("the daemon's log carries %q:\n%s", unwanted, logged)
+		}
+	}
+}
+
+// captureSlog points the process default logger at a buffer for one test. The daemon logs from the
+// goroutine serving the connection, so the buffer is guarded.
+func captureSlog(t *testing.T) *syncBuffer {
+	t.Helper()
+	buf := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return buf
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // A daemon that outlives one client goes back to accepting connections.
