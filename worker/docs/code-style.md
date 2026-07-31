@@ -18,8 +18,9 @@ worth protecting:
 
 **Never edit anything under `internal/contracts/`** — it is generated and drift-gated in CI.
 
-Use the right library for the job. There is no stdlib-only constraint: cobra, Bubble Tea, client-go
-and the MCP SDK are all here, each pinned with a comment when the pin is load-bearing.
+Use the right library for the job. There is no stdlib-only constraint: cobra, Bubble Tea,
+`golang.org/x/sys`, `golang.org/x/term` and the MCP SDK are all here, each pinned with a comment when
+the pin is load-bearing.
 
 ## Types + state
 

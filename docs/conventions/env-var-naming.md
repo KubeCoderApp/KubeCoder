@@ -13,12 +13,12 @@ The rule holds at every level the platform sets a variable: the controller's own
 the controller projects onto an env pod (`KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_TOKEN`,
 `KUBECODER_ENV_TOKEN`, …).
 
-## The eight exempt names
+## The seven exempt names
 
 A variable carrying a **required upstream name** is exempt by definition: it is named by the tool that
 reads it, not by KubeCoder, so prefixing it would simply stop it working. Because such names cannot be
 derived from a rule, they are enumerated once, as `PLATFORM_ENV_NAMES` beside the prefix — `HOME`,
-`TZ`, `PATH`, `POD_NAME`, `GH_TOKEN`, and the three VS Code tunnel variables `VSCODE_CLI_DATA_DIR`,
+`TZ`, `PATH`, `GH_TOKEN`, and the three VS Code tunnel variables `VSCODE_CLI_DATA_DIR`,
 `VSCODE_CLI_USE_FILE_KEYCHAIN` and `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`.
 
 The set tracks exactly what the controller's `PodComposer._dev_env` projects. Contracts is the lower

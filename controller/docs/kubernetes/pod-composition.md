@@ -3,9 +3,8 @@
 The Pod object `PodComposer` composes for an environment: its identity, placement, pod-level fields,
 annotations, and the dev container. The other objects it emits per env are the env ConfigMap
 ([env-configmap.md](env-configmap.md)), the control-token Secret and kubeconfig projections
-([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), the env-tier LoadBalancer and per-port
-HTTPS front Services ([https-offload.md](https-offload.md)), and the exec RBAC trio
-([exec-rbac.md](exec-rbac.md)). What goes *into* the Pod is split by subject: mounts
+([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), and the env-tier LoadBalancer and per-port
+HTTPS front Services ([https-offload.md](https-offload.md)). What goes *into* the Pod is split by subject: mounts
 ([mounts.md](mounts.md)), the home stack ([home-and-overlays.md](home-and-overlays.md)), the worker
 binary ([worker-delivery.md](worker-delivery.md)), environment variables ([pod-env.md](pod-env.md))
 and the sidecars with their init ordering ([sidecars.md](sidecars.md)).
@@ -77,9 +76,10 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
   collides visually with the real `KUBECODER_*` block ([pod-env.md](pod-env.md)). The flag is
   pod-level, so one setting covers every container, and the chart sets it on the controller and bot
   pods too, so it holds for every KubeCoder pod.
-- **`serviceAccountName`** names the env's own ServiceAccount ([exec-rbac.md](exec-rbac.md)), while
-  **`automountServiceAccountToken: false`** (D136) keeps the kubelet from injecting the token
-  anywhere; the credential is delivered to the dev container alone ([mounts.md](mounts.md)).
+- **`automountServiceAccountToken: false`** (D136) keeps the kubelet from injecting a token anywhere.
+  The pod names **no** `serviceAccountName` at all — the kubelet defaults it — because nothing in the
+  pod calls the API server and so no container has any use for a credential
+  ([mounts.md](mounts.md)).
 - **`restartPolicy: Always`.**
 
 ## The pod's three controller-internal annotations

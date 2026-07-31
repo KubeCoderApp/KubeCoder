@@ -75,13 +75,12 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
 - **`FakeCoreV1`** stands in for `CoreV1Api`: the read paths plus the recording per-env CRUD the
   lifecycle and tunnel flows exercise. A read of an absent object raises a 404 `ApiException`, so
   the real `K8sClient`'s create-or-replace and tolerant-delete logic runs against it. Created
-  objects land in `config_maps` / `secrets` / `services_named` / `pods_named` / `service_accounts`;
-  deletions append `(kind, name)` to `deleted`, and each pod delete records its kwargs in
+  objects land in `config_maps` / `secrets` / `services_named` / `pods_named`; deletions append
+  `(kind, name)` to `deleted`, and each pod delete records its kwargs in
   `pod_delete_kwargs`. Pods are held as **one collection with two views**, so the fake cannot show
   the watch a pod an imperative get then 404s on. `linger_delete_polls` opts into modelling the real
   grace period: the deleted pod stays present and Terminating for that many reads while a recreate
   hits the "object is being deleted" 409.
-- **`FakeRbacV1`** does the same for the per-env Role and RoleBinding (D077).
 - **`FakeMetricsV1`** stands in for the `CustomObjectsApi` the two `metrics.k8s.io` reads go through.
   Usage is seeded as k8s quantity strings, so the controller's parsing runs rather than being
   bypassed: `node_usage` maps a node name to its memory quantity (defaulted for the node

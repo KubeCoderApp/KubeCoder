@@ -40,11 +40,12 @@ an inline `ManifestTool`, which is a repo-private one-off.
 per [home-and-overlays.md](../kubernetes/home-and-overlays.md). `ports` reuse `ServicePort`,
 resolved the same way, for the rare toolchain that listens.
 
-Its `container` is a raw k8s spec like a service's, with one difference that is a rule rather than a
-default: **a toolchain never defaults its keep-alive `command`.** An inline tool falls back to
-`cat`; here the operator authors the command explicitly (`sleep infinity` and the like) and a
-toolchain that omits it refuses startup, because a curated image reused across repos is exactly
-where an invented default would go unnoticed.
+Its `container` is a raw k8s spec like a service's, with one carve-out: **a toolchain may not declare
+`command` or `args`.** The composer authors every tool sidecar's command itself — the exec daemon
+that both makes the container reachable and holds it open
+([sidecars.md](../kubernetes/sidecars.md)) — so a declared one would fight it. The guard is
+present-in-any-form, an empty list included, and it refuses controller startup. A `services` entry
+keeps its `command`: a service sidecar runs its own workload and gets no daemon.
 
 The remaining fields are declared here and consumed elsewhere:
 

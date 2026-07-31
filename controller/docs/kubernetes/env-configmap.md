@@ -71,9 +71,12 @@ toolchain by its selector's `.use` — the same effective-name convention the to
 uses ([sidecars.md](sidecars.md)). Each value is an **object**, written for **every** inline tool and
 selected toolchain rather than only for wrapper-declaring ones:
 
+- `execSocket` is **always** present — where that container's exec daemon listens, as the *dev*
+  container sees it. It is what makes the container a `cexec` target at all, so the map's membership
+  and the set of containers that get a daemon are the same set by construction
+  ([build-toolchains.md](build-toolchains.md));
 - `shell` and `skipParityChecks` are **always** present — the operator-curated run properties,
-  folding to `bash` / `false` for an inline tool, which has no catalog entry to carry them
-  ([build-toolchains.md](build-toolchains.md), D144);
+  folding to `bash` / `false` for an inline tool, which has no catalog entry to carry them (D144);
 - `activationWrapper` appears **only** when the tool declares one — omitted entirely otherwise, never
   `null`, never `[]`.
 

@@ -72,7 +72,7 @@ Code and product conventions:
   pods take it **by reference** (D031); the one secret-catalog declaration and its degrade rules
   (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
-  single `KUBECODER_` prefix (D106); the eight exempt upstream names and why catalog secrets are not
+  single `KUBECODER_` prefix (D106); the seven exempt upstream names and why catalog secrets are not
   among them.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake only
   what we don't control: real tmux, real git, real services, with scripted setup/teardown, and the
@@ -97,14 +97,16 @@ Code and product conventions:
 - [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
-  with what (D136): SA-token minimization, the shared network + PID namespaces that make a loopback
-  bind co-pod-reachable, and the two accepted residuals.
+  with what (D136): why no container holds a Kubernetes credential, the shared network + PID
+  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, and the
+  two accepted residuals.
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
   exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
   root + shared-PID exposure the LAN-narrow mitigates.
-- [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster facts that constrain pod
-  and manifest authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only
-  the operator's own images.
+- [platform/cluster-quirks.md](platform/cluster-quirks.md) — prd-cluster facts that constrain pod
+  and manifest authoring: ImageVolume `subPath` is silently ignored, a mount nests inside an
+  ImageVolume only where the mountpoint already exists, and `registry:5000` holds only the operator's
+  own images.
 
 ## Operations (`operations/`)
 

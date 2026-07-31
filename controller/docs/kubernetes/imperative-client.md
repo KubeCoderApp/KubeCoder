@@ -1,13 +1,12 @@
 # The imperative Kubernetes client
 
 `K8sClient` (`k8s.py`) is the only code in the controller that touches the `kubernetes` client:
-create/get/list/watch/delete over the pods, Services, Secrets, ConfigMaps, ServiceAccounts, Roles and
-RoleBindings of one namespace, cluster-scoped node reads for admission, and two reads against the
-aggregated `metrics.k8s.io` API — the named node's `NodeMetrics` (cluster-scoped) and the namespace's
-`PodMetrics` — which serve the capacity view's memory usage. What those objects contain is
+create/get/list/watch/delete over the pods, Services, Secrets and ConfigMaps of one namespace,
+cluster-scoped node reads for admission, and two reads against the aggregated `metrics.k8s.io` API —
+the named node's `NodeMetrics` (cluster-scoped) and the namespace's `PodMetrics` — which serve the
+capacity view's memory usage. What those objects contain is
 [pod-composition.md](pod-composition.md); the streaming view of the same cluster is
-[watch.md](../state/watch.md); the exec grant this client mints without holding it is
-[exec-rbac.md](exec-rbac.md).
+[watch.md](../state/watch.md).
 
 ## Every per-env object is created here, not by the chart (D022)
 
@@ -15,20 +14,20 @@ The chart deploys static infrastructure only — the controller Deployment, its 
 anchor (D022). Everything an environment consists of is composed per request from that env's manifest
 plus controller config and applied through this client, so no second reconciler sits between an
 operator action and the cluster: a `/stop` deletes the pod and nothing else, and the next `/start`
-re-applies the same ConfigMap, Secret, Service and RBAC over the survivors.
+re-applies the same ConfigMap, Secret and Service over the survivors.
 
 The controller's Role grants exactly that shape (D051): `create/get/list/watch/delete` on pods (never
 `update` — a pod is replaced, not patched), the same plus `update` on services/secrets/configmaps
-because a start re-applies them, `create/get/update/delete` on the per-env
-ServiceAccount/Role/RoleBinding, `escalate`/`bind` on roles, and cluster-scoped `get`/`list` on nodes
-for the [admission gate](../lifecycle/admission.md). The metrics reads are granted alongside them:
+because a start re-applies them, and cluster-scoped `get`/`list` on nodes for the
+[admission gate](../lifecycle/admission.md). The metrics reads are granted alongside them:
 `get`/`list` on `metrics.k8s.io` `nodes` in the same cluster-scoped role (NodeMetrics is
-cluster-scoped) and on `metrics.k8s.io` `pods` in the namespaced one. It deliberately holds **no**
-`pods/exec`.
+cluster-scoped) and on `metrics.k8s.io` `pods` in the namespaced one. It holds **no** `pods/exec`, and
+no RBAC-authoring verb either — no `serviceaccounts`/`roles`/`rolebindings`, no `escalate`/`bind`: an
+env pod needs no Kubernetes identity of its own, because nothing in it calls the API server.
 
 Construction is split so tests inject a fake: `connect` loads the in-cluster (or local) config and
-builds the real `CoreV1Api`/`RbacV1Api`/`CustomObjectsApi` over one `ApiClient`, the constructor just
-holds them. (`metrics.k8s.io` has no generated client in the `kubernetes` package, so its two reads
+builds the real `CoreV1Api`/`CustomObjectsApi` over one `ApiClient`, the constructor just holds them.
+(`metrics.k8s.io` has no generated client in the `kubernetes` package, so its two reads
 go through the generic custom-objects surface, naming the group, version and plural themselves.)
 `connect` also disables server-certificate verification in-cluster — the microk8s API-server CA cert
 carries no `keyUsage` extension and current Python rejects it, while the connection is
@@ -81,8 +80,7 @@ incident report restacked on every request.
 Every write is re-drivable, so an operator Retry or a sync restart never lands an env in `error` on a
 benign conflict:
 
-- **`_create_or_replace`** (ConfigMap/Secret/ServiceAccount/Role/RoleBinding) — create, and on a 409
-  replace in place.
+- **`_create_or_replace`** (ConfigMap/Secret) — create, and on a 409 replace in place.
 - **`create_service`** — create when absent, else read-modify-write only `spec.ports` on the read
   object, so the allocated `clusterIP` and the LoadBalancer ingress survive and an env keeps its LB IP
   and `.home` DNS for its lifetime. No delete-and-recreate, so a `/start` or full sync applies

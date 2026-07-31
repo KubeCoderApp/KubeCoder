@@ -65,7 +65,7 @@ Three **standing exceptions** remain, each stated in its own scope's testing doc
 tracked:
 
 - **controller** ([testing.md](../../controller/docs/testing.md)) — the in-memory k8s fakes
-  (`FakeCoreV1` / `FakeRbacV1` / `FakeMetricsV1`) back the unit suite, which therefore needs no
+  (`FakeCoreV1` / `FakeMetricsV1`) back the unit suite, which therefore needs no
   cluster and no network. The compensation is explicit: the real cluster is available to agents and
   is where the behaviour a fake cannot prove — scheduling, deletion timing, admission — is verified.
   This is a settled operator ruling; do not stall controller work on it or re-litigate it per slice.

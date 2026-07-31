@@ -14,7 +14,6 @@ label limit); the hex is `secrets.token_hex(3)`, so several environments can tar
 - the **primary key** of the REST API (`/environments/{envId}`),
 - the **object name** of the env's pod and its Service, and the stem of every other per-env object —
   `<env-id>-control` (the control-token Secret), `<env-id>-env` (the config ConfigMap),
-  `kc-env-<env-id>` (the exec RBAC trio),
 - the host part of the env's `<env-id>.home` DNS name,
 - the **join key** the controller correlates its sources on.
 

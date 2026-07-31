@@ -76,9 +76,8 @@ come up Ready.
 
 It then resolves the env's tokens, composes the per-env objects
 ([pod-composition.md](../kubernetes/pod-composition.md)), and applies them in dependency order:
-ConfigMap → Secret → the exec RBAC trio (SA → Role → RoleBinding, which the pod references by
-name) → the Service (reconciled in place, preserving the LB IP) → the Pod → the HTTPS-offload front
-Services.
+ConfigMap → Secret → the Service (reconciled in place, preserving the LB IP) → the Pod → the
+HTTPS-offload front Services.
 The front-Service reconcile is **unconditional**, so a port-less env that dropped its last offloaded
 port still runs straggler cleanup. All applies are idempotent, so a Retry re-drives cleanly (see
 [imperative-client.md](../kubernetes/imperative-client.md)).
@@ -92,8 +91,8 @@ self-action calls never 401. Both are plain reads, taken outside every gate lock
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md).
 
 Teardown runs holding the same job slot and deletes the objects in reverse — pod, Service (releasing
-the LB IP and DNS), the marker-enumerated front Services, Secret, ConfigMap, then RoleBinding → Role
-→ SA. It **waits for the pod to actually be gone** before touching the folder, because the worker's
+the LB IP and DNS), the marker-enumerated front Services, Secret, then ConfigMap. It **waits for the
+pod to actually be gone** before touching the folder, because the worker's
 SIGTERM handler may still be writing into `state/`; on a timeout it raises rather than removing the
 folder, leaving the env resumable. The env's tunnel reservation is reclaimed before the folder wipe,
 since the wipe destroys the identity file the reclaim needs

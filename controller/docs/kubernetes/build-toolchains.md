@@ -22,23 +22,29 @@ a config error, not a synonym for the default.
 
 ## The tool-activation channel is a per-tool object
 
-The run properties reach `cexec` on the env ConfigMap's `tool-activation.json` key
-([env-configmap.md](env-configmap.md)) — a sibling raw-JSON file rather than a `WorkerEnvConfig`
-field, which keeps it off the Go-codegen closure and its drift gate. One **object** per tool, keyed by
-the container name `cexec` targets (an inline `ManifestTool` by `.name`, a toolchain by its selector's
-`.use`):
+The run properties, and the **exec socket** that makes the container reachable at all, reach `cexec`
+on the env ConfigMap's `tool-activation.json` key ([env-configmap.md](env-configmap.md)) — a sibling
+raw-JSON file rather than a `WorkerEnvConfig` field, which keeps it off the Go-codegen closure and
+its drift gate. One **object** per tool, keyed by the container name `cexec` targets (an inline
+`ManifestTool` by `.name`, a toolchain by its selector's `.use`):
 
 ```json
-{ "shell": "<always emitted, default bash>",
+{ "execSocket": "<always emitted; the socket path as the DEV container sees it>",
+  "shell": "<always emitted, default bash>",
   "skipParityChecks": "<always emitted, default false>",
   "activationWrapper": ["<argv; the key is OMITTED ENTIRELY when there is no wrapper>"] }
 ```
 
-`shell` and `skipParityChecks` are always present; `activationWrapper` appears only when the tool
-declares one — never `null`, never `[]`. An all-defaults tool serialises as exactly
-`{"shell":"bash","skipParityChecks":false}`, which is what every inline tool folds to. The map is `{}`
-only when composition emits no tool sidecar at all: a manifest with no `tools`, or one whose every
-entry is a selector dropped for naming no catalog toolchain.
+`execSocket`, `shell` and `skipParityChecks` are always present; `activationWrapper` appears only
+when the tool declares one — never `null`, never `[]`. The map is `{}` only when composition emits no
+tool sidecar at all: a manifest with no `tools`, or one whose every entry is a selector dropped for
+naming no catalog toolchain.
+
+**The map's membership is the reachability rule.** `cexec` refuses a target with no `execSocket`
+before it dials anything, so an entry is written for exactly the containers the composer gives a
+daemon — every inline tool and every selected toolchain, isolated build tool included, and nothing
+else. Service sidecars, samba, the init containers and the dev container are absent from it and are
+not `cexec` targets ([exec-socket.md](../../../worker/docs/exec-socket.md)).
 
 ## The isolated build-tool composition
 
@@ -55,31 +61,54 @@ does one selecting a name the catalog lacks (the selector is dropped with a warn
 
 ### The kaniko sidecar
 
-A keep-alive native sidecar (`restartPolicy: Always`, an explicit `sleep infinity` command), composed
-from the raw catalog `container` dict exactly as the parity path's shallow copy — so
-image/command/args/`env`/`resources`/`securityContext` pass through verbatim, and it stays inside the
-startup guard that requires every catalog container to declare `resources.limits.memory` and an
-explicit `command`. From there it diverges:
+A native sidecar (`restartPolicy: Always`) composed from the raw catalog `container` dict exactly as
+the parity path's shallow copy — so image/`env`/`resources`/`securityContext` pass through verbatim,
+and it stays inside the startup guard that requires every catalog container to declare
+`resources.limits.memory` and to declare **no** `command`/`args`. From there it diverges:
 
-- **Root** comes from the raw container's `securityContext.runAsUser: 0` (chart-supplied). The
-  pods/exec API cannot set a uid, so the composer invents no uid field; the raw `securityContext`
-  overrides the pod-level env uid, the same mechanism samba and the home-seed init rely on.
-- **Mounts are exactly three** — `/work`, the busybox share read-only at `/busybox`, and the
-  `build.sh` ConfigMap subPath read-only at `/usr/local/bin/build.sh` — and any raw-declared
-  `volumeMounts` are dropped, so a catalog-declared mount is silently ignored. None of the parity
-  stack: no home stack, no shared `/tmp` or `/run/user`, no kubeconfig, no catalog secret, no
-  `/dev/shm` even if `shmSize` were set. This mirrors samba's `/work`-only confinement
-  ([samba-work-share.md](../../../docs/platform/samba-work-share.md)) — a root compromise is
-  structurally confined to `/work`.
+- **Root** comes from the raw container's `securityContext.runAsUser: 0` (chart-supplied): the
+  composer invents no uid field, and the raw `securityContext` overrides the pod-level env uid, the
+  same mechanism samba and the home-seed init rely on. This is the one container whose exec daemon
+  runs as root while its client is the env uid — which is what the daemon's explicit socket mode is
+  for ([exec-socket.md](../../../worker/docs/exec-socket.md)).
+- **The command is the exec daemon**, `/kubecoderenvtools/bin/cexecd <socket>`, like every other tool
+  sidecar but out of a different mount root — see the three `/kubecoderenvtools` mounts below.
+- **Mounts are exactly five** — `/work`, the busybox share read-only at `/busybox`, the `build.sh`
+  ConfigMap subPath read-only at `/kubecoderenvtools/tools/build.sh`, the worker ship ImageVolume
+  read-only at `/kubecoderenvtools/bin`, and its own socket `emptyDir` at `/kubecoderenvtools/var` —
+  and any raw-declared `volumeMounts` are dropped, so a catalog-declared mount is silently ignored.
+  None of the parity stack: no home stack, no `/run/kubecoder`, no shared `/tmp` or `/run/user`, no
+  kubeconfig, no catalog secret, no `/dev/shm` even if `shmSize` were set. This mirrors samba's
+  `/work`-only confinement ([samba-work-share.md](../../../docs/platform/samba-work-share.md)) — a
+  root compromise is structurally confined to `/work`.
 - **`env` is untouched** — the catalog env passes through verbatim with no controller `HOME` and no
-  `KUBECODER_*` platform block. `PATH` is catalog-supplied (`/usr/local/bin:/kaniko:/busybox`) and
-  rides the raw-dict copy; the controller synthesizes none of it.
-- **`workingDir` is fixed to `/work`**, overriding whatever the catalog container declared. Otherwise
-  the sidecar inherits the kaniko image's `WORKDIR /workspace` on the ephemeral root filesystem: the
-  first build's `--cleanup` deletes that root fs, and since the pods/exec API `chdir`s into the
-  configured `workingDir` before running anything, every later `cexec kaniko` fails at the OCI-runtime
-  level (`chdir to cwd ("/workspace") … no such file or directory`, exit 125). `/work` is a non-root
-  mount `--cleanup` leaves intact, so the exec cwd stays alive across repeated builds in one pod.
+  `KUBECODER_*` platform block. `PATH` is catalog-supplied
+  (`/kubecoderenvtools/tools:/kaniko:/busybox`) and rides the raw-dict copy; the controller
+  synthesizes none of it. That the tools directory **leads** the PATH is what keeps
+  `cexec kaniko build.sh …` — the bare invocation every onboarded repo's build hook uses — resolving.
+- **`workingDir` is fixed to `/work`**, overriding whatever the catalog container declared. It is the
+  container's default directory: where the daemon itself starts, and what any command carrying no
+  working directory of its own runs in — `cexec`'s preflight probe included. The kaniko image's own
+  `WORKDIR /workspace` sits on the ephemeral root filesystem that the first build's `--cleanup`
+  deletes; `/work` is a non-root mount `--cleanup` leaves intact.
+
+#### The `/kubecoderenvtools` prefix
+
+The three mounts above that are not `/work` or `/busybox` share an operator-chosen nonstandard
+prefix, so this minimal container's paths cannot collide with anything a build wants to write. They
+are **siblings** under it — `bin` (the ship image), `var` (the socket) and `tools` (`build.sh`) —
+never nested inside one another, because a mount nests inside an ImageVolume only where the
+mountpoint already exists in the image root, and the ship image is `scratch`
+([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)). Narrowing the ship mount to the
+image's own `bin/` is no option either: this cluster silently ignores `subPath` on an ImageVolume. So
+the whole image root lands at `/kubecoderenvtools/bin` and the daemon resolves there through the
+root-level `cexecd` symlink the ship image bakes for exactly this mount
+([worker-delivery.md](worker-delivery.md)).
+
+The prefix is gated to this container. The socket `emptyDir` (`execsock-<use>`) is the one volume
+shared with the dev container, and the dev container mounts it at an ordinary `/run` literal of its
+own — `/run/kubecoder-exec/<use>` — so that is the path the activation channel publishes. Per-tool:
+the volume reaches that sidecar and the dev container and nothing else.
 
 ### The busybox share-init and the shared volume
 
@@ -91,9 +120,12 @@ Ready, mirroring the home-seed init's root-`cp` shape: it runs the `busyboxShare
 kaniko sidecar mounts read-only. It carries **no** `restartPolicy` key, so it is a run-to-completion
 init rather than a native sidecar and finishes before Ready, leaving `/busybox` populated for a later
 `cexec kaniko`. The busybox survives kaniko's `--cleanup` because it is a mount (kaniko's ignore list
-spares non-root mounts); the `readOnly` is belt-and-suspenders, not the mechanism. Where the init sits
-among the pod's other init containers is load-bearing for native-sidecar startup and is stated once,
-in [sidecars.md](sidecars.md).
+spares non-root mounts); the `readOnly` is belt-and-suspenders, not the mechanism.
+
+`/busybox` holds the **only shell this container has** — its catalog `shell` is `sh`, and every
+`cexec` body runs under `<shell> -lc` — so the share has to be populated before any `cexec` reaches
+it. Where the init sits among the pod's other init containers is stated once, in
+[sidecars.md](sidecars.md).
 
 The share-init declares no `resources` at all, so the startup memory guard has nothing to check and
 the composer's memory-request zeroing (D124, [pod-composition.md](pod-composition.md)) leaves it
@@ -103,9 +135,9 @@ alone — Kubernetes defaults a request only *from* a limit.
 
 The chart delivers a ConfigMap named by `buildScript`; the composer adds it as ConfigMap volume
 `build-script-<use>` with `defaultMode: 0o755` (executable — the samba config-mode precedent),
-subPath-mounted read-only at `/usr/local/bin/build.sh` from the ConfigMap key `build.sh`. The script
-survives kaniko's `--cleanup` because it is a subPath mount, but **its shebang interpreter has to live
-on a surviving mount too**, so the chart's `build.sh` uses `#!/busybox/sh`: `/bin/sh` sits on the
+subPath-mounted read-only at `/kubecoderenvtools/tools/build.sh` from the ConfigMap key `build.sh`.
+The script survives kaniko's `--cleanup` because it is a subPath mount, but **its shebang interpreter
+has to live on a surviving mount too**, so the chart's `build.sh` uses `#!/busybox/sh`: `/bin/sh` sits on the
 ephemeral root filesystem `--cleanup` deletes, and a `#!/bin/sh` shebang makes the *second*
 `cexec kaniko build.sh` in a pod fail with the kernel reporting the script itself as not found (exit
 127). Anchoring everything a repeat build touches on a durable mount is the same rule `workingDir` and

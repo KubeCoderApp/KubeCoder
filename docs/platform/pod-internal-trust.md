@@ -19,20 +19,21 @@ hostile tenant.
 The composer hands each container only what it needs, so the crown jewels concentrate in the dev
 container:
 
-| Container | SA token | `KUBECODER_*` tokens | `secrets` + `GH_TOKEN` | shared home | `/work` |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| dev | ✓ | ✓ | ✓ | ✓ | ✓ |
-| tool / toolchain sidecar | — | ✓ | — | ✓ | ✓ |
-| catalog service sidecar | — | — | — | — | — |
-| kaniko build sidecar | — | — | — | — | ✓ |
-| Samba sidecar | — | — | — | — | ✓ |
-| init containers | — | — | — | — | — |
+| Container | `KUBECODER_*` tokens | `secrets` + `GH_TOKEN` | shared home | `/work` |
+| --- | :---: | :---: | :---: | :---: |
+| dev | ✓ | ✓ | ✓ | ✓ |
+| tool / toolchain sidecar | ✓ | — | ✓ | ✓ |
+| catalog service sidecar | — | — | — | — |
+| kaniko build sidecar | — | — | — | ✓ |
+| Samba sidecar | — | — | — | ✓ |
+| init containers | — | — | — | — |
 
-- **The Kubernetes ServiceAccount token reaches the dev container alone.** Automount is off pod-wide
-  and the credential is projected read-only into the dev container, the one container whose `cexec`
-  calls the API server. Withholding it is what stops the per-env `create pods/exec` Role from
-  becoming an escalation path for a compromised sidecar
-  ([exec-rbac.md](../../controller/docs/kubernetes/exec-rbac.md)).
+- **No container holds a Kubernetes credential at all.** Automount is off pod-wide and nothing
+  projects a ServiceAccount token by any other route, because nothing in the pod calls the API
+  server: `cexec` reaches a sibling over a unix socket
+  ([exec-socket.md](../../worker/docs/exec-socket.md)), and the worker daemon, `kc` and the VS Code
+  extension never touch it. The pod runs under the namespace default ServiceAccount and there is no
+  per-env grant to escalate to.
 - **The `KUBECODER_*` control and env tokens** reach the dev container and every tool/toolchain
   sidecar, kubelet-set so nothing in a container can spoof them
   ([pod-env.md](../../controller/docs/kubernetes/pod-env.md#the-kubecoder_-platform-block-on-tool-sidecars-d181)).
@@ -59,18 +60,28 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   caller can drive session lifecycle and forge notification forwards
   ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md),
   [mcp-server.md](../../worker/docs/api/mcp-server.md)).
-- **One PID namespace** (`shareProcessNamespace`, D117), kept because `cexec` into a tool sidecar
-  requires it. Every container can see, signal and read `/proc/<pid>/environ` of every other
-  container's processes.
+- **One PID namespace** (`shareProcessNamespace`, D117), kept because tool-container parity rests on
+  it. Every container can see, signal and read `/proc/<pid>/environ` of every other container's
+  processes.
+- **A mounted exec socket is a grant.** A tool sidecar's exec daemon accepts any connection that can
+  open its socket — no peer-credential check, no token, no uid gate — so mounting the volume the
+  socket lives on *is* the authorization. A parity sidecar's socket sits in the shared
+  `/run/user/<uid>` scratch, so every parity sidecar can drive every other one's daemon, not just the
+  dev container. An isolated build tool's socket is on a dedicated volume the dev container alone
+  also mounts.
 
 ## The two accepted residuals
 
 Under the single-operator model these are documented rather than fixed:
 
-1. **`/proc/<dev-pid>/environ`.** A compromised **root** service sidecar can read the dev container's
+1. **`/proc/<pid>/environ`.** A compromised **root** service sidecar can read the dev container's
    process environment through the shared PID namespace and recover its secret env vars — `GH_TOKEN`,
-   the control token, the manifest `secrets`. Removing the shared PID namespace would break `cexec`;
-   moving secrets out of env vars is a redesign this model does not attempt.
+   the control token, the manifest `secrets`. The same holds for a `cexec`'d command's own process
+   for its lifetime: the mirrored environment reaches it natively, so it is in that process's
+   `environ` — but never on its argv or in the world-readable `/proc/<pid>/cmdline`
+   ([exec-socket.md](../../worker/docs/exec-socket.md)). Removing the shared PID namespace would cost
+   tool-container parity its likeness; moving secrets out of env vars is a redesign this model does
+   not attempt.
 2. **Co-pod-reachable loopback surfaces.** The two unauthenticated listeners trust every co-pod
    container by construction. This stays a documentation boundary: no per-pod auth, token or uid is
    written on either surface.
@@ -85,10 +96,7 @@ lands.
 
 ## Not covered here
 
-The `cexec` argv-inlined-secrets residual — `cexec` writes the mirrored env as literal `export`
-text in the command it execs — is a separate open item awaiting a redesign of the `cexec` mechanism;
-its settled analysis is parked at
-`../KubeCoderSpecs/slices/backlog/125_cexec_exec_daemon/065_r6_cexec_redesign.md`. The Samba
+The Samba
 sidecar's own root plus shared-PID exposure and its LAN-narrow mitigation are
 [samba-work-share.md](samba-work-share.md). The system-level directional rules — which component may
 dial which — are [topology.md](../architecture/topology.md).

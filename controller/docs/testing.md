@@ -55,7 +55,7 @@ tests in their own `test_<module>.py` rather than being reached through an API c
 The project rule is *fake only what we don't control*
 ([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). Kubernetes
 is a controlled component, and the operator's accepted compromise for the controller is explicit:
-the in-memory API-group fakes (`FakeCoreV1`, `FakeRbacV1`, `FakeMetricsV1`) back the unit suite, and
+the in-memory API-group fakes (`FakeCoreV1`, `FakeMetricsV1`) back the unit suite, and
 behaviour a fake cannot prove — scheduling, deletion timing, admission — is **verified live against
 the real cluster**, which the sandbox kubeconfigs make an expected step rather than an optional one.
 
@@ -64,6 +64,6 @@ to an unavailable `metrics.k8s.io` — each tier degrading to `null` independent
 real APIService returns what the parser expects, nor which of 403 / 404 / 503 the cluster actually
 serves; those belong to the live pass.
 
-That compromise is settled; it is not re-argued per slice, and the three fakes above are its whole
+That compromise is settled; it is not re-argued per slice, and the two fakes above are its whole
 extent. Extending one of them to cover new surface is fine. Introducing a *new* fake of a component
 we control is not — that is the divergence to raise, not to quietly widen.

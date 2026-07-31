@@ -84,8 +84,8 @@ start — logging the problem and exiting — when:
 
 - any profile `mainContainer`, service `container`, toolchain `container`, or the `samba` block's
   `resources` omits `resources.limits.memory`;
-- any toolchain `container` omits an explicit `command` (toolchains never default it, unlike an
-  inline tool in a repository's manifest, which defaults to `cat`);
+- any toolchain `container` declares `command` or `args` — in any form, an empty list included.
+  KubeCoder composes every tool sidecar's command itself (see [`toolchains`](#toolchains));
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and both of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
@@ -132,8 +132,8 @@ Two things around this are easy to get wrong:
   a running pod against a freshly composed candidate, over nine things: the dev container's
   **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
   the **GitHub grant**, which catalog **services** are selected and which of their ports are
-  exposed, each **tool sidecar's own content** (image, command, args, tty, working directory,
-  environment, resources), the merged plain **environment variables** the dev container is built
+  exposed, each **tool sidecar's own content** (image, working directory, environment, resources),
+  the merged plain **environment variables** the dev container is built
   with — a profile's `env` and the repository's own, minus the ones the platform sets itself — and
   the set of **shared repositories**.
 
@@ -222,7 +222,6 @@ toolchains:
     container:
       image: registry:5000/kube-coder-frontend-toolchain:node-24
       imagePullPolicy: Always
-      command: [sleep, infinity]      # REQUIRED on a toolchain — it must idle
       resources:
         limits: { memory: 3Gi }       # REQUIRED
     description: Node 24 + pnpm + Playwright.   # the one-line `kc catalog` blurb
@@ -240,7 +239,6 @@ toolchains:
     container:
       image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
       imagePullPolicy: Always
-      command: [sleep, infinity]
       securityContext: { runAsUser: 0 }
       resources:
         limits: { memory: 4Gi }
@@ -411,7 +409,7 @@ authenticate against. Each entry is a `{name, value}` pair, written in the clear
   different one.
 - **The same names are off-limits as at the repository level, and here they are fatal.** A profile
   `env` entry whose name the platform owns — anything starting `KUBECODER_`, which is the only
-  reserved prefix, or one of the exact names `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN`,
+  reserved prefix, or one of the exact names `HOME`, `PATH`, `TZ`, `GH_TOKEN`,
   `VSCODE_CLI_DATA_DIR`, `VSCODE_CLI_USE_FILE_KEYCHAIN` and `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT` —
   or that is not a well-formed environment-variable name (a letter or `_`, then letters, digits and
   `_`), or that repeats another name in the same profile, makes the controller **refuse to start** —
@@ -486,7 +484,7 @@ Like `services`, the block is **optional** and defaults to empty.
 
 | Key | Meaning |
 | --- | --- |
-| `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory` **and** an explicit `command` |
+| `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory`, and must **not** carry `command` or `args` |
 | `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the toolchain to the agent. Default: `""` |
 | `homeOverlays` | home directories this toolchain needs persisted. Default: empty |
@@ -495,13 +493,15 @@ Like `services`, the block is **optional** and defaults to empty.
 | `shmSize` | the size of the sidecar's `/dev/shm`, e.g. `1Gi`. Default: none (the 64 MB Kubernetes default) |
 | `shell` | the login shell `kc cexec` runs commands under. Default: `bash` |
 | `skipParityChecks` | `true` silences `kc cexec`'s advisory passwd/HOME warnings. Default: `false` |
-| `buildScript` | a ConfigMap whose `build.sh` is mounted executable at `/usr/local/bin/build.sh` |
+| `buildScript` | a ConfigMap whose `build.sh` is mounted executable at `/kubecoderenvtools/tools/build.sh` |
 | `busyboxShareImage` | the image whose busybox is copied into the shared `/busybox` volume |
 
-**`command` is required, and this is the one place a toolchain differs from an inline tool.** An
-inline tool declared in a repository's manifest defaults its keep-alive command to `cat`; a
-toolchain never defaults it, and a toolchain that omits it **refuses startup**. Whatever you write
-must idle — `[sleep, infinity]` is the usual choice.
+**You do not give a toolchain a command.** KubeCoder replaces the image's own command with the
+small agent that serves `kc cexec` for that container — which is both what keeps the sidecar running
+and what makes it reachable — so a declared `command` or `args` would fight it and **refuses
+startup**, an empty list included. The same holds for an inline tool in a repository's manifest,
+which has no such keys at all. A `services:` entry is the exception: it runs its own program, gets
+no agent, and keeps its `command`.
 
 **`homeOverlays`** lets a toolchain declare the persistent home directories it needs, so a
 repository selecting it does not have to know. Each entry is a single direct child of the home

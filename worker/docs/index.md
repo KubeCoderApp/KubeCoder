@@ -1,16 +1,17 @@
 # Worker documentation index
 
 Design and conventions for the KubeCoder worker — one static Go binary that is the env pod's daemon,
-the in-pod `kc` CLI and the `cexec` transport. This page is a pure fan-out: one line per doc. Read the
-entry for the area you are changing; cross-cutting and system-level design lives in the root
-[`docs/`](../../docs/index.md).
+the in-pod `kc` CLI, and both halves of the `cexec` transport. This page is a pure fan-out: one line
+per doc. Read the entry for the area you are changing; cross-cutting and system-level design lives in
+the root [`docs/`](../../docs/index.md).
 
 ## The binary and its modes
 
-- [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → daemon, `kc` → CLI,
-  `cexec` → the short-circuit), why the daemon match is an exact `==`, the daemon-only slog channel
-  (D155), the generated `kc` reference and its two drift gates, the `scratch` ImageVolume layout at
-  `/opt/kubecoder` (D068/D121), and the no-VS-Code-tasks rule (D073).
+- [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → env daemon, `cexecd`
+  → exec daemon, `kc` → CLI, `cexec` → the short-circuit), why every daemon match is an exact `==`,
+  the daemon-only slog channel (D155), the generated `kc` reference and its two drift gates, the
+  `scratch` ImageVolume layout and its two mount paths (D068/D121), and the no-VS-Code-tasks rule
+  (D073).
 - [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `catalog` /
   `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), and **which five verbs dial
   the controller** while the daemon dials nothing.
@@ -27,12 +28,18 @@ entry for the area you are changing; cross-cutting and system-level design lives
 
 ## The tools it runs
 
-- [cexec.md](cexec.md) — exec into a sibling container via the k8s API: the two-phase grammar, the
-  argv-exact remote command (D191), the cwd mirror, and terminal/signal handling (D079).
+- [cexec.md](cexec.md) — run a command in a sibling container: the two-phase grammar, the argv-exact
+  remote command (D191), how the activation channel's socket path decides which containers are
+  reachable at all, the cwd mirror, and terminal/signal handling (D079).
+- [exec-socket.md](exec-socket.md) — the transport under it (D192): the `cexecd` daemon as the tool
+  container's command, one-connection-one-command, stdio as passed descriptors (`SCM_RIGHTS`) with
+  the pty master coming back, the request environment layered over the container's, `0666` +
+  mount reachability as the whole boundary, and the disconnect-kills-the-process-group rule.
 - [cexec-env-mirror.md](cexec-env-mirror.md) — the **denylist** boundary (ambient − `KUBECODER_*` −
   the curated list) and the ruling that secrets **do** cross into a tool sidecar (D118).
-- [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool shell, activation wrapper and
-  skip-parity flag, their off-codegen delivery channel, and the on-connect preflight (D117/D144).
+- [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool exec socket, shell, activation
+  wrapper and skip-parity flag, their off-codegen delivery channel, and the on-connect preflight
+  (D117/D144).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
   hand-written Go mirror, fail-fast terse output, `--project` selection, and the config.yaml boundary.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,

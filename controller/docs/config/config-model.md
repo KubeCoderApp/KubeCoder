@@ -116,8 +116,9 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
 - **`defaultProfile` names a defined profile**, so `ControllerConfig.profile`'s fallback cannot
   miss.
 - **`assert_memory_limits`** — every profile `mainContainer`, every catalog service and toolchain
-  `container` and the samba `resources` set `resources.limits.memory`, and every toolchain
-  `container` declares an explicit `command`. Offenders across both rules accumulate into one error.
+  `container` and the samba `resources` set `resources.limits.memory`, and **no** toolchain
+  `container` declares `command` or `args` ([catalogs.md](catalogs.md)). Offenders across both rules
+  accumulate into one error.
 - **`assert_profile_env_names`** — a profile `env` entry may not name a platform-owned variable,
   repeat a name within its profile, or use a name that is not a valid POSIX environment-variable
   name (D167, [pod-env.md](../kubernetes/pod-env.md)). Offenders accumulate per rule, so an operator

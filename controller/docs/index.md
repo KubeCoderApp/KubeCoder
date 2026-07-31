@@ -13,8 +13,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `TestClient`, what "covered" means, and the settled fake-k8s-vs-live-verification policy.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
-  in-process through it), the builders and seeders, the three k8s API-group fakes (`FakeCoreV1` /
-  `FakeRbacV1` / `FakeMetricsV1`), the two executors and what choosing one asserts about timing, and
+  in-process through it), the builders and seeders, the two k8s API-group fakes (`FakeCoreV1` /
+  `FakeMetricsV1`), the two executors and what choosing one asserts about timing, and
   what deliberately stays test-local.
 
 ## Architecture (`architecture/`)
@@ -136,7 +136,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Kubernetes (`kubernetes/`)
 
 - [kubernetes/imperative-client.md](kubernetes/imperative-client.md) — `K8sClient`: why every per-env
-  object is created here and not by the chart (D022/D051), the Role's shape, the 30 s per-call
+  object is created here and not by the chart (D022/D051), the Role's shape and the RBAC-authoring
+  verbs it deliberately lacks, the 30 s per-call
   deadline, the idempotent applies, `create_pod`'s keep-live / replace-dead rule and its two distinct
   name-not-free failures, the `metrics.k8s.io` reads as the one **tolerant** pair (why an unanswered
   read is absent rather than an error, and never retried), and one log line per mutating operation.
@@ -149,12 +150,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, the per-in-use instruction
   projection (D147), and the `tool-activation.json` second key.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
-  read-only `scratch` ImageVolume at `/opt/kubecoder` with no staging init (D121), and every
-  config-image container declares `imagePullPolicy: Always` (D145).
-- [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's exclusive
-  mounts, shared runtime scratch, service data, the shared-repo overmounts (D122), why the
-  in-cluster credential reaches the dev container alone (D136), and disjoint-by-construction volume
-  names.
+  read-only `scratch` ImageVolume with no staging init (D121), its layout and the two mount roots
+  the image lands at, and every config-image container declaring `imagePullPolicy: Always` (D145).
+- [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
+  mounts and which are shared onward, shared runtime scratch and the exec sockets in it, service
+  data, the shared-repo overmounts (D122), why no container holds a Kubernetes credential (D136),
+  and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
   three tiers and which dirs persist (D096/D115), what is rejected and what is a silent dedup, the
   home-seed init's once-if-absent dotfiles (D116), and the Claude preamble rendered outside the home
@@ -164,18 +165,17 @@ changing. Plan-writers assemble a slice's required reading from here.
   projected natively onto tool sidecars and fingerprinted so it self-installs (D181), and the trust
   boundary that draws.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
-  sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115),
-  tool-container parity (D117), and the samba sidecar.
+  sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115) and the
+  controller-authored exec-daemon command neither of them declares, tool-container parity (D117),
+  and the samba sidecar.
 - [kubernetes/build-toolchains.md](kubernetes/build-toolchains.md) — the isolated build tool (D144):
-  the `shell` / `skipParityChecks` run properties, the per-tool activation channel, the stock kaniko
-  sidecar mounting `/work` only, the busybox share-init, the build-script ConfigMap, and reserved
+  the `shell` / `skipParityChecks` run properties, the per-tool activation channel and the
+  `execSocket` that decides reachability, the kaniko sidecar's five mounts under the
+  `/kubecoderenvtools` prefix, the busybox share-init, the build-script ConfigMap, and reserved
   names.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
   per-cluster write grants (D085).
-- [kubernetes/exec-rbac.md](kubernetes/exec-rbac.md) — the per-env SA / Role / RoleBinding trio
-  scoped to the env's own pod (D077), and why the controller can grant exec while holding none
-  (D080).
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
   front Services (D086): the marker label, and why they are reconciled as a set and never
   restart-worthy.

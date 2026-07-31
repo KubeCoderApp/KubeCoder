@@ -63,24 +63,28 @@ an add, remove or toggle changes the pod's mount set (D122); an ordinary extra n
 annotation, and an absent annotation reads empty on both sides, so neither produces a spurious
 restart.
 
-**`tools` compares a sidecar's whole content** — image, command, args, tty, `workingDir`, env and
-resources — with two deliberate omissions. The parity `HOME` the controller injects onto every tool
-sidecar (D117, [build-toolchains.md](../kubernetes/build-toolchains.md)) is always the same constant
-and a user-set tool `HOME` never wins, so it carries no restart signal and is skipped. And only
-`limits` participate: capacity is governed by the env count cap and every composed container's memory
-request is booked at 0 ([admission.md](admission.md)), so a tool's *request* has nothing to compare,
-while a genuinely different limit still restarts.
+**`tools` compares a sidecar's whole content** — image, `workingDir`, env and resources — with two
+deliberate omissions. The parity `HOME` the controller injects onto every tool sidecar (D117,
+[build-toolchains.md](../kubernetes/build-toolchains.md)) is always the same constant and a user-set
+tool `HOME` never wins, so it carries no restart signal and is skipped. And only `limits`
+participate: capacity is governed by the env count cap and every composed container's memory request
+is booked at 0 ([admission.md](admission.md)), so a tool's *request* has nothing to compare, while a
+genuinely different limit still restarts.
+
+The container **command** is not a member either, and cannot be: nobody authors it. It is the
+composer's own exec-daemon argv, derived from the container name
+([sidecars.md](../kubernetes/sidecars.md)), so there is nothing an operator or repo author could
+change for it to notice.
 
 **`env` is the merged setup-wide profile plus per-project manifest plain `env` (D167)**, so it moves
 on a profile edit as well as a manifest one. It needs no annotation, unlike the two above: the values
 are literally on the running dev container, so one extractor reads both sides. It carries the
 *user's* set only, isolated by two filters — an entry must carry **no `valueFrom`**, and its name
 must not be platform-owned by the same `is_platform_env_name` rule both authoring levels validate
-against, so this third consumer cannot drift from them. The `valueFrom` test is what drops
-`POD_NAME`'s `fieldRef` and every `secretKeyRef`: the manifest's named secrets and `GH_TOKEN` are
-covered by their own members, while the per-env control and self-action tokens are in no member at
-all — they target the per-env Secret rather than the catalog, and a freshly minted self-action token
-must not read as a delta.
+against, so this third consumer cannot drift from them. The `valueFrom` test is what drops every
+`secretKeyRef`: the manifest's named secrets and `GH_TOKEN` are covered by their own members, while
+the per-env control and self-action tokens are in no member at all — they target the per-env Secret
+rather than the catalog, and a freshly minted self-action token must not read as a delta.
 
 The test is on `valueFrom` rather than on the presence of a `value` key, and a qualifying entry with
 no `value` reads as `""`. The two are equivalent on the composed candidate but not on the running

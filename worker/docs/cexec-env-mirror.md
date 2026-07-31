@@ -5,10 +5,19 @@
 
 > **the ambient environment, minus `KUBECODER_*`, minus a curated denylist.**
 
-It is a **denylist**, not an allowlist: a variable crosses unless something removes it. The
-`pods/exec` subresource cannot set remote environment variables, so the surviving set is `export`ed
-into the remote login shell's command body, each value single-quote-escaped so a value carrying spaces
-or metacharacters is passed literally.
+It is a **denylist**, not an allowlist: a variable crosses unless something removes it. The surviving
+set travels as a field of the exec request and the daemon applies it to the remote process
+**natively**, as a layer over the tool container's own environment
+([exec-socket.md](exec-socket.md)) — never as shell text, so no mirrored value reaches the tool
+process's argv.
+
+## The login profile wins over a mirrored value
+
+The remote command runs under `<shell> -lc`, so the login profile is sourced **over** the environment
+the daemon set up. A profile that assigns a name the mirror also carries therefore overrides the
+mirrored value, and the `PATH` the login shell ends up with is what resolves the command. That is the
+outcome `PATH`'s place on the denylist below is chosen for — the tool image's own login-shell `PATH`
+is meant to win. `busybox_test.go` pins both halves against a real shell ([cexec.md](cexec.md)).
 
 ## Secrets cross, deliberately
 
@@ -23,12 +32,12 @@ to tool sidecars. Anyone reasoning about the pod's blast radius should read this
 The order is the whole point: the two exclusions are separate layers, not one flat list.
 
 1. **The POSIX-name guard**, over every key first. A key that is not `^[A-Za-z_][A-Za-z0-9_]*$` is
-   dropped. This is the **anti-injection guard on the `export` clause**, not a policy rule — a
-   malformed key written raw into `export KEY=…` would inject shell. Every later test therefore sees
+   dropped: a malformed name is never a legitimate variable to forward, so the mirrored set is made
+   up exclusively of POSIX-valid names whatever the denylist keeps. Every later test therefore sees
    only keys it has already accepted.
 2. **The `KUBECODER_` prefix exclusion.** The whole platform block is dropped, because the controller
    projects it onto every tool sidecar **natively**: the kubelet-set value is authoritative and
-   unspoofable, and a mirrored copy would only `export`-shadow it. This is a **prefix** rule, so
+   unspoofable, and a mirrored copy would only shadow it. This is a **prefix** rule, so
    `MY_KUBECODER_THING` still crosses, and it sits **above** the denylist — the denylist governs the
    carried-over ambient layer, not the platform layer.
 3. **The curated denylist**, exact names plus three patterns.

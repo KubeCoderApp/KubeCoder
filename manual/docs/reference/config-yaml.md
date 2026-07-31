@@ -143,9 +143,6 @@ tools:
     expose: [9323]          # optional, like a service
   - name: pdf-tools         # an inline, repo-private tool sidecar — your name, not a catalog one
     image: ghcr.io/acme/pdf-tools:1.4
-    command: ["cat"]        # the keep-alive command; this IS the default
-    args: []
-    tty: true               # the default; keeps the idle container alive
     workingDir: /work
     env:
       - name: PDF_CACHE
@@ -339,10 +336,14 @@ and 65535**. **Forces a restart** — both adding/removing a service and changin
 
 ### `tools`
 
-Tool sidecars: extra containers in the same pod, sharing `/work` and the home directory, idling and
-ready for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a repository gets
-a heavyweight toolchain (a browser stack, a compiler, a document renderer) without bloating the dev
-image.
+Tool sidecars: extra containers in the same pod, sharing `/work` and the home directory, and ready
+for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a repository gets a heavyweight
+toolchain (a browser stack, a compiler, a document renderer) without bloating the dev image.
+
+You do not give a tool a command to run. KubeCoder replaces the image's own command with the small
+agent that serves `kc cexec` for that container — which is both what keeps the container running and
+what makes it reachable. That is also why the containers `kc cexec` can reach are exactly your
+`tools:` entries: a `services:` sidecar runs its own program and is not a `kc cexec` target.
 
 An entry is **either** a catalog selector **or** an inline tool.
 
@@ -367,9 +368,6 @@ name](#a-mistyped-catalog-name)).
 | --- | --- |
 | `name` | the container name and the `kc cexec` selector. **Required**; must be a DNS label (lowercase letters, digits and `-`, starting and ending alphanumeric, ≤63 chars) |
 | `image` | the container image. **Required** |
-| `command` | the keep-alive command. Default `["cat"]` — it must be something that idles |
-| `args` | arguments to `command`. Default empty |
-| `tty` | keep a TTY attached so the idle container stays up. Default `true` |
 | `workingDir` | the container's working directory. Default: the image's own |
 | `env` | plain `name`/`value` environment variables. No secret references — a tool sidecar gets none |
 | `resources` | the raw Kubernetes resources block. **Required**, and it **must** carry `limits.memory` |
@@ -380,15 +378,18 @@ name](#a-mistyped-catalog-name)).
 A tool name must be unique among tools **and** must not collide with a service name — they are
 containers in one pod.
 
+There is no `command`, `args` or `tty` key. KubeCoder supplies the container command itself, so a
+tool needs only `name`, `image` and `resources` to be ready for `kc cexec`. A file still carrying one
+of those three keys is **rejected** as an unknown key — delete them.
+
 #### When a `tools:` edit takes effect
 
 `tools` is split across two of the classes above, and the split is not obvious — so it is worth
 being exact:
 
 **Forces a restart** (class 2 — a sync detects it and tells you): adding or removing a tool, and any
-edit to an existing tool's `image`, `command`, `args`, `tty`, `workingDir`, `env` or `resources`.
-These are the parts of a tool that *are* the pod's container spec, and they are what the restart
-check compares.
+edit to an existing tool's `image`, `workingDir`, `env` or `resources`. These are the parts of a tool
+that *are* the pod's container spec, and they are what the restart check compares.
 
 **Read when the pod is built** (class 3 — no sync applies it, and no sync warns): on a tool that
 already exists, `shmSize`, `activationWrapper`, `instructions`, and a selector's `expose`. None of
@@ -448,7 +449,7 @@ applies nothing. Three rules:
   letters, digits and underscores. Nothing else — no dashes, no dots, no leading digit.
 - **It must not be a name the platform owns.** KubeCoder sets its own variables on that container
   and will not let you shadow them: anything starting **`KUBECODER_`** — the only reserved prefix —
-  plus these exact names: **`HOME`**, **`PATH`**, **`TZ`**, **`POD_NAME`**, **`GH_TOKEN`**,
+  plus these exact names: **`HOME`**, **`PATH`**, **`TZ`**, **`GH_TOKEN`**,
   **`VSCODE_CLI_DATA_DIR`**, **`VSCODE_CLI_USE_FILE_KEYCHAIN`** and
   **`VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`**. The list is closed and matched exactly: a
   `VSCODE_CLI_` name that is not one of those three is yours to use, and the check is case-sensitive,
@@ -486,6 +487,10 @@ are names you might legitimately want to set — nothing rejects them, they simp
 If a variable has to reach a tool sidecar, **avoid those names**: `_PORT` is the one people hit, and
 renaming it (`KEYCLOAK_PORT` → `KEYCLOAK_PORT_NUMBER` is still dropped; `KEYCLOAK_URL` is not) is
 the fix.
+
+One more thing decides a value: what crosses is applied to the tool process **before** its login
+shell runs, so the tool image's own login profile is sourced *over* it. If that profile assigns a
+name you also mirrored, the profile's value is what your command sees.
 
 ### `secrets`
 
@@ -724,7 +729,7 @@ The file is rejected in two places. Start here:
 - An inline tool **must** declare `resources`, carrying `limits.memory`.
 - An [`env`](#env) entry's `name` must be a well-formed environment-variable name (a letter or `_`,
   then letters, digits and `_`), must not be one the platform owns (anything starting `KUBECODER_`,
-  or one of the exact names `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN`, `VSCODE_CLI_DATA_DIR`,
+  or one of the exact names `HOME`, `PATH`, `TZ`, `GH_TOKEN`, `VSCODE_CLI_DATA_DIR`,
   `VSCODE_CLI_USE_FILE_KEYCHAIN`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`), and must not repeat
   another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
   cannot use](#names-you-cannot-use).

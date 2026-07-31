@@ -1,8 +1,9 @@
 # KubeCoder — Worker
 
-The worker is the in-pod agent — one per environment pod. One static Go binary that is three things,
-selected by its own argv[0] basename: the **daemon** (`worker`) serving the controller's surface ③,
-the operator/agent **CLI** (`kc`), and the sibling-container exec transport (`cexec`).
+The worker is the in-pod agent — one per environment pod. One static Go binary that is four things,
+selected by its own argv[0] basename: the **env daemon** (`worker`) serving the controller's surface
+③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the
+operator/agent **CLI** (`kc`), and the sibling-container exec client (`cexec`).
 
 ## Environment
 
@@ -15,11 +16,14 @@ the operator/agent **CLI** (`kc`), and the sibling-container exec transport (`ce
 
 ## Invariants to respect
 
-- **The daemon originates no controller call.** Nothing in the serve path imports
-  `internal/controllerclient`. The **CLI** modes are a different matter — `kc env sync`, `env rename`,
-  `env describe`, `catalog` and `status` dial surface ① for their own env as short-lived client
-  processes. Keep that split: a new *server*-path controller call is a design change.
-- **slog belongs to the daemon.** Every `kc` arm runs under a dead handler, so a CLI path with
+- **Neither daemon originates a call.** Nothing in the serve path imports
+  `internal/controllerclient`, and the exec daemon dials nothing at all — it only answers its socket.
+  The **CLI** modes are a different matter — `kc env sync`, `env rename`, `env describe`, `catalog`
+  and `status` dial surface ① for their own env as short-lived client processes. Keep that split: a
+  new *server*-path controller call is a design change.
+- **The module imports no `k8s.io/*` package.** `cexec` runs over the in-pod exec socket, not the
+  Kubernetes API server; reintroducing a client-go dependency is a design change.
+- **slog belongs to the daemons.** Every `kc` arm runs under a dead handler, so a CLI path with
   something to say must print it through its injected writer.
 - **Every non-2xx the worker *renders* is problem+json** via `internal/problem` — never `http.Error`.
 - **Surface-③ routes carry the bearer wrap per route**, not as mux middleware: a new route is

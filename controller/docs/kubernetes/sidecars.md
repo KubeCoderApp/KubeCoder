@@ -17,12 +17,17 @@ The composer appends in exactly this sequence, and the pod spec preserves it:
 3. **The samba sidecar**, when `controllerConfig.samba` is set.
 4. **The home-seed init**, always last.
 
-Two of those positions are forced. The share-init must sit *immediately* before the sidecar it feeds,
-because Kubernetes requires each native sidecar to reach *Started* before the next init runs: put the
-share-init after, and the kaniko sidecar can never start (its keep-alive command runs out of the
-`/busybox` tree the init has not populated yet) while the init can never run — a deadlock. And
-home-seed is last because it is run-to-completion: keeping it at the tail means every sidecar has
-already Started when the pod's dotfiles are settled.
+Two of those positions carry meaning. The share-init is emitted **immediately before** the sidecar it
+feeds, so each selected build tool is paired with its own share. What the ordering has to guarantee
+is not the sidecar's *startup* — that sidecar Starts with `/busybox` still empty, because its command
+is an absolute path into the worker ship ImageVolume, not a shell — but that no `cexec`'d
+`<shell> -lc` can run in it before the share is populated: `/busybox` holds the **only** shell an
+isolated build tool has ([build-toolchains.md](build-toolchains.md)). Being run-to-completion is what
+delivers that: the share-init runs to the end before the next container in the list starts, and the
+dev container — the only `cexec` client, since it alone mounts the activation channel — starts after
+every init. And home-seed is last because it is
+run-to-completion too: keeping it at the tail means every sidecar has already Started when the pod's
+dotfiles are settled.
 
 ## Service sidecars are raw container YAML (D029)
 
@@ -30,7 +35,10 @@ A catalog `ServiceConfig.container` is a raw Kubernetes container spec. The comp
 defaults `name` to the catalog key, sets `restartPolicy: Always`, and appends the data mount when the
 entry declares a `dataPath` ([mounts.md](mounts.md)). Nothing else is added: a service sidecar gets
 **none** of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, no shared
-`/tmp` or `/run/user`, no `.local`, no `/dev/shm`. The only pod-wide property it shares is
+`/tmp` or `/run/user`, no `.local`, no `/dev/shm`, and no exec daemon, so it keeps its own image's
+command and is **not** a `cexec` target. It runs a real workload rather than idling, so hosting the
+daemon would mean supervising that workload rather than being it; `kubectl exec` from outside is how
+one is debugged. The only pod-wide property it shares is
 `shareProcessNamespace`. The catalog's authoring shape is [catalogs.md](../config/catalogs.md).
 
 ## Tool sidecars come from two authoring forms (D078/D115)
@@ -40,14 +48,18 @@ selector**, and both compose to a native sidecar named by the tool's **effective
 tool's `name`, a selector's `use`. Every walk over tools uses that effective name: the reserved-name
 check, the annotation, the Service ports, the activation map, the instruction sections.
 
-- An **inline tool** is built from the typed contract model: image, command, args, tty, resources,
-  and `workingDir` only when present. Its keep-alive defaults (`cat` + a tty) and its required
-  `resources.limits.memory` are applied and enforced at the contract layer, so they pass through
-  verbatim.
+- An **inline tool** is built from the typed contract model: image, resources, and `workingDir` only
+  when present. Its required `resources.limits.memory` is enforced at the contract layer, so it
+  passes through verbatim.
 - A **selected toolchain** composes like a service sidecar — copy the catalog's raw `container` dict,
-  overwrite `name`, set `restartPolicy: Always` — and gets **no** `cat`/tty default injected,
-  because the raw dict carries an explicit keep-alive command that controller startup refuses to
-  begin without.
+  overwrite `name`, set `restartPolicy: Always`.
+
+**Neither form authors the container command.** It is the controller's, in both: the exec daemon
+bound to that container's own socket, which is at once what makes the container reachable by `cexec`
+and what holds it open ([exec-socket.md](../../../worker/docs/exec-socket.md)). There is no
+keep-alive concept — no `command`/`args`/`tty` on the inline tool schema, and a catalog toolchain
+declaring `command` or `args` refuses controller startup, since a declared one would fight the
+composed daemon argv ([catalogs.md](../config/catalogs.md)).
 
 A toolchain's `expose` ports reach the env Service as `<toolchain>-<port>`, exactly as a service's
 do. The composer rejects a tool name that collides with a controller-emitted container name (the
@@ -74,6 +86,10 @@ exec` — resolves the same identity, `HOME`, home contents and runtime-socket n
 only by which binaries the image ships. Both authoring forms compose the same stack through one
 shared helper, so parity cannot drift between them:
 
+- **The worker ship ImageVolume, read-only at the same `/opt/kubecoder`** the dev container mounts
+  it at (D121, [worker-delivery.md](worker-delivery.md)) — that is where the exec daemon this
+  sidecar runs as its container command comes from, so the mount and the composed argv have to agree
+  or the container cannot start.
 - **The full home stack** — the shared `home` base, the `.local` ImageVolume, every per-env
   persistent overlay, and the read-only per-file kubeconfig projections
   ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for both roles, so the tool's
@@ -85,7 +101,8 @@ shared helper, so parity cannot drift between them:
   no extra machinery ([mounts.md](mounts.md)).
 - **`HOME` plus the `KUBECODER_*` platform block**, merged over the tool's declared env
   ([pod-env.md](pod-env.md), D181).
-- **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)).
+- **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)) — which is also where this
+  sidecar's exec socket lives, so the client reaches it with no volume of its own.
 - **An oversized `/dev/shm`** when the tool or toolchain declares `shmSize`: that sidecar alone
   mounts a `medium: Memory` `emptyDir` with the declared `sizeLimit`, since Chromium and Playwright
   outgrow the kubelet's 64 MB default. Never shared with the dev container; unset leaves the default.

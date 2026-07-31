@@ -11,24 +11,29 @@ storage provisions with, so a mounted dir and a provisioned dir cannot drift. Th
 is [storage-and-metadata.md](../state/storage-and-metadata.md). Every hostPath volume is
 `DirectoryOrCreate`.
 
-## The dev container's exclusive mounts
+## The dev container's base mounts
 
-Seven mounts no other container gets, in the order the composer emits them:
+Six mounts, in the order the composer emits them:
 
-| Mount | Volume | Why it is dev-only |
+| Mount | Volume | What it is |
 | --- | --- | --- |
 | `/opt/kubecoder` (read-only) | worker ImageVolume | the worker binary ([worker-delivery.md](worker-delivery.md), D121) |
 | `/etc/kubecoder` | the env ConfigMap | the worker input contract ([env-configmap.md](env-configmap.md), D003) |
-| `/work` | `work` hostPath | the source tree; sidecars mount the same volume, this is the base |
+| `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
 | `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
 | `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble (D137) |
-| the standard service-account path (read-only) | projected volume | the in-cluster credential (D136) |
 
-`/work` and `/run/kubecoder` are shared onward: every tool sidecar mounts `/work` identically and
-`/run/kubecoder` **read-only**, so the dev container's worker stays the single writer of the env-name
-file while a tool prompt can still read it. `state`, `/etc/kubecoder`, `/etc/claude-code` and the
-worker ImageVolume reach nothing else.
+Three are shared onward. Every tool sidecar mounts `/work` identically, `/run/kubecoder`
+**read-only** — so the dev container's worker stays the single writer of the env-name file while a
+tool prompt can still read it — and the worker ImageVolume read-only at the same `/opt/kubecoder`,
+which is where its exec daemon comes from ([sidecars.md](sidecars.md)). `state`, `/etc/kubecoder` and
+`/etc/claude-code` reach nothing else.
+
+The dev container additionally mounts **one socket `emptyDir` per selected isolated build tool**, at
+`/run/kubecoder-exec/<use>` — without it `cexec` could not reach that tool's daemon at all. Parity
+sidecars need no counterpart: their sockets sit in the shared runtime scratch below
+([build-toolchains.md](build-toolchains.md)).
 
 `/run/kubecoder` exists because `/run` is root-owned `0755` and the dev container is non-root, so the
 worker cannot create a path there directly. It is not a home overlay — the path is outside `$HOME` —
@@ -42,6 +47,13 @@ artefact created in one is reachable from the other. They need no mode and no in
 every container runs as the home uid under `fsGroup`, and they are **mounts only**: no `TMPDIR` or
 `XDG_RUNTIME_DIR` is set, since propagating environment into a `cexec` session is the worker's
 mirror's job. Service sidecars and run-to-completion inits get neither.
+
+`/run/user/<home_uid>` is what makes a parity tool sidecar reachable: its exec daemon binds
+`cexec-<container>.sock` **directly in that emptyDir**, so one string serves both the daemon that
+binds it and the `cexec` that dials it, with no new volume and no new mount. The volume root is the
+deepest directory available on purpose — the daemon binds and never creates directories, and the only
+thing that could create a subdirectory there is a kubelet `subPath`, which would make it root-owned
+and unwritable by the env uid.
 
 ## Service data
 
@@ -75,31 +87,21 @@ the composer stamps the sorted `"<mount path>=<repo-slug>"` pairs on the pod ann
 ([sync.md](../lifecycle/sync.md)). The clone, GC and dead-weight model behind the pool is
 [shared-repos.md](../state/shared-repos.md).
 
-## The in-cluster credential reaches the dev container alone (D136)
+## No container holds a Kubernetes credential (D136)
 
-`automountServiceAccountToken: false` on the pod means the kubelet injects the env
-ServiceAccount's token into **no** container. That matters because the per-env Role grants `create
-pods/exec` on this very pod ([exec-rbac.md](exec-rbac.md)): a token in a service, tool, kaniko or
-samba sidecar would let a compromised sidecar exec into the dev container and read exactly the
-secrets composition withholds from it.
-
-The credential instead rides one **projected** volume with three sources — the kubelet-issued
-`serviceAccountToken` (auto-rotated, default audience, no `expirationSeconds` override), the cluster
-root-CA ConfigMap `kube-root-ca.crt` key `ca.crt`, and `metadata.namespace` via the downward API —
-landing the three files `token`, `ca.crt` and `namespace` that the standard path is expected to hold,
-mounted read-only at that path on the dev container only. That is what the dev container's `cexec`
-reads, via `rest.InClusterConfig()` plus an explicit namespace-file read. The pod keeps its per-env
-identity through `serviceAccountName`; only the *delivery* narrows. No `defaultMode` is set: the
-projected default leaves the files world-readable and the pod's `fsGroup` also group-owns them, so
-the non-root dev container reads all three either way. The wider posture is
-[pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md).
+`automountServiceAccountToken: false` on the pod means the kubelet injects a ServiceAccount token
+into **no** container, and no container mounts one by any other route either. Nothing in the pod
+calls the API server — `cexec` reaches a sibling over a unix socket
+([exec-socket.md](../../../worker/docs/exec-socket.md)), and the worker daemon, `kc` and the VS Code
+extension never touch it — so there is no credential for a compromised sidecar to find. The wider
+posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md).
 
 ## Volume names are disjoint by construction
 
 The fixed names (`worker`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
-`home`, `sa-token`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the
-derived prefixes (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `busybox-`/`build-script-` for an
-isolated build tool) cannot collide, because each derived name is built from an already-unique
-service name, container name, overlay dirname or repo slug. No admission guard is needed for them —
-only the home-overlay derivation, whose input is author-supplied, is validated
+`home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
+(`home-`, `svc-`, `shm-`, `sharedrepo-`, and `busybox-`/`build-script-`/`execsock-` for an isolated
+build tool) cannot collide, because each derived name is built from an already-unique service name,
+container name, overlay dirname or repo slug. No admission guard is needed for them — only the
+home-overlay derivation, whose input is author-supplied, is validated
 ([home-and-overlays.md](home-and-overlays.md)).

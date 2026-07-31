@@ -43,8 +43,9 @@ Secrets arrive only as projected env vars; the worker has no secret-store client
 Not every mode loads this config. The daemon does, and so do the five controller-facing CLI verbs.
 `kc project`, the session CLI and `cexec` never call `Load` at all — they read the few env vars they
 need directly (`KUBECODER_PROJECT_YAML`, `KUBECODER_VSCODE_WINDOW_ID`,
-`KUBECODER_TOOL_ACTIVATION_JSON`, `POD_NAME`), and `setup` reads `GIT_USER_NAME` / `GIT_USER_EMAIL`
-the same way.
+`KUBECODER_TOOL_ACTIVATION_JSON`), and `setup` reads `GIT_USER_NAME` / `GIT_USER_EMAIL` the same way.
+The `cexecd` exec daemon loads nothing at all: its socket path is its single argument
+([exec-socket.md](exec-socket.md)).
 
 ## Path seams, not env vars
 

@@ -1,35 +1,35 @@
 # cexec — exec into a sibling container
 
-`cexec` execs into a sibling container in the **same** env pod, so the operator and the
-in-pod agent can drive a tool sidecar (`cexec esp-idf idf.py build`) from the dev container against the
-same `/work` and the same home (D079). It is a foreground mode of the worker binary, reached either as
-`kc cexec …` or through the bare `cexec` symlink ([binary-modes.md](binary-modes.md)), and it is the
-worker's only Kubernetes-API client.
+`cexec` runs a command in a sibling container in the **same** env pod, so the operator and the in-pod
+agent can drive a tool sidecar (`cexec esp-idf idf.py build`) from the dev container against the same
+`/work` and the same home (D079). It is a foreground mode of the worker binary, reached either as
+`kc cexec …` or through the bare `cexec` symlink ([binary-modes.md](binary-modes.md)).
 
-Two companion topics: the environment it carries across ([cexec-env-mirror.md](cexec-env-mirror.md))
-and the per-tool shell, activation wrapper and preflight
-([cexec-tool-activation.md](cexec-tool-activation.md)).
+Three companion topics: the transport it runs over ([exec-socket.md](exec-socket.md)), the
+environment it carries across ([cexec-env-mirror.md](cexec-env-mirror.md)), and the per-tool shell,
+activation wrapper and preflight ([cexec-tool-activation.md](cexec-tool-activation.md)).
 
 ## How it reaches the sibling
 
-`cexec` dials the **Kubernetes API server** — never the controller — and uses client-go's
-`tools/remotecommand` against the pod `exec` subresource, with a **WebSocket-preferred, SPDY-fallback**
-executor. It discovers everything at runtime: its own pod from the downward-API `POD_NAME`, the
-namespace from the service-account mount, and the API server, token and CA from the in-cluster config.
-Any of those failing is a setup error. The namespace read is `TrimSpace`d, because a trailing newline
-would otherwise surface as a confusing transport failure instead of an obvious setup error.
+`cexec` dials the target container's **exec socket** — never the controller, never the Kubernetes API
+server. It reads one file to find it: the controller-projected activation channel, whose per-container
+entry carries the socket path along with the run properties.
 
-The pod is never chosen — it is always this pod. The **container** is purely the user's first non-flag
-token, and nothing validates it: it is not checked against the activation map or the pod spec, so a
-wrong name surfaces as a transport failure rather than a usage error. Nothing restricts the target to
-*tool* sidecars either; a service sidecar is equally reachable.
+That path **is** reachability. Three cases mean the same thing and share one message — an absent or
+unreadable activation file, a container the map does not name, and an entry with every other setting
+but no socket:
 
-The per-env ServiceAccount granting `create pods/exec` scoped to this pod alone is provisioned by the
-controller (D077/D080).
+```
+container "postgres" has no exec socket in this pod (only tool containers are reachable)
+```
 
-All decision logic — parsing the grammar, building the exec plan, mapping the result — is pure and
-fakeable. The real client-go executor, the local raw-mode handling and the SIGWINCH wiring live behind
-seams in `seams.go`, the only file in the package importing `k8s.io/*`.
+It is a setup error (255), raised before anything is dialed, so a typo'd name and a deliberately
+unreachable container both fail as usage errors rather than as opaque transport failures. The pod is
+never chosen — it is always this pod.
+
+All decision logic — parsing the grammar, building the request, mapping the result — is pure and
+fakeable. The socket round-trip, the pty master copy, local raw mode and the SIGWINCH wiring live
+behind seams in `seams.go`.
 
 ## The grammar
 
@@ -65,28 +65,40 @@ mode was silent re-interpretation — `sh -c 'exit 7'` collapsed to `sh -c exit 
 field report that motivated the change is preserved in slice 126
 (`../KubeCoderSpecs/slices/completed/126_cexec_argv_exact/`).
 
+The body carries the command and **nothing else**. The working directory and the mirrored environment
+are request fields the daemon applies before the shell starts, so neither is ever rendered into shell
+text or onto the tool process's argv.
+
 ## The cwd mirror
 
 The local working directory is mirrored into the remote command, which is valid only because `/work`
-and the home are identical paths on both sides. A pwd under `/work` or under the home is `cd`-ed
-verbatim; anything else — a dev-container-only path, or a failed `getwd` — falls back to the remote
-home with a stderr warning. The command degrades; it never fails. The containment test is a plain
-string-prefix check with no symlink resolution and no filesystem probe, and the `cd` target is
-single-quote-escaped because it derives from `$PWD`.
+and the home are identical paths on both sides. A pwd under `/work` or under the home is sent
+verbatim as the request's working directory; anything else — a dev-container-only path, or a failed
+`getwd` — falls back to the remote home with a stderr warning. The command degrades; it never fails.
+The containment test is a plain string-prefix check with no symlink resolution and no filesystem
+probe.
+
+A working directory that does **not** exist in the target is the daemon's `start` failure, so it
+keeps the remote-command-failure class rather than becoming a `cexec` setup error. Because the kernel
+reports a failed chdir as an errno on the *executable* (`fork/exec /usr/bin/sh: no such file or
+directory`), the daemon's own reason cannot say which of the two was missing — so `cexec`'s message
+names the container **and** the working directory it asked for.
 
 ## Terminal and signal handling
 
 On a PTY the local terminal is put in raw mode with a restore on every return path, stderr is merged
-onto stdout, and SIGWINCH feeds a terminal-size queue so the remote command sees resizes. Off a PTY
-the two streams stay separate. `-s` attaches no stdin in either form.
+onto stdout, and SIGWINCH resizes the pty master with a **local** `TIOCSWINSZ` ioctl. Off a PTY the
+two streams stay separate. `-s` attaches no stdin in either form — it passes `/dev/null`.
 
-A terminating signal (SIGINT, SIGTERM, SIGHUP) restores the terminal, cancels the stream and exits
-**128+N** — a third exit-code family alongside the transport and setup codes
-([cli-exit-codes.md](cli-exit-codes.md)).
+A terminating signal (SIGINT, SIGTERM, SIGHUP) restores the terminal, closes the session — which is
+what kills the remote process group — and exits **128+N**, a third exit-code family alongside the
+transport and setup codes ([cli-exit-codes.md](cli-exit-codes.md)).
 
 ## Testing boundary
 
-Every unit test drives fakes: no real cluster, exec, network, PTY or raw mode. One tier above that,
-`busybox_test.go` runs the **assembled command bodies** against a pinned real busybox `sh` —
-including the login-profile PATH-clobber scenario — so the quoting and export composition are checked
-against a real shell rather than only against expectations.
+Every unit test drives fakes for the decision logic: no real cluster, PTY or raw mode. The transport
+is not faked — `seams_test.go` drives the production socket path against an in-process daemon. One
+tier above that, `busybox_test.go` runs the **assembled command bodies** over that same real
+transport against a pinned real busybox `sh`, so the quoting and the interaction between a natively
+applied environment and a login profile are checked against a real shell rather than only against
+expectations.

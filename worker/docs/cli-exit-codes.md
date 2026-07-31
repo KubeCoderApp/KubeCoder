@@ -72,9 +72,14 @@ Local commands:
   interrupt, so a killed send never strands the turn. Two asymmetries are deliberate: `status` returns
   4 for an unknown name even though it is cross-kind, while `end` is idempotent and returns **0** for
   one.
-- **`cexec`** — the remote command's code passes through **verbatim**; 125 a transport/stream failure
-  (with a distinguishing stderr line); 255 a cexec setup or usage error; 128+N when a terminating
-  signal is caught. A leading `-h` prints usage to stdout and exits 0. The generic cobra usage code
+- **`cexec`** — the remote command's code passes through **verbatim**, and a signal-killed remote
+  command reports 128+N the way a shell does; **1** when the daemon could not *start* the command (a
+  working directory that does not exist in the target, an unresolvable login shell) — a remote
+  failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
+  line); 255 a cexec setup or usage error, including a container with no exec socket, a malformed
+  activation file, an unresolvable declared activation wrapper, and a request the daemon refuses;
+  128+N when a terminating signal is caught locally. A leading `-h` prints usage to stdout and exits
+  0. The generic cobra usage code
   **2 is unreachable through `cexec`**: it sets `DisableFlagParsing` and carries no `Args` validator,
   so cobra parses nothing after the verb and the grammar is the sole parser and sole reporter of a bad
   invocation — in both the `kc cexec …` and the bare-symlink form.
