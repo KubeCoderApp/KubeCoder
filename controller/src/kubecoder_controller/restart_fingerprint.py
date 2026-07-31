@@ -233,9 +233,9 @@ def _env(container: Any) -> tuple[tuple[str, str], ...]:
     ``secretKeyRef`` entries. Two filters isolate the user's set from the platform block
     ``PodComposer._dev_env`` composes around it:
 
-    * **no** ``valueFrom`` — which drops ``POD_NAME``'s ``fieldRef`` and every ``secretKeyRef``
-      (the control + env-self tokens, ``GH_TOKEN``, the manifest's own named secrets), each of
-      which fingerprints through its own member or is deliberately excluded there;
+    * **no** ``valueFrom`` — which drops every ``secretKeyRef`` (the control + env-self tokens,
+      ``GH_TOKEN``, the manifest's own named secrets), each of which fingerprints through its own
+      member or is deliberately excluded there;
     * a name that is not platform-owned by ``is_platform_env_name`` — the SAME rule both
       authoring levels validate against (``Manifest._validate_env`` and
       ``config.assert_profile_env_names``), so this third consumer cannot drift from them. It is

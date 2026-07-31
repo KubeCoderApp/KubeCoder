@@ -181,7 +181,7 @@ def _service(
     return SessionService(
         store,
         cache,
-        K8sClient("kubecoder-prd", core, None, None),
+        K8sClient("kubecoder-prd", core, None),
         worker,
         response_stream or _no_stream,  # type: ignore[arg-type]
     )

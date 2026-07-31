@@ -477,11 +477,6 @@ class EnvironmentService:
                     self._meta.append_issue(env_id, issue)
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)
-                # The per-env exec RBAC trio must exist before the pod (which references the SA by
-                # name); apply SA -> Role -> RoleBinding (D077).
-                self._k8s.apply_service_account(composed.service_account)
-                self._k8s.apply_role(composed.role)
-                self._k8s.apply_role_binding(composed.role_binding)
                 if composed.service is not None:  # port-less envs get no Service (PodComposer)
                     # Reconcile the Service in place: create when absent, else update its ports to
                     # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
@@ -653,11 +648,6 @@ class EnvironmentService:
         self._k8s.delete_front_services(env_id)
         self._k8s.delete_secret(naming.control_secret_name(env_id))
         self._k8s.delete_config_map(naming.env_config_map_name(env_id))
-        # The per-env exec RBAC trio (D077): delete RoleBinding -> Role -> SA (mirror-reverse
-        # of bring-up), 404-tolerant like the existing per-env deletes.
-        self._k8s.delete_role_binding(naming.env_role_binding_name(env_id))
-        self._k8s.delete_role(naming.env_role_name(env_id))
-        self._k8s.delete_service_account(naming.env_sa_name(env_id))
         # B5 (slice 105) — reclaim the tunnel reservation BEFORE the env-folder wipe: remove_env
         # deletes the persisted code_tunnel.json, and once it is gone nothing can ever unregister
         # the reservation (the sweep has no file to act on). A failed reclaim must not block the

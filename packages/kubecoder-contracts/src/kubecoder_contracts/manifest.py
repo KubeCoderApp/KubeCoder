@@ -61,7 +61,6 @@ PLATFORM_ENV_NAMES = frozenset(
         "HOME",
         "TZ",
         "PATH",
-        "POD_NAME",
         "GH_TOKEN",
         "VSCODE_CLI_DATA_DIR",
         "VSCODE_CLI_USE_FILE_KEYCHAIN",

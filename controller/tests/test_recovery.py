@@ -111,7 +111,7 @@ def _build(
         storage=storage,
         env_service=env_service,
         pod_alive=PodAliveObserver(
-            metadata_store, cache, K8sClient("kubecoder-prd", core, None, None)
+            metadata_store, cache, K8sClient("kubecoder-prd", core, None)
         ),
         clock=clock,
     )
@@ -616,7 +616,6 @@ def test_delete_resume_completes_interrupted_teardown(
     core.services_named[env_id] = {"metadata": {"name": env_id}}
     core.secrets[f"{env_id}-control"] = SimpleNamespace(data={})
     core.config_maps[f"{env_id}-env"] = {"metadata": {"name": f"{env_id}-env"}}
-    core.service_accounts[f"kc-env-{env_id}"] = {"metadata": {"name": f"kc-env-{env_id}"}}
     context = make_context(
         config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
     )
@@ -634,7 +633,6 @@ def test_delete_resume_completes_interrupted_teardown(
     assert env_id not in core.services_named  # the LB Service was released
     assert f"{env_id}-control" not in core.secrets
     assert f"{env_id}-env" not in core.config_maps
-    assert f"kc-env-{env_id}" not in core.service_accounts
     assert not metadata_store.env_dir(env_id).exists()  # the folder was removed
     assert EventType.deleted in [e.type for e in emitted]
 

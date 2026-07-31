@@ -184,21 +184,6 @@ BUILD_TOOL_TOOLS_DIR = f"{BUILD_TOOL_ENV_ROOT}/tools"
 BUILD_TOOL_SOCKET_FILE = "exec.sock"
 BUILD_TOOL_SOCKET_DEV_ROOT = "/run/kubecoder-exec"
 
-# The env pod's in-cluster ServiceAccount credential reaches the DEV CONTAINER ALONE (D136).
-# Automount is off pod-wide (``_pod`` sets ``automountServiceAccountToken: false``), so the kubelet
-# injects no token into any service/tool/toolchain/kaniko/samba/init container; a per-env Role
-# grants ``create pods/exec`` on this pod, so a token in a third-party sidecar would let a
-# compromised sidecar exec into the dev container and read the secrets the composition withholds
-# from it. The credential instead rides a single projected volume mounted READ-ONLY at the STANDARD
-# service-account path, which the dev container's ``cexec`` reads via ``rest.InClusterConfig()``
-# (token + ca.crt + the API-server host) and an explicit ``namespace``-file read (worker seams.go).
-# Three projected sources land exactly the three files that path is expected to hold: ``token`` (the
-# kubelet-issued, auto-rotated SA token), ``ca.crt`` (from the cluster root-CA ConfigMap present in
-# every namespace), and ``namespace`` (metadata.namespace via the downward API).
-SA_TOKEN_VOLUME_NAME = "sa-token"
-SA_TOKEN_MOUNT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
-ROOT_CA_CONFIG_MAP = "kube-root-ca.crt"
-
 # The env-config ConfigMap's SECOND data key (D117/D144): the per-tool activation map the worker's
 # ``cexec`` reads. Its per-tool value is an OBJECT ``{"execSocket":…, "shell":…,
 # "skipParityChecks":…, "activationWrapper":[…]?}`` — ``execSocket``/``shell``/``skipParityChecks``
@@ -373,12 +358,6 @@ class ComposedEnv:
     # independent of the main LB Service above.
     front_services: list[dict[str, Any]]
     pod: dict[str, Any]
-    # The per-env exec RBAC trio (D077), always present (unconditional, every env): a
-    # ServiceAccount (CoreV1) + a Role + a RoleBinding granting the env `create pods/exec` on
-    # its own pod, so the dev container's `cexec` can exec into a tool sidecar.
-    service_account: dict[str, Any]
-    role: dict[str, Any]
-    role_binding: dict[str, Any]
     # What composition had to drop or substitute to build the objects above — one ``warning`` per
     # unknown catalog-backed manifest name (:func:`degrade_catalog_names`), empty for a clean
     # manifest. THE ONLY ROUTE these decisions travel: ``_bring_up`` appends them to the env's
@@ -931,9 +910,6 @@ class PodComposer:
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
             pod=self._pod(env_id, manifest, profile, name),
-            service_account=self._service_account(env_id),
-            role=self._role(env_id),
-            role_binding=self._role_binding(env_id),
             # Carried OUT of composition rather than recorded from inside it: only a real bring-up
             # may file against the env's startup-issues list, and the composer cannot tell which
             # caller it has. See ``ComposedEnv.issues``.
@@ -1273,15 +1249,11 @@ class PodComposer:
                 # visually with the real ``KUBECODER_*`` config. Pod-level, so the one setting
                 # covers the dev container and every service/tool sidecar (#30).
                 "enableServiceLinks": False,
-                "serviceAccountName": naming.env_sa_name(env_id),
-                # Turn the kubelet's default SA-token automount OFF pod-wide (D136): otherwise the
-                # token lands in EVERY container, and the per-env Role's ``create pods/exec`` on
-                # this pod would let a compromised service/tool/kaniko/samba sidecar exec into the
-                # dev container and read the secrets the composition withholds from it. The pod
-                # keeps its per-env identity via ``serviceAccountName`` above — only the DELIVERY
-                # narrows: the credential reaches the dev container alone via the ``sa-token``
-                # projected volume (see _volumes / _dev_mounts). Emitted as the literal ``False``,
-                # never omitted.
+                # Turn the kubelet's default SA-token automount OFF pod-wide (D136). The pod runs
+                # under the namespace's default ServiceAccount and nothing in it calls the API
+                # server, so no container has any use for a token; without this the kubelet would
+                # still inject one into every container. Emitted as the literal ``False``, never
+                # omitted.
                 "automountServiceAccountToken": False,
                 "securityContext": {"runAsUser": uid, "runAsGroup": uid, "fsGroup": uid},
                 "affinity": self._affinity(),
@@ -1383,9 +1355,6 @@ class PodComposer:
                     ":/usr/sbin:/usr/bin:/sbin:/bin"
                 ),
             },
-            # The env's own pod name (downward API), so the dev container's ``cexec`` knows which
-            # pod to exec into (D077/D079).
-            {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
             {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
             # The per-tool activation-wrapper map (D117/A2), delivered as the sibling
@@ -1471,12 +1440,6 @@ class PodComposer:
             # this writable mount. Dev-container-only, writable, no subPath. The volume is in
             # _volumes.
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
-            # The in-cluster SA credential (token + ca.crt + namespace) at the STANDARD
-            # service-account path, read-only — the dev container's ``cexec`` reads it via
-            # ``rest.InClusterConfig()`` plus the explicit namespace-file read (worker seams.go).
-            # Automount is off pod-wide (see _pod), so this dev-only mount is the ONLY delivery of
-            # an SA token into any container; the projected volume is in _volumes.
-            {"name": SA_TOKEN_VOLUME_NAME, "mountPath": SA_TOKEN_MOUNT_PATH, "readOnly": True},
         ]
         return (
             base
@@ -1613,40 +1576,6 @@ class PodComposer:
             {"name": RUN_USER_VOLUME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
-            # The env's in-cluster ServiceAccount credential, projected for the DEV CONTAINER ALONE
-            # (D136): automount is off pod-wide (see _pod), so this is the only route any SA token
-            # reaches a container, and only the dev container mounts it (see _dev_mounts). Three
-            # sources land token / ca.crt / namespace at the standard SA path cexec reads. No
-            # defaultMode: the projected default (0o644) leaves each file world-readable, and the
-            # pod ``securityContext.fsGroup`` (= home_uid) also group-owns them, so the non-root dev
-            # uid reads all three either way.
-            {
-                "name": SA_TOKEN_VOLUME_NAME,
-                "projected": {
-                    "sources": [
-                        # kubelet-issued and auto-rotated; client-go re-reads the file, so the
-                        # default (~1h) expiry stands — no ``expirationSeconds`` override. Default
-                        # audience (the API server), which ``InClusterConfig`` expects.
-                        {"serviceAccountToken": {"path": "token"}},
-                        {
-                            "configMap": {
-                                "name": ROOT_CA_CONFIG_MAP,
-                                "items": [{"key": "ca.crt", "path": "ca.crt"}],
-                            }
-                        },
-                        {
-                            "downwardAPI": {
-                                "items": [
-                                    {
-                                        "path": "namespace",
-                                        "fieldRef": {"fieldPath": "metadata.namespace"},
-                                    }
-                                ]
-                            }
-                        },
-                    ]
-                },
-            },
         ]
         # The Samba /work sidecar's config (D139): one configMap volume serving both subPath mounts
         # (smb.conf + the make-users init script). defaultMode 0o755 makes the init script
@@ -1915,8 +1844,8 @@ class PodComposer:
 
         The block mirrors ``_dev_env``: the four plain vars carry the same values the dev container
         gets, the two token refs are the SAME control-Secret ``secretKeyRef``s (the kubelet resolves
-        them — no value is copied anywhere and the pod's ServiceAccount gains no RBAC), and
-        ``KUBECODER_TOOL_NAME`` is the sidecar's own container name (no dev-container counterpart).
+        them — no value is copied anywhere), and ``KUBECODER_TOOL_NAME`` is the sidecar's own
+        container name (no dev-container counterpart).
         Every member is UNCONDITIONAL — the override set equals the emitted set for every env, so an
         author-declared block name can never survive into the pod spec through a sometimes-absent
         member (the slice-088 plan-review hole).
@@ -2094,8 +2023,7 @@ class PodComposer:
             # container dict exists for the chart to write a policy into, so it is declared here.
             "imagePullPolicy": CONFIG_IMAGE_PULL_POLICY,
             # Run as root so ``cp -a`` preserves ownership onto the shared emptyDir (the home-seed
-            # precedent). The pods/exec API cannot set a uid; this raw securityContext overrides the
-            # pod-level env uid.
+            # precedent). This raw securityContext overrides the pod-level env uid.
             "securityContext": {"runAsUser": 0},
             "command": list(BUILD_TOOL_BUSYBOX_COPY_COMMAND),
             "volumeMounts": [
@@ -2105,56 +2033,6 @@ class PodComposer:
                     "mountPath": BUILD_TOOL_BUSYBOX_MOUNT_PATH,
                 }
             ],
-        }
-
-    # --- per-env exec RBAC (D077) ------------------------------------------------------
-
-    def _service_account(self, env_id: str) -> dict[str, Any]:
-        # Names the per-env identity the Role/RoleBinding below bind; it carries no
-        # ``automountServiceAccountToken`` of its own. Automount is turned off at the POD level
-        # instead (D136, ``_pod``), and the dev container's ``cexec`` gets the credential via a
-        # dev-container-only projected volume — so no service/tool/sidecar container holds a token.
-        return {
-            "apiVersion": "v1",
-            "kind": "ServiceAccount",
-            "metadata": self._meta(naming.env_sa_name(env_id), env_id),
-        }
-
-    def _role(self, env_id: str) -> dict[str, Any]:
-        # Exactly one rule: ``create pods/exec`` scoped via ``resourceNames`` to the env's own
-        # pod (and no other rule). ``resourceNames`` restricts the subresource because the pod
-        # name is in the request URL (D077).
-        return {
-            "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "Role",
-            "metadata": self._meta(naming.env_role_name(env_id), env_id),
-            "rules": [
-                {
-                    "apiGroups": [""],
-                    "resources": ["pods/exec"],
-                    "verbs": ["create"],
-                    "resourceNames": [naming.pod_name(env_id)],
-                }
-            ],
-        }
-
-    def _role_binding(self, env_id: str) -> dict[str, Any]:
-        return {
-            "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "RoleBinding",
-            "metadata": self._meta(naming.env_role_binding_name(env_id), env_id),
-            "subjects": [
-                {
-                    "kind": "ServiceAccount",
-                    "name": naming.env_sa_name(env_id),
-                    "namespace": self._namespace,
-                }
-            ],
-            "roleRef": {
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "Role",
-                "name": naming.env_role_name(env_id),
-            },
         }
 
     # --- placement ---------------------------------------------------------------------

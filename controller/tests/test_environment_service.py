@@ -40,7 +40,6 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     DeferredExecutor,
     FakeCoreV1,
-    FakeRbacV1,
     InlineExecutor,
     RecordingReclaimClient,
     make_store,
@@ -154,10 +153,9 @@ class Harness:
         )
         self.config = config
         self.core = core
-        self.rbac = FakeRbacV1()
         # sleep=no-op so the teardown pod-gone wait (and any create_pod terminating-retry) runs
         # instantly against FakeCoreV1's linger mode — mirrors make_context + every test_k8s test.
-        self.k8s = K8sClient("kubecoder-prd", core, self.rbac, None, sleep=lambda _s: None)
+        self.k8s = K8sClient("kubecoder-prd", core, None, sleep=lambda _s: None)
         # The composer's admissible-name source rides THIS harness's cluster, exactly as production
         # wires it off the one K8sClient — so a test can make the catalog unreadable (pop it) or
         # incomplete (reseed it) through ``h.core`` and the composer sees the change.
@@ -1109,9 +1107,6 @@ def test_reset_rebuilds_work_same_env_id(tmp_path: Path) -> None:
     # the per-env objects were re-applied through the shared bring-up
     assert f"{env_id}-env" in h.core.config_maps
     assert f"{env_id}-control" in h.core.secrets
-    assert f"kc-env-{env_id}" in h.core.service_accounts
-    assert f"kc-env-{env_id}" in h.rbac.roles
-    assert f"kc-env-{env_id}" in h.rbac.role_bindings
     assert env_id in h.core.pods_named
 
 
@@ -1284,16 +1279,8 @@ def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
 
     h.service.delete(env.env_id)
 
-    kinds = {kind for kind, _ in h.core.deleted} | {kind for kind, _ in h.rbac.deleted}
-    assert kinds == {
-        "pod",
-        "service",
-        "secret",
-        "config_map",
-        "serviceaccount",
-        "role",
-        "rolebinding",
-    }
+    kinds = {kind for kind, _ in h.core.deleted}
+    assert kinds == {"pod", "service", "secret", "config_map"}
     assert not env_dir.exists()  # rm -rf'd the env folder
     deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
     assert deleted_events and deleted_events[0].data.repo == REPO
@@ -1325,60 +1312,28 @@ def test_delete_emits_deleting_before_deleted(tmp_path: Path) -> None:
     assert types.index(EventType.deleting) < types.index(EventType.deleted)
 
 
-def test_bring_up_applies_rbac_before_pod(tmp_path: Path) -> None:
-    # CT-06: bring-up applies the per-env SA/Role/RoleBinding, and they exist by the time the
-    # pod is created (the pod references the SA by name). The fake pod create raises a 409
-    # "object is being deleted" if the SA is absent at create time, so a spy on create_pod that
-    # asserts the SA is present proves the apply order SA -> Role -> RoleBinding -> pod.
+def test_bring_up_composes_a_pod_that_names_no_service_account(tmp_path: Path) -> None:
+    # Slice 125: nothing in the pod asks Kubernetes for exec any more, so no per-env identity is
+    # applied and the pod names none — it runs under the namespace default ServiceAccount.
     h = _harness(tmp_path)
-
-    sa_at_pod_create: list[bool] = []
-    original_create_pod = h.core.create_namespaced_pod
-
-    def create_pod_spy(_ns: str, body: Any, **kwargs: Any) -> Any:
-        sa_name = body["spec"]["serviceAccountName"]
-        sa_at_pod_create.append(sa_name in h.core.service_accounts)
-        return original_create_pod(_ns, body, **kwargs)
-
-    h.core.create_namespaced_pod = create_pod_spy  # type: ignore[method-assign]
 
     env = h.service.create(REPO)
     env_id = env.env_id
 
-    assert f"kc-env-{env_id}" in h.core.service_accounts
-    assert f"kc-env-{env_id}" in h.rbac.roles
-    assert f"kc-env-{env_id}" in h.rbac.role_bindings
     assert env_id in h.core.pods_named
-    assert sa_at_pod_create == [True]  # the SA already existed when the pod was created
+    assert "serviceAccountName" not in h.core.pods_named[env_id]["spec"]
 
 
-def test_teardown_deletes_rbac(tmp_path: Path) -> None:
-    # CT-07: teardown deletes the RoleBinding/Role/SA alongside the existing per-env deletes.
-    h = _harness(tmp_path)
-    env = h.service.create(REPO)
-    env_id = env.env_id
-
-    h.service.delete(env_id)
-
-    name = f"kc-env-{env_id}"
-    assert ("serviceaccount", name) in h.core.deleted
-    assert ("role", name) in h.rbac.deleted
-    assert ("rolebinding", name) in h.rbac.deleted
-    assert name not in h.core.service_accounts
-    assert name not in h.rbac.roles
-    assert name not in h.rbac.role_bindings
-
-
-def test_teardown_rbac_delete_is_404_tolerant(tmp_path: Path) -> None:
-    # CT-07: a teardown of an env whose RBAC objects were never created (deletes hit 404) still
-    # succeeds and emits deleted — the deletes are tolerant, exactly like the existing ones.
+def test_teardown_of_an_env_whose_objects_are_absent_is_404_tolerant(tmp_path: Path) -> None:
+    # CT-07: a teardown of an env whose per-env objects were never created (deletes hit 404) still
+    # succeeds and emits deleted — the deletes are tolerant.
     h = _harness(tmp_path)
     h.meta.write(new_metadata("pvginkel-ghost-aaaaaa", REPO, EnvOp.create))
 
     h.service.delete("pvginkel-ghost-aaaaaa")
 
     deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
-    assert deleted_events  # no raise despite the absent RBAC objects
+    assert deleted_events  # no raise despite the absent objects
 
 
 def test_delete_unknown_env_is_404(tmp_path: Path) -> None:
@@ -1554,9 +1509,6 @@ def test_bringup_superseded_at_before_apply_applies_nothing(tmp_path: Path) -> N
 
     assert f"{env_id}-env" not in h.core.config_maps
     assert f"{env_id}-control" not in h.core.secrets
-    assert f"kc-env-{env_id}" not in h.core.service_accounts
-    assert f"kc-env-{env_id}" not in h.rbac.roles
-    assert f"kc-env-{env_id}" not in h.rbac.role_bindings
     assert env_id not in h.core.services_named
     assert env_id not in h.core.pods_named
     assert h.meta.read(env_id).op == EnvOp.stop
@@ -1662,7 +1614,6 @@ def test_delete_during_bringup_reaps_applied_objects(tmp_path: Path) -> None:
 
         assert f"{env_id}-control" not in core.secrets  # the applied objects were reaped
         assert f"{env_id}-env" not in core.config_maps
-        assert f"kc-env-{env_id}" not in core.service_accounts
         assert env_id not in core.services_named
         assert env_id not in core.pods_named  # never a running pod
         assert not h.meta.env_dir(env_id).exists()  # the folder was removed

@@ -30,8 +30,6 @@ from kubecoder_controller.podcomposer import (
     EXEC_DAEMON_BINARY,
     REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
-    SA_TOKEN_MOUNT_PATH,
-    SA_TOKEN_VOLUME_NAME,
     SHARED_REPOS_ANNOTATION,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
@@ -619,8 +617,6 @@ def test_dev_container_env_and_mounts() -> None:
     assert env["PATH"]["value"].startswith("/opt/kubecoder/bin:")
     assert "/home/ubuntu/.local/bin" in env["PATH"]["value"]
     assert "/opt/kubecoder-worker" not in env["PATH"]["value"]
-    # the env's own pod name from the downward API, for cexec (D077/D079)
-    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
     # TS-02-01 / CT-02 (#31): the env-id is exported as a plain env var (value, not a ref) under
     # the single-prefix name; the old underscore-split name must not remain.
     assert env["KUBECODER_ENVIRONMENT_ID"]["value"] == ENV_ID
@@ -1319,9 +1315,7 @@ def test_github_none_omits_gh_token() -> None:
 # set in slice 119: tool-parity sidecars now mount it (read-only), so it is no longer dev-only.
 # The worker ImageVolume left it in slice 125: every tool sidecar mounts it, because the exec
 # daemon it runs as its container command comes from there.
-# The ``sa-token`` SA-credential projection (D136) is dev-container-only, so it belongs here — a
-# tool sidecar that gained it would break the D117 parity subset and the isdisjoint guards below.
-_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code", "sa-token"}
+_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code"}
 # The base mounts excluded from the byte-equality home-stack parity subset (_home_stack): the
 # dev-only set, the worker ImageVolume (a binary delivery, not part of the home stack — asserted
 # on its own), and run-kubecoder, which BOTH roles mount but with different specs — writable
@@ -1486,7 +1480,7 @@ def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
     # .local now (and, since slice 119, run-kubecoder read-only; since slice 125, the worker
     # ImageVolume), and only the genuinely dev-container-exclusive mounts (env-config, state,
-    # /etc/claude-code, sa-token) remain absent from the sidecar.
+    # /etc/claude-code) remain absent from the sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
@@ -2127,8 +2121,6 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
         ("state", "/var/lib/kubecoder-worker"),
         ("run-kubecoder", "/run/kubecoder"),
         ("etc-claude-code", "/etc/claude-code"),
-        # The SA-credential projection (D136): last dev-only base mount, before the home stack.
-        ("sa-token", "/var/run/secrets/kubernetes.io/serviceaccount"),
         ("home", "/home/ubuntu"),
         ("home-local", "/home/ubuntu/.local"),
         ("home-cache", "/home/ubuntu/.cache"),
@@ -2589,104 +2581,26 @@ def test_tool_name_collision_nameless_profile_does_not_crash() -> None:
     assert "esp-idf" in {c["name"] for c in composed.pod["spec"]["initContainers"]}
 
 
-# --- per-env exec RBAC (D077) ----------------------------------------------------------
+# --- no Kubernetes exec grant, no SA credential (slice 125) ----------------------------
 
 
-def test_per_env_rbac_composed() -> None:
-    # CT-05: every env composes a ServiceAccount + Role + RoleBinding named kc-env-<env-id>; the
-    # Role has exactly one rule (create pods/exec, resourceNames=[pod]); all carry env-id+managed
-    # labels; the RoleBinding names the SA + Role.
-    composed = _compose()
-    name = f"kc-env-{ENV_ID}"
-
-    sa = composed.service_account
-    assert sa["kind"] == "ServiceAccount"
-    assert sa["metadata"]["name"] == name
-    assert sa["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
-    assert sa["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "kubecoder"
-    # The SA object itself carries no automount key: automount is disabled at the POD level (D136,
-    # see test_pod_sets_service_account_name) and the credential reaches the dev container alone via
-    # a projected volume, so the SA exists only to name the per-env identity the Role binds.
-    assert "automountServiceAccountToken" not in sa
-
-    role = composed.role
-    assert role["kind"] == "Role"
-    assert role["apiVersion"] == "rbac.authorization.k8s.io/v1"
-    assert role["metadata"]["name"] == name
-    assert role["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
-    assert role["rules"] == [
-        {
-            "apiGroups": [""],
-            "resources": ["pods/exec"],
-            "verbs": ["create"],
-            "resourceNames": [ENV_ID],  # naming.pod_name(env_id) == env_id
-        }
-    ]
-
-    rb = composed.role_binding
-    assert rb["kind"] == "RoleBinding"
-    assert rb["metadata"]["name"] == name
-    assert rb["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
-    assert rb["subjects"] == [
-        {"kind": "ServiceAccount", "name": name, "namespace": "kubecoder-prd"}
-    ]
-    assert rb["roleRef"] == {
-        "apiGroup": "rbac.authorization.k8s.io",
-        "kind": "Role",
-        "name": name,
-    }
-
-
-def test_pod_sets_service_account_name() -> None:
-    # CT-06 (composition half): the pod sets serviceAccountName to the per-env SA, unconditional,
-    # AND disables the kubelet SA-token automount pod-wide (D136) — emitted as the literal False,
-    # not omitted. automountServiceAccountToken is a pod-spec field, never a container field, so no
-    # container may carry it as False (that would be a silent no-op / mistake).
+def test_pod_names_no_service_account_and_keeps_automount_off() -> None:
+    # Slice 125: nothing in the pod calls the API server, so the pod names no ServiceAccount at all
+    # (it runs under the namespace default) — and automountServiceAccountToken STAYS the literal
+    # False (D136), so the kubelet injects no token anywhere. It is a pod-spec field, never a
+    # container field, so no container may carry it as False (that would be a silent no-op).
     pod = _compose().pod
-    assert pod["spec"]["serviceAccountName"] == f"kc-env-{ENV_ID}"
+    assert "serviceAccountName" not in pod["spec"]
     assert pod["spec"]["automountServiceAccountToken"] is False
     for container in pod["spec"]["containers"] + pod["spec"]["initContainers"]:
         assert container.get("automountServiceAccountToken") is not False
 
 
-def test_dev_container_mounts_sa_token_projection_at_standard_path() -> None:
-    # R4/D136: the dev container mounts the SA-credential projection READ-ONLY at the standard
-    # service-account path cexec reads; the projected volume exists exactly once in the pod and
-    # carries the three sources landing the files token / ca.crt / namespace at that path.
-    composed = _compose()
-    dev = composed.pod["spec"]["containers"][0]
-    dev_mounts = {m["name"]: m for m in dev["volumeMounts"]}
-    assert dev_mounts[SA_TOKEN_VOLUME_NAME] == {
-        "name": SA_TOKEN_VOLUME_NAME,
-        "mountPath": SA_TOKEN_MOUNT_PATH,
-        "readOnly": True,
-    }
-    assert SA_TOKEN_MOUNT_PATH == "/var/run/secrets/kubernetes.io/serviceaccount"
-
-    sa_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == SA_TOKEN_VOLUME_NAME]
-    assert len(sa_vols) == 1  # exactly one such volume in the pod
-    # The three projected sources, in order, each landing exactly its file name at the SA path.
-    assert sa_vols[0]["projected"]["sources"] == [
-        {"serviceAccountToken": {"path": "token"}},
-        {
-            "configMap": {
-                "name": "kube-root-ca.crt",
-                "items": [{"key": "ca.crt", "path": "ca.crt"}],
-            }
-        },
-        {
-            "downwardAPI": {
-                "items": [{"path": "namespace", "fieldRef": {"fieldPath": "metadata.namespace"}}]
-            }
-        },
-    ]
-
-
-def test_sa_token_projection_reaches_dev_container_only() -> None:
-    # The point of the task (R4/D136): on a pod composing service sidecars, an inline tool, a
-    # toolchain sidecar, the isolated kaniko build sidecar AND Samba together, ONLY the dev
-    # container mounts the sa-token projection. Asserted over the WHOLE container list (every init +
-    # non-dev container) so a future builder cannot silently opt a token-bearing container back in.
+def test_no_container_carries_an_sa_credential() -> None:
+    # Slice 125: the projected sa-token volume is gone with the transport that read it. Asserted
+    # over the FULL sidecar spread (service sidecars, an inline tool, a toolchain sidecar, the
+    # isolated kaniko build sidecar and Samba) and over both the volume list and every container's
+    # mounts, so no builder can reintroduce a token by any route.
     config_dict = _kaniko_config_dict()
     config_dict["samba"] = SAMBA_CONFIG_BLOCK
     composed = _compose_manifest(
@@ -2694,7 +2608,7 @@ def test_sa_token_projection_reaches_dev_container_only() -> None:
         config_dict=config_dict,
     )
     pod = composed.pod
-    # sanity: this manifest really composed the full sidecar spread the isolation must hold across.
+    # sanity: this manifest really composed the full sidecar spread the absence must hold across.
     init_names = {c["name"] for c in pod["spec"]["initContainers"]}
     assert {
         "minio",
@@ -2706,37 +2620,26 @@ def test_sa_token_projection_reaches_dev_container_only() -> None:
         "home-seed",
     } <= init_names
 
-    dev = pod["spec"]["containers"][0]
-    assert any(m["name"] == SA_TOKEN_VOLUME_NAME for m in dev["volumeMounts"])
-    others = [*pod["spec"]["initContainers"], *pod["spec"]["containers"][1:]]
-    for container in others:
-        names = {m["name"] for m in container.get("volumeMounts", [])}
-        assert SA_TOKEN_VOLUME_NAME not in names, container["name"]
+    assert not [v for v in pod["spec"]["volumes"] if "projected" in v]
+    for container in [*pod["spec"]["initContainers"], *pod["spec"]["containers"]]:
+        paths = {m["mountPath"] for m in container.get("volumeMounts", [])}
+        assert "/var/run/secrets/kubernetes.io/serviceaccount" not in paths, container["name"]
 
 
-def test_dev_container_pod_name_downward_api() -> None:
-    # CT-08: the dev container carries POD_NAME from the downward API (fieldRef metadata.name).
+def test_dev_container_carries_no_pod_name() -> None:
+    # Slice 125: POD_NAME existed only so cexec knew which pod to exec into. The downward-API
+    # projection goes with the transport, and so does its PLATFORM_ENV_NAMES reservation — a name
+    # reserved against a value nothing sets is a tombstone.
     dev = _compose().pod["spec"]["containers"][0]
-    env = {e["name"]: e for e in dev["env"]}
-    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
+    assert "POD_NAME" not in {e["name"] for e in dev["env"]}
 
 
-def test_no_tools_still_gets_rbac_and_no_extra_containers() -> None:
-    # RE-01/TS-03-02: an env with no tools composes its dev container + the per-env SA/Role/
-    # RoleBinding and POD_NAME, and adds no tool containers beyond the service sidecars / home-seed
-    # (the worker-staging init is gone — D121).
-    composed = _compose()  # SAMPLE_MANIFEST declares no tools
-    pod = composed.pod
+def test_no_tools_adds_no_extra_containers() -> None:
+    # RE-01/TS-03-02: an env with no tools composes its dev container and adds no tool containers
+    # beyond the service sidecars / home-seed (the worker-staging init is gone — D121).
+    pod = _compose().pod  # SAMPLE_MANIFEST declares no tools
     init_names = {c["name"] for c in pod["spec"]["initContainers"]}
     assert init_names == {"minio", "postgres", "home-seed"}
-
-    assert composed.service_account["metadata"]["name"] == f"kc-env-{ENV_ID}"
-    assert composed.role["metadata"]["name"] == f"kc-env-{ENV_ID}"
-    assert composed.role_binding["metadata"]["name"] == f"kc-env-{ENV_ID}"
-
-    dev = pod["spec"]["containers"][0]
-    env = {e["name"]: e for e in dev["env"]}
-    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
 
 
 # --- slice 012: kubeconfig file-projection + two-level grant resolution (D085) ----------
@@ -3399,7 +3302,7 @@ def test_kaniko_sidecar_mounts_exactly_the_five_isolated_mounts() -> None:
         "mountPath": BUILD_TOOL_SOCKET_DIR,
     }
     names = set(mounts)
-    # no env-config/state/etc-claude-code/sa-token AND no run-kubecoder — the isolated build tool
+    # no env-config/state/etc-claude-code AND no run-kubecoder — the isolated build tool
     # stays outside the slice-119 parity extension (D144)
     assert names.isdisjoint(_DEV_ONLY_MOUNTS)
     assert "run-kubecoder" not in names
@@ -3469,8 +3372,8 @@ def test_kaniko_sidecar_drops_raw_declared_volume_mounts() -> None:
 
 def test_kaniko_sidecar_working_dir_is_work_a_mounted_path() -> None:
     # TS-03 (Triage #164): the isolated kaniko sidecar sets workingDir to /work — a durable, always
-    # mounted path — so the pods/exec default cwd is not the image-inherited /workspace WORKDIR on
-    # the ephemeral root fs that kaniko's --cleanup deletes. /work is among the sidecar's mounts
+    # mounted path — so the exec daemon's default cwd is not the image-inherited /workspace
+    # WORKDIR on the ephemeral root fs that kaniko's --cleanup deletes. /work is among the mounts
     # (the property that makes the cwd survive --cleanup). (Runtime survival is deploy-owed; this
     # asserts only the composed spec.)
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
@@ -3665,7 +3568,7 @@ def test_deployment_stamp_coexists_with_both_conditional_annotations() -> None:
 
 def test_deployment_stamp_is_on_the_pod_only() -> None:
     # TS-09-03 (CT-04): the stamp goes on the POD — never through ``_meta`` (shared by every per-env
-    # object), so no ConfigMap/Secret/Service/front Service/RBAC object carries it.
+    # object), so no ConfigMap/Secret/Service/front Service carries it.
     composed = _compose_manifest(
         {
             **SAMPLE_MANIFEST,
@@ -3677,9 +3580,6 @@ def test_deployment_stamp_is_on_the_pod_only() -> None:
         composed.secret,
         composed.service,
         *composed.front_services,
-        composed.service_account,
-        composed.role,
-        composed.role_binding,
     ]
     assert composed.front_services  # the offloaded port really composed a front Service
     for obj in others:
@@ -4480,7 +4380,6 @@ def test_no_env_at_either_level_leaves_the_dev_env_block_unchanged() -> None:
         "HOME",
         "TZ",
         "PATH",
-        "POD_NAME",
         "KUBECODER_ENVIRONMENT_ID",
         "KUBECODER_ENV_JSON",
         "KUBECODER_TOOL_ACTIVATION_JSON",

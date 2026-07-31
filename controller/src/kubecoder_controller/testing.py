@@ -372,7 +372,6 @@ class FakeCoreV1:
         self.secrets: dict[str, Any] = {}
         self.services_named: dict[str, Any] = {}
         self.pods_named: dict[str, Any] = {}
-        self.service_accounts: dict[str, Any] = {}
         self.deleted: list[tuple[str, str]] = []  # (kind, name)
         # Per pod-delete, the kwargs delete_namespaced_pod received — so a test can assert at the
         # seam that kill passes a zero-grace deletion option (grace_period_seconds=0) where stop
@@ -468,20 +467,6 @@ class FakeCoreV1:
             raise _api_exception(404)
         return self.secrets[name]
 
-    def create_namespaced_service_account(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.service_accounts[body["metadata"]["name"]] = body
-        return body
-
-    def replace_namespaced_service_account(
-        self, name: str, _ns: str, body: Any, **_kw: Any
-    ) -> Any:
-        self.service_accounts[name] = body
-        return body
-
-    def delete_namespaced_service_account(self, name: str, _ns: str, **_kw: Any) -> Any:
-        self.deleted.append(("serviceaccount", name))
-        self.service_accounts.pop(name, None)
-
     def create_namespaced_service(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.services_named[body["metadata"]["name"]] = body
         return body
@@ -555,46 +540,10 @@ class FakeCoreV1:
         self.config_maps.pop(name, None)
 
 
-class FakeRbacV1:
-    """A stand-in for ``RbacAuthorizationV1Api`` — the per-env Role + RoleBinding CRUD the
-    lifecycle flow exercises (D077). Created objects are recorded by name; reads/deletes of an
-    absent object raise a 404 ``ApiException`` so the tolerant-delete path is exercised, exactly
-    like ``FakeCoreV1``."""
-
-    def __init__(self) -> None:
-        self.roles: dict[str, Any] = {}
-        self.role_bindings: dict[str, Any] = {}
-        self.deleted: list[tuple[str, str]] = []  # (kind, name)
-
-    def create_namespaced_role(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.roles[body["metadata"]["name"]] = body
-        return body
-
-    def replace_namespaced_role(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.roles[name] = body
-        return body
-
-    def delete_namespaced_role(self, name: str, _ns: str, **_kw: Any) -> Any:
-        self.deleted.append(("role", name))
-        self.roles.pop(name, None)
-
-    def create_namespaced_role_binding(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.role_bindings[body["metadata"]["name"]] = body
-        return body
-
-    def replace_namespaced_role_binding(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.role_bindings[name] = body
-        return body
-
-    def delete_namespaced_role_binding(self, name: str, _ns: str, **_kw: Any) -> Any:
-        self.deleted.append(("rolebinding", name))
-        self.role_bindings.pop(name, None)
-
-
 class FakeMetricsV1:
     """A stand-in for ``CustomObjectsApi`` narrowed to the two ``metrics.k8s.io/v1beta1`` reads the
     capacity view takes (slice 086): the named node's ``NodeMetrics`` and the namespace's
-    ``PodMetrics``. The third API-group fake beside :class:`FakeCoreV1` and :class:`FakeRbacV1`.
+    ``PodMetrics``. The second API-group fake beside :class:`FakeCoreV1`.
 
     Usage is seeded as k8s **quantity strings** — the ``Ki``-suffixed shape metrics-server actually
     returns — so the controller's parsing is exercised rather than bypassed. ``pod_usage`` maps a
@@ -699,7 +648,7 @@ def fake_secret_catalog(
     core = core if core is not None else FakeCoreV1()
     if keys is not None:
         seed_secret_catalog(core, keys, name=name)
-    k8s = K8sClient(namespace, core, FakeRbacV1(), FakeMetricsV1(), sleep=lambda _seconds: None)
+    k8s = K8sClient(namespace, core, FakeMetricsV1(), sleep=lambda _seconds: None)
     return SecretCatalog(k8s, name)
 
 
@@ -858,7 +807,6 @@ def make_context(
     metadata_store: MetadataStore,
     *,
     core_v1: FakeCoreV1 | None = None,
-    rbac_v1: FakeRbacV1 | None = None,
     metrics_v1: FakeMetricsV1 | None = None,
     repo_items: list[RepoItem] | None = None,
     git: Any | None = None,
@@ -897,11 +845,10 @@ def make_context(
 
     config = storage_aligned_config(config, metadata_store.root)
     core = core_v1 or FakeCoreV1()
-    rbac = rbac_v1 or FakeRbacV1()
     metrics = metrics_v1 or FakeMetricsV1()
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
-    k8s = K8sClient(settings.namespace, core, rbac, metrics, sleep=lambda _seconds: None)
+    k8s = K8sClient(settings.namespace, core, metrics, sleep=lambda _seconds: None)
     # A deployment whose ESO catalog has materialised — the normal state. A test that wants the
     # unreadable-catalog branch pops it back off ``core.secrets``. Seeded only when the caller has
     # not already provided one, so a test can seed a narrower key set through ``core_v1``.

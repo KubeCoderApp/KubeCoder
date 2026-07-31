@@ -520,7 +520,6 @@ def test_profile_env_rejects_value_from(tmp_path: Path) -> None:
         "HOME",
         "TZ",
         "PATH",
-        "POD_NAME",
         "GH_TOKEN",
         "VSCODE_CLI_DATA_DIR",
         # the KUBECODER_ prefix rule — a current member ...

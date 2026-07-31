@@ -258,7 +258,6 @@ class K8sClient:
         self,
         namespace: str,
         core_v1: Any,
-        rbac_v1: Any,
         metrics_v1: Any,
         *,
         clock: Callable[[], float] = time.monotonic,
@@ -266,7 +265,6 @@ class K8sClient:
     ) -> None:
         self.namespace = namespace
         self.core_v1 = core_v1
-        self.rbac_v1 = rbac_v1
         self.metrics_v1 = metrics_v1
         # Test seam: the create_pod retry loop's wait cap + inter-poll sleep run off these, so
         # tests are instant + deterministic. Defaulted to production values (slice 006 LV-01).
@@ -275,7 +273,7 @@ class K8sClient:
 
     @classmethod
     def connect(cls, namespace: str) -> K8sClient:
-        """Load in-cluster config (falling back to a local kubeconfig) and build the three
+        """Load in-cluster config (falling back to a local kubeconfig) and build the two
         generated API objects. Imported lazily so the module is importable without a cluster."""
         import urllib3
         from kubernetes import client, config
@@ -297,14 +295,12 @@ class K8sClient:
             cfg.verify_ssl = False
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             logger.warning("k8s server-cert verification disabled (in-cluster, token-authed)")
-        # CoreV1 (pods/services/secrets/configmaps + the per-env ServiceAccount), RBAC (the per-env
-        # Role + RoleBinding, D077) and CustomObjects (the aggregated metrics.k8s.io reads, which
-        # have no generated client of their own) share one ApiClient.
+        # CoreV1 (pods/services/secrets/configmaps) and CustomObjects (the aggregated
+        # metrics.k8s.io reads, which have no generated client of their own) share one ApiClient.
         api_client = client.ApiClient(cfg)
         return cls(
             namespace,
             client.CoreV1Api(api_client),
-            client.RbacAuthorizationV1Api(api_client),
             client.CustomObjectsApi(api_client),
         )
 
@@ -418,30 +414,6 @@ class K8sClient:
             "secret",
             self.core_v1.create_namespaced_secret,
             self.core_v1.replace_namespaced_secret,
-            body,
-        )
-
-    def apply_service_account(self, body: dict[str, Any]) -> None:
-        self._create_or_replace(
-            "serviceaccount",
-            self.core_v1.create_namespaced_service_account,
-            self.core_v1.replace_namespaced_service_account,
-            body,
-        )
-
-    def apply_role(self, body: dict[str, Any]) -> None:
-        self._create_or_replace(
-            "role",
-            self.rbac_v1.create_namespaced_role,
-            self.rbac_v1.replace_namespaced_role,
-            body,
-        )
-
-    def apply_role_binding(self, body: dict[str, Any]) -> None:
-        self._create_or_replace(
-            "rolebinding",
-            self.rbac_v1.create_namespaced_role_binding,
-            self.rbac_v1.replace_namespaced_role_binding,
             body,
         )
 
@@ -687,15 +659,6 @@ class K8sClient:
 
     def delete_config_map(self, name: str) -> None:
         self._delete("configmap", self.core_v1.delete_namespaced_config_map, name)
-
-    def delete_service_account(self, name: str) -> None:
-        self._delete("serviceaccount", self.core_v1.delete_namespaced_service_account, name)
-
-    def delete_role(self, name: str) -> None:
-        self._delete("role", self.rbac_v1.delete_namespaced_role, name)
-
-    def delete_role_binding(self, name: str) -> None:
-        self._delete("rolebinding", self.rbac_v1.delete_namespaced_role_binding, name)
 
     # --- helpers ----------------------------------------------------------------------
 

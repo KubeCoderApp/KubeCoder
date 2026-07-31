@@ -21,7 +21,6 @@ from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
 from .conftest import (
     SAMPLE_MANIFEST,
     FakeCoreV1,
-    FakeRbacV1,
     make_context,
     seed_secret_catalog,
 )
@@ -105,7 +104,7 @@ def test_worker_status_cache_is_single_shared_instance(
     from kubecoder_controller.context import build_context
     from kubecoder_controller.k8s import K8sClient
 
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1(), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
     context = build_context(settings, config, k8s)
     shared = context.worker_status_cache
     assert context.store._worker_status_cache is shared
@@ -126,7 +125,7 @@ def test_build_context_wires_dedicated_sessions_stream_client(
     from kubecoder_controller.k8s import K8sClient
     from kubecoder_controller.notifications import STREAM_TIMEOUT
 
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1(), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
     context = build_context(settings, config, k8s)
 
     stream_client = context.sessions_stream_http_client
@@ -152,7 +151,7 @@ def test_build_context_wires_project_service_on_dedicated_long_timeout_client(
     from kubecoder_controller.k8s import K8sClient
     from kubecoder_controller.projects import ProjectService
 
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1(), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
     context = build_context(settings, config, k8s)
 
     assert isinstance(context.project_service, ProjectService)
@@ -174,7 +173,7 @@ def test_build_context_wires_slice_058_services(
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.shared_repo_gc import SharedRepoGCLoop
 
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1(), None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
     context = build_context(settings, config, k8s)
 
     assert isinstance(context.store._detector, DeadWeightDetector)
@@ -214,7 +213,7 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
 
     core = FakeCoreV1()
     seed_secret_catalog(core, name=settings.catalog_secret_name)
-    k8s = K8sClient(settings.namespace, core, FakeRbacV1(), None)
+    k8s = K8sClient(settings.namespace, core, None)
     production = build_context(settings, config, k8s)
     assert _stamp(production.env_service._composer) == settings.deployment_id
     # ONE composer serves both the create and the sync path, so a /sync candidate carries it too.

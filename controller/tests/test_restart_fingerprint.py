@@ -655,7 +655,7 @@ def test_expose_delta_clears_after_create_service_reconcile() -> None:
     # Reconcile in place via create_service (the running Service already exists).
     core = FakeCoreV1()
     core.services_named[candidate.service["metadata"]["name"]] = running_service
-    K8sClient("ns", core, None, None).create_service(candidate.service)
+    K8sClient("ns", core, None).create_service(candidate.service)
     reconciled = core.services_named[candidate.service["metadata"]["name"]]
 
     # The reconciled Service carries the new expose port and preserves identity (no recreate).
@@ -1143,8 +1143,8 @@ def test_reordered_manifest_env_reports_no_delta() -> None:
 
 def test_platform_env_block_is_not_in_the_env_member() -> None:
     # The member is the USER's merged set only. The platform block `_dev_env` composes around it is
-    # excluded by two filters: every `valueFrom` entry (POD_NAME's fieldRef, the control/env-self
-    # tokens, GH_TOKEN, the manifest's named secrets) drops out on the `valueFrom` test, and the
+    # excluded by two filters: every `valueFrom` entry (the control/env-self tokens, GH_TOKEN, the
+    # manifest's named secrets) drops out on the `valueFrom` test, and the
     # remaining platform names are caught by `is_platform_env_name` — the same rule both authoring
     # levels validate against, which is what keeps the three consumers from drifting.
     composed = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
@@ -1153,7 +1153,7 @@ def test_platform_env_block_is_not_in_the_env_member() -> None:
     assert not any(is_platform_env_name(name) for name in member)
     # sanity: the platform names really are on the composed container (not a vacuous pass)
     emitted = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
-    assert {"HOME", "TZ", "PATH", "POD_NAME", "KUBECODER_ENVIRONMENT_ID"} <= emitted
+    assert {"HOME", "TZ", "PATH", "KUBECODER_ENVIRONMENT_ID"} <= emitted
 
 
 def test_name_in_both_env_and_secrets_lands_in_both_members_with_no_delta() -> None:
@@ -1222,9 +1222,6 @@ def test_env_member_reads_both_running_shapes() -> None:
     secret_entry = next(e for e in model_container.env if e.name == "OPENAI_API_KEY")
     assert secret_entry.value is None
     assert secret_entry.value_from.secret_key_ref.key == "openai-api-key"
-    pod_name_entry = next(e for e in model_container.env if e.name == "POD_NAME")
-    assert pod_name_entry.value is None
-    assert pod_name_entry.value_from.field_ref.field_path == "metadata.name"
     # ... and the empty-valued user entry is indistinguishable from them BY VALUE — only
     # `value_from` separates it, which is why `_env` selects on that.
     flag_entry = next(e for e in model_container.env if e.name == "APP_FLAG")

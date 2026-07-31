@@ -74,7 +74,7 @@ def _hook(
 
 
 def _observer(store: MetadataStore, cache: LiveCache, core: FakeCoreV1) -> PodAliveObserver:
-    return PodAliveObserver(store, cache, K8sClient("kubecoder-prd", core, None, None))
+    return PodAliveObserver(store, cache, K8sClient("kubecoder-prd", core, None))
 
 
 def _live(core: FakeCoreV1, cache: LiveCache, **kwargs: Any) -> None:

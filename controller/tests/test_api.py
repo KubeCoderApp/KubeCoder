@@ -571,10 +571,7 @@ def test_delete_environment_returns_202(
     assert resp.status_code == 202
     assert resp.json()["status"] == "deleting"
     core_kinds = {kind for kind, _ in context.k8s.core_v1.deleted}
-    rbac_kinds = {kind for kind, _ in context.k8s.rbac_v1.deleted}
-    assert core_kinds | rbac_kinds == {
-        "pod", "service", "secret", "config_map", "serviceaccount", "role", "rolebinding"
-    }
+    assert core_kinds == {"pod", "service", "secret", "config_map"}
 
 
 def test_delete_unknown_returns_404(client: TestClient) -> None:

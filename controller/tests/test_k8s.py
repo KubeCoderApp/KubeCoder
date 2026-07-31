@@ -45,7 +45,7 @@ from kubecoder_controller.live import PodLiveness
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.watch import WATCH_TIMEOUT_SECONDS
 
-from .conftest import FakeCoreV1, FakeMetricsV1, FakeRbacV1, make_context, now, write_env
+from .conftest import FakeCoreV1, FakeMetricsV1, make_context, now, write_env
 
 POD = {"metadata": {"name": "env-pod"}}
 
@@ -70,7 +70,7 @@ def test_create_pod_happy_path_takes_no_extra_read() -> None:
             reads.append(name)
             raise AssertionError("happy path must not poll")
 
-    K8sClient("ns", Core(), None, None, sleep=lambda _s: None).create_pod(POD)
+    K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert reads == []  # first-attempt success → zero get_pod calls
 
 
@@ -95,7 +95,7 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
                 return POD
             raise _api_exception(404)
 
-    result = K8sClient("ns", Core(), None, None, sleep=lambda _s: None).create_pod(POD)
+    result = K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert result is None  # create_pod returns nothing on success after the poll loop
     assert state["creates"] == 2  # initial 409 then a successful recreate
     assert state["reads"] == 2  # polled until the pod was gone
@@ -123,7 +123,7 @@ def test_create_pod_plain_already_exists_leaves_a_live_pod_in_place() -> None:
         def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             state["deletes"] += 1
 
-    K8sClient("ns", Core(), None, None, sleep=lambda _s: None).create_pod(POD)  # does not raise
+    K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)  # does not raise
     assert state["creates"] == 1  # one attempt; the no-op never re-creates
     assert state["reads"] == 1  # exactly one liveness read — the decision, not a poll loop
     assert state["deletes"] == 0  # a live pod is never deleted out from under a Retry
@@ -138,7 +138,7 @@ def test_create_pod_reraises_non_409() -> None:
             raise AssertionError("a non-409 must not poll")
 
     with pytest.raises(Exception) as exc:
-        K8sClient("ns", Core(), None, None, sleep=lambda _s: None).create_pod(POD)
+        K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert exc.value.status == 500
 
 
@@ -156,7 +156,7 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return POD  # always present (stuck Terminating)
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
     with pytest.raises(Exception) as exc:
         client.create_pod(POD)
     assert exc.value.status == 409
@@ -172,7 +172,7 @@ def test_wait_for_pod_gone_returns_true_when_pod_clears() -> None:
     core = FakeCoreV1(linger_delete_polls=2)
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
     core.delete_namespaced_pod("env-pod", "ns")  # marks it Terminating for two read polls
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     assert client.wait_for_pod_gone("env-pod") is True
 
@@ -186,7 +186,7 @@ def test_wait_for_pod_gone_returns_false_on_timeout() -> None:
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return {"metadata": {"name": name}}  # always present (stuck Terminating)
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
     assert client.wait_for_pod_gone("env-pod") is False
 
 
@@ -198,7 +198,7 @@ def test_create_pod_no_op_against_existing_pod_via_fake() -> None:
     # leaves the existing pod in place (its body is not replaced by the new one).
     core = FakeCoreV1()
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}, "marker": "original"}
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
 
@@ -211,7 +211,7 @@ def test_create_pod_terminating_retry_via_fake() -> None:
     core = FakeCoreV1(linger_delete_polls=1)
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
     core.delete_namespaced_pod("env-pod", "ns")  # marks it Terminating for one read poll
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     client.create_pod({"metadata": {"name": "env-pod"}, "marker": "recreated"})
 
@@ -221,7 +221,7 @@ def test_create_pod_terminating_retry_via_fake() -> None:
 def test_create_pod_happy_path_via_fake() -> None:
     # TS-04-03: no same-named pod → created on the happy path.
     core = FakeCoreV1()
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
     client.create_pod({"metadata": {"name": "env-pod"}})
     assert "env-pod" in core.pods_named
 
@@ -246,7 +246,7 @@ def test_create_pod_replaces_a_dead_pod_via_fake() -> None:
     # one the cluster now holds).
     core = FakeCoreV1()
     core.pods_named["env-pod"] = dict(CORPSE)
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
 
@@ -318,7 +318,7 @@ def test_create_pod_classifies_both_object_shapes(
     core = _ExistingPodCore(existing)
     new_body = {"metadata": {"name": "env-pod"}, "marker": "new"}
 
-    K8sClient("ns", core, None, None, sleep=lambda _s: None).create_pod(new_body)
+    K8sClient("ns", core, None, sleep=lambda _s: None).create_pod(new_body)
 
     if replaced:
         assert core.deletes == ["env-pod"]  # dead → deleted...
@@ -351,7 +351,7 @@ def test_the_dead_or_alive_decision_delegates_to_the_one_predicate(
     monkeypatch.setattr(k8s_module, "pod_liveness_from_obj", spy)
     core = _ExistingPodCore(CORPSE)
 
-    K8sClient("ns", core, None, None, sleep=lambda _s: None).create_pod(POD)
+    K8sClient("ns", core, None, sleep=lambda _s: None).create_pod(POD)
 
     assert seen == [CORPSE]  # the raw object went to the predicate...
     assert core.deletes == []  # ...and the seam obeyed its verdict, not a phase of its own
@@ -379,7 +379,7 @@ def test_create_pod_names_its_own_delete_when_the_corpse_will_not_go() -> None:
     clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
     core = FakeCoreV1(linger_delete_polls=99)  # the deleted pod lingers past every poll we take
     core.pods_named["env-pod"] = dict(CORPSE)
-    client = K8sClient("ns", core, None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with pytest.raises(PodNameStillTaken) as caught:
         client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
@@ -411,7 +411,7 @@ def test_create_pod_does_not_claim_a_delete_it_never_made() -> None:
         def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             raise AssertionError("a terminating pod is not the controller's to delete")
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with pytest.raises(PodNameStillTaken) as caught:
         client.create_pod(POD)
@@ -513,7 +513,7 @@ SVC_NEW = {
 def test_create_service_creates_when_absent() -> None:
     # TS-05-01: no Service for the env → created.
     core = FakeCoreV1()
-    K8sClient("ns", core, None, None).create_service(SVC_NEW)
+    K8sClient("ns", core, None).create_service(SVC_NEW)
     assert core.services_named["env-svc"]["spec"]["ports"][0]["port"] == 5000
 
 
@@ -543,7 +543,7 @@ def test_create_service_reconciles_ports_preserving_identity() -> None:
             ],
         },
     }
-    K8sClient("ns", core, None, None).create_service(composed)
+    K8sClient("ns", core, None).create_service(composed)
 
     reconciled = core.services_named["env-svc"]
     assert [p["port"] for p in reconciled["spec"]["ports"]] == [5000, 8080]  # composed set
@@ -553,99 +553,11 @@ def test_create_service_reconciles_ports_preserving_identity() -> None:
     assert ("service", "env-svc") not in core.deleted  # no delete-and-recreate
 
 
-# --- per-env exec RBAC (D077): apply/delete via the existing create-or-replace / tolerant -----
-# delete helpers ----------------------------------------------------------------------------
-
-SA = {"metadata": {"name": "kc-env-x"}}
-ROLE = {"metadata": {"name": "kc-env-x"}}
-ROLE_BINDING = {"metadata": {"name": "kc-env-x"}}
-
-
-class _CreateReplaceRecorder:
-    """Records create/replace calls and raises an AlreadyExists 409 once the object exists, so
-    the K8sClient's create-or-replace (409 -> replace) path is exercised end-to-end."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, Any] = {}
-        self.creates: list[str] = []
-        self.replaces: list[str] = []
-
-    def create(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        name = body["metadata"]["name"]
-        self.creates.append(name)
-        if name in self.objects:
-            raise _api_exception(409, body="already exists")
-        self.objects[name] = body
-        return body
-
-    def replace(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
-        self.replaces.append(name)
-        self.objects[name] = body
-        return body
-
-
-def test_apply_service_account_create_then_replace() -> None:
-    rec = _CreateReplaceRecorder()
-
-    class Core:
-        create_namespaced_service_account = rec.create
-        replace_namespaced_service_account = rec.replace
-
-    client = K8sClient("ns", Core(), None, None)
-    client.apply_service_account(SA)
-    client.apply_service_account(SA)  # the 409 on the second create -> replace in place
-
-    assert rec.creates == ["kc-env-x", "kc-env-x"]
-    assert rec.replaces == ["kc-env-x"]
-
-
-def test_apply_role_and_role_binding_create_then_replace() -> None:
-    role_rec = _CreateReplaceRecorder()
-    rb_rec = _CreateReplaceRecorder()
-
-    class Rbac:
-        create_namespaced_role = role_rec.create
-        replace_namespaced_role = role_rec.replace
-        create_namespaced_role_binding = rb_rec.create
-        replace_namespaced_role_binding = rb_rec.replace
-
-    client = K8sClient("ns", object(), Rbac(), None)
-    client.apply_role(ROLE)
-    client.apply_role(ROLE)
-    client.apply_role_binding(ROLE_BINDING)
-    client.apply_role_binding(ROLE_BINDING)
-
-    assert role_rec.creates == ["kc-env-x", "kc-env-x"] and role_rec.replaces == ["kc-env-x"]
-    assert rb_rec.creates == ["kc-env-x", "kc-env-x"] and rb_rec.replaces == ["kc-env-x"]
-
-
-def test_delete_rbac_404_tolerant() -> None:
-    deletes: list[str] = []
-
-    def delete_404(name: str, _ns: str, **_kw: Any) -> Any:
-        deletes.append(name)
-        raise _api_exception(404)
-
-    class Core:
-        delete_namespaced_service_account = staticmethod(delete_404)
-
-    class Rbac:
-        delete_namespaced_role = staticmethod(delete_404)
-        delete_namespaced_role_binding = staticmethod(delete_404)
-
-    client = K8sClient("ns", Core(), Rbac(), None)
-    # None of these raise despite the fake always 404-ing.
-    client.delete_role_binding("kc-env-x")
-    client.delete_role("kc-env-x")
-    client.delete_service_account("kc-env-x")
-    assert deletes == ["kc-env-x", "kc-env-x", "kc-env-x"]
-
-
-def test_connect_builds_the_three_api_clients(monkeypatch: pytest.MonkeyPatch) -> None:
-    # connect() builds CoreV1, the RBAC client and the CustomObjects client (the metrics.k8s.io
-    # reads, slice 086) from ONE ApiClient. A full live call needs a cluster (LV-01); here we
-    # monkeypatch kubernetes.client/config and assert all three attributes are constructed from the
-    # same ApiClient instance.
+def test_connect_builds_the_two_api_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    # connect() builds CoreV1 and the CustomObjects client (the metrics.k8s.io reads, slice 086)
+    # from ONE ApiClient. A full live call needs a cluster (LV-01); here we monkeypatch
+    # kubernetes.client/config and assert both attributes are constructed from the same ApiClient
+    # instance.
     import sys
     import types
 
@@ -656,10 +568,6 @@ def test_connect_builds_the_three_api_clients(monkeypatch: pytest.MonkeyPatch) -
             api_clients.append(self)
 
     class FakeCoreV1Api:
-        def __init__(self, api_client: Any) -> None:
-            self.api_client = api_client
-
-    class FakeRbacApi:
         def __init__(self, api_client: Any) -> None:
             self.api_client = api_client
 
@@ -680,7 +588,6 @@ def test_connect_builds_the_three_api_clients(monkeypatch: pytest.MonkeyPatch) -
     fake_client = types.SimpleNamespace(
         ApiClient=FakeApiClient,
         CoreV1Api=FakeCoreV1Api,
-        RbacAuthorizationV1Api=FakeRbacApi,
         CustomObjectsApi=FakeCustomObjectsApi,
         Configuration=FakeConfiguration,
     )
@@ -695,12 +602,10 @@ def test_connect_builds_the_three_api_clients(monkeypatch: pytest.MonkeyPatch) -
     client = K8sClient.connect("ns")
 
     assert isinstance(client.core_v1, FakeCoreV1Api)
-    assert isinstance(client.rbac_v1, FakeRbacApi)
     assert isinstance(client.metrics_v1, FakeCustomObjectsApi)
-    # all three built from the SAME ApiClient
+    # both built from the SAME ApiClient
     assert len(api_clients) == 1
     assert client.core_v1.api_client is api_clients[0]
-    assert client.rbac_v1.api_client is api_clients[0]
     assert client.metrics_v1.api_client is api_clients[0]
 
 
@@ -735,7 +640,7 @@ def _front_body(env_id: str, port_name: str, port: int) -> dict[str, Any]:
 def test_reconcile_front_services_creates_from_empty() -> None:
     # TS-04-01: no existing front Services → both created; list_front_services returns exactly two.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     svc_a = _front_body(ENV_A, "web", 5000)
     svc_b = _front_body(ENV_A, "api", 8080)
 
@@ -752,7 +657,7 @@ def test_reconcile_front_services_updates_in_place_preserving_clusterip() -> Non
     # is REPLACED in place (annotations + spec.ports updated, clusterIP preserved), not
     # deleted-and-recreated.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     name = naming.front_service_name(ENV_A, "web")
     # Seed an existing front Service carrying an allocated clusterIP (as k8s would after create).
     existing = _front_body(ENV_A, "web", 5000)
@@ -772,7 +677,7 @@ def test_reconcile_front_services_updates_in_place_preserving_clusterip() -> Non
 def test_reconcile_front_services_deletes_removed_and_then_all() -> None:
     # TS-04-03: A and B exist; reconcile to [A] deletes B (keeps A); reconcile to [] deletes A.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     svc_a = _front_body(ENV_A, "web", 5000)
     svc_b = _front_body(ENV_A, "api", 8080)
     k8s.reconcile_front_services(ENV_A, [svc_a, svc_b])
@@ -791,7 +696,7 @@ def test_list_front_services_scoped_to_env_and_marker() -> None:
     # The list selector is doubly-scoped: it never returns the main Service (no marker) nor a
     # peer env's front Service.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     # main Service for ENV_A: env-id label but NO marker.
     core.services_named[ENV_A] = {
         "metadata": {"name": ENV_A, "labels": {"homelab.local/env-id": ENV_A,
@@ -810,7 +715,7 @@ def test_list_front_services_scoped_to_env_and_marker() -> None:
 def test_delete_front_services_removes_all_by_marker() -> None:
     # Teardown deletes every front Service of an env by marker (CT-06), 404-tolerant.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     k8s.reconcile_front_services(ENV_A, [_front_body(ENV_A, "web", 5000),
                                          _front_body(ENV_A, "api", 8080)])
     k8s.delete_front_services(ENV_A)
@@ -851,7 +756,7 @@ def test_imperative_read_carries_request_timeout() -> None:
     # CT-05 (TS-04-01): a representative READ (list_pods → list_namespaced_pod) passes the chosen
     # _request_timeout to the underlying client method.
     core = _CapturingCore()
-    K8sClient("ns", core, None, None).list_pods()
+    K8sClient("ns", core, None).list_pods()
     assert (
         core.kwargs["list_namespaced_pod"]["_request_timeout"]
         == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
@@ -868,7 +773,7 @@ def test_single_seam_times_both_read_and_write_paths() -> None:
     # CT-07 (TS-04-03): the single seam covers BOTH a read (list_pods) and a write (create_service,
     # create-when-absent branch) — no untimed imperative path, no dual timed/untimed path.
     core = _CapturingCore()
-    client = K8sClient("ns", core, None, None)
+    client = K8sClient("ns", core, None)
 
     client.list_pods()
     client.create_service(SVC_NEW)
@@ -893,7 +798,7 @@ def test_force_delete_pod_passes_zero_grace_and_timeout() -> None:
     # single-seam request timeout — the forced path keeps the same deadline guarantee as the
     # graceful one, differing only by grace_period_seconds=0.
     core = _CapturingCore()
-    K8sClient("ns", core, None, None).force_delete_pod("env-pod")
+    K8sClient("ns", core, None).force_delete_pod("env-pod")
     kwargs = core.kwargs["delete_namespaced_pod"]
     assert kwargs["grace_period_seconds"] == 0
     assert kwargs["_request_timeout"] == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
@@ -904,7 +809,7 @@ def test_delete_pod_passes_no_grace_option() -> None:
     # grace_period_seconds, so the forced deletion is the sole difference. (delete_pod's timed-seam
     # invariant is proven by the whole-surface sweep + single-seam test.)
     core = _CapturingCore()
-    K8sClient("ns", core, None, None).delete_pod("env-pod")
+    K8sClient("ns", core, None).delete_pod("env-pod")
     assert "grace_period_seconds" not in core.kwargs["delete_namespaced_pod"]
 
 
@@ -912,8 +817,8 @@ def test_delete_pod_passes_no_grace_option() -> None:
 
 
 class _ConflictingCore(FakeCoreV1):
-    """A ``FakeCoreV1`` whose configmap/secret/service-account create raises a plain AlreadyExists
-    409 when the named object already exists (the shared fake silently overwrites). This drives the
+    """A ``FakeCoreV1`` whose configmap/secret create raises a plain AlreadyExists 409 when the
+    named object already exists (the shared fake silently overwrites). This drives the
     ``_create_or_replace`` 409→replace branch for the ``apply_*`` CoreV1 methods, so the
     whole-surface seam guard exercises (and records the timeout on) both branches."""
 
@@ -934,34 +839,13 @@ class _ConflictingCore(FakeCoreV1):
         self.secrets[name] = SimpleNamespace(data={})
         return body
 
-    def create_namespaced_service_account(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        if body["metadata"]["name"] in self.service_accounts:
-            raise _api_exception(409, body="already exists")
-        return super().create_namespaced_service_account(_ns, body, **_kw)
-
-
-class _ConflictingRbac(FakeRbacV1):
-    """A ``FakeRbacV1`` whose role/role-binding create raises a plain AlreadyExists 409 when the
-    named object already exists, so the ``apply_role``/``apply_role_binding`` 409→replace branch
-    fires (and is recorded as timed) in the whole-surface seam guard."""
-
-    def create_namespaced_role(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        if body["metadata"]["name"] in self.roles:
-            raise _api_exception(409, body="already exists")
-        return super().create_namespaced_role(_ns, body, **_kw)
-
-    def create_namespaced_role_binding(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        if body["metadata"]["name"] in self.role_bindings:
-            raise _api_exception(409, body="already exists")
-        return super().create_namespaced_role_binding(_ns, body, **_kw)
-
 
 class _RecordingFake:
-    """Wraps a real ``FakeCoreV1``/``FakeRbacV1`` (so every create/replace/read/delete branch
+    """Wraps a real ``FakeCoreV1``/``FakeMetricsV1`` (so every create/replace/read/delete branch
     behaves exactly as in production — 404s, terminating-pod linger, selector filtering, the
     create-or-replace 409) while RECORDING every ``_request_timeout`` an underlying client method
     actually received. The recording list is shared across both proxies so one assertion can sweep
-    every imperative call regardless of which client (CoreV1 vs RbacV1) it landed on. Mirrors
+    every imperative call regardless of which client it landed on. Mirrors
     FakeStream.stream_kwargs in test_watch.py, generalised to every method."""
 
     def __init__(self, delegate: Any, recorded: list[tuple[str, Any]]) -> None:
@@ -989,16 +873,14 @@ def test_every_imperative_method_carries_request_timeout() -> None:
     # (k8s.py:_timeout), dropping ``**self._timeout()`` from ANY one site (a delete_*, an apply_*
     # branch, a list, a get) makes that site's recorded value None and fails this test — closing
     # the gap the representative-call tests above leave open. Deterministic + offline: it reuses
-    # the shared FakeCoreV1/FakeRbacV1/FakeMetricsV1 state machinery through a kwargs-recording
-    # proxy. The two metrics reads are swept here too: they SWALLOW their failures, so nothing else
-    # in the suite would notice a dropped deadline on a read whose whole point is not to hang.
+    # the shared FakeCoreV1/FakeMetricsV1 state machinery through a kwargs-recording proxy. The two
+    # metrics reads are swept here too: they SWALLOW their failures, so nothing else in the suite
+    # would notice a dropped deadline on a read whose whole point is not to hang.
     recorded: list[tuple[str, Any]] = []
     core_state = _ConflictingCore()
-    rbac_state = _ConflictingRbac()
     core = _RecordingFake(core_state, recorded)
-    rbac = _RecordingFake(rbac_state, recorded)
     metrics = _RecordingFake(FakeMetricsV1(), recorded)
-    client = K8sClient("ns", core, rbac, metrics, sleep=lambda _s: None)
+    client = K8sClient("ns", core, metrics, sleep=lambda _s: None)
 
     env_id = "env-seam01"
 
@@ -1018,14 +900,11 @@ def test_every_imperative_method_carries_request_timeout() -> None:
     client.read_node_memory_usage("srvk8s4")
     client.list_pod_memory_usage()
 
-    # --- the five apply_* : drive BOTH the create branch (first call) and the 409→replace branch
+    # --- the two apply_* : drive BOTH the create branch (first call) and the 409→replace branch
     #     (second call, the object now exists). _create_or_replace times both branches.
     for body, apply_once in (
         ({"metadata": {"name": "cm-x"}}, client.apply_config_map),
         ({"metadata": {"name": "sec-x"}}, client.apply_secret),
-        ({"metadata": {"name": "sa-x"}}, client.apply_service_account),
-        ({"metadata": {"name": "role-x"}}, client.apply_role),
-        ({"metadata": {"name": "rb-x"}}, client.apply_role_binding),
     ):
         apply_once(body)  # create
         apply_once(body)  # 409 → replace
@@ -1056,9 +935,6 @@ def test_every_imperative_method_carries_request_timeout() -> None:
     client.delete_service(SVC_NEW["metadata"]["name"])
     client.delete_secret("sec-x")
     client.delete_config_map("cm-x")
-    client.delete_service_account("sa-x")
-    client.delete_role("role-x")
-    client.delete_role_binding("rb-x")
     client.delete_front_services(env_id)  # marker-scoped: deletes the remaining front Service(s)
 
     # Every recorded underlying call must have carried the single-seam deadline. A dropped kwarg on
@@ -1081,12 +957,6 @@ def test_every_imperative_method_carries_request_timeout() -> None:
         "replace_namespaced_config_map",
         "create_namespaced_secret",
         "replace_namespaced_secret",
-        "create_namespaced_service_account",
-        "replace_namespaced_service_account",
-        "create_namespaced_role",
-        "replace_namespaced_role",
-        "create_namespaced_role_binding",
-        "replace_namespaced_role_binding",
         "create_namespaced_service",
         "replace_namespaced_service",
         "create_namespaced_pod",
@@ -1094,9 +964,6 @@ def test_every_imperative_method_carries_request_timeout() -> None:
         "delete_namespaced_service",
         "delete_namespaced_secret",
         "delete_namespaced_config_map",
-        "delete_namespaced_service_account",
-        "delete_namespaced_role",
-        "delete_namespaced_role_binding",
         "get_cluster_custom_object",
         "list_namespaced_custom_object",
     }
@@ -1158,42 +1025,33 @@ class _ClearingCore:
 def test_every_create_logs_its_kind_name_and_outcome(caplog: pytest.LogCaptureFixture) -> None:
     # CT-34: one line per mutating operation, for every kind the controller creates — and the
     # Secret's line carries its NAME and nothing else (never its data).
-    core, rbac = FakeCoreV1(), FakeRbacV1()
-    client = K8sClient("ns", core, rbac, None, sleep=lambda _s: None)
+    core = FakeCoreV1()
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.apply_config_map({"metadata": {"name": "cm-x"}})
         client.apply_secret({"metadata": {"name": "sec-x"}, "stringData": {"TOKEN": "s3cret"}})
-        client.apply_service_account(SA)
-        client.apply_role(ROLE)
-        client.apply_role_binding(ROLE_BINDING)
         client.create_service(SVC_NEW)
         client.create_pod(POD)
 
     assert _ops(caplog) == [
         ("configmap", "cm-x", "created"),
         ("secret", "sec-x", "created"),
-        ("serviceaccount", "kc-env-x", "created"),
-        ("role", "kc-env-x", "created"),
-        ("rolebinding", "kc-env-x", "created"),
         ("service", "env-svc", "created"),
         ("pod", "env-pod", "created"),
     ]
-    assert len(caplog.records) == 7  # one line each — nothing else on the happy path
+    assert len(caplog.records) == 4  # one line each — nothing else on the happy path
     assert not [r for r in caplog.records if "s3cret" in r.getMessage()]  # never the data
 
 
 def test_every_replace_logs_the_replaced_outcome(caplog: pytest.LogCaptureFixture) -> None:
-    # CT-34: the 409 → replace-in-place branch of every apply_* (the conflicting fakes raise a plain
+    # CT-34: the 409 → replace-in-place branch of every apply_* (the conflicting fake raises a plain
     # AlreadyExists on the second create), plus create_service's read-modify-write reconcile.
-    core, rbac = _ConflictingCore(), _ConflictingRbac()
-    client = K8sClient("ns", core, rbac, None, sleep=lambda _s: None)
+    core = _ConflictingCore()
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
     for body, apply_once in (
         ({"metadata": {"name": "cm-x"}}, client.apply_config_map),
         ({"metadata": {"name": "sec-x"}}, client.apply_secret),
-        ({"metadata": {"name": "sa-x"}}, client.apply_service_account),
-        ({"metadata": {"name": "role-x"}}, client.apply_role),
-        ({"metadata": {"name": "rb-x"}}, client.apply_role_binding),
     ):
         apply_once(body)  # the create — logged, and not what this test is about
     client.create_service(SVC_NEW)
@@ -1201,23 +1059,14 @@ def test_every_replace_logs_the_replaced_outcome(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.apply_config_map({"metadata": {"name": "cm-x"}})
         client.apply_secret({"metadata": {"name": "sec-x"}})
-        client.apply_service_account({"metadata": {"name": "sa-x"}})
-        client.apply_role({"metadata": {"name": "role-x"}})
-        client.apply_role_binding({"metadata": {"name": "rb-x"}})
         client.create_service(SVC_NEW)  # present → reconciled in place
 
     kinds_and_outcomes = [(kind, outcome) for kind, _name, outcome in _ops(caplog)]
-    assert kinds_and_outcomes[:5] == [
-        ("configmap", "replaced"),
-        ("secret", "replaced"),
-        ("serviceaccount", "replaced"),
-        ("role", "replaced"),
-        ("rolebinding", "replaced"),
-    ]
-    kind, name, outcome = _ops(caplog)[5]
+    assert kinds_and_outcomes[:2] == [("configmap", "replaced"), ("secret", "replaced")]
+    kind, name, outcome = _ops(caplog)[2]
     assert (kind, name) == ("service", "env-svc")
     assert outcome.startswith("replaced")  # …and it says the identity was preserved
-    assert len(caplog.records) == 6
+    assert len(caplog.records) == 3
 
 
 def test_delete_logs_deleted_and_a_404_delete_says_it_was_already_gone(
@@ -1226,24 +1075,21 @@ def test_delete_logs_deleted_and_a_404_delete_says_it_was_already_gone(
     # CT-34: a delete that removed the object says `deleted`; the 404-tolerant branch says
     # `not-found (already gone)`. A line claiming "deleted" for an object this controller never
     # removed would be a lie — and precisely the lie an incident log must not tell.
-    core = FakeCoreV1()
+    class Core(FakeCoreV1):
+        def delete_namespaced_config_map(self, name: str, _ns: str, **_kw: Any) -> Any:
+            raise _api_exception(404)
+
+    core = Core()
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
-
-    def delete_404(name: str, _ns: str, **_kw: Any) -> Any:
-        raise _api_exception(404)
-
-    class Rbac:
-        delete_namespaced_role = staticmethod(delete_404)
-
-    client = K8sClient("ns", core, Rbac(), None)
+    client = K8sClient("ns", core, None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.delete_pod("env-pod")
-        client.delete_role("kc-env-x")  # always 404s
+        client.delete_config_map("env-cfg")  # always 404s
 
     assert _ops(caplog) == [
         ("pod", "env-pod", "deleted"),
-        ("role", "kc-env-x", "not-found (already gone)"),
+        ("configmap", "env-cfg", "not-found (already gone)"),
     ]
 
 
@@ -1254,7 +1100,7 @@ def test_a_live_same_named_pod_logs_the_no_op_and_nothing_else(
     # both what the read found and what the seam did (nothing).
     core = FakeCoreV1()
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}, "status": {"phase": "Running"}}
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
@@ -1273,7 +1119,7 @@ def test_the_corpse_replace_leaves_the_whole_trace(caplog: pytest.LogCaptureFixt
     # not a budget for the path — so the count assertion is scoped to the mutation records.
     core = FakeCoreV1(linger_delete_polls=2)  # the deleted corpse lingers for one poll
     core.pods_named["env-pod"] = dict(CORPSE)
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
@@ -1298,7 +1144,7 @@ def test_a_terminating_same_named_pod_logs_the_wait_then_the_create(
     core = FakeCoreV1(linger_delete_polls=2)
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
     core.delete_namespaced_pod("env-pod", "ns")  # someone else's delete — not through the client
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.create_pod({"metadata": {"name": "env-pod"}, "marker": "recreated"})
@@ -1336,7 +1182,7 @@ def test_the_two_silent_outcomes_of_the_existing_pod_read_now_log(
     # wait. All four outcomes of the read that decides whether a pod is destroyed are logged now,
     # and each ends in the outcome that actually occurred.
     core = _ClearingCore(first_read)
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.create_pod(POD)
@@ -1352,7 +1198,7 @@ def test_a_kill_is_not_logged_as_an_ordinary_delete(caplog: pytest.LogCaptureFix
     core = FakeCoreV1()
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
     core.pods_named["other-pod"] = {"metadata": {"name": "other-pod"}}
-    client = K8sClient("ns", core, None, None)
+    client = K8sClient("ns", core, None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.force_delete_pod("env-pod")
@@ -1375,7 +1221,7 @@ def test_the_dead_not_gone_failure_names_the_delete_the_controller_made(
     clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
     core = FakeCoreV1(linger_delete_polls=99)  # the deleted corpse never clears
     core.pods_named["env-pod"] = dict(CORPSE)
-    client = K8sClient("ns", core, None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with (
         caplog.at_level(logging.INFO, logger=K8S_LOGGER),
@@ -1412,7 +1258,7 @@ def test_the_terminating_not_gone_failure_claims_no_delete_it_never_made(
         def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             raise AssertionError("a terminating pod is not the controller's to delete")
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with (
         caplog.at_level(logging.INFO, logger=K8S_LOGGER),
@@ -1456,7 +1302,7 @@ def test_the_being_deleted_409_give_up_logs_the_terminating_not_gone_outcome(
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return POD  # always present (stuck Terminating)
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER), pytest.raises(Exception) as caught:
         client.create_pod(POD)
@@ -1481,7 +1327,7 @@ def test_reconcile_front_services_logs_per_object_and_no_aggregate_summary(
     # name the objects. No read is taken on this path, so the record count is exactly the operation
     # count.
     core = FakeCoreV1()
-    k8s = K8sClient("ns", core, None, None)
+    k8s = K8sClient("ns", core, None)
     svc_a = _front_body(ENV_A, "web", 5000)
     svc_b = _front_body(ENV_A, "api", 8080)
     name_a = svc_a["metadata"]["name"]
@@ -1512,7 +1358,7 @@ def test_a_wait_that_polled_logs_and_an_instant_one_does_not(
     core = FakeCoreV1(linger_delete_polls=2)
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
     core.delete_namespaced_pod("env-pod", "ns")
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         assert client.wait_for_pod_gone("env-pod") is True
@@ -1541,7 +1387,7 @@ def test_the_give_up_line_stays_neutral_about_who_deleted_the_pod(
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return {"metadata": {"name": name}}  # always present (stuck Terminating)
 
-    client = K8sClient("ns", Core(), None, None, clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         assert client.wait_for_pod_gone("env-pod") is False
@@ -1562,7 +1408,7 @@ def test_the_routine_reads_stay_silent(caplog: pytest.LogCaptureFixture) -> None
     core = FakeCoreV1()
     core.services_named["env-svc"] = dict(SVC_NEW)
     core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
-    client = K8sClient("ns", core, None, None)
+    client = K8sClient("ns", core, None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.list_pods()
@@ -1587,7 +1433,7 @@ def test_the_lines_come_from_the_module_logger_and_defer_their_args(
     # the records themselves.
     core = FakeCoreV1(linger_delete_polls=2)
     core.pods_named["env-pod"] = dict(CORPSE)
-    client = K8sClient("ns", core, None, None, sleep=lambda _s: None)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.apply_config_map({"metadata": {"name": "cm-x"}})
@@ -1616,7 +1462,7 @@ METRICS_503 = "the APIService is flapping (k8s-dqlite watch-cache freeze)"
 
 
 def _metrics_client(metrics: FakeMetricsV1) -> K8sClient:
-    return K8sClient("kubecoder-prd", FakeCoreV1(), None, metrics)
+    return K8sClient("kubecoder-prd", FakeCoreV1(), metrics)
 
 
 def test_node_memory_usage_reads_the_seeded_sample() -> None:
@@ -1705,7 +1551,7 @@ def test_a_malformed_node_payload_yields_absent(payload: dict[str, Any]) -> None
         def get_cluster_custom_object(self, *_args: Any, **_kw: Any) -> Any:
             return payload
 
-    assert K8sClient("ns", FakeCoreV1(), None, Metrics()).read_node_memory_usage("n") is None
+    assert K8sClient("ns", FakeCoreV1(), Metrics()).read_node_memory_usage("n") is None
 
 
 def test_a_malformed_pod_payload_yields_absent_as_a_whole() -> None:
@@ -1720,7 +1566,7 @@ def test_a_malformed_pod_payload_yields_absent_as_a_whole() -> None:
                 ]
             }
 
-    assert K8sClient("ns", FakeCoreV1(), None, Metrics()).list_pod_memory_usage() is None
+    assert K8sClient("ns", FakeCoreV1(), Metrics()).list_pod_memory_usage() is None
 
 
 def test_the_metrics_reads_name_the_aggregated_api_and_carry_the_deadline() -> None:
@@ -1728,7 +1574,7 @@ def test_the_metrics_reads_name_the_aggregated_api_and_carry_the_deadline() -> N
     # cannot hang an interactive request. Also pins the group/version/plural and the scope of each
     # read — NodeMetrics is cluster-scoped, PodMetrics is read in the controller's own namespace.
     metrics = FakeMetricsV1()
-    client = K8sClient("kubecoder-prd", FakeCoreV1(), None, metrics)
+    client = K8sClient("kubecoder-prd", FakeCoreV1(), metrics)
 
     client.read_node_memory_usage("srvk8s4")
     client.list_pod_memory_usage()

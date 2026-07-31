@@ -92,7 +92,7 @@ def test_a_fixture_seeded_pod_is_visible_to_both_the_list_and_the_get() -> None:
 
     core = FakeCoreV1()
     seed_pod(core, "proj-abc123")
-    k8s = K8sClient("kubecoder-prd", core, None, None)
+    k8s = K8sClient("kubecoder-prd", core, None)
 
     listed = [env_id_of(pod) for pod in k8s.list_pods()]
     got = k8s.get_pod("proj-abc123")
@@ -107,7 +107,7 @@ def test_a_pod_created_through_the_write_path_is_listed_too() -> None:
     from kubecoder_controller.k8s import K8sClient
 
     core = FakeCoreV1()
-    k8s = K8sClient("kubecoder-prd", core, None, None)
+    k8s = K8sClient("kubecoder-prd", core, None)
     core.create_namespaced_pod("kubecoder-prd", {"metadata": {"name": "proj-abc123"}})
 
     assert len(k8s.list_pods()) == 1
@@ -120,7 +120,7 @@ def test_deleting_a_fixture_seeded_pod_removes_it_from_both_views() -> None:
 
     core = FakeCoreV1()
     seed_pod(core, "proj-abc123")
-    k8s = K8sClient("kubecoder-prd", core, None, None)
+    k8s = K8sClient("kubecoder-prd", core, None)
 
     k8s.delete_pod("proj-abc123")
 

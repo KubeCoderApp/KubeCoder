@@ -95,7 +95,7 @@ def _service(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
-    return ProjectService(store, cache, K8sClient("kubecoder-prd", core, None, None), worker)
+    return ProjectService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
 
 
 def test_list_proxies_to_worker_with_pod_ip_and_token(

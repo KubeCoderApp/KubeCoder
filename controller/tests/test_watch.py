@@ -63,7 +63,7 @@ def test_env_id_of_dict_and_object() -> None:
 def test_resync_populates_cache() -> None:
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", core, None, None), cache)
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
     loop.resync()
     pod = cache.get_pod("e1")
     assert pod is not None and pod.ready and pod.node_name == "srvk8s4" and pod.restart_count == 2
@@ -73,7 +73,7 @@ def test_resync_populates_cache() -> None:
 
 def test_on_event_updates_and_deletes() -> None:
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), cache)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
 
     loop.on_event("pods", {"type": "ADDED", "object": _pod("e1", ready=False, phase="Pending")})
     assert cache.get_pod("e1").ready is False
@@ -91,7 +91,7 @@ def test_on_event_updates_and_deletes() -> None:
 
 def test_on_event_ignores_unlabelled() -> None:
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), cache)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
     loop.on_event("pods", {"type": "ADDED", "object": {"metadata": {}}})
     assert cache.env_ids() == set()
 
@@ -140,7 +140,7 @@ def test_stream_uses_client_request_timeout_above_server_timeout() -> None:
     # CT-01 (TS-01-01): a client-side request timeout strictly greater than the server timeout.
     fake = FakeStream(events=[])
     core = FakeCoreV1()
-    loop = WatchLoop(K8sClient("ns", core, None, None), LiveCache(), watch_factory=lambda: fake)
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), watch_factory=lambda: fake)
 
     # Capture the kwargs the moment stream() is invoked, then stop the loop so _run returns.
     original_stream = fake.stream
@@ -162,7 +162,7 @@ def test_fresh_thread_reads_healthy() -> None:
     # CT-02 (TS-01-02): just-resynced thread within the deadline reads healthy.
     clock = FakeClock()
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
-    loop = WatchLoop(K8sClient("ns", core, None, None), LiveCache(), clock=clock)
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock)
     loop.start()
     try:
         assert loop.is_alive() is True
@@ -174,7 +174,7 @@ def test_stale_thread_reads_unhealthy() -> None:
     # CT-02 (TS-01-03): running-but-stale (clock advanced past the deadline) reads unhealthy.
     clock = FakeClock()
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
-    loop = WatchLoop(K8sClient("ns", core, None, None), LiveCache(), clock=clock)
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock)
     loop.start()
     try:
         clock.advance(STALENESS_DEADLINE_SECONDS + 1)
@@ -186,7 +186,7 @@ def test_stale_thread_reads_unhealthy() -> None:
 def test_dead_thread_reads_unhealthy() -> None:
     # CT-02 (TS-01-04): a dead thread reads unhealthy regardless of last-activity time.
     clock = FakeClock()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), LiveCache(), clock=clock)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), LiveCache(), clock=clock)
     loop._synced.set()
     loop._mark_all_fresh()
     dead = threading.Thread(target=lambda: None, name="watch-pods")
@@ -202,7 +202,7 @@ def test_clean_stream_end_resync_removes_vanished_entry() -> None:
     core = FakeCoreV1(pods=[_pod("e1")], services=[])
     cache = LiveCache()
     loop = WatchLoop(
-        K8sClient("ns", core, None, None), cache, watch_factory=lambda: FakeStream(events=[])
+        K8sClient("ns", core, None), cache, watch_factory=lambda: FakeStream(events=[])
     )
     loop.resync()
     assert cache.get_pod("e1") is not None
@@ -233,7 +233,7 @@ def test_clean_reconnect_replays_on_change_for_transition() -> None:
     cache = LiveCache()
     changed: list[str] = []
     loop = WatchLoop(
-        K8sClient("ns", core, None, None),
+        K8sClient("ns", core, None),
         cache,
         on_change=changed.append,
         watch_factory=lambda: FakeStream(events=[]),
@@ -253,7 +253,7 @@ def test_watchdog_exits_on_stale_thread() -> None:
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     loop = WatchLoop(
-        K8sClient("ns", core, None, None), LiveCache(), clock=clock, exit_fn=codes.append
+        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
     loop.start()
     try:
@@ -269,7 +269,7 @@ def test_watchdog_exits_on_dead_thread() -> None:
     clock = FakeClock()
     codes: list[int] = []
     loop = WatchLoop(
-        K8sClient("ns", FakeCoreV1(), None, None), LiveCache(), clock=clock, exit_fn=codes.append
+        K8sClient("ns", FakeCoreV1(), None), LiveCache(), clock=clock, exit_fn=codes.append
     )
     loop._synced.set()
     loop._mark_all_fresh()
@@ -287,7 +287,7 @@ def test_watchdog_does_not_exit_on_fresh_thread() -> None:
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     loop = WatchLoop(
-        K8sClient("ns", core, None, None), LiveCache(), clock=clock, exit_fn=codes.append
+        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
     loop.start()
     try:
@@ -303,7 +303,7 @@ def test_watchdog_does_not_exit_during_shutdown() -> None:
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     loop = WatchLoop(
-        K8sClient("ns", core, None, None), LiveCache(), clock=clock, exit_fn=codes.append
+        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
     loop.start()
     loop.stop()  # _stop set → graceful shutdown, not a wedge
@@ -337,7 +337,7 @@ def test_front_service_add_modify_does_not_touch_main_slot() -> None:
     # TS-08-01: the main Service is in the cache; a front-Service ADD/MODIFY (same env-id +
     # marker) leaves cache.get_service unchanged (dns_name / load_balancer_ip survive).
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), cache)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
     loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
     before = cache.get_service("e1")
     assert before.dns_name == "e1.home" and before.load_balancer_ip == "10.2.1.9"
@@ -351,7 +351,7 @@ def test_front_service_add_modify_does_not_touch_main_slot() -> None:
 def test_front_service_delete_does_not_wipe_main_slot() -> None:
     # TS-08-02: a front-Service DELETED event must not wipe the env's main-Service slot.
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), cache)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
     loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
 
     loop.on_event("services", {"type": "DELETED", "object": _front_service("e1")})
@@ -365,7 +365,7 @@ def test_resync_ignores_front_services_for_main_slot() -> None:
     # cache.get_service reflects the MAIN Service (front ignored for the main slot).
     core = FakeCoreV1(services=[_service("e1"), _front_service("e1")])
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", core, None, None), cache)
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
     loop.resync()
     svc = cache.get_service("e1")
     assert svc is not None and svc.dns_name == "e1.home" and svc.load_balancer_ip == "10.2.1.9"
@@ -377,7 +377,7 @@ def test_front_service_event_does_not_fire_on_change() -> None:
     # marker-scoped, not a blanket suppression of services events).
     changed: list[str] = []
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None, None), cache, on_change=changed.append)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache, on_change=changed.append)
 
     loop.on_event("services", {"type": "ADDED", "object": _front_service("e1")})
     assert changed == []  # front Service → no _on_change
@@ -392,7 +392,7 @@ def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:
     # unstamped (pre-slice) pod lands with no stamp.
     core = FakeCoreV1(pods=[_stamped(_pod("e1"), "2026-07-13 09:41:07Z")])
     cache = LiveCache()
-    loop = WatchLoop(K8sClient("ns", core, None, None), cache)
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
 
     loop.resync()
     assert cache.get_pod("e1").deployment_id == "2026-07-13 09:41:07Z"

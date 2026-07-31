@@ -348,9 +348,7 @@ def _seed_control_secret(core: FakeCoreV1, env_id: str, token: str) -> None:
 def _k8s(core: FakeCoreV1) -> Any:
     from kubecoder_controller.k8s import K8sClient
 
-    from .conftest import FakeRbacV1
-
-    return K8sClient("kubecoder-prd", core, FakeRbacV1(), None)
+    return K8sClient("kubecoder-prd", core, None)
 
 
 def test_read_control_token_present_returns_decoded() -> None:

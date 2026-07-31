@@ -1574,7 +1574,6 @@ def test_manifest_env_rejects_value_from() -> None:
         "HOME",
         "TZ",
         "PATH",
-        "POD_NAME",
         "GH_TOKEN",
         "VSCODE_CLI_DATA_DIR",
         "VSCODE_CLI_USE_FILE_KEYCHAIN",
