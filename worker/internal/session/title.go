@@ -228,9 +228,9 @@ func (st *titleState) title() string {
 }
 
 // The three regexes the normalizer applies, verbatim from the source (D0h, the bash-input
-// pattern, xLi). Go's RE2 accepts all three as written; the one semantic gap is that Go's \s is
-// ASCII whitespace where JS's is Unicode-wide — a divergence confined to exotic whitespace
-// around tag names.
+// pattern, xLi). Go's RE2 accepts all three as written, but its character classes are not JS's:
+// \s is ASCII where JS's is Unicode-wide, and . matches CR and the Unicode line separators
+// where JS's (no s flag) does not.
 var (
 	commandNameRe = regexp.MustCompile(`<command-name>(.*?)</command-name>`)
 	bashInputRe   = regexp.MustCompile(`<bash-input>([\s\S]*?)</bash-input>`)
