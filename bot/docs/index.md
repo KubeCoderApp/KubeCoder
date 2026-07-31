@@ -57,8 +57,9 @@ How messages and buttons read to the operator.
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
   three gates.
 - [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
-  and its no-escaping sibling for button labels, the per-field caps, the two budget-driven sections,
-  and the charging rule that makes failed setup steps give way rather than the message.
+  and its no-escaping sibling `_clamp_plain`, used at the one clamped button label, the per-field
+  caps, the two budget-driven sections, and the charging rule that makes failed setup steps give way
+  rather than the message.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
   create, the two selection steps that are not gates (D104), the three-choice sync dialog, and the one
   destructive action deliberately left ungated.

@@ -1158,8 +1158,9 @@ def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
 
 def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-01b / CT-13
     # Tapping a row opens that session's detail — name, title, and Stop / Clear / « Back — with NO
-    # second controller call: the session is the stashed row itself (surface ① has no per-session
-    # GET), so the screen shows exactly what the operator tapped.
+    # second controller call: the session is the stashed row itself (surface ①'s per-session GET
+    # returns a StatusSnapshot with no `state` — the field this screen leads with — and re-listing
+    # would re-order under the index), so the screen shows exactly what the operator tapped.
     controller.sessions = [
         make_session("claude", title="Port the resume algorithm"),
         make_session("claude-2", title="Rework the Sessions UX"),
