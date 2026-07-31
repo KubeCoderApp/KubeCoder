@@ -51,6 +51,11 @@ and standalone `terraform`/`ansible-playbook` runs — operator territory, per
    [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red
    build routes per §4 before any live check.
 
+**Waiting mechanics, every step:** a backgrounded command is waited on via the harness's
+background-task notification or `kill -0 <pid>` on a pid captured at launch — never by polling
+`pgrep -f` with a pattern that appears in the polling command's own line: the guard matches the
+polling shell itself, can never go false, and spins forever.
+
 ## 3. Live tests on `kubecoder@dev`
 
 With the new digest deployed, run the slice's live checks against `kubecoder@dev`: every
