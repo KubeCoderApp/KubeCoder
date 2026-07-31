@@ -68,9 +68,10 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   or clear re-lists and renders **that session's detail** from the fresh list, falling back to the
   list when the op removed the session from it.
 - **Render-only verbs** (`sesd`, the session detail) call the controller not at all: the session is
-  the row the list already stashed. Surface ① has no per-session GET — a `SessionView` only ever
-  arrives as a list element — and re-listing to render one screen would reorder the list the
-  operator's index addresses.
+  the row the list already stashed. Surface ①'s per-session GET returns a `StatusSnapshot`, which
+  carries no `state` — the field this screen leads with — and a `SessionView` only ever arrives as
+  a list element; re-listing to render one screen would reorder the list the operator's index
+  addresses.
 
 ## Ack, refuse, and the last-resort net
 

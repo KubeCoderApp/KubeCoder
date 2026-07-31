@@ -964,9 +964,10 @@ async def _session_detail(
     idx_str: str,
 ) -> None:
     """Tap a Sessions-list row → render that session's detail in place. Render-only: the session
-    is the stashed row itself (there is no per-session GET on surface ①, and re-listing would
-    re-order under the index). Degrades like every other session verb — a token miss recovers, a
-    hit whose session is gone re-renders that env's list."""
+    is the stashed row itself (surface ①'s per-session GET returns a ``StatusSnapshot``, which
+    carries no ``state`` — the field this screen leads with — and re-listing would re-order under
+    the index). Degrades like every other session verb — a token miss recovers, a hit whose session
+    is gone re-renders that env's list."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)

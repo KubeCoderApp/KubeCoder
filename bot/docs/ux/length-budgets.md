@@ -10,10 +10,13 @@ itself, and the arithmetic below is what keeps the longest possible env card sen
 Most free strings go through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
-A free string on a **button label** takes the sibling `_clamp_plain(raw, budget)` instead. Telegram
-button text is plain, never `parse_mode=HTML`, so that one clamps without escaping — an escaped label
-would put a literal `&amp;` on the button. Same visible contract otherwise: keep the start, mark the
-cut with one trailing `…`.
+One **button label** is clamped: the Sessions-list row, labelled with the session title, takes the
+sibling `_clamp_plain(raw, budget)` — that helper's only call site. Telegram button text is plain,
+never `parse_mode=HTML`, so it clamps without escaping — an escaped label would put a literal
+`&amp;` on the button. Same visible contract otherwise: keep the start, mark the cut with one
+trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}`, the repo
+picker's repo name and the launch-folder picker's candidate path are all unbounded by the render
+layer.
 
 Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
 the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And it
