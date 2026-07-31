@@ -4,8 +4,9 @@ running env, so no env pod ever runs a stale worker against a newer controller.
 All fake-only: env folders via ``write_env``, pods seeded into ``FakeCoreV1`` **with a deployment
 stamp** (``seed_pod(deployment_id=…)``) and mirrored into the ``LiveCache`` through the real
 ``live_pod_from_obj`` extraction, so the pass reads exactly what the watch would have warmed. The
-mass roll and the ordering guard run through the **wired lifespan** (``TestClient(create_app(…))``);
-the predicate and the two failure paths drive ``context.upgrade_roll.roll()`` directly.
+mass roll and the ordering guard run through the **wired lifespan** (``TestClient(create_app(…))``),
+where the pass is a background task behind the socket bind and the lifespan **exit** is what joins
+it; the predicate and the two failure paths drive ``context.upgrade_roll.roll()`` directly.
 
 CACHE CAVEAT: no watch events fire in these tests, so the ``LiveCache`` keeps the **pre-roll**
 snapshot of a rolled env's pod. Status assertions are therefore made where they are unambiguous (a
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +50,7 @@ from .conftest import (
     CaptureEmitter,
     DeferredExecutor,
     FakeCoreV1,
+    InlineExecutor,
     _api_exception,
     make_context,
     seed_pod,
@@ -194,23 +197,34 @@ class DumpingCore(FakeCoreV1):
         raise _dumping_api_exception()
 
 
-class RecordingNotifications:
-    """Stands in for the SSE subscription manager in the lifespan, recording how far the roll had
-    got by the time the subscribers dialled (the ordering, CT-13). The real manager stays wired into
-    the watch hook — only the lifespan's ``start()`` is observed here."""
+class RecordingExecutor(InlineExecutor):
+    """An :class:`InlineExecutor` that remembers the lifespan shut it down."""
 
-    def __init__(self, core: FakeCoreV1) -> None:
-        self._core = core
-        self.pod_deletes_at_start: int | None = None
+    def __init__(self) -> None:
+        self.shut_down = False
 
-    async def start(self) -> None:
-        self.pod_deletes_at_start = len(_pod_deletes(self._core))
+    def shutdown(self, wait: bool = True) -> None:  # noqa: FBT001, FBT002 — mirror Executor
+        self.shut_down = True
 
-    async def stop(self) -> None:
-        return
 
-    def on_env_changed(self, env_id: str) -> None:
-        return
+class BlockingRoll:
+    """Stands in for :meth:`UpgradeRollService.roll` in the lifespan, holding the pass open until
+    the test releases it — the seam that makes "the startup does not wait for it" and "the teardown
+    does" observable. Every wait here blocks on an ``Event``, so nothing sleeps or polls."""
+
+    def __init__(self, executor: RecordingExecutor) -> None:
+        # The executor the pass's start() ops submit to — one of the things the teardown closes.
+        self._executor = executor
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.finished = threading.Event()
+        self.saw_executor_alive: bool | None = None
+
+    def roll(self) -> None:
+        self.entered.set()
+        self.release.wait()
+        self.saw_executor_alive = not self._executor.shut_down
+        self.finished.set()
 
 
 # --- the mass roll, through the wired lifespan (CT-07/CT-08/CT-12) --------------------------
@@ -235,20 +249,24 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     seed_pod(core, "env-current", deployment_id=SAMPLE_DEPLOYMENT_ID)
     context = make_context(ROOMY, settings, metadata_store, core_v1=core, emitter=emitter)
 
-    # Entering the lifespan: watch.start() warms the cache → the recovery kick → the roll.
-    with TestClient(create_app(context)):
-        assert sorted(_pod_deletes(core)) == sorted(stale)  # the current env is NOT touched
-        for env_id in stale:
-            # …and the pod is BACK, composed by this deployment.
-            assert _stamp(core, env_id) == SAMPLE_DEPLOYMENT_ID
-            meta = metadata_store.read(env_id)
-            assert meta.op is EnvOp.start
-            assert meta.issues == []  # a rolled env is never left in error
-            # CT-08: at the instant the pod delete was issued the env was ALREADY under op=stop with
-            # the pod-alive marker cleared — a COMMANDED departure, invisible to the detector.
-            snapshot = core.record_at_delete[env_id]
-            assert snapshot.op is EnvOp.stop
-            assert snapshot.pod_alive_at is None
+    # Entering the lifespan: watch.start() warms the cache → the recovery kick → the roll, which is
+    # spawned as a BACKGROUND pass behind the socket bind. Leaving the lifespan joins that pass, so
+    # the assertions below read a completed roll with no sleep and no poll.
+    with TestClient(create_app(context)) as client:
+        assert client.get("/healthz").status_code == 200  # the app serves WHILE the fleet rolls
+
+    assert sorted(_pod_deletes(core)) == sorted(stale)  # the current env is NOT touched
+    for env_id in stale:
+        # …and the pod is BACK, composed by this deployment.
+        assert _stamp(core, env_id) == SAMPLE_DEPLOYMENT_ID
+        meta = metadata_store.read(env_id)
+        assert meta.op is EnvOp.start
+        assert meta.issues == []  # a rolled env is never left in error
+        # CT-08: at the instant the pod delete was issued the env was ALREADY under op=stop with
+        # the pod-alive marker cleared — a COMMANDED departure, invisible to the detector.
+        snapshot = core.record_at_delete[env_id]
+        assert snapshot.op is EnvOp.stop
+        assert snapshot.pod_alive_at is None
     # No uncommanded-departure error anywhere, and no new event type: the roll rides the ordinary
     # stop/start lifecycle events (CT-15).
     assert EventType.error not in _types(emitter)
@@ -1113,17 +1131,18 @@ def test_cause_names_a_k8s_failure_caps_every_type_and_leaves_a_problem_alone() 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------
 
 
-def test_the_roll_runs_after_the_warm_and_the_recovery_kick_and_before_the_subscribers(
+def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-13. Three guards in one lifespan:
+    # CT-13, the two guards that are CORRECTNESS and survive the move behind the socket bind:
     #   - the pass runs AFTER watch.start() warmed the cache — hoist it above and every env reads
     #     pod-less, so the stale env below would NOT be rolled (a missed roll, the exact hole the
     #     slice closes). The delete + recreate assertion fails on a swapped order.
     #   - the recovery kick's own ordering guard still holds: a healthy running env past grace is
     #     not mass-errored, and the roll does not error it either.
-    #   - the notification subscribers dial AFTER the roll, so the subscriber set converges once, on
-    #     the pods that will still be there.
+    # The third guard — the pass ahead of the notification dial — is deliberately gone: the
+    # subscriber set self-heals through on_env_changed, so it was efficiency, not correctness, and
+    # a background pass cannot precede the dial.
     past_grace = datetime.now(UTC) - timedelta(seconds=GRACE + 10)
     core = FakeCoreV1()
     write_env(metadata_store, "env-stale", REPO, op=EnvOp.start, op_set_at=past_grace)
@@ -1131,17 +1150,100 @@ def test_the_roll_runs_after_the_warm_and_the_recovery_kick_and_before_the_subsc
     seed_pod(core, "env-stale", deployment_id=OLD)
     seed_pod(core, "env-healthy", deployment_id=SAMPLE_DEPLOYMENT_ID)
     context = make_context(config, settings, metadata_store, core_v1=core)
-    notifications = RecordingNotifications(core)
-    context.notifications = notifications  # observe the lifespan's dial, not the watch hook's
 
-    with TestClient(create_app(context)):
-        assert _pod_deletes(core) == ["env-stale"]  # the warm cache is what makes the roll see it
-        assert _stamp(core, "env-stale") == SAMPLE_DEPLOYMENT_ID
-        # the recovery kick left the healthy running env alone (it ran after the warm too)…
-        assert metadata_store.read("env-healthy").issues == []
-        assert context.store.get("env-healthy").status is not EnvStatus.error
-        # …and the subscribers dialled only once the roll had already taken the stale pod down.
-        assert notifications.pod_deletes_at_start == 1
+    with TestClient(create_app(context)):  # the exit joins the background pass
+        pass
+
+    assert _pod_deletes(core) == ["env-stale"]  # the warm cache is what makes the roll see it
+    assert _stamp(core, "env-stale") == SAMPLE_DEPLOYMENT_ID
+    # the recovery kick left the healthy running env alone (it ran after the warm too)…
+    assert metadata_store.read("env-healthy").issues == []
+    assert context.store.get("env-healthy").status is not EnvStatus.error
+
+
+# --- slice 114: the pass runs behind the socket bind -----------------------------------------
+
+
+def test_the_startup_does_not_wait_for_the_roll(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # uvicorn creates the listening socket only once the ASGI lifespan's startup half RETURNS, so a
+    # roll awaited there holds :8080 CLOSED for its whole O(fleet) run and every probe gets a
+    # connection-refused rather than a 503. With the pass held open, the startup completes anyway
+    # and the controller answers the route the probes hit.
+    executor = RecordingExecutor()
+    context = make_context(
+        config, settings, metadata_store, core_v1=FakeCoreV1(), executor=executor
+    )
+    roll = BlockingRoll(executor)
+    context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
+
+    with TestClient(create_app(context)) as client:
+        roll.entered.wait()  # the pass really is in flight…
+        assert not roll.finished.is_set()
+        assert client.get("/healthz").status_code == 200  # …and the controller already serves
+        assert client.get("/readyz").status_code == 200  # readiness never waits for the roll
+        roll.release.set()
+
+    assert roll.finished.is_set()  # leaving the lifespan joined the pass
+
+
+def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pass now outlives the startup, so a shutdown can meet it mid-flight — and the teardown
+    # closes the very executor its start() ops submit to (and the emitter/clients beside it). So it
+    # joins the pass FIRST. Driven through __enter__/__exit__ rather than a with-block, because the
+    # assertion is about what the teardown does WHILE it runs.
+    executor = RecordingExecutor()
+    context = make_context(
+        config, settings, metadata_store, core_v1=FakeCoreV1(), executor=executor
+    )
+    roll = BlockingRoll(executor)
+    context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
+    client = TestClient(create_app(context))
+    client.__enter__()
+    roll.entered.wait()
+    torn_down = threading.Event()
+
+    def _shutdown() -> None:
+        client.__exit__(None, None, None)
+        torn_down.set()
+
+    shutdown = threading.Thread(target=_shutdown)
+    shutdown.start()
+    assert not torn_down.is_set()  # the teardown cannot get past the join…
+    roll.release.set()
+    shutdown.join()
+
+    assert torn_down.is_set()
+    assert roll.saw_executor_alive  # …and the pass finished against a LIVE executor…
+    assert executor.shut_down  # …which the teardown shut down only afterwards
+
+
+def test_a_failed_pass_is_loud_and_leaves_the_controller_serving(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+) -> None:
+    # A pass-level failure can no longer fail the startup (there is none left to fail), so the
+    # backstop that replaces it must not let the failure vanish into a dropped task handle: it is
+    # logged with its traceback, and the controller keeps serving.
+    def _boom() -> None:
+        raise RuntimeError("the apiserver went away mid-pass")
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    context.upgrade_roll.roll = _boom  # type: ignore[method-assign]
+
+    with (
+        caplog.at_level(logging.ERROR, logger="kubecoder_controller.app"),
+        TestClient(create_app(context)) as client,
+    ):
+        assert client.get("/healthz").status_code == 200
+
+    assert "the boot upgrade roll failed" in caplog.text
+    assert "the apiserver went away mid-pass" in caplog.text  # the traceback rides the line
 
 
 # --- the missing-id fallback (CT-03) ---------------------------------------------------------

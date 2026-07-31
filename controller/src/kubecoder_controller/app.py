@@ -16,6 +16,7 @@ loop via ``anyio.to_thread`` (the controller is otherwise async FastAPI + uvicor
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -80,6 +81,19 @@ _DEFAULT_SYNC_REQUEST = SyncRequest()
 logger = logging.getLogger(__name__)
 
 
+async def _run_upgrade_roll(context: ControllerContext) -> None:
+    """The boot upgrade roll (083, D156), off the event loop and off the startup path.
+
+    A pass-level failure is contained here rather than raised: the task is awaited only by the
+    lifespan's teardown, and an exception carried that far would break shutdown for a pass that is
+    on nobody's critical path once the socket is open. Contained is not silent — the roll's own
+    per-env containment already logs each env, and this backstop logs the pass."""
+    try:
+        await anyio.to_thread.run_sync(context.upgrade_roll.roll)
+    except Exception:  # noqa: BLE001 — the backstop: a failed pass must not break shutdown
+        logger.exception("the boot upgrade roll failed; envs may still run a stale worker")
+
+
 def create_app(context: ControllerContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -102,22 +116,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         # pre-warm pass can't mass-error healthy running envs.
         await anyio.to_thread.run_sync(context.recovery.recover_stuck)
         context.recovery_loop.start()
-        # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
-        # older deployment, so no env pod runs a stale worker against a newer controller. Its place
-        # in this sequence is load-bearing in three ways (blocking k8s + disk, so off-thread like
-        # its neighbours):
-        #   - AFTER watch.start() — mandatory. The pass reads pod state from the live cache; run
-        #     before the warm and every env reads pod-less, so it would silently roll NOTHING — a
-        #     missed roll, the exact hole the slice closes. (Same guard as the recovery kick above.)
-        #   - AFTER the recovery kick — so recovery judges "stuck" against the PRE-roll world (the
-        #     roll refreshes op_set_at via set_op) and any teardown it resumes is already in flight
-        #     and visible to the roll's job-in-flight gate. The two act on disjoint sets, so this is
-        #     legibility, not a race.
-        #   - BEFORE notifications.start() — that call actively dials every already-running env's
-        #     worker SSE, so rolling first makes the subscriber set converge once, on the pods that
-        #     will still be there. The set self-heals through on_env_changed, so this is efficiency
-        #     and log hygiene, not correctness.
-        await anyio.to_thread.run_sync(context.upgrade_roll.roll)
         # 058 — the weekly shared-repo GC: a one-shot startup due-check kick (after the watch warms,
         # so the share is mounted) then the periodic daemon, mirroring recovery. The due-based
         # marker makes the kick a no-op for any clone GC'd within the week (Q6).
@@ -126,9 +124,32 @@ def create_app(context: ControllerContext) -> FastAPI:
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
+        # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
+        # older deployment, so no env pod runs a stale worker against a newer controller. It is the
+        # one startup pass whose cost is O(fleet), and uvicorn creates the listening socket only
+        # after this startup half RETURNS — so awaiting it here would hold :8080 CLOSED for the
+        # whole roll, giving every probe a connection-refused rather than a 503. It is therefore
+        # spawned, not awaited, and spawned LAST: nothing is awaited after this line, so the pass
+        # cannot start until the lifespan has handed control back and the socket is open.
+        #
+        # Its two correctness predecessors are what fix that position (the pass itself is blocking
+        # k8s + disk, so it runs off-thread like its neighbours):
+        #   - AFTER watch.start() — mandatory. The pass reads pod state from the live cache; run
+        #     before the warm and every env reads pod-less, so it would silently roll NOTHING — a
+        #     missed roll, the exact hole slice 083 closes. (Same guard as the recovery kick above.)
+        #   - AFTER the recovery kick — so recovery judges "stuck" against the PRE-roll world (the
+        #     roll refreshes op_set_at via set_op) and any teardown it resumes is already in flight
+        #     and visible to the roll's job-in-flight gate. The two act on disjoint sets, so this is
+        #     legibility, not a race.
+        # It no longer precedes notifications.start(): the subscriber set self-heals through
+        # on_env_changed, so that ordering was efficiency and log hygiene, never correctness.
+        roll = asyncio.create_task(_run_upgrade_roll(context))
         try:
             yield
         finally:
+            # Join the background roll before ANY teardown step: its stop/start ops drive the
+            # executor and emit through the emitter, both of which the lines below shut down.
+            await roll
             context.watch.stop()
             context.recovery_loop.stop()
             context.tunnel_reservation_loop.stop()
