@@ -164,14 +164,16 @@ EXEC_SOCKET_PREFIX = "cexec-"
 
 # The isolated build tool's (D144) three ``/kubecoderenvtools`` mounts, the operator-chosen
 # nonstandard prefix that keeps this minimal container's paths from colliding with anything a build
-# might want to write. All three are SIBLINGS under it: nothing can be mounted INSIDE the read-only
-# ImageVolume (the mountpoint would have to be created in a read-only filesystem), and the mount
-# cannot be narrowed to the image's ``bin/`` either, because this cluster silently ignores
-# ``subPath`` on an ImageVolume (root ``docs/platform/cluster-quirks.md``) — so the whole image root
-# lands at BUILD_TOOL_WORKER_MOUNT_PATH and the daemon resolves one ``bin/`` deeper.
+# might want to write. All three are SIBLINGS under it: a mount nests inside an ImageVolume only
+# where the mountpoint already exists in the image root, and the ship image is ``scratch`` with only
+# ``bin/`` and ``share/``; narrowing this mount to the image's ``bin/`` is no option either, because
+# this cluster silently ignores ``subPath`` on an ImageVolume (root
+# ``docs/platform/cluster-quirks.md``). So the whole image root lands at
+# BUILD_TOOL_WORKER_MOUNT_PATH, and the daemon resolves there through the root-level relative
+# ``cexecd -> bin/cexecd`` the ship image bakes for exactly this mount (``worker/Dockerfile``).
 BUILD_TOOL_ENV_ROOT = "/kubecoderenvtools"
 BUILD_TOOL_WORKER_MOUNT_PATH = f"{BUILD_TOOL_ENV_ROOT}/bin"
-BUILD_TOOL_EXEC_DAEMON_BINARY = f"{BUILD_TOOL_WORKER_MOUNT_PATH}/bin/cexecd"
+BUILD_TOOL_EXEC_DAEMON_BINARY = f"{BUILD_TOOL_WORKER_MOUNT_PATH}/cexecd"
 BUILD_TOOL_SOCKET_DIR = f"{BUILD_TOOL_ENV_ROOT}/var"
 BUILD_TOOL_TOOLS_DIR = f"{BUILD_TOOL_ENV_ROOT}/tools"
 # The socket file inside the isolated build tool's own dedicated emptyDir. The dev container mounts

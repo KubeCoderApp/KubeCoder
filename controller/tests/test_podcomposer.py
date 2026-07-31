@@ -3342,15 +3342,15 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
 
 def test_kaniko_sidecar_root_image_command_restartpolicy() -> None:
     # TS-03-01 (CT-04): a {use: kaniko} selector composes a sidecar with the catalog image verbatim,
-    # the exec daemon as its command — resolved under the /kubecoderenvtools prefix, one `bin`
-    # deeper than the mount because the whole ship-image root lands there — restartPolicy Always,
+    # the exec daemon as its command — at the ship image's ROOT-level cexecd symlink, under the
+    # /kubecoderenvtools prefix and never .../bin/bin/cexecd — restartPolicy Always,
     # and securityContext {runAsUser:0} sourced from the RAW container securityContext, not a
     # controller-set uid. The daemon runs as root here and chmods its socket, which is what lets the
     # uid-1000 client connect.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     assert sidecar["image"] == "gcr.io/kaniko-project/executor:debug"
     assert sidecar["command"] == [
-        "/kubecoderenvtools/bin/bin/cexecd",
+        "/kubecoderenvtools/bin/cexecd",
         "/kubecoderenvtools/var/exec.sock",
     ]
     assert sidecar["command"][0] == BUILD_TOOL_EXEC_DAEMON_BINARY
@@ -3364,8 +3364,8 @@ def test_kaniko_sidecar_mounts_exactly_the_five_isolated_mounts() -> None:
     # /busybox; the relocated build.sh subPath read-only under /kubecoderenvtools/tools; the worker
     # ship image read-only at /kubecoderenvtools/bin; and its own socket emptyDir at
     # /kubecoderenvtools/var. Everything a repeat build touches is a mount (kaniko --cleanup deletes
-    # the ephemeral root fs). The three /kubecoderenvtools paths are SIBLINGS: nothing can be
-    # mounted inside the read-only ImageVolume.
+    # the ephemeral root fs). The three /kubecoderenvtools paths are SIBLINGS: neither `var` nor
+    # `tools` exists in the ship image root, so neither could be a mountpoint inside it.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     mounts = {m["name"]: m for m in sidecar["volumeMounts"]}
     assert set(mounts) == {

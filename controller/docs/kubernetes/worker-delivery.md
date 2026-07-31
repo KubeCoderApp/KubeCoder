@@ -12,19 +12,24 @@ the image root at `/opt/kubecoder` on the dev container — `readOnly: true`, no
 whole tree lands as-is. Nothing is staged or written there at runtime: there is **no worker-staging
 init container**.
 
-The image lays out four things under that root:
+The image lays out five things under that root, plus one at the root itself:
 
 - **`bin/worker`** — the single static Go binary. The dev container's `args` invoke it by absolute
   path with no subcommand; the binary dispatches on `basename(argv[0])`, so the invocation name *is*
   the mode.
 - **`bin/cexec`** — a relative symlink to `worker`, baked in at build time (D079), which is what
   makes the in-pod exec client available without a runtime step.
+- **`bin/cexecd`** — the same trick for the exec daemon every tool sidecar runs as its container
+  command.
 - **`bin/kc`** — the same relative symlink trick for the in-pod user CLI.
+- **`cexecd`** (at the image *root*) — a relative symlink to `bin/cexecd`. The isolated build tool
+  (D144) mounts this image at `/kubecoderenvtools/bin` rather than `/opt/kubecoder`, so this entry is
+  what makes its daemon resolve at `/kubecoderenvtools/bin/cexecd`.
 - **`share/extension.vsix`** — the packaged VS Code session-restore extension, located by the worker
   relative to its own executable and installed read-only from the mount (D095). It is a file in the
   image, not a Go-embedded blob, so it needs no runtime write.
 
-Because all three binaries are one file behind two symlinks, `WORKER_MOUNT_ROOT` is the single
+Because every mode is one file behind a relative symlink, `WORKER_MOUNT_ROOT` is the single
 constant the mount path, the `args[0]` path and the `PATH` lead all derive from — the dev container's
 `PATH` starts with `/opt/kubecoder/bin` so `worker`, `cexec` and `kc` all resolve
 ([pod-env.md](pod-env.md)). The `.local` home overlay is the other ImageVolume in the pod and works
