@@ -12,12 +12,13 @@ the project documentation, and the code (read it — never plan from assumption)
 
 ## The plan
 
-Complete `plan.md` in the phased-plan shape: after the seeded header — ordering constraints,
-**phases**, not-in-scope. Each phase is a `### P<id> — <title>` section (id `[A-Za-z0-9]+`,
-document order authoritative) that opens with a one-line **`Target:`** naming where it lands — a
-`kc project list` component or a sibling repo path (`../Repo`) — and is **self-sufficient by
-reference**: the outcome, the few constraints the executor cannot figure out, pointers to
-attachments. Outcome-driven input to a strong model beats instruction inventories: no
+Complete `plan.md` in the phased-plan shape (the mechanical template is the project's
+`docs/conventions/plan-template.md` — follow it exactly; `run_loop.py run <slice-dir> --dry-run`
+is the parse check): after the seeded header — ordering constraints, **phases**, not-in-scope.
+Each phase is a `### P<id> — <title>` section (id `[A-Za-z0-9]+`, document order authoritative)
+that opens with a one-line **`Target:`** naming where it lands — a `kc project list` component
+or a sibling repo path (`../Repo`) — and is **self-sufficient by reference**: the outcome, the
+few constraints the executor cannot figure out, pointers to attachments. Outcome-driven input to a strong model beats instruction inventories: no
 enumeration-shaped sections, no prescribed symbol names, algorithms, or target-state file lists —
 outcomes, not implementations.
 

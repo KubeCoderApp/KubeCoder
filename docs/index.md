@@ -38,6 +38,9 @@ runs.)
 - [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: the structural
   write→review round behind `/plan-slice`, and the plan.md / attachments / verification.json
   format it produces.
+- [conventions/plan-template.md](conventions/plan-template.md) — the concrete plan.md skeleton
+  and verification.json schema: heading rules, the `Target:` line, done-records, the driver's
+  `✅ DONE` stamp.
 - [conventions/run-loop.md](conventions/run-loop.md) — `run_loop.py`: the phased-plan queue, the
   per-phase dev round, the consult/test/doc ladder, and the generation bar.
 - [conventions/runner-state.md](conventions/runner-state.md) — the run loop's run record:

@@ -28,7 +28,9 @@ with phases (a reset re-plan) enters at review.
 ## The plan doc
 
 `plan.md` is **the one plan** — read by every executor, and by the operator (legibility is a
-design goal; the operator's read is the cheapest review pass there is). Its shape:
+design goal; the operator's read is the cheapest review pass there is). The concrete skeleton —
+heading levels, the `Target:` line, done-record shape, the `verification.json` schema — is
+[plan-template.md](plan-template.md); its shape:
 
 - **Header** (seeded by the interactive session): the one-liner; **requirements/rulings** — every
   requirement and operator ruling, in the operator's words; this section is authoritative on

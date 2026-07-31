@@ -13,7 +13,8 @@ downstream runs unattended, and **nobody downstream reads slice.md or this chat*
 the executors is `plan.md`, nothing else.
 
 `<spec-repo>` is the path in your `CLAUDE.md`'s `Spec repo:` line. The plan-doc format and loop
-mechanics are `docs/conventions/plan-loop.md`; the run loop that executes the result is
+mechanics are `docs/conventions/plan-loop.md`; the concrete plan.md/verification.json template
+is `docs/conventions/plan-template.md`; the run loop that executes the result is
 `docs/conventions/run-loop.md`; the project contract is
 `docs/conventions/project-contract.md`.
 
