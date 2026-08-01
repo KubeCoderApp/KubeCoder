@@ -595,6 +595,46 @@ def test_executor_question_bails_as_operator_question():
         assert "which auth scheme?" in bail["details"]
 
 
+def test_writer_question_resume_dispatches_writer_with_tagged_ruling():
+    """A writer `question` mid-review resumes into a writer fix round — the
+    ruling pointer is tagged onto the round's review report — never into a
+    review of the unchanged branch (operator ruling, post-125)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        outputs = slice_dir / "phases" / "P1"
+
+        def write_review(loop):
+            (outputs / "code_review_r1.md").write_text(
+                "# Review r1\n\nfindings\n")
+
+        script = [V["exec_done"],
+                  ("code-reviewer", {"outcome": "issues", "summary": "gaps"},
+                   write_review),
+                  ("code-writer", {"outcome": "question",
+                                   "summary": "which mount point?"})]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 4
+        state = load_state(slice_dir)
+        assert state["phases"]["1"]["operator_question"] \
+            == "which mount point?"
+
+        # Job 3 wrote the ruling into the plan and resumed. The first
+        # dispatch is the writer, its input the tagged review report.
+        script2 = [("code-writer", {"outcome": "done",
+                                    "summary": "ruling applied"}),
+                   V["review_signoff"], *TAIL]
+        r2 = ScriptedLoop(slice_dir, script2, resume=True, repo_root=repo)
+        r2.fake_git.branches.add("phase/074-P1")
+        assert run_to_exit(r2) == 0
+        assert r2.spawned[0][0] == "code-writer"
+        review = (outputs / "code_review_r1.md").read_text()
+        assert "Operator ruling (post-round-1 question)" in review
+        assert "which mount point?" in review
+        assert "code_review_r1.md" in r2.prompts[0][1]
+        state = load_state(slice_dir)
+        assert "operator_question" not in state["phases"]["1"]
+
+
 def test_executor_blocked_bails_as_error():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir, repo = make_slice(tmp)

@@ -703,6 +703,19 @@ phase's done-record if what landed changed, then write your verdict to
 {verdict_path}.
 """
 
+OPERATOR_RULING_TAG = """
+
+## Operator ruling (post-round-{round} question)
+
+The fix round's executor bailed with a question:
+
+> {question}
+
+The operator has ruled. The ruling is in the plan doc's requirements/rulings
+section — living text, authoritative. Read it there and implement it as part
+of resolving this review.
+"""
+
 REVIEWER_PROMPT = """\
 Review the complete branch diff for phase P{phase_id} of slice {slice_name}
 (review round {round}): git diff {merge_base}..HEAD on branch
@@ -1608,6 +1621,35 @@ class RunLoop:
             ps["stage"] = "review"
             self._save_state()
 
+        # ---- operator-answered writer question → writer-direct resume ----
+        # A writer that bailed with a question mid-review resumes into a
+        # writer round, not a review of the unchanged branch: job 3 wrote
+        # the ruling into the plan's requirements/rulings, and the driver
+        # tags the round's review report so the fix round carries both.
+        if ps["stage"] == "review" and ps.get("operator_question"):
+            question = ps.pop("operator_question")
+            r = ps["review_rounds"]
+            review_path = outputs / f"code_review_r{r}.md"
+            self._save_state()
+            if r and review_path.exists():
+                review_path.write_text(
+                    review_path.read_text()
+                    + OPERATOR_RULING_TAG.format(round=r, question=question))
+                self.log(f"[P{phase_id}] operator ruling tagged onto "
+                         f"{review_path.name}; dispatching the writer")
+                spawn_executor(lambda vp, _r=r:
+                               EXECUTOR_REVIEW_FIX_PROMPT.format(
+                                   phase_id=phase_id,
+                                   slice_name=self.slice_name,
+                                   plan_path=self.plan_path, branch=branch,
+                                   merge_base=merge_base, where=where,
+                                   review_path=outputs
+                                   / f"code_review_r{_r}.md",
+                                   gate_hint=gate_hint, verdict_path=vp))
+                self._after_session_plan_check()
+                self._gate_until_green(phase, ps, outputs, target, branch,
+                                       merge_base, where, spawn_executor)
+
         # ---- review loop ----
         if ps["stage"] == "review":
             self._review_loop(phase, ps, outputs, target, branch, merge_base,
@@ -1645,6 +1687,13 @@ class RunLoop:
         """`question` is the operator's (exit 4); `blocked` is an error the
         orchestrator diagnoses (exit 3). Anything else proceeds."""
         if verdict["outcome"] == "question":
+            # A review-stage writer question marks the phase so the resume
+            # goes straight back to a writer round with the ruling —
+            # executor- and gate-stage resumes re-dispatch a writer anyway.
+            ps = self.state["phases"].get(phase_id)
+            if ps is not None and ps.get("stage") == "review":
+                ps["operator_question"] = verdict.get("summary", "")
+                self._save_state()
             raise Bailout("operator_question", phase=phase_id, question=True,
                           details=verdict.get("summary", ""))
         if verdict["outcome"] == "blocked":
