@@ -27,13 +27,13 @@ for the controller model:
 - **no ``seed-repo`` init container** — the controller clones the repos onto ZFS itself
   (D045); the worker no longer clones.
 - **the worker binary is delivered as a read-only ImageVolume** mounting the worker ship image's
-  root at ``/opt/kubecoder`` (D121, mirroring the local-home ``.local`` ImageVolume below) — no
-  init container stages it. The image carries ``bin/worker`` (the daemon — the dev container
-  launches it by invoking the binary as ``worker``, no ``serve`` argument), ``bin/cexec`` (D079 —
-  the symlink is baked into the image now, not staged by an init), ``bin/kc`` (the in-pod user CLI
-  symlink), and ``share/extension.vsix`` (D095 — the extension is an image file referenced
-  read-only, not Go-embedded). The dev container's PATH leads with ``/opt/kubecoder/bin`` so
-  ``worker``, ``cexec``, and ``kc`` all resolve.
+  root at ``/opt/kubecoder/bin`` (D121, mirroring the local-home ``.local`` ImageVolume below) — no
+  init container stages it. That root carries ``worker`` (the daemon — the dev container launches
+  it by invoking the binary as ``worker``, no ``serve`` argument), ``cexec`` (D079 — the symlink is
+  baked into the image now, not staged by an init) and ``kc`` (the in-pod user CLI symlink); the
+  dev container's PATH leads with ``/opt/kubecoder/bin`` so all three resolve. A **second
+  ImageVolume** carries the packaged VS Code extension at ``/opt/kubecoder/share/extension.vsix``
+  (D095 — an image file referenced read-only, not Go-embedded), on the dev container alone.
 - **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<slug>/envs/<hash>``
   directly (D050/R9/D122), so they are not auto-pinned by a PVC; placement is stamped explicitly.
   A repo marked ``shared`` is cloned once per project at ``<zfsHostPath>/<slug>/repos/<repo-slug>``
@@ -106,16 +106,22 @@ from .manifest_reader import ManifestInvalid, repo_dir_name
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
-# The worker is delivered as a read-only k8s ImageVolume mounting the worker ship image's root at
-# WORKER_MOUNT_ROOT (D121, mirroring the local-home ImageVolume). The image lays out ``bin/worker``,
-# ``bin/cexec`` (D079 — the symlink is baked into the image now, not init-staged) and
-# ``share/extension.vsix`` (D095 — the extension is an image file referenced read-only, not
-# Go-embedded). args[0], the PATH lead, and the mount root all derive from WORKER_MOUNT_ROOT so they
-# cannot drift.
+# The worker is delivered as a read-only k8s ImageVolume whose image root IS the binaries directory
+# — ``worker``, ``cexec`` (D079 — the symlink is baked into the image, not init-staged) and ``kc`` —
+# mounted at WORKER_BIN_DIR (D121, mirroring the local-home ImageVolume). The packaged VS Code
+# extension is a SECOND ImageVolume carrying ``extension.vsix`` at its own root, mounted at
+# VSIX_MOUNT_PATH so the worker finds it as its executable's sibling ``../share/extension.vsix``
+# (D095 — an image file referenced read-only, not Go-embedded). Each image root must land whole at
+# the path its contents belong at, because this cluster silently ignores ``subPath`` on an
+# ImageVolume (root ``docs/platform/cluster-quirks.md``); WORKER_MOUNT_ROOT itself is therefore not
+# a mount but an ordinary dev-container directory holding the two as siblings. args[0], the PATH
+# lead and both mount paths derive from WORKER_MOUNT_ROOT so they cannot drift.
 WORKER_VOLUME_NAME = "worker"
 WORKER_MOUNT_ROOT = "/opt/kubecoder"
 WORKER_BIN_DIR = f"{WORKER_MOUNT_ROOT}/bin"
 WORKER_BINARY = f"{WORKER_BIN_DIR}/worker"
+VSIX_VOLUME_NAME = "vsix"
+VSIX_MOUNT_PATH = f"{WORKER_MOUNT_ROOT}/share"
 # The exec daemon (slice 125) is the SAME binary under a different baked symlink: the worker picks
 # its mode from the argv[0] basename (D125), so ``cexecd`` — not ``worker`` — is what a tool sidecar
 # runs. It takes exactly one argument, the socket path to bind, and serving it is what holds the
@@ -165,12 +171,10 @@ EXEC_SOCKET_PREFIX = "cexec-"
 # The isolated build tool's (D144) three ``/kubecoderenvtools`` mounts, the operator-chosen
 # nonstandard prefix that keeps this minimal container's paths from colliding with anything a build
 # might want to write. All three are SIBLINGS under it: a mount nests inside an ImageVolume only
-# where the mountpoint already exists in the image root, and the ship image is ``scratch`` with only
-# ``bin/`` and ``share/``; narrowing this mount to the image's ``bin/`` is no option either, because
-# this cluster silently ignores ``subPath`` on an ImageVolume (root
-# ``docs/platform/cluster-quirks.md``). So the whole image root lands at
-# BUILD_TOOL_WORKER_MOUNT_PATH, and the daemon resolves there through the root-level relative
-# ``cexecd -> bin/cexecd`` the ship image bakes for exactly this mount (``worker/Dockerfile``).
+# where the mountpoint already exists in the image root, and this cluster silently ignores
+# ``subPath`` on an ImageVolume (root ``docs/platform/cluster-quirks.md``). The ship image's root IS
+# its ``bin`` directory, so mounting that root whole at BUILD_TOOL_WORKER_MOUNT_PATH puts ``cexecd``
+# directly under it — the same shape the dev container gets one level up.
 BUILD_TOOL_ENV_ROOT = "/kubecoderenvtools"
 BUILD_TOOL_WORKER_MOUNT_PATH = f"{BUILD_TOOL_ENV_ROOT}/bin"
 BUILD_TOOL_EXEC_DAEMON_BINARY = f"{BUILD_TOOL_WORKER_MOUNT_PATH}/cexecd"
@@ -1414,16 +1418,20 @@ class PodComposer:
         return env
 
     def _dev_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
-        # The dev-container-EXCLUSIVE base mounts (worker ImageVolume, env-config, work, the
-        # worker-private state dir, the /run/kubecoder emptyDir), then the shared home stack every
-        # tool sidecar ALSO mounts (via _home_stack_mounts — the D117 parity seam), then the shared
-        # /tmp + /run/user runtime mounts. The home stack reproduces the exact tail this list used
+        # The dev container's base mounts (the two worker-delivery ImageVolumes, env-config, work,
+        # the worker-private state dir, the /run/kubecoder emptyDir), then the shared home stack
+        # every tool sidecar ALSO mounts (via _home_stack_mounts — the D117 parity seam), then the
+        # shared /tmp + /run/user runtime mounts. The home stack reproduces the tail this list used
         # to inline, so the dev container's mounts stay functionally equivalent except the two
         # appended shared-runtime mounts (CT-01: append-only, nothing reordered).
         base = [
-            # The worker ship image, mounted read-only at /opt/kubecoder (D121). Explicit
-            # ``readOnly`` — the worker tree is never written at runtime.
-            {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_MOUNT_ROOT, "readOnly": True},
+            # The worker ship image — its root IS the binaries directory — mounted read-only at
+            # /opt/kubecoder/bin (D121). Explicit ``readOnly``: never written at runtime.
+            {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_BIN_DIR, "readOnly": True},
+            # The vsix ship image at the ``share`` sibling the worker resolves off its own
+            # executable (``../share/extension.vsix``, D095). DEV CONTAINER ONLY and ungated: no
+            # tool sidecar, minimal or parity, runs the VS Code tunnel that installs it.
+            {"name": VSIX_VOLUME_NAME, "mountPath": VSIX_MOUNT_PATH, "readOnly": True},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
             # The worker's private state dir at a FIXED literal (D099 / slice 044); writable, no
@@ -1543,7 +1551,7 @@ class PodComposer:
         env_root = f"{host}/{layout.env_rel_path(env_id)}"
         volumes = [
             # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
-            # mounted read-only at /opt/kubecoder. ``pullPolicy`` is a field of the volume's
+            # mounted read-only at /opt/kubecoder/bin. ``pullPolicy`` is a field of the volume's
             # ``ImageVolumeSource`` — a different API surface from a container's ``imagePullPolicy``
             # (CONFIG_IMAGE_PULL_POLICY) — set to ``Always`` for the same interim reason (D145,
             # slice 100): the reference floats on a mutable tag and a rebuild must reach env pods.
@@ -1557,6 +1565,13 @@ class PodComposer:
             {
                 "name": WORKER_VOLUME_NAME,
                 "image": {"reference": self._config.images.worker, "pullPolicy": "Always"},
+            },
+            # The vsix ship image, a third ImageVolume carrying ``extension.vsix`` at its root and
+            # nothing else (D095). Same explicit ``pullPolicy: Always`` as the two above, for the
+            # same reason (see there): its reference floats on a mutable stage tag.
+            {
+                "name": VSIX_VOLUME_NAME,
+                "image": {"reference": self._config.images.vsix, "pullPolicy": "Always"},
             },
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
@@ -1809,14 +1824,14 @@ class PodComposer:
         ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar mounting these resolves
         the same identity, ``HOME``, home contents, and ``/tmp`` + socket namespace as the dev
         container, differing only by the image's binaries. Since slice 125 it also mounts the worker
-        ship ImageVolume at the SAME ``/opt/kubecoder`` the dev container uses (D121) — that is
+        ship ImageVolume at the SAME ``/opt/kubecoder/bin`` the dev container uses (D121) — that is
         where the exec daemon it runs as its container command comes from. The remaining
-        dev-container-exclusive mounts (``env-config``, ``state``, ``/etc/claude-code``) are NOT
-        here."""
+        dev-container-exclusive mounts (``env-config``, ``state``, ``/etc/claude-code``, the vsix
+        ImageVolume) are NOT here."""
         mounts: list[dict[str, Any]] = [
             # The worker ship image, read-only at the same path the dev container mounts it: the
             # sidecar's container command is EXEC_DAEMON_BINARY out of this volume.
-            {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_MOUNT_ROOT, "readOnly": True},
+            {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_BIN_DIR, "readOnly": True},
             {"name": "work", "mountPath": "/work"},
             # The same per-pod emptyDir the dev container mounts writable — read-only here, so
             # the dev container's worker stays the sole writer of /run/kubecoder/env-name. No

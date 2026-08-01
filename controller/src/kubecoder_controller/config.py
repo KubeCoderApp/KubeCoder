@@ -351,9 +351,15 @@ class GithubConfig(ConfigModel):
 
 
 class ImagesConfig(ConfigModel):
-    # The worker ship image, mounted read-only as a k8s ImageVolume at /opt/kubecoder in each env
-    # pod (D055/D121); the dev container launches the worker from /opt/kubecoder/bin/worker.
+    # The worker ship image, whose root IS the binaries directory; mounted read-only as a k8s
+    # ImageVolume at /opt/kubecoder/bin in each env pod (D055/D121), which is where the dev
+    # container's args[0] and every tool sidecar's exec-daemon command resolve.
     worker: str
+    # The vsix ship image, whose root carries the packaged VS Code extension (``extension.vsix``)
+    # and nothing else; mounted read-only at /opt/kubecoder/share on the DEV container only — the
+    # sibling directory the worker resolves off its own executable (D095). A separate image from
+    # ``worker`` so the extension stops riding into tool sidecars that never use it.
+    vsix: str
     # The local-home image whose root is `~/.local`'s contents; mounted as a k8s ImageVolume
     # at `$HOME/.local` so the kubelet distributes it instead of the home-seed init (D061).
     local_home: str

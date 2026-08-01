@@ -1,9 +1,9 @@
 // Package vscodeext resolves the packaged VS Code session-restore extension (slice 034) that the
 // worker installs into the per-pod VS Code server via `code tunnel --install-extension`. The `.vsix`
-// is shipped as a plain file in the worker's read-only ImageVolume (D121): the image is laid out
-// `bin/worker` + `share/extension.vsix`, mounted at /opt/kubecoder, so the running daemon (started
-// from bin/worker) finds the extension as the sibling ../share/extension.vsix of its own executable —
-// nothing hardcodes the mount path.
+// is shipped as a plain file in its own read-only ImageVolume (D121), a sibling of the binaries
+// one: the controller mounts the worker image at /opt/kubecoder/bin and the vsix image at
+// /opt/kubecoder/share, so the running daemon finds the extension as the sibling
+// ../share/extension.vsix of its own executable — nothing hardcodes the mount path.
 //
 // VsixPath computes that sibling from os.Executable() (behind an overridable seam) and reports whether
 // the file is actually present. The caller gates the install argv on that presence: a real image

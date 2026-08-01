@@ -139,6 +139,7 @@ SAMPLE_CONFIG: dict[str, Any] = {
     "github": {"apiBaseUrl": "https://api.github.com"},
     "images": {
         "worker": "registry:5000/kubecoder-worker:latest",
+        "vsix": "registry:5000/kubecoder-vsix:latest",
         "localHome": "registry:5000/kube-coder-dev-local-home:latest",
     },
     "nodes": {"srvk8s4": {"maxEnvironments": 2}},

@@ -34,6 +34,9 @@ from kubecoder_controller.podcomposer import (
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
     TOOL_SIDECARS_ANNOTATION,
+    VSIX_MOUNT_PATH,
+    VSIX_VOLUME_NAME,
+    WORKER_BIN_DIR,
     WORKER_MOUNT_ROOT,
     WORKER_VOLUME_NAME,
     CatalogUnavailable,
@@ -629,12 +632,14 @@ def test_dev_container_env_and_mounts() -> None:
 
     mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
     assert mounts["work"] == "/work"
-    # the worker ImageVolume mounted read-only at /opt/kubecoder (D121); no legacy worker-app mount
+    # the worker ImageVolume read-only at /opt/kubecoder/bin (D121); no legacy worker-app mount
     worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
-    assert worker_mount["mountPath"] == "/opt/kubecoder"
+    assert worker_mount["mountPath"] == "/opt/kubecoder/bin"
     assert worker_mount["readOnly"] is True
     assert "subPath" not in worker_mount
     assert "worker-app" not in mounts
+    # the vsix ImageVolume read-only at its ``share`` sibling (slice 104)
+    assert mounts["vsix"] == "/opt/kubecoder/share"
     # the single shared home + the three overlay tiers on top of it (all at $HOME/<dir>)
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
@@ -903,9 +908,9 @@ def test_worker_imagevolume_shape_and_mount() -> None:
     # TS-01-01/TS-01-02 (CT-01): the worker volume is an ImageVolume carrying an explicit
     # ``pullPolicy: Always`` (card 304 — the dev/prd tag split broke the implicit-Always premise
     # slice 011 relied on; folded into D145's slice-100 interim), no subPath, mirroring the
-    # local-home ImageVolume shape; its dev mount lands it read-only at /opt/kubecoder with no
-    # subPath. The deliberate divergence from the local-home mount: the worker mount carries
-    # readOnly: True, the local-home mount carries none.
+    # local-home ImageVolume shape; its dev mount lands it read-only at /opt/kubecoder/bin (slice
+    # 104 — the image root IS the bin directory) with no subPath. The deliberate divergence from
+    # the local-home mount: the worker mount carries readOnly: True, the local-home mount none.
     composed = _compose()
     vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
     dev = composed.pod["spec"]["containers"][0]
@@ -925,13 +930,54 @@ def test_worker_imagevolume_shape_and_mount() -> None:
     worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
     assert worker_mount == {
         "name": "worker",
-        "mountPath": "/opt/kubecoder",
+        "mountPath": "/opt/kubecoder/bin",
         "readOnly": True,
     }
+    assert worker_mount["mountPath"] == WORKER_BIN_DIR
+    # ...and that is exactly where the launched binary lives, so args[0] resolves inside the mount
+    assert dev["args"] == [f"{worker_mount['mountPath']}/worker"]
     # the local-home mount is unchanged and carries NO readOnly key (the binding divergence)
     local_mount = next(m for m in dev["volumeMounts"] if m["name"] == "home-local")
     assert "readOnly" not in local_mount
     assert "subPath" not in local_mount
+
+
+def test_vsix_imagevolume_is_dev_only_at_the_share_sibling() -> None:
+    # Slice 104 (R2/R3): the packaged extension ships as its OWN ImageVolume — reference
+    # images.vsix, the same explicit pullPolicy: Always the other two ImageVolumes carry, no
+    # subPath (silently ignored on this cluster) — mounted read-only at /opt/kubecoder/share, the
+    # sibling ../share/extension.vsix the worker resolves off its own executable. Both ends pinned
+    # as literals: the mount path is the bin mount's sibling, not the constants agreeing with
+    # themselves. It reaches the dev container and NO other container, minimal or parity, and no
+    # flag gates it.
+    composed = _compose_kaniko(
+        manifest_dict={**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, {"use": "kaniko"}]}
+    )
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols[VSIX_VOLUME_NAME] == {
+        "name": "vsix",
+        "image": {"reference": "registry:5000/kubecoder-vsix:latest", "pullPolicy": "Always"},
+    }
+
+    dev = composed.pod["spec"]["containers"][0]
+    vsix_mount = next(m for m in dev["volumeMounts"] if m["name"] == VSIX_VOLUME_NAME)
+    assert vsix_mount == {
+        "name": "vsix",
+        "mountPath": "/opt/kubecoder/share",
+        "readOnly": True,
+    }
+    assert vsix_mount["mountPath"] == VSIX_MOUNT_PATH
+    # the worker resolves the vsix as its executable's ``../share`` sibling — so the two mounts
+    # must be siblings under one parent, which is what makes the Go side need no seam
+    assert vsix_mount["mountPath"] == f"{WORKER_MOUNT_ROOT}/share"
+    assert WORKER_BIN_DIR == f"{WORKER_MOUNT_ROOT}/bin"
+
+    # nothing else carries it: not the parity sidecar, not the isolated build tool, not a
+    # service sidecar or init container
+    spec = composed.pod["spec"]
+    for container in [*spec["containers"][1:], *spec["initContainers"]]:
+        names = {m["name"] for m in container.get("volumeMounts", [])}
+        assert VSIX_VOLUME_NAME not in names, container["name"]
 
 
 # --- per-env persistent home-overlay tier (D096; TS-01) --------------------------------
@@ -1314,8 +1360,9 @@ def test_github_none_omits_gh_token() -> None:
 # The dev-container-exclusive base mounts a tool sidecar never carries. run-kubecoder left this
 # set in slice 119: tool-parity sidecars now mount it (read-only), so it is no longer dev-only.
 # The worker ImageVolume left it in slice 125: every tool sidecar mounts it, because the exec
-# daemon it runs as its container command comes from there.
-_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code"}
+# daemon it runs as its container command comes from there. The vsix ImageVolume JOINED it in
+# slice 104: only the dev container runs the VS Code tunnel that installs the extension.
+_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code", VSIX_VOLUME_NAME}
 # The base mounts excluded from the byte-equality home-stack parity subset (_home_stack): the
 # dev-only set, the worker ImageVolume (a binary delivery, not part of the home stack — asserted
 # on its own), and run-kubecoder, which BOTH roles mount but with different specs — writable
@@ -1480,7 +1527,8 @@ def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
     # .local now (and, since slice 119, run-kubecoder read-only; since slice 125, the worker
     # ImageVolume), and only the genuinely dev-container-exclusive mounts (env-config, state,
-    # /etc/claude-code) remain absent from the sidecar.
+    # /etc/claude-code, and — since slice 104 — the vsix ImageVolume) remain absent from the
+    # sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
@@ -1994,10 +2042,10 @@ def test_parity_sidecar_mounts_the_ship_image_where_its_daemon_argv_resolves() -
         mount = {m["name"]: m for m in sidecar["volumeMounts"]}[WORKER_VOLUME_NAME]
         assert mount == {
             "name": WORKER_VOLUME_NAME,
-            "mountPath": "/opt/kubecoder",
+            "mountPath": "/opt/kubecoder/bin",
             "readOnly": True,
         }
-        assert mount["mountPath"] == WORKER_MOUNT_ROOT  # D121, unchanged for parity sidecars
+        assert mount["mountPath"] == WORKER_BIN_DIR  # D121, the same path the dev container uses
         assert sidecar["command"][0] == "/opt/kubecoder/bin/cexecd"
         assert sidecar["command"][0].startswith(f"{mount['mountPath']}/")
 
@@ -2114,7 +2162,8 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
     dev = _compose().pod["spec"]["containers"][0]
     ordered = [(m["name"], m["mountPath"]) for m in dev["volumeMounts"]]
     expected_head = [
-        ("worker", "/opt/kubecoder"),
+        ("worker", "/opt/kubecoder/bin"),
+        ("vsix", "/opt/kubecoder/share"),
         ("env-config", "/etc/kubecoder"),
         ("work", "/work"),
         ("state", "/var/lib/kubecoder-worker"),
@@ -3244,8 +3293,8 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
 
 def test_kaniko_sidecar_root_image_command_restartpolicy() -> None:
     # TS-03-01 (CT-04): a {use: kaniko} selector composes a sidecar with the catalog image verbatim,
-    # the exec daemon as its command — at the ship image's ROOT-level cexecd symlink, under the
-    # /kubecoderenvtools prefix and never .../bin/bin/cexecd — restartPolicy Always,
+    # the exec daemon as its command — at the ship image root's cexecd (slice 104: that root IS the
+    # bin directory), under the /kubecoderenvtools prefix — restartPolicy Always,
     # and securityContext {runAsUser:0} sourced from the RAW container securityContext, not a
     # controller-set uid. The daemon runs as root here and chmods its socket, which is what lets the
     # uid-1000 client connect.
@@ -3266,8 +3315,8 @@ def test_kaniko_sidecar_mounts_exactly_the_five_isolated_mounts() -> None:
     # /busybox; the relocated build.sh subPath read-only under /kubecoderenvtools/tools; the worker
     # ship image read-only at /kubecoderenvtools/bin; and its own socket emptyDir at
     # /kubecoderenvtools/var. Everything a repeat build touches is a mount (kaniko --cleanup deletes
-    # the ephemeral root fs). The three /kubecoderenvtools paths are SIBLINGS: neither `var` nor
-    # `tools` exists in the ship image root, so neither could be a mountpoint inside it.
+    # the ephemeral root fs). The three /kubecoderenvtools paths are SIBLINGS: the ship image root
+    # holds only binaries, so neither `var` nor `tools` could be a mountpoint inside it.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     mounts = {m["name"]: m for m in sidecar["volumeMounts"]}
     assert set(mounts) == {
@@ -3295,7 +3344,8 @@ def test_kaniko_sidecar_mounts_exactly_the_five_isolated_mounts() -> None:
         "mountPath": BUILD_TOOL_WORKER_MOUNT_PATH,
         "readOnly": True,
     }
-    assert mounts[WORKER_VOLUME_NAME]["mountPath"] != WORKER_MOUNT_ROOT  # the gated prefix
+    # the gated prefix: never the /opt/kubecoder tree the dev + parity containers mount it under
+    assert mounts[WORKER_VOLUME_NAME]["mountPath"] not in {WORKER_MOUNT_ROOT, WORKER_BIN_DIR}
     assert mounts["execsock-kaniko"] == {
         "name": "execsock-kaniko",
         "mountPath": BUILD_TOOL_SOCKET_DIR,
