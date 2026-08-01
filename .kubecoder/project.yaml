@@ -13,8 +13,8 @@
 # these verbs call (worker/scripts/package-extension.sh) stay cexec-free, because
 # Jenkins runs the same scripts and has neither `cexec` nor `kc`.
 #
-# Not wired up on purpose: the six container images. CI builds them with
-# `helmCharts.kaniko(...)`, there is no local docker-build chain to port, and six
+# Not wired up on purpose: the seven container images. CI builds them with
+# `helmCharts.kaniko(...)`, there is no local docker-build chain to port, and seven
 # kaniko builds in the default `kc project build` sweep would make the sweep too
 # slow to be a per-task gate. Build one by hand when a Dockerfile changes:
 #   cexec kaniko build.sh --context=/work/KubeCoder --dockerfile=worker/Dockerfile \

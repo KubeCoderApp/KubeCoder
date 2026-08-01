@@ -57,8 +57,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         }
 
         // Package the VS Code session-restore extension (slice 034 / D121, BLD-01) BEFORE the kaniko
-        // worker-image build — the scratch worker Dockerfile COPYs worker/build/extension.vsix into
-        // the image at share/extension.vsix (it is shipped as a plain image file, NOT Go-embedded; the
+        // vsix-image build — the scratch vscode-extension/Dockerfile COPYs worker/build/extension.vsix
+        // to the root of its own ship image (it is shipped as a plain image file, NOT Go-embedded; the
         // worker locates it at runtime relative to its own executable and gates --install-extension on
         // its existence). worker/scripts/package-extension.sh is the single source (the same command
         // run locally); CI stamps the version from the build number so every image carries a distinct,
@@ -141,6 +141,18 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                 helmCharts.kaniko("worker/Dockerfile", ".", [
                     "registry:5000/kubecoder-worker:dev-${currentBuild.number}",
                     "registry:5000/kubecoder-worker:dev-latest",
+                ])
+            }
+        }
+
+        // The packaged extension ships as its OWN scratch ImageVolume, separate from the worker
+        // binaries image (slice 104): one file at the image root, mounted on the dev container only.
+        // It builds from the same staged worker/build/extension.vsix the packaging stage produced.
+        stage('Build kubecoder-vsix') {
+            container('kaniko') {
+                helmCharts.kaniko("vscode-extension/Dockerfile", ".", [
+                    "registry:5000/kubecoder-vsix:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-vsix:dev-latest",
                 ])
             }
         }
