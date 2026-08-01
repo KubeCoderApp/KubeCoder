@@ -3,8 +3,10 @@
 // GET /projects and POST /projects/{verb} endpoints can list every repo's components and run a
 // curated verb (setup/build/test/lint) in each. `kc project` is cwd-bound — it reads exactly one
 // `.kubecoder/project.yaml` at the process cwd with no tree-walk — so this package sets cwd = each
-// repo root per invocation, iterating WorkerEnvConfig.repoDirs exactly as internal/cwds iterates
-// them for launch-cwd discovery.
+// repo root per invocation, over the manifest's declared repo dirs alone (WorkerEnvConfig.repoDirs,
+// in configured order). Launch-cwd discovery (internal/cwds) is the wider of the two since D104: it
+// also scans the work root, so a repo cloned into a running pod is a launch folder but NOT a
+// fan-out target.
 //
 // Every external effect (the manifest byte source, the subprocess runner, the working directory)
 // stays an injectable projectcli.Deps seam, so the fan-out is unit-tested with fakes — no real

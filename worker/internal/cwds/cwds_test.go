@@ -345,6 +345,26 @@ func TestDiscover_UnreadableWorkRoot_ManifestReposSurvive(t *testing.T) {
 	}
 }
 
+// The dirSeam contract is "the names in ANY order", which leaves an implementation free to hand back
+// a slice it still owns: Discover sorts a copy and leaves the seam's own listing untouched.
+func TestDiscover_DoesNotReorderTheDirSeamListing(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/zeta"] = []string{"a"}
+	g.files["/work/zeta"] = []string{"CLAUDE.md"}
+	g.heads["/work/alpha"] = []string{"b"}
+	g.files["/work/alpha"] = []string{"CLAUDE.md"}
+
+	dirs := fakeDirs{"/work": {"zeta", "alpha"}}
+	d := newWith("/work", nil, g, dirs)
+
+	if got, want := d.Discover(), []string{"alpha", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Discover() = %v, want %v", got, want)
+	}
+	if got, want := dirs["/work"], []string{"zeta", "alpha"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("dirSeam listing after Discover() = %v, want the unmodified %v", got, want)
+	}
+}
+
 // TS-02-01 (WK-02): an UNCHANGED HEAD reuses the cached candidate list — ListTracked runs EXACTLY
 // ONCE across two discoveries (cache hit on the second) while HeadRev runs on both.
 func TestCache_UnchangedHead_SkipsLsFilesRescan(t *testing.T) {

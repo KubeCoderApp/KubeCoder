@@ -182,14 +182,18 @@ func (d *Discoverer) Discover() []string {
 
 // discovered lists the work root's immediate subdirectory names, sorted by name — the ruled order of
 // the discovered half of the candidate list. An unreadable work root contributes no extras and never
-// errors the scan.
+// errors the scan. The sort runs on a COPY: dirSeam promises the names "in any order", which leaves
+// an implementation free to hand back a slice it still owns, and re-ordering that in place would
+// mutate the caller's state.
 func (d *Discoverer) discovered() []string {
 	names, err := d.dirs.ListDirs(d.workRoot)
 	if err != nil {
 		return nil
 	}
-	sort.Strings(names)
-	return names
+	sorted := make([]string, len(names))
+	copy(sorted, names)
+	sort.Strings(sorted)
+	return sorted
 }
 
 // scan returns one root's rendered candidates, serving and refreshing the HEAD-keyed cache. Callers
