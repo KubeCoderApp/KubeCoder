@@ -83,34 +83,32 @@ additionally needs its nav row in `manual/mkdocs.yml` — an un-navved page fail
 ## Packaging and delivery
 
 The worker ships as a self-contained **`scratch` image** that is mounted, never run — no OS userland,
-no `ENTRYPOINT`, no `EXPOSE`. Its layout, all at the image root:
+no `ENTRYPOINT`, no `EXPOSE`. The image root **is** the binaries directory, so a mount of the image
+is a mount of `bin`. Its whole layout:
 
 | Path | What |
 | --- | --- |
-| `bin/worker` | the static binary, built `CGO_ENABLED=0 GOFLAGS=-trimpath -ldflags="-s -w"` |
-| `bin/cexec` | a **relative** symlink to `worker`, baked at build time |
-| `bin/cexecd` | a **relative** symlink to `worker`, baked at build time |
-| `bin/kc` | a **relative** symlink to `worker`, baked at build time |
-| `cexecd` | a **relative** symlink to `bin/cexecd`, at the image root |
-| `share/extension.vsix` | the packaged VS Code extension ([vscode-extension.md](vscode-extension.md)) |
+| `worker` | the static binary, built `CGO_ENABLED=0 GOFLAGS=-trimpath -ldflags="-s -w"` |
+| `cexec` | a **relative** symlink to `worker`, baked at build time |
+| `cexecd` | a **relative** symlink to `worker`, baked at build time |
+| `kc` | a **relative** symlink to `worker`, baked at build time |
 
-The controller mounts that image into the env pod as a read-only Kubernetes **ImageVolume at
-`/opt/kubecoder`** (D121) — on the dev container and on every parity tool sidecar — and launches
+The controller mounts that image into the env pod as a read-only Kubernetes **ImageVolume** (D121) at
+two paths: `/opt/kubecoder/bin` on the dev container and on every parity tool sidecar, and
+`/kubecoderenvtools/bin` on the isolated build tool, whose daemon therefore resolves at
+`/kubecoderenvtools/bin/cexecd` straight from the image root
+([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). It launches
 `/opt/kubecoder/bin/worker` from the dev container with `/opt/kubecoder/bin` on PATH, which is where
 the operator's `kc …` and `cexec …` invocations resolve the symlinks. The mount root, the launched
 argv[0] and the PATH lead all derive from one controller constant, so they cannot drift; the
 composition side is [pod-composition.md](../../controller/docs/kubernetes/pod-composition.md).
 
-The **root-level `cexecd`** exists for the one container that mounts this image somewhere else: the
-isolated build tool takes the image root at `/kubecoderenvtools/bin`, so the entry is what makes its
-daemon resolve at `/kubecoderenvtools/bin/cexecd`
-([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)).
+Every symlink target is a **bare relative path** — `worker` — never an absolute one, so the links are
+mount-path-agnostic and a tree `COPY` into the scratch stage preserves them (a per-file `COPY` of a
+symlink would dereference it).
 
-Every symlink target is a **bare relative path** — `worker`, `bin/cexecd` — never an absolute one, so
-the links are mount-path-agnostic and a tree `COPY` into the scratch stage preserves them (a per-file
-`COPY` of a symlink would dereference it). The `.vsix` rides in from the build context; the build
-context is the repo **root**, so `scripts/package-extension.sh` must have run first — a build with no
-prior packaging hard-fails at the `COPY`.
+The packaged VS Code extension is **not** in this image; it ships as its own
+([vscode-extension.md](vscode-extension.md)).
 
 The dev container *image* the worker runs inside is built separately (in the DockerImages repo); the
 worker only relies on `git`, `tmux`, `jq`, `curl` and the VS Code `code` CLI being present there.

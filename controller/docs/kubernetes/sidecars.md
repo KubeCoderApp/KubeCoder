@@ -86,10 +86,11 @@ exec` — resolves the same identity, `HOME`, home contents and runtime-socket n
 only by which binaries the image ships. Both authoring forms compose the same stack through one
 shared helper, so parity cannot drift between them:
 
-- **The worker ship ImageVolume, read-only at the same `/opt/kubecoder`** the dev container mounts
-  it at (D121, [worker-delivery.md](worker-delivery.md)) — that is where the exec daemon this
+- **The worker ship ImageVolume, read-only at the same `/opt/kubecoder/bin`** the dev container
+  mounts it at (D121, [worker-delivery.md](worker-delivery.md)) — that is where the exec daemon this
   sidecar runs as its container command comes from, so the mount and the composed argv have to agree
-  or the container cannot start.
+  or the container cannot start. The vsix ImageVolume is **not** part of parity: it is
+  dev-container-only, since no sidecar runs the tunnel that installs the extension.
 - **The full home stack** — the shared `home` base, the `.local` ImageVolume, every per-env
   persistent overlay, and the read-only per-file kubeconfig projections
   ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for both roles, so the tool's
@@ -110,7 +111,7 @@ shared helper, so parity cannot drift between them:
 The pod's `shareProcessNamespace` completes the likeness ([pod-composition.md](pod-composition.md)).
 The dev-container-exclusive mounts are deliberately not here.
 
-A catalog toolchain declaring both `buildScript` and `busyboxShareImage` is an **isolated build
+A catalog toolchain declaring `minimal: true` is an **isolated build
 tool** and composes a root `/work`-only shape *instead of* this stack — none of the home stack,
 `HOME`, platform block, `/run/kubecoder`, shared `/tmp`, kubeconfig, catalog secret or `/dev/shm`.
 That shape, its share-init and its run properties are [build-toolchains.md](build-toolchains.md)

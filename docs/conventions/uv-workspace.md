@@ -59,8 +59,8 @@ There is no per-member ruff or pytest section to keep in sync:
 
 ## One image per deployable
 
-CI builds **six images** with kaniko, one stage each (D053). Four have a workspace member or the Go
-module behind them:
+CI builds **seven images** with kaniko, one stage each (D053). Five have a workspace member, the Go
+module or the extension subproject behind them:
 
 | Image | Dockerfile | Ships as |
 | --- | --- | --- |
@@ -68,6 +68,7 @@ module behind them:
 | `kubecoder-bot` | `bot/Dockerfile` | the `kubecoder-bot` Deployment |
 | `kubecoder-mcp` | `mcp-server/Dockerfile` | the `kubecoder-mcp` Deployment |
 | `kubecoder-worker` | `worker/Dockerfile` | **not** a Deployment — a read-only ImageVolume mounted into every env pod ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md), D121) |
+| `kubecoder-vsix` | `vscode-extension/Dockerfile` | likewise an ImageVolume, carrying the packaged extension and nothing else, on the dev container only |
 
 Two carry no application code and have no member behind them:
 
@@ -81,10 +82,11 @@ Both ride *in* the controller's pod as sidecars, so both must be in the registry
 rolls. So must that pod's fourth container, `kube-coder-tunnel-reclaim` — which is **not** built
 here: it, the env-pod dev image and the toolchain images are built in `/work/DockerImages`.
 
-The **vscode-extension** produces no image of its own. CI packages it to a VSIX
-(`worker/scripts/package-extension.sh`, versioned from the build number) *before* the worker image
-build, and `worker/Dockerfile` `COPY`s it to `/share/extension.vsix` — so it ships inside the worker
-image and reaches an env pod through the same ImageVolume.
+The **vscode-extension**'s image is packaged in two steps by two subprojects: CI runs
+`worker/scripts/package-extension.sh` (versioned from the build number) to stage a VSIX under
+`worker/build/`, and `vscode-extension/Dockerfile` then `COPY`s that staged file to the image root.
+The two live in different subprojects — the packaging script under `worker/`, the Dockerfile beside
+the extension source — so a build with no prior packaging run hard-fails at the `COPY`.
 
 Building an image does not by itself roll a release; the deploy paths and their hazards are
 [deploy-operations.md](../operations/deploy-operations.md).

@@ -13,22 +13,26 @@ is [storage-and-metadata.md](../state/storage-and-metadata.md). Every hostPath v
 
 ## The dev container's base mounts
 
-Six mounts, in the order the composer emits them:
+Seven mounts, in the order the composer emits them:
 
 | Mount | Volume | What it is |
 | --- | --- | --- |
-| `/opt/kubecoder` (read-only) | worker ImageVolume | the worker binary ([worker-delivery.md](worker-delivery.md), D121) |
+| `/opt/kubecoder/bin` (read-only) | worker ImageVolume | the worker binaries ([worker-delivery.md](worker-delivery.md), D121) |
+| `/opt/kubecoder/share` (read-only) | vsix ImageVolume | the packaged VS Code extension (D095) |
 | `/etc/kubecoder` | the env ConfigMap | the worker input contract ([env-configmap.md](env-configmap.md), D003) |
 | `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
 | `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
 | `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble (D137) |
 
+`/opt/kubecoder` itself is not a mount — it is an ordinary directory of the dev image holding those
+two ImageVolumes as siblings.
+
 Three are shared onward. Every tool sidecar mounts `/work` identically, `/run/kubecoder`
 **read-only** — so the dev container's worker stays the single writer of the env-name file while a
-tool prompt can still read it — and the worker ImageVolume read-only at the same `/opt/kubecoder`,
-which is where its exec daemon comes from ([sidecars.md](sidecars.md)). `state`, `/etc/kubecoder` and
-`/etc/claude-code` reach nothing else.
+tool prompt can still read it — and the worker ImageVolume read-only at the same `/opt/kubecoder/bin`,
+which is where its exec daemon comes from ([sidecars.md](sidecars.md)). The vsix volume, `state`,
+`/etc/kubecoder` and `/etc/claude-code` reach nothing else.
 
 The dev container additionally mounts **one socket `emptyDir` per selected isolated build tool**, at
 `/run/kubecoder-exec/<use>` — without it `cexec` could not reach that tool's daemon at all. Parity
@@ -98,7 +102,7 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 
 ## Volume names are disjoint by construction
 
-The fixed names (`worker`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
+The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
 `home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `busybox-`/`build-script-`/`execsock-` for an isolated
 build tool) cannot collide, because each derived name is built from an already-unique service name,

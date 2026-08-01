@@ -48,11 +48,19 @@ not `cexec` targets ([exec-socket.md](../../../worker/docs/exec-socket.md)).
 
 ## The isolated build-tool composition
 
-A `ToolchainConfig` declaring **both** `buildScript` (the chart ConfigMap holding `build.sh`) and
-`busyboxShareImage` (the image whose busybox is copied into the shared `/busybox` volume — an upstream
-`busybox:musl`, never via `registry:5000`) is an **isolated build tool**: the composer emits the
-`/work`-only kaniko shape rather than the D117 parity shape. Declaring exactly one of the pair refuses
-startup — an incompletely-declared isolated tool.
+A `ToolchainConfig` declaring **`minimal: true`** is an **isolated build tool**: the composer emits
+the `/work`-only kaniko shape rather than the D117 parity shape. The posture is **declared, never
+inferred** — every gate below reads that one boolean, so the whole minimal-tool apparatus is the
+field, its startup guard and the branches keyed on it, and a future BuildKit landing deletes them
+together rather than unpicking a predicate from the parity paths. `minimal` names the declaration;
+"isolated" names the composed shape it selects.
+
+The two **feature fields** it consumes carry data rather than the signal: `buildScript` (the chart
+ConfigMap holding `build.sh`) and `busyboxShareImage` (the image whose busybox is copied into the
+shared `/busybox` volume — an upstream `busybox:musl`, never via `registry:5000`). The startup guard
+runs both ways: `minimal: true` missing either field refuses startup, and either field on a
+toolchain that is not `minimal` refuses startup too, because nothing on a parity toolchain reads
+them.
 
 Everything below is gated on the toolchain being **selected** by the manifest **and present in the
 catalog**: a deployment or manifest that does not select it composes byte-for-byte identically, and so
@@ -98,11 +106,11 @@ The three mounts above that are not `/work` or `/busybox` share an operator-chos
 prefix, so this minimal container's paths cannot collide with anything a build wants to write. They
 are **siblings** under it — `bin` (the ship image), `var` (the socket) and `tools` (`build.sh`) —
 never nested inside one another, because a mount nests inside an ImageVolume only where the
-mountpoint already exists in the image root, and the ship image is `scratch`
-([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)). Narrowing the ship mount to the
-image's own `bin/` is no option either: this cluster silently ignores `subPath` on an ImageVolume. So
-the whole image root lands at `/kubecoderenvtools/bin` and the daemon resolves there through the
-root-level `cexecd` symlink the ship image bakes for exactly this mount
+mountpoint already exists in the image root, and the ship image's root carries only the binaries
+([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)). Narrowing the ship mount is no
+option either: this cluster silently ignores `subPath` on an ImageVolume. Neither is needed — the
+ship image's root **is** its `bin` directory, so mounting it whole at `/kubecoderenvtools/bin` puts
+`cexecd` directly under that path, the same shape the dev container gets one level up
 ([worker-delivery.md](worker-delivery.md)).
 
 The prefix is gated to this container. The socket `emptyDir` (`execsock-<use>`) is the one volume

@@ -17,19 +17,23 @@ and again with `subPath: etc` — both listed the full image root, and `/proc/se
 each with source root `/`, where an honoured `subPath` would read `/etc`. ImageVolume itself works
 here; only the narrowing is broken in the CRI image-volume path.
 
-The consequence: **KubeCoder never puts a `subPath` on an ImageVolume.** It composes two images this
-way, and each mount lands the whole image root and reaches its content by the in-image path instead —
+The consequence: **KubeCoder never puts a `subPath` on an ImageVolume.** It composes three images
+this way, and each mount lands the whole image root —
 
-- the **worker ship image**, at `/opt/kubecoder` on the dev container and every parity tool sidecar
-  (D121) and at `/kubecoderenvtools/bin` on an isolated build tool, referenced as `bin/worker`,
-  `bin/cexec`, `bin/cexecd`, `bin/kc`, the root-level `cexecd` and `share/extension.vsix`
+- the **worker ship image**, whose root is the binaries directory (`worker` plus the `cexec` /
+  `cexecd` / `kc` symlinks), at `/opt/kubecoder/bin` on the dev container and every parity tool
+  sidecar (D121) and at `/kubecoderenvtools/bin` on an isolated build tool
   ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md));
+- the **vsix ship image**, whose root holds `extension.vsix` alone, at `/opt/kubecoder/share` on the
+  dev container (D095);
 - the **local-home image** at `$HOME/.local` (D075), where `.local/bin/claude` lives
   ([home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md)).
 
-Any future ImageVolume must be laid out so the needed path is reachable from the image **root**, and
-a container that mounts it somewhere other than the canonical root needs its own root-level entry —
-which is why the ship image bakes `cexecd` at the root as well as under `bin/`.
+Any future ImageVolume must be laid out so **the image root is exactly what the mount path should
+contain**. That is the rule the worker and vsix images follow rather than working around: the
+binaries image root *is* `bin`, so both of its very different mount paths get the same correct
+directory, and the extension needs a directory of its own precisely because it belongs at a
+different path.
 
 The quirk is specific to the image-volume path. `subPath` works normally on the volume types
 KubeCoder does narrow: the per-file kubeconfig Secret projections, the samba config files, and the
@@ -48,8 +52,10 @@ over an existing directory, both mount fine. The same ConfigMap as a `subPath` *
 does not exist fails with the identical error.
 
 This is what forces the isolated build tool's three `/kubecoderenvtools` mounts to be **siblings**
-rather than nested under the ship-image mount: that image is `scratch` and carries only `bin/` and
-`share/` ([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)).
+rather than nested under the ship-image mount: that image is `scratch` and its root carries only the
+worker binaries ([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). The
+same rule is why `/opt/kubecoder` on the dev container is an ordinary directory of the dev image
+holding two sibling ImageVolume mounts, rather than a mount with volumes nested inside it.
 
 ## `registry:5000` holds only the operator's own images
 
@@ -58,8 +64,8 @@ It holds only the operator's own images — their apps plus a few custom base im
 is simply not there: `registry:5000/busybox` returns `NAME_UNKNOWN`, and the catalog
 (`curl http://registry:5000/v2/_catalog` from an in-cluster pod) is all homelab-specific repos.
 KubeCoder's own images come from it — the four controller-pod containers, the bot, the MCP adapter,
-the worker ship image, the dev and local-home images, the toolchain images and samba are all
-`registry:5000/<image>`.
+the worker and vsix ship images, the dev and local-home images, the toolchain images and samba are
+all `registry:5000/<image>`.
 
 The node **can** reach upstream registries directly, so the rule when authoring any pod spec, catalog
 entry or env manifest is: **reference a general base image by its upstream source, never through

@@ -54,9 +54,10 @@ The remaining fields are declared here and consumed elsewhere:
   `/dev/shm`) mirror the inline `ManifestTool` fields exactly (D117), so a curated toolchain gains
   the same tool-container parity knobs a repo-private one has.
 - **`shell`** (default `"bash"`) and **`skipParityChecks`** are the per-tool run properties
-  delivered to the worker's `cexec`, and **`buildScript`** plus **`busyboxShareImage`** are the
-  isolated-build-tool pair that flips the entry from the parity shape to the `/work`-only build
-  shape (D144). All four: [build-toolchains.md](../kubernetes/build-toolchains.md).
+  delivered to the worker's `cexec`; **`minimal`** (default `false`) is the declaration that flips
+  the entry from the parity shape to the `/work`-only build shape, and **`buildScript`** plus
+  **`busyboxShareImage`** are the two feature fields that shape consumes (D144). All five:
+  [build-toolchains.md](../kubernetes/build-toolchains.md).
 
 ## Catalog entries are validated at load
 
@@ -70,8 +71,9 @@ rather than at pod composition:
   a mistake, not a synonym for absent);
 - `shell` is non-blank, since `cexec` would otherwise run the remote command under an empty login
   shell;
-- `buildScript` and `busyboxShareImage` are declared **together** — exactly one of them is an
-  incompletely-declared isolated tool;
+- `minimal: true` carries **both** `buildScript` and `busyboxShareImage`, and neither appears
+  without it — a half-declared minimal tool and a parity toolchain carrying fields nothing reads are
+  both refused;
 - `container.env`, if present, is a list of mappings each carrying a non-empty string `name`. The
   parity composer merges the controller's authoritative env block by iterating that list and reading
   `entry["name"]`, so guarding the shape here turns an opaque composition-time crash into a startup

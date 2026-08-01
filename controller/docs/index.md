@@ -150,8 +150,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, the per-in-use instruction
   projection (D147), and the `tool-activation.json` second key.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
-  read-only `scratch` ImageVolume with no staging init (D121), its layout and the two mount roots
-  the image lands at, and every config-image container declaring `imagePullPolicy: Always` (D145).
+  read-only `scratch` ImageVolume with no staging init (D121), the image root that *is* `bin` and
+  the two paths it lands at, the VS Code extension as a second dev-container-only ImageVolume
+  (D095), and every config-image container declaring `imagePullPolicy: Always` (D145).
 - [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
   mounts and which are shared onward, shared runtime scratch and the exec sockets in it, service
   data, the shared-repo overmounts (D122), why no container holds a Kubernetes credential (D136),
@@ -170,9 +171,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   and the samba sidecar.
 - [kubernetes/build-toolchains.md](kubernetes/build-toolchains.md) — the isolated build tool (D144):
   the `shell` / `skipParityChecks` run properties, the per-tool activation channel and the
-  `execSocket` that decides reachability, the kaniko sidecar's five mounts under the
-  `/kubecoderenvtools` prefix, the busybox share-init, the build-script ConfigMap, and reserved
-  names.
+  `execSocket` that decides reachability, the `minimal: true` declaration every gate reads and the
+  two feature fields it requires, the kaniko sidecar's five mounts under the `/kubecoderenvtools`
+  prefix, the busybox share-init, the build-script ConfigMap, and reserved names.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
   per-cluster write grants (D085).

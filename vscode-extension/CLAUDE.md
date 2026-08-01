@@ -40,8 +40,8 @@ Before changing how a panel is created or identified, read
 shell, and the double-open guard keys on an injected env value rather than the tab title. Both are
 load-bearing and easy to undo by accident.
 
-The worker owns the other half of this feature — packaging, image layout, resolution, install, and
-the `kc session attach` subcommand itself. Link to
+The worker owns the other half of this feature — packaging, delivery into the pod, resolution,
+install, and the `kc session attach` subcommand itself. Link to
 [`../worker/docs/vscode-extension.md`](../worker/docs/vscode-extension.md); do not restate it.
 
 ## Testing

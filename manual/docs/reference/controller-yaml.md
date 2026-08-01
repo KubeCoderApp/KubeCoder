@@ -76,7 +76,7 @@ declares `imagePullPolicy: Always`.** The catalog's images float on mutable tags
 node that already holds a layer keeps serving a stale rebuild indefinitely. It is written on every
 profile `mainContainer` and every service and toolchain `container` — including the ones whose tag
 would already imply it, so that the full set is greppable. Add it to any new profile, service or
-toolchain entry. The two [`images`](#images) references are deliberately outside this: they are
+toolchain entry. The [`images`](#images) references are deliberately outside this: they are
 image volumes, not containers, and have no such key.
 
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
@@ -87,12 +87,13 @@ start — logging the problem and exiting — when:
 - any toolchain `container` declares `command` or `args` — in any form, an empty list included.
   KubeCoder composes every tool sidecar's command itself (see [`toolchains`](#toolchains));
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
-  `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and both of its
+  `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
   and `nodes` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
-- a toolchain declares only one of `buildScript` / `busyboxShareImage`, a blank `shell`, a
+- a toolchain sets `minimal: true` without both `buildScript` and `busyboxShareImage`, or sets
+  either of those two without `minimal: true`; or a toolchain has a blank `shell`, a
   non-positive `shmSize`, an `activationWrapper` that is empty or whose first element is blank, or a
   `container.env` that is not a list of entries each carrying a non-empty `name`;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
@@ -235,7 +236,7 @@ toolchains:
     shell: bash                       # the login shell cexec runs commands under
     skipParityChecks: false           # true silences cexec's passwd/HOME warnings
 
-  kaniko:                             # an isolated build toolchain
+  kaniko:                             # a minimal (isolated) build toolchain
     container:
       image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
       imagePullPolicy: Always
@@ -244,7 +245,8 @@ toolchains:
         limits: { memory: 4Gi }
     shell: sh
     skipParityChecks: true
-    buildScript: kubecoder-kaniko-build   # these two are declared TOGETHER or not at all
+    minimal: true                         # this flag, and only this flag, picks the stripped shape
+    buildScript: kubecoder-kaniko-build   # the two fields `minimal: true` requires
     busyboxShareImage: busybox:musl
 
 # Which GitHub namespaces environments may be created from.
@@ -271,6 +273,7 @@ github:
 
 images:
   worker: registry:5000/kubecoder-worker:latest                  # REQUIRED
+  vsix: registry:5000/kubecoder-vsix:latest                      # REQUIRED
   localHome: registry:5000/kube-coder-dev-local-home:latest      # REQUIRED
 
 # OPTIONAL. Present = every environment pod gets a Samba share of its /work.
@@ -493,8 +496,9 @@ Like `services`, the block is **optional** and defaults to empty.
 | `shmSize` | the size of the sidecar's `/dev/shm`, e.g. `1Gi`. Default: none (the 64 MB Kubernetes default) |
 | `shell` | the login shell `kc cexec` runs commands under. Default: `bash` |
 | `skipParityChecks` | `true` silences `kc cexec`'s advisory passwd/HOME warnings. Default: `false` |
-| `buildScript` | a ConfigMap whose `build.sh` is mounted executable at `/kubecoderenvtools/tools/build.sh` |
-| `busyboxShareImage` | the image whose busybox is copied into the shared `/busybox` volume |
+| `minimal` | `true` composes this toolchain as a stripped **isolated build tool** instead of an ordinary tool sidecar. Default: `false` |
+| `buildScript` | a ConfigMap whose `build.sh` is mounted executable at `/kubecoderenvtools/tools/build.sh`. Required with `minimal: true`, refused without it |
+| `busyboxShareImage` | the image whose busybox is copied into the shared `/busybox` volume. Required with `minimal: true`, refused without it |
 
 **You do not give a toolchain a command.** KubeCoder replaces the image's own command with the
 small agent that serves `kc cexec` for that container — which is both what keeps the sidecar running
@@ -538,11 +542,15 @@ Two more rules:
 path *inside the toolchain image* — it is not sourced, and a blank first element refuses startup.
 **`shmSize`**, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
 
-**`buildScript` and `busyboxShareImage` are declared together or not at all** — declaring exactly
-one refuses startup. Present together, they mark the toolchain as an **isolated build tool** and
-change how it is composed: it gets `/work`, the busybox share and `build.sh`, and none of the home
-stack, kubeconfig or shared `/tmp` the other tool sidecars carry. That is the shape an image builder
-wants and nothing else does.
+**`minimal: true` is what makes a toolchain an isolated build tool**, and it is the only thing that
+does. It changes how the sidecar is composed: it gets `/work`, the busybox share and `build.sh`, and
+none of the home stack, `HOME`, `KUBECODER_*` variables, kubeconfig or shared `/tmp` the other tool
+sidecars carry, and it always runs in `/work`. That is the shape an image builder wants and nothing
+else does.
+
+`buildScript` and `busyboxShareImage` are the two things that shape needs, so **the three keys travel
+together**: `minimal: true` without both of them refuses startup, and either of them on a toolchain
+that is not `minimal` refuses startup too — nothing would read them there.
 
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
 default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment.
@@ -615,15 +623,16 @@ Default `https://api.github.com`; change it for a GitHub Enterprise deployment.
 
 ### `images`
 
-The two platform images every environment pod gets, independently of its profile. The block is
-**required**, and so is each of its two keys.
+The three platform images every environment pod gets, independently of its profile. The block is
+**required**, and so is each of its three keys.
 
 | Key | Meaning |
 | --- | --- |
 | `worker` | the image carrying KubeCoder's in-pod agent and the `kc` command line. **Required** |
+| `vsix` | the image carrying KubeCoder's VS Code extension, which the tunnel installs for you. **Required** |
 | `localHome` | the image whose contents become `~/.local` in every environment. **Required** |
 
-Both are mounted as Kubernetes **image volumes** rather than run as containers, so they are
+All three are mounted as Kubernetes **image volumes** rather than run as containers, so they are
 references, not container specs — there is no `resources` and no `imagePullPolicy` to write here.
 
 ### `samba`

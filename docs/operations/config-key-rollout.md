@@ -76,7 +76,7 @@ triggered, so one of the two intermediate states is always a controller that ref
 Splitting the work *relocates* the window to promotion time; it does not remove it.
 
 **Least bad is the chart push first, then `Deploy-PRD`.** Both orderings crashloop the new
-ReplicaSet while the old pod keeps serving, but promotion additionally moves all six `prd-latest`
+ReplicaSet while the old pod keeps serving, but promotion additionally moves all seven `prd-latest`
 tags — including the worker, which env pods bind at pull time from that mutable tag
 ([deploy-operations.md](deploy-operations.md)). Promoting into a prd whose controller cannot boot
 therefore means any env pod recreated in the window pulls the **new** worker against the **old**

@@ -17,6 +17,7 @@ to mint one.
 | Base URL | `https://kubecoder-dev.home` | `https://kubecoder.home` |
 | Control-plane image tags | `:dev-latest` | `:prd-latest` |
 | Worker ImageVolume tag | `kubecoder-worker:dev-latest` | `kubecoder-worker:prd-latest` |
+| Vsix ImageVolume tag | `kubecoder-vsix:dev-latest` | `kubecoder-vsix:prd-latest` |
 | `maxEnvironments` on srvk8s4 | 2 | 5 |
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
@@ -57,7 +58,7 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   samba image, and the controller pod's `kube-coder-tunnel-reclaim` sidecar. None of them is
   stage-split: both stages name the same floating tag, and the DockerImages job builds `:latest`
   (or a matrix tag) and then triggers the same target-state deploy. **A DockerImages build reaches
-  dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the six
+  dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the seven
   images `KubeCoder/Build-Main` produces.
 - **The samba credential**, `shared/samba/users#pvginkel` — stage-independent, with no dev twin.
 

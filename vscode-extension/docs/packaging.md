@@ -1,8 +1,9 @@
 # Packaging the .vsix
 
 How this subproject becomes a `.vsix`, and where the boundary sits between this scope and the
-worker's. The build rules are owned here; everything that happens to the artifact after it is built
-— staging, image layout, resolution, install — is the **worker's**, documented in
+worker's. The build rules and the ship image's `Dockerfile` are owned here; what happens to the
+artifact once it is packaged — staging, distribution into the pod, resolution, install — is the
+**worker's**, documented in
 [`worker/docs/vscode-extension.md`](../../worker/docs/vscode-extension.md). Do not restate it here.
 
 ## Building
@@ -45,7 +46,8 @@ no-op. There is no separate idempotency gate anywhere.
   shipped in VS Code 1.93.0 ([window-title.md](window-title.md)).
 - `package.json` and `package-lock.json` are committed so CI can `npm ci`.
 - `.vscodeignore` keeps the artifact to just the shipped code: it excludes `test/`, `docs/`,
-  `CLAUDE.md`, both ignore files, `package-lock.json`, and any stray `*.vsix`.
+  `CLAUDE.md`, both ignore files, `package-lock.json`, the `Dockerfile` that builds the ship image,
+  and any stray `*.vsix`.
 
 ## Where the engine floor binds, and why it is free to raise (D189)
 
@@ -71,14 +73,16 @@ assumption is already broken, and the answer would change no behaviour on either
 One line per hop, so the shape is visible without opening the worker docs; the mechanics of each hop
 belong to the scopes named:
 
-1. CI packages the extension to a gitignored staging path under `worker/`, before the worker image
+1. CI packages the extension to a gitignored staging path under `worker/`, before the ship image
    builds. A build with no prior packaging run hard-fails at the image `COPY`.
-2. The worker's `scratch` image carries it as a **plain file** alongside the binaries — there is no
-   Go embed and nothing is written at runtime.
+2. `Dockerfile` here builds a `scratch` ship image of its own whose root holds the `.vsix` and
+   nothing else — there is no Go embed and nothing is written at runtime.
 3. The controller mounts that image into the env pod as a read-only **ImageVolume** at
-   `/opt/kubecoder` (D121, `controller/docs/kubernetes/worker-delivery.md`).
+   `/opt/kubecoder/share`, on the **dev container only** (D121,
+   `controller/docs/kubernetes/worker-delivery.md`). Tool sidecars do not get it.
 4. On every `code tunnel` start the worker resolves the file relative to its own executable and
    passes `--install-extension` when it is present (D095).
 
-The same mount is why the extension can launch `kc` as a bare `PATH` name
+The worker binaries arrive on a *separate* ImageVolume, mounted as the sibling `/opt/kubecoder/bin`,
+which is why the extension can launch `kc` as a bare `PATH` name
 ([panel-lifecycle.md](panel-lifecycle.md)).

@@ -1,6 +1,6 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs five gates ahead of the six kaniko image builds, then triggers the deploy. Every
+`Jenkinsfile` runs five gates ahead of the seven kaniko image builds, then triggers the deploy. Every
 one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).
@@ -53,9 +53,10 @@ locally first so the push does not bounce off CI.
 ## Package the VS Code extension
 
 `worker/scripts/package-extension.sh 0.0.${BUILD_NUMBER}` followed by
-`test -s worker/build/extension.vsix`. It runs **before** the worker image build because the
-worker's `scratch` Dockerfile `COPY`s the vsix in as `share/extension.vsix` — the worker locates it
-at runtime relative to its own executable rather than embedding it. CI stamps the version from the
+`test -s worker/build/extension.vsix`. It runs **before** the `kubecoder-vsix` image build, because
+`vscode-extension/Dockerfile` `COPY`s the staged vsix to that image's root — the worker locates it at
+runtime relative to its own executable rather than embedding it, and the worker image carries no
+vsix at all. CI stamps the version from the
 build number so every image carries a distinct, upgrade-triggering VSIX while repeat installs from
 one image stay a no-op. The staged vsix is gitignored but rides into the kaniko context, which reads
 the working tree rather than a git archive.

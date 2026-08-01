@@ -37,8 +37,8 @@ rather than of whatever was last applied by hand.
 ## Path 1 — push to `main` rolls dev
 
 `Jenkinsfile` (job `KubeCoder/Build-Main`) validates, runs its drift gates
-([ci-gates.md](ci-gates.md)), builds six images — `kubecoder-controller`, `-worker`, `-bot`,
-`-mcp`, `-manual`, `-ingress` — each tagged `dev-{build}` **and** `dev-latest`, then calls
+([ci-gates.md](ci-gates.md)), builds seven images — `kubecoder-controller`, `-worker`, `-vsix`,
+`-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-{build}` **and** `dev-latest`, then calls
 `cicd.helmDeploy()` to trigger the HelmCharts target-state pipeline (`IaC/HelmCharts`). That
 pipeline resolves `dev-latest` to a digest and rolls `kubecoder@dev`.
 
@@ -63,17 +63,18 @@ It needs `$JENKINS_TOKEN`, follows the downstream deploy pipeline the build trig
 
 `Jenkinsfile.deploy-prd` (job `KubeCoder/Deploy-PRD`) takes one `source_build` parameter — a
 `Build-Main` build number, empty meaning its last successful build. It **rebuilds nothing**:
-`crane --insecure tag` retags each of the six images `dev-{source}` → `prd-{build}` *and*
+`crane --insecure tag` retags each of the seven images `dev-{source}` → `prd-{build}` *and*
 `prd-latest`, then calls `cicd.helmDeploy()` to reconcile `kubecoder@prd` against the new
 `prd-latest` digests. prd therefore runs the exact bits validated on dev.
 
 **Rollback is a re-promotion**, not a chart revert: re-run `Deploy-PRD` against the earlier
-`source_build`. All six tags move together, including the worker, so the controller and the worker
+`source_build`. All seven tags move together, including the worker, so the controller and the worker
 binary stay in agreement. Note what the chart revision does *not* pin: the worker reaches env pods
 as `controllerConfig.images.worker: …:prd-latest`, a mutable tag that the deploy's digest
 resolution never rewrites — it only rewrites `image:` references interpolated in a pod template
-(`resolve_helm_args.get_helm_images`). The live worker binary is bound at pull time by that tag,
-so the chart release history is not a record of which worker is running. Pull semantics:
+(`resolve_helm_args.get_helm_images`). `images.vsix` floats the same way. The live worker binary is
+bound at pull time by that tag, so the chart release history is not a record of which worker is
+running. Pull semantics:
 [worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md).
 
 Two things this job depends on are not provable from these repos and were verified by the operator
