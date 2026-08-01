@@ -4,4 +4,5 @@ docs/**
 .vscodeignore
 package-lock.json
 CLAUDE.md
+Dockerfile
 **/*.vsix

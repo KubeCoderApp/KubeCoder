@@ -52,12 +52,13 @@ projects:
 
   vscode-extension:
     description: >-
-      The VS Code session-restore extension, shipped as a file inside the worker
-      image. `node --test` over the vscode-free lib/ modules; no transpile, no bundle.
+      The VS Code session-restore extension, shipped as the sole file of its own
+      scratch ship image (kubecoder-vsix). `node --test` over the vscode-free lib/
+      modules; no transpile, no bundle.
     test: cexec frontend npm test
     # The same script CI invokes, and the single source for the vsix. It resolves
     # its own paths, installs the extension's dependencies itself, and writes
-    # worker/build/extension.vsix — where the worker Dockerfile expects it.
+    # worker/build/extension.vsix — where vscode-extension/Dockerfile expects it.
     build: cexec frontend ../worker/scripts/package-extension.sh
 
   manual:

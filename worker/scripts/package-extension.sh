@@ -2,10 +2,11 @@
 #
 # package-extension.sh [version]
 #
-# Packages the sibling vscode-extension/ subproject into the worker's image-staging asset at
+# Packages the sibling vscode-extension/ subproject into the image-staging asset at
 # worker/build/extension.vsix (slice 034 / D121). This is the SINGLE source CI invokes; it must run
-# before the worker image build (the scratch Dockerfile COPYs this file into the image at
-# share/extension.vsix). The worker locates it at runtime relative to its own executable, so a dev
+# before stage('Build kubecoder-vsix') — NOT before the worker image build, which carries no vsix:
+# the extension ships as its own scratch image, whose vscode-extension/Dockerfile COPYs this file to
+# that image's root. The worker locates it at runtime relative to its own executable, so a dev
 # `go build` / `go test` needs no vsix (the resolver simply reports it absent and the tunnel omits
 # --install-extension).
 #

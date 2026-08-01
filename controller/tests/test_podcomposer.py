@@ -3528,7 +3528,7 @@ def test_kaniko_nothing_emitted_when_not_selected() -> None:
     assert not any(n.startswith("build-script-") for n in vol_names)
 
 
-def _compose_kaniko_undeclared():
+def _compose_kaniko_undeclared(manifest_dict=None):
     """Compose the kaniko catalog entry with both feature fields intact but ``minimal`` OFF. The
     startup guard refuses that combination, so it is reached by flipping the flag on the loaded
     model — the only way left to ask the composer whether any gate still INFERS the posture from
@@ -3539,7 +3539,11 @@ def _compose_kaniko_undeclared():
     return composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
-        Manifest.model_validate({**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}),
+        Manifest.model_validate(
+            manifest_dict
+            if manifest_dict is not None
+            else {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}
+        ),
         "control-tok",
         f"{ENV_ID}.self-tok",
         None,
@@ -3569,6 +3573,18 @@ def test_feature_fields_without_the_declaration_compose_a_parity_sidecar() -> No
     assert mounts[WORKER_VOLUME_NAME] == "/opt/kubecoder/bin"
     assert "/busybox" not in mounts.values()
     assert _activation_map(composed)["kaniko"]["execSocket"] == "/run/user/1000/cexec-kaniko.sock"
+    # The name-reservation gate is the sixth site, and it only shows through a manifest that
+    # collides with the name it would reserve: no share-init is emitted, so ``<use>-busybox-share``
+    # is nobody's name and an inline tool may take it — the undeclared counterpart of
+    # test_kaniko_share_init_name_accepted_when_not_selected below. Still inferring, this raises
+    # ManifestInvalid.
+    collided = _compose_kaniko_undeclared(
+        {
+            **SAMPLE_MANIFEST,
+            "tools": [{"use": "kaniko"}, {**_TOOL, "name": "kaniko-busybox-share"}],
+        }
+    )
+    assert "kaniko-busybox-share" in {c["name"] for c in collided.pod["spec"]["initContainers"]}
 
 
 # --- TS-05: reserved-name guard + gating + fingerprint stability -----------------------
@@ -4263,8 +4279,9 @@ def _config_sourced_images(config: ControllerConfig) -> set[str]:
     amendment. Derived from the config rather than listed literally, so a catalog entry (or a whole
     new catalog kind) added later widens the fence automatically.
 
-    The two ImageVolume references (``images.worker`` / ``images.localHome``) are deliberately
-    absent: they are volumes, not containers, and the amendment excludes them by name."""
+    The three ImageVolume references (``images.worker`` / ``images.localHome`` / ``images.vsix``)
+    are deliberately absent: they are volumes, not containers, and the amendment excludes them by
+    name."""
     images = {profile.main_container["image"] for profile in config.profiles.values()}
     images |= {service.container["image"] for service in config.services.values()}
     for toolchain in config.toolchains.values():

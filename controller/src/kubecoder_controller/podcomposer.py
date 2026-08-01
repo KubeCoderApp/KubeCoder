@@ -218,7 +218,7 @@ DEFAULT_TOOL_SHELL = "bash"
 # for a ``:latest`` reference already yields ``Always``, so that these sites plus the chart's
 # ``controllerConfig`` block are the WHOLE removal checklist when version pinning lands and no part
 # of the sunset is invisible. Two deliberate carve-outs: author-supplied inline ``ManifestTool``
-# images (used as the repo author specifies) and the two ImageVolumes (see ``_volumes``).
+# images (used as the repo author specifies) and the three ImageVolumes (see ``_volumes``).
 CONFIG_IMAGE_PULL_POLICY = "Always"
 
 # Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116): every home
