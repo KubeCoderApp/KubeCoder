@@ -62,7 +62,8 @@ Code and product conventions:
 
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
   members, what sits outside it (the Go worker, the extension, the manual, `tools/`), the root-only
-  lint/test config, and the seven images CI builds.
+  lint/test config — lint-only, with no formatter over the Python tree (D193) — and the seven images
+  CI builds.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
   no external consumers: no compat shims, no API versioning, no tombstones; what the external
   surfaces cost instead.
