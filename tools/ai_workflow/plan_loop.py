@@ -54,7 +54,6 @@ import os
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -67,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_loop import (  # noqa: E402
     SPAWN_ENV,
     _git_toplevel,
+    _now_hms,
     _now_iso,
     _orchestrator_record,
     _protocol_failure_detail,
@@ -215,14 +215,12 @@ class PlanLoop:
             print(line, flush=True)
 
     def log(self, msg: str) -> None:
-        ts = datetime.now(UTC).strftime("%H:%M:%S")
-        self._emit(f"[{ts}] {msg}")
+        self._emit(f"[{_now_hms()}] {msg}")
 
     def announce(self, msg: str) -> None:
         """One terse timestamped stdout line per major transition — the
         caller's window into the loop. Job starts and landings only."""
-        ts = datetime.now(UTC).strftime("%H:%M:%S")
-        print(f"[{ts}] {msg}", flush=True)
+        print(f"[{_now_hms()}] {msg}", flush=True)
 
     # -- git (spec repo, scoped to the slice folder) -------------------------
 

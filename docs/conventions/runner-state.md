@@ -29,6 +29,11 @@ later session can research exactly what an agent saw and did. That is why `/run-
 `state.json` and `log.txt` with the slice artifacts at close-out: together they are the run's
 complete who-did-what record.
 
+**Every timestamp both loops write or print** — the `ts` fields here, the `[HH:MM:SS]` prefixes in
+`log.txt` and on the stdout announce lines, the dates stamped into `plan.md` — is the **operator's
+local wall clock**, taken from the process's `TZ` (UTC when unset). The ISO stamps stay
+offset-aware, so they remain unambiguous to anything that parses them back.
+
 **`cards`** is the close-out hand-off list — one entry per finding disposition (a review merged
 with unresolved advisory findings, a below-bar test finding, anything an agent's verdict carded),
 each with its source and timestamp, recorded as findings land. `/run-slice` files one

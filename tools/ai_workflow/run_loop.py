@@ -66,7 +66,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -167,12 +167,20 @@ class Bailout(Exception):
         self.question = question
 
 
+# Every timestamp the loops write or print is the operator's local wall clock
+# (the process's TZ, UTC if unset) — these are read by the human watching the
+# run, never compared across hosts. The ISO stamps stay offset-aware, so they
+# remain unambiguous for anything that parses them back.
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+    return datetime.now().astimezone().isoformat()
 
 
 def _today() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d")
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _now_hms() -> str:
+    return datetime.now().strftime("%H:%M:%S")
 
 
 def _read_json(path: Path) -> dict | None:
@@ -1081,16 +1089,14 @@ class RunLoop:
             print(line, flush=True)
 
     def log(self, msg: str) -> None:
-        ts = datetime.now(UTC).strftime("%H:%M:%S")
-        self._emit(f"[{ts}] {msg}")
+        self._emit(f"[{_now_hms()}] {msg}")
 
     def announce(self, msg: str) -> None:
         """One terse timestamped stdout line per major transition — the
         caller's window into a run that otherwise reports only into
         log.txt. Every line lands in the watching session's context: job
         starts and landings only, never detail."""
-        ts = datetime.now(UTC).strftime("%H:%M:%S")
-        print(f"[{ts}] {msg}", flush=True)
+        print(f"[{_now_hms()}] {msg}", flush=True)
 
     # -- git -----------------------------------------------------------------
 
@@ -1416,7 +1422,7 @@ class RunLoop:
         else:
             seconds = (reset - datetime.now(reset.tzinfo)).total_seconds() \
                 + SESSION_LIMIT_GRACE
-            when = f"resets {reset.isoformat(timespec='minutes')}"
+            when = f"resets {reset.astimezone().isoformat(timespec='minutes')}"
         seconds = max(0.0, min(seconds, float(SESSION_LIMIT_MAX_SLEEP)))
         self.log(f"{label} account session limit — {when}; sleeping "
                  f"{int(seconds)}s, then redispatching the same round "
