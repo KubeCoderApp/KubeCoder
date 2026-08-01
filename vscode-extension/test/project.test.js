@@ -11,7 +11,9 @@ const {
   resolvePrimaryRepoDir,
   projectManifestPath,
   projectManifestExists,
+  planProjectCommand,
   writeExampleManifest,
+  followManifestOffer,
   missingManifestReport,
   unresolvedReport,
   writeFailureMessage,
@@ -19,6 +21,9 @@ const {
   DEFAULT_ENV_JSON,
   EXAMPLE_MANIFEST,
 } = require('../lib/project');
+// The routing reads `guarded` off the shipped table rather than a fixture, so a verb that
+// changed sides there is a failure here.
+const { PROJECT_COMMANDS } = require('../lib/commands');
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-project-'));
@@ -48,16 +53,34 @@ test('resolves a repo dir with the worker\'s single cwd rule', () => {
   assert.strictEqual(resolveRepoDir('/work', '/work/KubeCoder'), '/work/KubeCoder');
 });
 
+// A work root holding one repo directory, and the environ naming it first.
+function workRootWithRepo(name) {
+  const workRoot = tempDir();
+  fs.mkdirSync(path.join(workRoot, name));
+  return workRoot;
+}
+
 test('resolves the primary repo as repoDirs[0] joined onto the work root', () => {
   const env = envPointingAt({ repoDirs: ['KubeCoder', 'KubeCoderSpecs', 'HelmCharts'] });
-  assert.deepStrictEqual(resolvePrimaryRepoDir(env, '/work'), {
+  const workRoot = workRootWithRepo('KubeCoder');
+  assert.deepStrictEqual(resolvePrimaryRepoDir(env, workRoot), {
     outcome: 'ok',
-    dir: '/work/KubeCoder',
+    dir: path.join(workRoot, 'KubeCoder'),
   });
-  assert.deepStrictEqual(resolvePrimaryRepoDir(env, '/somewhere'), {
-    outcome: 'ok',
-    dir: '/somewhere/KubeCoder',
-  });
+
+  const elsewhere = workRootWithRepo('KubeCoder');
+  assert.strictEqual(resolvePrimaryRepoDir(env, elsewhere).dir, path.join(elsewhere, 'KubeCoder'));
+});
+
+// The repo has to be on disk to be resolved. Everything downstream writes or runs inside
+// the directory this hands back, and a named-but-absent one is the reachable path to
+// creating it — which wedges every later `kc env sync` (the clone refuses a non-empty
+// destination with no .git, and sync never deletes).
+test('reports a primary repo that is not on disk rather than resolving to it', () => {
+  const read = resolvePrimaryRepoDir(envPointingAt({ repoDirs: ['KubeCoder'] }), tempDir());
+  assert.strictEqual(read.outcome, 'unresolved');
+  assert.match(read.reason, /"KubeCoder"/);
+  assert.match(read.reason, /does not exist/);
 });
 
 // C1: repoDirs is absent from the minimal legal env.json. No fallback directory is
@@ -97,6 +120,47 @@ test('stats the manifest at every call, caching nothing', () => {
   // The same repo, no re-construction: a manifest that appears after the first check is
   // seen by the next one, which is what makes the no-watcher/no-context-key shape correct.
   assert.strictEqual(projectManifestExists(repo), true);
+});
+
+// The surface's one decision: which verbs gate, and what a gated verb does when the
+// manifest is absent. Routed over the shipped table, so the `guarded` flags and the
+// routing that reads them cannot drift apart.
+test('offers the manifest for every guarded verb, and runs info regardless', () => {
+  const workRoot = workRootWithRepo('KubeCoder');
+  const dir = path.join(workRoot, 'KubeCoder');
+  const env = envPointingAt({ repoDirs: ['KubeCoder'] });
+  for (const spec of PROJECT_COMMANDS) {
+    assert.deepStrictEqual(
+      planProjectCommand(spec, env, workRoot),
+      spec.guarded ? { action: 'offer', dir } : { action: 'run', dir },
+      spec.verb
+    );
+  }
+});
+
+test('runs every verb once the manifest is there', () => {
+  const workRoot = workRootWithRepo('KubeCoder');
+  const dir = path.join(workRoot, 'KubeCoder');
+  fs.mkdirSync(path.join(dir, '.kubecoder'));
+  fs.writeFileSync(path.join(dir, '.kubecoder', 'project.yaml'), 'projects: {}\n');
+  const env = envPointingAt({ repoDirs: ['KubeCoder'] });
+  for (const spec of PROJECT_COMMANDS) {
+    assert.deepStrictEqual(planProjectCommand(spec, env, workRoot), { action: 'run', dir }, spec.verb);
+  }
+});
+
+// No repo, no offer: the create-offer writes inside the primary repo, so it must never be
+// reached for a repo that is not there — which is also what keeps the ungated `info` from
+// opening a terminal on a cwd that does not exist.
+test('reports no primary repo instead of offering to create one in it', () => {
+  const workRoot = tempDir();
+  const env = envPointingAt({ repoDirs: ['KubeCoder'] });
+  for (const spec of PROJECT_COMMANDS) {
+    const plan = planProjectCommand(spec, env, workRoot);
+    assert.strictEqual(plan.action, 'unresolved', spec.verb);
+    assert.match(plan.reason, /does not exist/);
+  }
+  assert.deepStrictEqual(fs.readdirSync(workRoot), []);
 });
 
 test('creates the starter manifest, making .kubecoder if it is missing', () => {
@@ -141,6 +205,26 @@ test('reports a failed create by its cause rather than throwing', () => {
   assert.strictEqual(written.path, path.join(repo, '.kubecoder', 'project.yaml'));
   assert.ok(written.reason.length > 0);
   assert.match(writeFailureMessage(written), /could not create/);
+});
+
+// The offer's accept arm, over a stub thenable standing in for the host's.
+test('writes the starter manifest when the offer is accepted', async () => {
+  const repo = tempDir();
+  const report = missingManifestReport(repo, 'build');
+  const written = await followManifestOffer(Promise.resolve(report.button), report, repo);
+  assert.strictEqual(written.outcome, 'created');
+  assert.strictEqual(fs.readFileSync(written.path, 'utf8'), EXAMPLE_MANIFEST);
+});
+
+// The decline arm: a Cancel, an Escape and a dismissal all resolve to something that is
+// not the button, and none of them may touch the operator's tree.
+test('writes nothing when the offer is declined', async () => {
+  const repo = tempDir();
+  const report = missingManifestReport(repo, 'build');
+  for (const choice of [undefined, '', 'Some Other Button']) {
+    assert.strictEqual(await followManifestOffer(Promise.resolve(choice), report, repo), null);
+  }
+  assert.deepStrictEqual(fs.readdirSync(repo), []);
 });
 
 // The notification alone has to say what is wrong and what to do, because it is the whole

@@ -72,13 +72,20 @@ function resolveRepoDir(workRoot, entry) {
   return path.isAbsolute(entry) ? entry : path.join(workRoot, entry);
 }
 
-// The env's primary repo: `repoDirs[0]` joined onto the work root. That the first entry is
-// the primary repo holds by construction — the controller composes `repo_dirs` as the
-// primary entry plus the manifest's extras (podcomposer.py).
+// The env's primary repo: `repoDirs[0]` joined onto the work root, and only if that
+// directory is really there. That the first entry is the primary repo holds by
+// construction — the controller composes `repo_dirs` as the primary entry plus the
+// manifest's extras (podcomposer.py).
 //
 // `repoDirs` is absent from the minimal legal env.json, so its absence is a reported
 // outcome rather than a crash or an invented fallback directory: with no primary repo
 // there is no directory these commands could honestly run in.
+//
+// The on-disk check is load-bearing: it keeps the create-offer's recursive mkdir from
+// CREATING the repo directory it was only meant to write inside. The controller's clone is
+// guarded on `(dest/".git").is_dir()` alone (gitclient.py), so a `/work/<Repo>` that exists
+// non-empty without a `.git` takes the clone branch, `git clone` refuses it, and sync never
+// deletes (D045/D090) — no later `kc env sync` heals that.
 function resolvePrimaryRepoDir(env, workRoot) {
   const source = resolveEnvJsonPath(env);
 
@@ -112,7 +119,15 @@ function resolvePrimaryRepoDir(env, workRoot) {
     };
   }
 
-  return { outcome: 'ok', dir: resolveRepoDir(workRoot, first) };
+  const dir = resolveRepoDir(workRoot, first);
+  if (!fs.existsSync(dir)) {
+    return {
+      outcome: 'unresolved',
+      reason: 'the environment manifest ' + source + ' names "' + first + '", but ' + dir + ' does not exist',
+    };
+  }
+
+  return { outcome: 'ok', dir };
 }
 
 function projectManifestPath(repoDir) {
@@ -124,6 +139,21 @@ function projectManifestPath(repoDir) {
 // remembered.
 function projectManifestExists(repoDir) {
   return fs.existsSync(projectManifestPath(repoDir));
+}
+
+// What one palette verb does when it is invoked: run in the primary repo, offer the
+// starter manifest, or report that there is no repo to run in. The guard set is the spec's
+// (lib/commands.js), mirroring the verbs' own exit codes: the five that exit 1 on an absent
+// manifest are guarded, `info` reports that state itself and runs ungated.
+function planProjectCommand(spec, env, workRoot) {
+  const resolved = resolvePrimaryRepoDir(env, workRoot);
+  if (resolved.outcome !== 'ok') {
+    return { action: 'unresolved', reason: resolved.reason };
+  }
+  if (spec.guarded && !projectManifestExists(resolved.dir)) {
+    return { action: 'offer', dir: resolved.dir };
+  }
+  return { action: 'run', dir: resolved.dir };
 }
 
 // Write the starter manifest. `wx` is load-bearing: a manifest that appeared between the
@@ -149,6 +179,17 @@ function writeExampleManifest(repoDir) {
     return { outcome: 'failed', path: target, reason: causeOf(err) };
   }
   return { outcome: 'created', path: target };
+}
+
+// The offer's follow-up, owning BOTH of its arms — the button press writes the starter
+// manifest, and every other choice (Cancel, an Escape, a dismissal) writes nothing and
+// yields null. Keeping the decline arm here is what puts it under `node --test`; the
+// host's thenable crosses the seam as itself, the way followNotification takes it
+// (docs/module-split.md).
+function followManifestOffer(thenable, report, repoDir) {
+  return Promise.resolve(thenable).then((choice) =>
+    choice === report.button ? writeExampleManifest(repoDir) : null
+  );
 }
 
 // The absent-manifest report and its offer. It names the file it wants and the verb that
@@ -183,7 +224,9 @@ module.exports = {
   resolvePrimaryRepoDir,
   projectManifestPath,
   projectManifestExists,
+  planProjectCommand,
   writeExampleManifest,
+  followManifestOffer,
   missingManifestReport,
   unresolvedReport,
   writeFailureMessage,

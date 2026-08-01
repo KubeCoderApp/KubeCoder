@@ -32,9 +32,8 @@ const {
   START_SESSION_COMMAND,
 } = require('./lib/commands');
 const {
-  resolvePrimaryRepoDir,
-  projectManifestExists,
-  writeExampleManifest,
+  planProjectCommand,
+  followManifestOffer,
   missingManifestReport,
   unresolvedReport,
   writeFailureMessage,
@@ -306,11 +305,14 @@ function runCommandInTerminal(spec) {
 // outcome joins 'created' here.
 async function offerProjectManifest(repoDir, verb) {
   const report = missingManifestReport(repoDir, verb);
-  const choice = await vscode.window.showErrorMessage(report.message, report.button);
-  if (choice !== report.button) {
+  const written = await followManifestOffer(
+    vscode.window.showErrorMessage(report.message, report.button),
+    report,
+    repoDir
+  );
+  if (written === null) {
     return;
   }
-  const written = writeExampleManifest(repoDir);
   if (written.outcome === 'failed') {
     log('project manifest create failed: ' + written.reason);
     vscode.window.showErrorMessage(writeFailureMessage(written));
@@ -321,24 +323,24 @@ async function offerProjectManifest(repoDir, verb) {
   await vscode.window.showTextDocument(document);
 }
 
-// F1 → "KubeCoder: Build Project" and its five siblings (slice 107, R5). Every verb runs
-// in the env's primary repo — repoDirs[0] joined onto the work root, never the bare entry
-// and never a workspace folder — and the precondition is stat'd here, at invocation, so
-// nothing is cached and a manifest written since activation just works.
+// F1 → "KubeCoder: Build Project" and its five siblings (slice 107, R5). The routing —
+// run, offer, or report no repo — is planProjectCommand's, taken at invocation over the
+// env's primary repo, so nothing is cached and a manifest written since activation just
+// works. This is the host half: the terminal, the notification and the editor.
 async function runProjectCommand(spec) {
-  const resolved = resolvePrimaryRepoDir(process.env, resolveWorkRoot(process.env));
-  if (resolved.outcome !== 'ok') {
-    log('project command ' + spec.verb + ' not run: ' + resolved.reason);
-    vscode.window.showErrorMessage(unresolvedReport(resolved.reason).message);
+  const plan = planProjectCommand(spec, process.env, resolveWorkRoot(process.env));
+  if (plan.action === 'unresolved') {
+    log('project command ' + spec.verb + ' not run: ' + plan.reason);
+    vscode.window.showErrorMessage(unresolvedReport(plan.reason).message);
     return;
   }
 
-  if (spec.guarded && !projectManifestExists(resolved.dir)) {
-    await offerProjectManifest(resolved.dir, spec.verb);
+  if (plan.action === 'offer') {
+    await offerProjectManifest(plan.dir, spec.verb);
     return;
   }
 
-  runCommandInTerminal(projectCommand(spec.verb, resolved.dir));
+  runCommandInTerminal(projectCommand(spec.verb, plan.dir));
 }
 
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
