@@ -51,8 +51,9 @@ closes the tab instead of dropping the operator at a prompt in a panel they neve
 **The `kc project` verbs keep their shell**, because a build's output has to stay readable after the
 build ends — cancel out of a run or watch one fail, and a launched process would take the panel and
 the output with it. The shell is not the right instrument for that, though: a **VS Code task** is,
-and moving these verbs onto one is a change of its own (filed on the triage board, 2026-08-01). Until
-that lands, the shell is what keeps the output on screen.
+and moving these verbs onto one is a change of its own — Triage #396, which keeps the F1 entry as the
+entry point and adds task presentation and problem matchers behind it. Until that lands, the shell is
+what keeps the output on screen, and it should be read as an interim rather than a settled design.
 
 Both panels take focus, since the operator just picked the entry out of the palette. `isTransient:
 true` and the absent `name` hold for both exactly as they do for session panels, and neither injects
