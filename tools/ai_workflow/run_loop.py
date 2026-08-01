@@ -870,8 +870,8 @@ GENERATION_RIDER = """\
 Exception, at every generation: mechanical residue — comment or formatting
 fixes with no behaviour change, in files this slice's diff already touched —
 is neither carded nor appended. Fix it in this session: make the edit, keep
-the formatter honest (gofmt/ruff where the language has one), and commit to
-the checked-out branch. The driver's later full-sweep gate covers it.\
+gofmt honest where the change is Go, and commit to the checked-out branch.
+The driver's later full-sweep gate covers it.\
 """
 
 COMPLETION_CONSULT_SITUATION = """\

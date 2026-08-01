@@ -57,6 +57,13 @@ There is no per-member ruff or pytest section to keep in sync:
   across the per-app test dirs without `__init__.py` shims; plus `-q --tb=short` as the token-lean
   default for agent sessions — pass `-v` / `--tb=long` explicitly when more is wanted.
 
+**No formatter runs over the Python tree (D193).** `ruff check` is lint-only; neither `ruff format`
+nor black is configured or invoked, in the gates or anywhere else, so wrapping and layout are
+hand-kept. Two grounds. The one layout rule that carries weight — the 100-column limit — is already
+enforced by `ruff check`'s `E501`, so a formatter's reflow buys nothing on top of it while churning
+every file that is deliberately hand-wrapped for readability. And machine-reflowed source diverges
+from what an agent holds in context: the file it reasons about stops being the file on disk.
+
 ## One image per deployable
 
 CI builds **seven images** with kaniko, one stage each (D053). Five have a workspace member, the Go

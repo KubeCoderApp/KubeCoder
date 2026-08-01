@@ -4,9 +4,9 @@ The mechanical style for this package. The *modelling* design — which base, al
 enums — is [base-classes.md](base-classes.md) and [conventions.md](conventions.md); this doc is the
 lint config and the Python/Pydantic idioms.
 
-## Lint, format, target
+## Lint and target
 
-Lint and format are configured **once at the workspace root** and apply to every member, this package
+Lint is configured **once at the workspace root** and applies to every member, this package
 included: ruff `target-version = "py313"`, `line-length = 100`, lint rules `E / W / F / I / B / C4 /
 UP`, with `kubecoder_contracts` in isort's `known-first-party`. Verify from the repo root:
 

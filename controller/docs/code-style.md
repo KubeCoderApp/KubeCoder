@@ -19,8 +19,9 @@ tooling in the same edit.
   `kubecoder_controller`, `kubecoder_bot`, `kubecoder_mcp` — so import order is stdlib →
   third-party → first-party → local (`from .module import …`).
 
-There is **no formatter step**: `ruff check` is lint-only and no `ruff format`/black runs anywhere,
-so wrapping and layout are hand-kept to the 100-column limit.
+There is **no formatter step** — that is D193, and its grounds live with the workspace-wide ruff
+config in [uv-workspace.md](../../docs/conventions/uv-workspace.md). Here it means wrapping and
+layout are hand-kept to the 100-column limit `E501` enforces.
 
 A `# noqa` is always specific (`# noqa: BLE001`) and always carries an inline reason. Note that the
 codes most often seen on one — `BLE001`, `FBT001/2` — are outside the selected families, so those
