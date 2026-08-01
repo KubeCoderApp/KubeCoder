@@ -22,6 +22,11 @@ const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
 const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/plan');
 const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
+const {
+  startSessionCommand,
+  buildCommandTerminalOptions,
+  START_SESSION_COMMAND,
+} = require('./lib/commands');
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
 const { composeWindowTitle } = require('./lib/title');
 const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
@@ -262,6 +267,25 @@ function openPanel(panel) {
   terminal.show(!panel.takeFocus);
 }
 
+// Open a panel for one of the palette commands and run its line in it (slice 107, R4).
+// Deliberately not openPanel's launch model: the line is SENT INTO the panel's shell
+// rather than becoming the panel's own process, because the panel has to outlive the
+// command — an operator who cancels out of the picker still sees what happened, where a
+// launched process exiting takes its panel and its output with it.
+//
+// This opens no session and dedupes nothing: `kc` decides what to start, and `--attach`
+// keeps whatever it starts inside this panel, so no open-session signal is emitted and
+// the restore loop's identity guard has nothing to key on here.
+function runCommandInTerminal(spec) {
+  log('running ' + spec.commandLine + ' in ' + spec.cwd);
+  const terminal = vscode.window.createTerminal(
+    buildCommandTerminalOptions(spec, new vscode.ThemeIcon('sparkle'))
+  );
+  // The operator picked this entry out of the palette, so the panel takes focus.
+  terminal.show();
+  terminal.sendText(spec.commandLine);
+}
+
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
 // constructed here because only this module may import vscode; the pure module hands
 // back the colour's id (the seam pattern, docs/module-split.md).
@@ -469,6 +493,15 @@ function activate(context) {
       runRestore().catch((err) => {
         log('restore failed: ' + (err && err.message ? err.message : err));
       })
+    )
+  );
+
+  // F1 → "KubeCoder: Start Claude Session". Registered unconditionally and synchronous:
+  // it runs long after activation, so a failure to create the terminal surfaces to the
+  // operator as the command's own error rather than being swallowed here.
+  context.subscriptions.push(
+    vscode.commands.registerCommand(START_SESSION_COMMAND, () =>
+      runCommandInTerminal(startSessionCommand(process.env))
     )
   );
 

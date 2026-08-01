@@ -33,6 +33,10 @@
       {
         "command": "kubecoder.restoreSessions",
         "title": "KubeCoder: Restore Session Terminals"
+      },
+      {
+        "command": "kubecoder.startSession",
+        "title": "KubeCoder: Start Claude Session"
       }
     ]
   },
