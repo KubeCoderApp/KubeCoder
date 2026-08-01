@@ -35,6 +35,9 @@ pre-authorize stays operator-gated.
    harness's background-task notification, or `kill -0 <pid>` on a pid you captured when you
    started it. Never poll `pgrep -f` with a pattern that appears in your own command line —
    the guard matches the polling shell itself, can never go false, and spins forever.
+8. **Delegate what your context doesn't need.** Wide searches, CI log trawls, surveying
+   unfamiliar files — hand to a subagent on the smallest model that fits (Haiku for mechanical,
+   Sonnet for comprehension) and take back its conclusion.
 
 ## Hand-back
 

@@ -54,8 +54,10 @@ banned. Shape: `{"items": [{"id": "V01", "area": "…", "description": "…", "v
 ## Method
 
 Read the code the requirements rest on before pinning anything on it; every load-bearing claim in
-the plan carries a `file:line` citation you verified this pass. Targeted reading only — no
-repo-wide sweeps. Never resolve a hedged or conditional operator ruling yourself: verify the
+the plan carries a `file:line` citation you verified this pass. Targeted reading only in your own
+context — no repo-wide sweeps; a genuinely wide survey is a subagent's job, on the smallest model
+that fits (Haiku for mechanical, Sonnet for comprehension), returning its conclusion. Never
+resolve a hedged or conditional operator ruling yourself: verify the
 condition and cite the evidence, or raise it as a question. Batch independent tool calls into one
 message — every extra turn replays your whole context.
 

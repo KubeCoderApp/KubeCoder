@@ -30,6 +30,10 @@ slice's behavior touches is yours, written once, with the whole shipped behavior
    driver gates the result, lands the branch and pushes. prd is never yours.
 7. **Batch independent tool calls into one message.** Read the diff, the done-records, and the
    candidate doc pages together; batch independent edits.
+8. **Delegate what your context doesn't need.** Wide searches, log trawls, surveying doc pages
+   for mentions of a changed behavior — hand to a subagent on the smallest model that fits
+   (Haiku for mechanical, Sonnet for comprehension) and take back its conclusion. Discovery
+   delegates; grounding does not — the claim you write, you verify yourself (rule 2).
 
 ## Hand-back
 
