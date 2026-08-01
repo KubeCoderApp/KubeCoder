@@ -446,7 +446,16 @@ test('the response error listener survives teardown and its late error is absorb
     onSignal: (s) => signals.push(s),
   });
   try {
-    await waitFor(() => connections >= 2, 2000);
+    // Gate on the legitimate second-connection signal too, not just the
+    // connection count: the server writes 'after-teardown' synchronously when
+    // `connections` hits 2, but it still has to cross the loopback socket and
+    // get parsed before onSignal fires. Snapshotting signalsBefore without
+    // waiting for that arrival races it against the settle() below — under
+    // adverse scheduling the legitimate signal lands during settle() and gets
+    // misattributed to the synthetic zombie 'data' emit. Every sibling test
+    // with this same first-dies/second-signals shape already gates on both
+    // (e.g. TS-04-09, TS-04-12, TS-04-13).
+    await waitFor(() => connections >= 2 && signals.length >= 1, 2000);
     const firstRes = spy.responses[0];
     assert.ok(
       firstRes.listenerCount('error') >= 1,
