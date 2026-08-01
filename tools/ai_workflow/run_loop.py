@@ -855,6 +855,17 @@ to the operator, so append nothing you would not stop the slice over.\
 """,
 }
 
+# The rider holds at every generation: run-created mechanical residue is
+# cheaper to fix on the spot than to card — a card costs the operator a
+# triage pass and a future session's context to close a two-line edit.
+GENERATION_RIDER = """\
+Exception, at every generation: mechanical residue — comment or formatting
+fixes with no behaviour change, in files this slice's diff already touched —
+is neither carded nor appended. Fix it in this session: make the edit, keep
+the formatter honest (gofmt/ruff where the language has one), and commit to
+the checked-out branch. The driver's later full-sweep gate covers it.\
+"""
+
 COMPLETION_CONSULT_SITUATION = """\
 Every phase of the plan is stamped done. Judge honestly, against both the
 plan and the repo: does the plan describe outstanding work? Signals worth
@@ -1428,6 +1439,15 @@ class RunLoop:
         base.mkdir(parents=True, exist_ok=True)
         verdict_path = base / f"consult_{n}.json"
         phase_line = f"Phase: P{phase_id}\n" if phase_id else ""
+        # Earlier passes' cards ride along so a later consult does not pay
+        # to re-find what is already settled.
+        if self.state.get("cards"):
+            listing = "\n".join(f"  - [{c['source']}] {c['text'][:300]}"
+                                for c in self.state["cards"])
+            situation += (
+                "\n\nAlready carded this run — settled, do not re-report "
+                "(only evidence that changes one is a new finding):\n"
+                + listing)
         prompt = CONSULT_PROMPT.format(
             slice_name=self.slice_name,
             situation=situation,
@@ -1886,8 +1906,9 @@ class RunLoop:
     def _generation_bar(self) -> str:
         """The bar for the NEXT append generation; exhausting it is the
         caller's bail."""
-        return GENERATION_BARS[min(self.state["generation"] + 1,
-                                   GENERATION_CAP)]
+        bar = GENERATION_BARS[min(self.state["generation"] + 1,
+                                  GENERATION_CAP)]
+        return f"{bar}\n\n{GENERATION_RIDER}"
 
     def _spend_generation(self, source: str) -> None:
         """A consult/test pass appended phases: spend a generation, or bail

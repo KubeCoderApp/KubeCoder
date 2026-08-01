@@ -9,7 +9,9 @@ created, no claude process is spawned, and no real suite runs.
 Run: `python3 tools/ai_workflow/test_run_loop.py` or via pytest.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -890,6 +892,40 @@ def test_completion_consult_appends_phases_and_loops():
         assert "first follow-up generation" in consult_prompt
 
 
+def test_generation_bar_carries_trivia_rider():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        consult_prompt = next(p for role, p in r.prompts
+                              if role == "consult")
+        test_prompt = next(p for role, p in r.prompts
+                           if role == "test-agent")
+        assert "mechanical residue" in consult_prompt
+        assert "mechanical residue" in test_prompt
+
+
+def test_later_consults_see_the_carded_list():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"],
+            ("consult", {"outcome": "appended", "summary": "one gap",
+                         "cards": ["byte-order sort in the picker"]},
+             append_phase("2", "The gap")),
+            V["exec_done"], V["review_signoff"],
+            *TAIL,
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        first, second = [p for role, p in r.prompts if role == "consult"]
+        assert "Already carded" not in first
+        assert "Already carded" in second
+        assert "byte-order sort in the picker" in second
+
+
 def test_consult_appended_without_phases_treated_complete():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir, repo = make_slice(tmp)
@@ -1170,7 +1206,7 @@ def test_dispatch_passes_model_and_effort_explicitly():
         assert by_role["test-agent"] == ("sonnet", None)
 
 
-def test_announce_lines_mark_job_starts(capsys):
+def test_announce_lines_mark_job_starts():
     """stdout carries one terse timestamped line per job start / phase
     merge / close-out — the watching caller's progress feed."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1183,9 +1219,11 @@ def test_announce_lines_mark_job_starts(capsys):
             ("doc-writer", {"outcome": "done", "summary": "ok"}),
         ]
         r = SpawningLoop(slice_dir, script, repo_root=repo)
-        with patched(run_loop, run_kc_session=r.run_kc_session):
+        out = io.StringIO()
+        with patched(run_loop, run_kc_session=r.run_kc_session), \
+                contextlib.redirect_stdout(out):
             assert run_to_exit(r) == 0
-        lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+        lines = [ln for ln in out.getvalue().splitlines() if ln]
         assert lines, "the run announced nothing"
         assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", ln) for ln in lines)
         joined = "\n".join(lines)

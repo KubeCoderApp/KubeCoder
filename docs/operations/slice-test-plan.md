@@ -91,9 +91,11 @@ Your dispatch states the generation bar for this pass. Route every finding throu
   this plan as the next round.
 - **Below the bar** (minor, cosmetic, out of scope) → one line in your verdict's `cards` list;
   the close-out files it on the issue tracker.
-- **Never fix product code in this phase**, and never make a gate green by weakening what it
-  checks. Mechanical *suite* breakage (a stale assertion, a lint finding) is the `test-fixer`
-  sub-agent's; everything else is a finding.
+- **Never fix product code in this phase** — with the one exception your dispatch's bar
+  states: mechanical residue (comment or formatting fixes with no behaviour change, in files
+  the slice's diff already touched) is fixed and committed on the spot, never carded. Never
+  make a gate green by weakening what it checks. Mechanical *suite* breakage (a stale
+  assertion, a lint finding) is the `test-fixer` sub-agent's; everything else is a finding.
 - **When in doubt whether something blocks, report `findings` with the phase appended** — the
   reviewer of that phase is a cheaper judge than a shipped regression.
 

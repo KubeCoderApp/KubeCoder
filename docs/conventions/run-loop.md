@@ -82,7 +82,11 @@ itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id
 **The generation bar** terminates the append loop: the first follow-up generation absorbs small
 in-scope touch-ups (absorbed beats carded), the second appends blocking work only, a third
 pending generation bails to the operator. Advisory leftovers become cards at close-out — recorded
-in `state.json` as findings land, so the card list is a mechanical read, not a memory.
+in `state.json` as findings land, so the card list is a mechanical read, not a memory. One rider
+holds at every generation: mechanical residue — comment or formatting fixes with no behaviour
+change, in files the slice's diff already touched — is neither carded nor appended; the finder
+fixes it in place and commits, and the driver's full-sweep gate covers it. A card must never
+cost the operator more to triage than the fix costs to make.
 
 ## Protocol invariants
 
