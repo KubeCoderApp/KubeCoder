@@ -1,17 +1,22 @@
 // Package cwds discovers the env's launch-cwd candidates: the folders carrying a tracked
-// `CLAUDE.md` across the env's configured repo dirs (D104). Each candidate is rendered
-// `/work`-relative (D087, via internal/workpath) so the in-pod picker and the controller proxy
-// render them identically. The scan is cached PER repo folder, keyed by that folder's
-// `git rev-parse HEAD`, so an unchanged HEAD reuses the cached candidate list without re-running
-// the more expensive `git ls-files`, and a Sync that moves HEAD lazily re-scans only that folder.
+// `CLAUDE.md` across every git repo the env can see — the configured repo dirs first, then every
+// other git repo sitting one level under the work root (D104). The work root is re-listed on every
+// discovery, so a repo cloned into a running pod becomes a candidate without a restart. Each
+// candidate is rendered `/work`-relative (D087, via internal/workpath) so the in-pod picker and the
+// controller proxy render them identically. The scan is cached PER repo folder, keyed by that
+// folder's `git rev-parse HEAD`, so an unchanged HEAD reuses the cached candidate list without
+// re-running the more expensive `git ls-files`, and a Sync that moves HEAD lazily re-scans only that
+// folder.
 //
 // The cache is daemon-private in-memory state served by both the surface-③ `GET /sessions/cwds`
 // and the localhost `GET /local/sessions/cwds` endpoints, so the whole scan runs under a mutex.
 package cwds
 
 import (
+	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -64,6 +69,32 @@ func (g runnerGit) ListTracked(root string) ([]string, error) {
 	return files, nil
 }
 
+// dirSeam is the work-root listing surface: the immediate subdirectories of the work root, each of
+// which may turn out to be a git repo. It is split from gitSeam so tests script a listing instead of
+// depending on whatever the build host happens to have under the work root.
+type dirSeam interface {
+	// ListDirs returns the NAMES (not paths) of the directories directly under root, in any order;
+	// an unreadable root returns an error.
+	ListDirs(root string) ([]string, error)
+}
+
+// osDirs is the production dirSeam, reading the work root with os.ReadDir.
+type osDirs struct{}
+
+func (osDirs) ListDirs(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
+}
+
 // entry is one folder's cached scan: the HEAD it was scanned at and the already-rendered
 // (/work-relative) candidate list for that folder.
 type entry struct {
@@ -71,12 +102,14 @@ type entry struct {
 	cwds []string
 }
 
-// Discoverer scans the configured repo dirs for tracked-CLAUDE.md launch-cwd candidates and caches
-// the result per folder, keyed by HEAD. It is concurrency-safe (both HTTP handlers can hit it).
+// Discoverer scans the configured repo dirs plus the repos discovered under the work root for
+// tracked-CLAUDE.md launch-cwd candidates and caches the result per folder, keyed by HEAD. It is
+// concurrency-safe (both HTTP handlers can hit it).
 type Discoverer struct {
 	workRoot string
 	repoDirs []string // snapshot of cfg.Env.RepoDirs at construction (configured order)
 	git      gitSeam
+	dirs     dirSeam
 
 	mu    sync.Mutex
 	cache map[string]entry // key: absolute root path
@@ -85,15 +118,16 @@ type Discoverer struct {
 // New builds a Discoverer from the resolved config, reading the work root + the ordered repo dirs
 // and backing git on the supplied subprocess runner.
 func New(cfg *config.Config, runner wexec.Runner) *Discoverer {
-	return newWith(cfg.WorkRoot, cfg.Env.RepoDirs, runnerGit{runner: runner})
+	return newWith(cfg.WorkRoot, cfg.Env.RepoDirs, runnerGit{runner: runner}, osDirs{})
 }
 
 // newWith is the seam-injecting constructor the package tests use directly.
-func newWith(workRoot string, repoDirs []string, git gitSeam) *Discoverer {
+func newWith(workRoot string, repoDirs []string, git gitSeam, dirs dirSeam) *Discoverer {
 	return &Discoverer{
 		workRoot: workRoot,
 		repoDirs: repoDirs,
 		git:      git,
+		dirs:     dirs,
 		cache:    map[string]entry{},
 	}
 }
@@ -104,51 +138,84 @@ func (d *Discoverer) Cwds() contracts.SessionCwdsResponse {
 	return contracts.SessionCwdsResponse{Cwds: d.Discover()}
 }
 
-// Discover returns the env's launch-cwd candidates: each configured repo dir's tracked-CLAUDE.md
-// folders, rendered /work-relative, in repo-dir order then `git ls-files` order. A missing /
-// non-git / HEAD-less / tracked-CLAUDE.md-less root contributes nothing and never errors the whole
-// scan; nil/empty repoDirs yields a non-nil empty slice with no git invoked. The whole scan runs
-// under the mutex (coarse lock — the per-call git work is small and the cache hit path is cheap).
+// Discover returns the env's launch-cwd candidates, each repo's tracked-CLAUDE.md folders rendered
+// /work-relative: the configured repo dirs first, in configured order (the primary repo, then the
+// config.yaml extras), then the repos discovered under the work root sorted by directory name, and
+// within any repo in `git ls-files` order. The work root is re-listed on every call, so a repo
+// created inside a running pod becomes a candidate on the next discovery. A missing / non-git /
+// HEAD-less / tracked-CLAUDE.md-less root contributes nothing and never errors the whole scan —
+// which is also what makes arbitrary junk directories under the work root harmless. The whole scan
+// runs under the mutex (coarse lock — the per-call git work is small and the cache hit path is
+// cheap).
 func (d *Discoverer) Discover() []string {
-	out := make([]string, 0)
-	if len(d.repoDirs) == 0 {
-		return out
-	}
-
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	out := make([]string, 0)
+	// Keyed on the RESOLVED root, so a repo named in RepoDirs is a manifest repo — never also a
+	// discovered extra — however the manifest spelled it.
+	seen := map[string]bool{}
 
 	for _, rel := range d.repoDirs {
 		// Each repo dir is joined onto the work root through the SAME single rule the rest of the
 		// worker uses (config.ResolveLaunchCwd) — an absolute rel is used verbatim, a relative one
 		// is joined onto the work root exactly once.
 		root := config.ResolveLaunchCwd(d.workRoot, rel)
-
-		head, err := d.git.HeadRev(root)
-		if err != nil {
-			// Missing dir / non-git / no HEAD: contributes nothing, NOT cached (re-checked cheaply
-			// next call).
+		if seen[root] {
 			continue
 		}
+		seen[root] = true
+		out = append(out, d.scan(root)...)
+	}
 
-		if cached, ok := d.cache[root]; ok && cached.head == head {
-			// Cache hit: reuse the candidate list WITHOUT re-running the expensive ls-files scan.
-			out = append(out, cached.cwds...)
+	for _, name := range d.discovered() {
+		root := filepath.Join(d.workRoot, name)
+		if seen[root] {
 			continue
 		}
-
-		// Cold or moved HEAD: re-scan and refresh the cache entry.
-		files, err := d.git.ListTracked(root)
-		if err != nil {
-			// A transient ls-files failure skips this root and is NOT cached (retried next call).
-			continue
-		}
-		rendered := renderCandidates(root, files)
-		d.cache[root] = entry{head: head, cwds: rendered}
-		out = append(out, rendered...)
+		seen[root] = true
+		out = append(out, d.scan(root)...)
 	}
 
 	return out
+}
+
+// discovered lists the work root's immediate subdirectory names, sorted by name — the ruled order of
+// the discovered half of the candidate list. An unreadable work root contributes no extras and never
+// errors the scan.
+func (d *Discoverer) discovered() []string {
+	names, err := d.dirs.ListDirs(d.workRoot)
+	if err != nil {
+		return nil
+	}
+	sort.Strings(names)
+	return names
+}
+
+// scan returns one root's rendered candidates, serving and refreshing the HEAD-keyed cache. Callers
+// hold d.mu.
+func (d *Discoverer) scan(root string) []string {
+	head, err := d.git.HeadRev(root)
+	if err != nil {
+		// Missing dir / non-git / no HEAD: contributes nothing, NOT cached (re-checked cheaply next
+		// call).
+		return nil
+	}
+
+	if cached, ok := d.cache[root]; ok && cached.head == head {
+		// Cache hit: reuse the candidate list WITHOUT re-running the expensive ls-files scan.
+		return cached.cwds
+	}
+
+	// Cold or moved HEAD: re-scan and refresh the cache entry.
+	files, err := d.git.ListTracked(root)
+	if err != nil {
+		// A transient ls-files failure skips this root and is NOT cached (retried next call).
+		return nil
+	}
+	rendered := renderCandidates(root, files)
+	d.cache[root] = entry{head: head, cwds: rendered}
+	return rendered
 }
 
 // renderCandidates filters files (a root's `git ls-files` output, in order) to those whose basename

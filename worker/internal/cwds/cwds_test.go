@@ -68,6 +68,22 @@ func (g *fakeGit) ListTracked(root string) ([]string, error) {
 	return out, nil
 }
 
+// fakeDirs is a scripted dirSeam: a work-root -> subdirectory-name listing. A root absent from the
+// map lists nothing (an empty work root), so `fakeDirs{}` reads as "no discovered extras". The
+// listings are deliberately not pre-sorted in the ordering tests — sorting is the Discoverer's job.
+type fakeDirs map[string][]string
+
+func (d fakeDirs) ListDirs(root string) ([]string, error) {
+	return d[root], nil
+}
+
+// errDirs is a dirSeam whose listing always fails: an unreadable / missing work root.
+type errDirs struct{}
+
+func (errDirs) ListDirs(root string) ([]string, error) {
+	return nil, fmt.Errorf("read work root: %s", root)
+}
+
 func (g *fakeGit) headCount(root string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -89,7 +105,7 @@ func TestDiscover_OrdersAcrossRootsThenLsFilesOrder(t *testing.T) {
 	g.heads["/work/extra1"] = []string{"b"}
 	g.files["/work/extra1"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"primary", "extra1"}, g)
+	d := newWith("/work", []string{"primary", "extra1"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"primary", "primary/docs", "extra1"}
 	if !reflect.DeepEqual(got, want) {
@@ -103,7 +119,7 @@ func TestDiscover_RendersWorkRelative(t *testing.T) {
 	g.heads["/work/DesignAssistant"] = []string{"a"}
 	g.files["/work/DesignAssistant"] = []string{"CLAUDE.md", "docs/CLAUDE.md"}
 
-	d := newWith("/work", []string{"DesignAssistant"}, g)
+	d := newWith("/work", []string{"DesignAssistant"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"DesignAssistant", "DesignAssistant/docs"}
 	if !reflect.DeepEqual(got, want) {
@@ -124,7 +140,7 @@ func TestDiscover_TrackedOnly_MatchesBasenameClaudeMD(t *testing.T) {
 		"notes/MYCLAUDE.md", // not the basename
 	}
 
-	d := newWith("/work", []string{"Repo"}, g)
+	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"Repo", "Repo/docs"}
 	if !reflect.DeepEqual(got, want) {
@@ -132,11 +148,12 @@ func TestDiscover_TrackedOnly_MatchesBasenameClaudeMD(t *testing.T) {
 	}
 }
 
-// TS-01-04 (WK-01): nil/empty RepoDirs -> a non-nil empty list and NO git invoked (no /work walk).
-func TestDiscover_EmptyRepoDirs_EmptyList(t *testing.T) {
+// TS-01-04 (WK-01): nil/empty RepoDirs over an EMPTY work root -> a non-nil empty list and NO git
+// invoked (there is nothing to scan).
+func TestDiscover_EmptyRepoDirsEmptyWorkRoot_EmptyList(t *testing.T) {
 	g := newFakeGit()
 	for _, repoDirs := range [][]string{nil, {}} {
-		d := newWith("/work", repoDirs, g)
+		d := newWith("/work", repoDirs, g, fakeDirs{})
 		got := d.Discover()
 		if got == nil {
 			t.Fatalf("Discover() = nil, want a non-nil empty slice")
@@ -158,7 +175,7 @@ func TestDiscover_MissingOrNonGitRoot_ContributesNothing_NoError(t *testing.T) {
 	g.files["/work/good"] = []string{"CLAUDE.md"}
 	// "/work/missing" and "/work/nonGit" are absent from g.heads -> HeadRev errors.
 
-	d := newWith("/work", []string{"good", "missing", "nonGit"}, g)
+	d := newWith("/work", []string{"good", "missing", "nonGit"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"good"}
 	if !reflect.DeepEqual(got, want) {
@@ -166,7 +183,7 @@ func TestDiscover_MissingOrNonGitRoot_ContributesNothing_NoError(t *testing.T) {
 	}
 
 	// An all-bad env yields an empty (non-nil) list.
-	allBad := newWith("/work", []string{"missing", "nonGit"}, g)
+	allBad := newWith("/work", []string{"missing", "nonGit"}, g, fakeDirs{})
 	if got := allBad.Discover(); got == nil || len(got) != 0 {
 		t.Errorf("all-bad Discover() = %v, want empty non-nil", got)
 	}
@@ -179,7 +196,7 @@ func TestDiscover_RootWithNoTrackedClaudeMD_ContributesNothing(t *testing.T) {
 	g.heads["/work/barren"] = []string{"a"}
 	g.files["/work/barren"] = []string{"README.md", "src/main.go"}
 
-	d := newWith("/work", []string{"barren"}, g)
+	d := newWith("/work", []string{"barren"}, g, fakeDirs{})
 	if got := d.Discover(); got == nil || len(got) != 0 {
 		t.Errorf("Discover() = %v, want empty non-nil", got)
 	}
@@ -191,7 +208,7 @@ func TestDiscover_RootLevelClaudeMD_RendersRepoDirName(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"a"}
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g)
+	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"Repo"}
 	if !reflect.DeepEqual(got, want) {
@@ -213,9 +230,116 @@ func TestDiscover_AbsoluteOrDotDotRepoDir_RoutesThroughResolveLaunchCwd(t *testi
 	g.heads["/work/sibling"] = []string{"b"}
 	g.files["/work/sibling"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work/sub", []string{"/srv/checkout", "../sibling"}, g)
+	d := newWith("/work/sub", []string{"/srv/checkout", "../sibling"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"/srv/checkout", "sibling"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Discover() = %v, want %v", got, want)
+	}
+}
+
+// The discovered repos follow the manifest ones: the manifest half keeps its configured order
+// (primary first, then the config.yaml extras — deliberately NOT alphabetical here), the discovered
+// extras are sorted by directory name however the listing came back, and junk under the work root
+// contributes nothing without ever being ls-files'd.
+func TestDiscover_DiscoveredReposFollowManifest_SortedByName(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/primary"] = []string{"a"}
+	g.files["/work/primary"] = []string{"CLAUDE.md", "docs/CLAUDE.md"}
+	g.heads["/work/extra1"] = []string{"b"}
+	g.files["/work/extra1"] = []string{"CLAUDE.md"}
+	g.heads["/work/zeta"] = []string{"c"}
+	g.files["/work/zeta"] = []string{"CLAUDE.md"}
+	g.heads["/work/alpha"] = []string{"d"}
+	g.files["/work/alpha"] = []string{"CLAUDE.md", "sub/CLAUDE.md"}
+	// "/work/junk" is a plain directory, absent from g.heads -> HeadRev errors.
+
+	dirs := fakeDirs{"/work": {"zeta", "junk", "primary", "alpha", "extra1"}}
+	d := newWith("/work", []string{"primary", "extra1"}, g, dirs)
+
+	got := d.Discover()
+	want := []string{"primary", "primary/docs", "extra1", "alpha", "alpha/sub", "zeta"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Discover() = %v, want %v", got, want)
+	}
+	if c := g.lsFilesCount("/work/junk"); c != 0 {
+		t.Errorf("junk ListTracked count = %d, want 0 (a non-git dir is never scanned)", c)
+	}
+}
+
+// A repo named in RepoDirs is a manifest repo, never also a discovered extra: it appears ONCE, in
+// its manifest position. The dedup keys on the RESOLVED root, so an absolute manifest entry naming
+// the same directory as a work-root child still collapses.
+func TestDiscover_ManifestRepoNeverAlsoDiscovered(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/Repo"] = []string{"a"}
+	g.files["/work/Repo"] = []string{"CLAUDE.md"}
+	g.heads["/work/other"] = []string{"b"}
+	g.files["/work/other"] = []string{"CLAUDE.md"}
+
+	dirs := fakeDirs{"/work": {"other", "Repo"}}
+	want := []string{"Repo", "other"}
+
+	for _, repoDirs := range [][]string{{"Repo"}, {"/work/Repo"}} {
+		d := newWith("/work", repoDirs, g, dirs)
+		if got := d.Discover(); !reflect.DeepEqual(got, want) {
+			t.Errorf("Discover() with repoDirs %v = %v, want %v", repoDirs, got, want)
+		}
+	}
+}
+
+// With no manifest repo dirs at all the work root is still scanned — the candidate list is no longer
+// "whatever the manifest declared".
+func TestDiscover_NoRepoDirs_StillDiscoversUnderWorkRoot(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/solo"] = []string{"a"}
+	g.files["/work/solo"] = []string{"CLAUDE.md"}
+
+	d := newWith("/work", nil, g, fakeDirs{"/work": {"solo"}})
+	got := d.Discover()
+	want := []string{"solo"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Discover() = %v, want %v", got, want)
+	}
+}
+
+// The headline case: a repo created inside a RUNNING pod (git init + a tracked CLAUDE.md) appears on
+// the next discovery, with no reconstruction of the Discoverer.
+func TestDiscover_RepoCreatedAfterConstruction_AppearsOnNextDiscovery(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/Repo"] = []string{"a"}
+	g.files["/work/Repo"] = []string{"CLAUDE.md"}
+	dirs := fakeDirs{"/work": {"Repo"}}
+
+	d := newWith("/work", []string{"Repo"}, g, dirs)
+	if got := d.Discover(); !reflect.DeepEqual(got, []string{"Repo"}) {
+		t.Fatalf("first Discover() = %v, want [Repo]", got)
+	}
+
+	// The operator clones /work/test into the live pod.
+	g.mu.Lock()
+	g.heads["/work/test"] = []string{"b"}
+	g.files["/work/test"] = []string{"CLAUDE.md"}
+	g.mu.Unlock()
+	dirs["/work"] = []string{"Repo", "test"}
+
+	got := d.Discover()
+	want := []string{"Repo", "test"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("second Discover() = %v, want %v", got, want)
+	}
+}
+
+// An unreadable / missing work root contributes no extras and never errors the scan — the manifest
+// repos still come back.
+func TestDiscover_UnreadableWorkRoot_ManifestReposSurvive(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/Repo"] = []string{"a"}
+	g.files["/work/Repo"] = []string{"CLAUDE.md"}
+
+	d := newWith("/work", []string{"Repo"}, g, errDirs{})
+	got := d.Discover()
+	want := []string{"Repo"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Discover() = %v, want %v", got, want)
 	}
@@ -228,7 +352,7 @@ func TestCache_UnchangedHead_SkipsLsFilesRescan(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"sha-A"} // same head sticks across calls
 	g.files["/work/Repo"] = []string{"CLAUDE.md", "docs/CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g)
+	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
 	first := d.Discover()
 	second := d.Discover()
 
@@ -250,7 +374,7 @@ func TestCache_MovedHead_RescansAndRefreshes(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"sha-A", "sha-B"} // a Sync moved HEAD between calls
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g)
+	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
 	_ = d.Discover()
 
 	// The files set changes after the move (simulating a pulled-in nested CLAUDE.md).
@@ -278,7 +402,7 @@ func TestCache_FoldersCachedIndependently(t *testing.T) {
 	g.heads["/work/B"] = []string{"b1", "b2"} // moves
 	g.files["/work/B"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"A", "B"}, g)
+	d := newWith("/work", []string{"A", "B"}, g, fakeDirs{})
 	_ = d.Discover()
 	_ = d.Discover()
 
@@ -296,7 +420,7 @@ func TestCache_NonGitRootNotCached_RecheckedCheaplyEachCall(t *testing.T) {
 	g := newFakeGit()
 	// "/work/nope" is absent from g.heads -> HeadRev errors on every call.
 
-	d := newWith("/work", []string{"nope"}, g)
+	d := newWith("/work", []string{"nope"}, g, fakeDirs{})
 	_ = d.Discover()
 	_ = d.Discover()
 
@@ -305,6 +429,29 @@ func TestCache_NonGitRootNotCached_RecheckedCheaplyEachCall(t *testing.T) {
 	}
 	if c := g.lsFilesCount("/work/nope"); c != 0 {
 		t.Errorf("ListTracked count = %d, want 0 (never scanned a non-git root)", c)
+	}
+}
+
+// A DISCOVERED repo caches exactly like a manifest one (unchanged HEAD -> no ls-files re-scan),
+// while junk under the work root is re-checked cheaply on every call and never scanned.
+func TestCache_DiscoveredRepoCachesLikeManifestRepo(t *testing.T) {
+	g := newFakeGit()
+	g.heads["/work/found"] = []string{"a"} // same head sticks across calls
+	g.files["/work/found"] = []string{"CLAUDE.md"}
+	// "/work/junk" is absent from g.heads -> HeadRev errors on every call.
+
+	d := newWith("/work", nil, g, fakeDirs{"/work": {"found", "junk"}})
+	_ = d.Discover()
+	_ = d.Discover()
+
+	if c := g.lsFilesCount("/work/found"); c != 1 {
+		t.Errorf("found ListTracked count = %d, want exactly 1 (cache hit on the second discovery)", c)
+	}
+	if c := g.headCount("/work/junk"); c != 2 {
+		t.Errorf("junk HeadRev count = %d, want 2 (re-checked cheaply each call, not cached)", c)
+	}
+	if c := g.lsFilesCount("/work/junk"); c != 0 {
+		t.Errorf("junk ListTracked count = %d, want 0", c)
 	}
 }
 
@@ -317,7 +464,7 @@ func TestCache_ConcurrentDiscover_RaceSafe(t *testing.T) {
 	g.heads["/work/B"] = []string{"b"}
 	g.files["/work/B"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"A", "B"}, g)
+	d := newWith("/work", []string{"A", "B"}, g, fakeDirs{})
 	want := []string{"A", "A/docs", "B"}
 
 	var wg sync.WaitGroup
@@ -387,7 +534,7 @@ func TestDiscover_RealGit_EndToEnd(t *testing.T) {
 	// the real wire (HeadRev trim, ls-files split + trailing-empty-line filter, `git -C <root>`, the
 	// exact-basename + tracked-only filter, and the HEAD cache), not the /work-prefix stripping
 	// (covered by the workpath unit tests).
-	d := newWith(work, []string{"Repo"}, runnerGit{runner: wexec.OSRunner{}})
+	d := newWith(work, []string{"Repo"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
 	want := []string{workpath.Display(repo), workpath.Display(filepath.Join(repo, "docs"))}
 
 	got := d.Discover()
@@ -398,5 +545,61 @@ func TestDiscover_RealGit_EndToEnd(t *testing.T) {
 	// A second call hits the per-folder HEAD cache (unchanged HEAD) and returns the same list.
 	if again := d.Discover(); !reflect.DeepEqual(again, want) {
 		t.Errorf("second real-git Discover() = %v, want %v", again, want)
+	}
+}
+
+// seedRepo makes dir a real git repo whose listed files are written and committed (paths are
+// slash-separated, relative to the repo root).
+func seedRepo(t *testing.T, dir string, files ...string) {
+	t.Helper()
+	for _, f := range files {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	runGit(t, dir, "init", "-q")
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-q", "-m", "seed")
+}
+
+// End-to-end over the PRODUCTION osDirs seam: a real work root holding a declared repo, an
+// undeclared one, a non-git junk directory (carrying a CLAUDE.md that must not count) and a plain
+// file. The undeclared repo is discovered and lands after the declared one; the junk directory and
+// the file contribute nothing.
+func TestDiscover_RealGit_DiscoversUndeclaredRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary unavailable on the build host")
+	}
+
+	work := t.TempDir()
+	declared := filepath.Join(work, "Declared")
+	adhoc := filepath.Join(work, "Adhoc")
+	junk := filepath.Join(work, "junk")
+
+	if err := os.MkdirAll(junk, 0o755); err != nil {
+		t.Fatalf("mkdir junk: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(junk, "CLAUDE.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatalf("write junk CLAUDE.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "notes.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatalf("write notes.md: %v", err)
+	}
+	seedRepo(t, declared, "CLAUDE.md")
+	seedRepo(t, adhoc, "CLAUDE.md", "docs/CLAUDE.md")
+
+	d := newWith(work, []string{"Declared"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
+	want := []string{
+		workpath.Display(declared),
+		workpath.Display(adhoc),
+		workpath.Display(filepath.Join(adhoc, "docs")),
+	}
+
+	if got := d.Discover(); !reflect.DeepEqual(got, want) {
+		t.Errorf("real-git Discover() = %v, want %v", got, want)
 	}
 }
