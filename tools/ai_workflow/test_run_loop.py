@@ -50,6 +50,8 @@ class FakeGit:
         self.head = "abc123"
         self.diff_files = ""     # what `diff --name-only` reports
         self.dirty = ""          # what `status --porcelain` reports
+        self.dirty_roots = {}    # str(root) → porcelain, overriding `dirty`
+        self.branch_files = ""   # what `log --name-only` reports
 
     def __call__(self, *args, root=None, check=True):
         self.calls.append((root, args))
@@ -61,8 +63,10 @@ class FakeGit:
             return self.head
         if args[0] == "merge-base":
             return "base123"
+        if args[0] == "log":
+            return self.branch_files
         if args[0] == "status":
-            return self.dirty
+            return self._status(args, root)
         if args[0] == "branch" and args[1] == "--list":
             return args[2] if args[2] in self.branches else ""
         if args[0] == "checkout" and args[1] == "-b":
@@ -72,6 +76,18 @@ class FakeGit:
             self.branches.discard(args[2])
             return ""
         return ""
+
+    def _status(self, args, root):
+        """Porcelain, honouring `:(exclude)<dir>` — the pathspec the driver
+        holds its own bookkeeping out with when the target repo holds the
+        slice folder."""
+        text = self.dirty_roots.get(str(root), self.dirty)
+        excluded = [a[len(":(exclude)"):] for a in args
+                    if a.startswith(":(exclude)")]
+        return "\n".join(
+            line for line in text.splitlines()
+            if not any(line[3:] == x or line[3:].startswith(x + "/")
+                       for x in excluded))
 
     def mutations(self, verb):
         return [(root, c) for root, c in self.calls if c[0] == verb]
@@ -867,6 +883,154 @@ def test_sibling_without_manifest_has_no_deterministic_gate():
         assert r.gate_calls == [], "no gate run for a manifest-less sibling"
         prompt = next(p for role, p in r.prompts if role == "code-reviewer")
         assert "unverified" in prompt
+
+
+# -- the specs repo as a Target -----------------------------------------------
+#
+# A slice whose whole deliverable is in the spec repo (the wire contracts)
+# names it as its `Target:` — and the driver's own run record, plus every
+# parallel session's, lives inside that same tree. The `slices/` tree is
+# therefore held out of the driver's git queries there.
+
+def specs_as_target(tmp):
+    """make_slice's specs tree, made resolvable as a sibling Target."""
+    (Path(tmp) / "specs" / ".git").mkdir(parents=True, exist_ok=True)
+    return "../specs"
+
+
+def specs_phase(slice_dir, tmp, title="Contract slimming"):
+    (slice_dir / "plan.md").write_text(
+        "# plan\n\n" + phase_section("1", title, specs_as_target(tmp)))
+    return (Path(tmp) / "specs").resolve()
+
+
+def test_specs_target_holds_the_bookkeeping_tree_out_of_the_dirty_check():
+    """The driver writes log.txt, state.json and phases/ into the tree it is
+    about to dirty-check, and a parallel run leaves its own alongside. None
+    of it may bail the run — but dirt outside `slices/` still must."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        specs = specs_phase(slice_dir, tmp)
+        r.fake_git.dirty_roots[str(specs)] = (
+            "?? slices/074_test_slice/log.txt\n"
+            "?? slices/074_test_slice/state.json\n"
+            "?? slices/074_test_slice/phases/\n"
+            "?? slices/124_parallel_run/log.txt\n")
+        assert run_to_exit(r) == 0
+        specs_status = [c for root, c in r.fake_git.calls
+                        if c[0] == "status" and str(root) == str(specs)]
+        assert specs_status, "the phase never dirty-checked its target"
+        assert all(":(exclude)slices" in c for c in specs_status)
+        # the exclusion is scoped to the target that holds the slice folder:
+        # the invoking repo's own checks are untouched
+        assert all("--" not in c for root, c in r.fake_git.calls
+                   if c[0] == "status" and str(root) == str(repo))
+
+
+def test_specs_target_still_bails_on_dirt_outside_the_slices_tree():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"]], repo_root=repo)
+        specs = specs_phase(slice_dir, tmp)
+        r.fake_git.dirty_roots[str(specs)] = " M api/controller-api.md\n"
+        r._nudge = lambda *a, **kw: None   # the nudge commits nothing
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "protocol_failure"
+        assert "uncommitted" in bail["details"]
+
+
+def test_executor_prompts_fence_off_the_run_record():
+    """Every executor round is a fresh session, so the fence rides every
+    executor prompt — and only when the target actually holds the record."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_issues"], V["exec_done"],
+                  V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        specs_phase(slice_dir, tmp)
+        assert run_to_exit(r) == 0
+        writer_prompts = [p for role, p in r.prompts if role == "code-writer"]
+        assert len(writer_prompts) == 2
+        for prompt in writer_prompts:
+            assert "git add -A" in prompt and str(slice_dir) in prompt
+
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "code-writer")
+        assert "git add -A" not in prompt
+
+
+def test_committed_run_record_bails_before_the_merge_checkout():
+    """`git checkout <base>` would unlink the file the open log handle is
+    writing to. An agent that swept the record into a commit is caught while
+    the branch is still intact."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"]],
+                         repo_root=repo)
+        specs = specs_phase(slice_dir, tmp)
+        r.fake_git.branch_files = ("slices/074_test_slice/log.txt\n"
+                                   "slices/074_test_slice/phases/P1/x.json\n")
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "protocol_failure"
+        assert "log.txt" in bail["details"]
+        assert not [c for root, c in r.fake_git.mutations("merge")
+                    if str(root) == str(specs)]
+
+
+def resume_state(target, stage="review"):
+    return {
+        "slice": "074_test_slice", "created_at": "t", "orchestrator": None,
+        "run_phase": "phases", "bases": {}, "slice_base": {},
+        "known_phases": ["1"],
+        "phases": {"1": {"status": "in_progress", "stage": stage,
+                         "branch": "phase/074-P1", "target": target,
+                         "executor_rounds": 1, "gate_fix_rounds": 0,
+                         "review_rounds": 0, "gate_runs": 0,
+                         "gate_green_commit": None, "gate_green_log": None,
+                         "reviewed_head": None}},
+        "generation": 0, "test_rounds": 0, "consult_seq": 0,
+        "in_flight": None, "cards": [], "history": [],
+    }
+
+
+def test_resume_reset_is_scoped_away_from_the_bookkeeping_tree():
+    """A resume drops the dead round's uncommitted work — but `reset --hard`
+    in the specs repo would take an agent's uncommitted plan.md edit with
+    it. Elsewhere the reset is unchanged."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        specs_phase(slice_dir, tmp)
+        (slice_dir / "state.json").write_text(
+            json.dumps(resume_state("../specs")))
+        r = ScriptedLoop(slice_dir, [V["review_signoff"], *TAIL],
+                         resume=True, repo_root=repo)
+        r.fake_git.branches.add("phase/074-P1")
+        assert run_to_exit(r) == 0
+        assert not r.fake_git.mutations("reset")
+        restores = [c for _, c in r.fake_git.mutations("restore")]
+        assert restores and ":(exclude)slices" in restores[0]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        (slice_dir / "state.json").write_text(
+            json.dumps(resume_state(PROJECT)))
+        r = ScriptedLoop(slice_dir, [V["review_signoff"], *TAIL],
+                         resume=True, repo_root=repo)
+        r.fake_git.branches.add("phase/074-P1")
+        assert run_to_exit(r) == 0
+        assert [c for _, c in r.fake_git.mutations("reset")] \
+            == [("reset", "--hard", "HEAD")]
+        assert not r.fake_git.mutations("restore")
 
 
 # -- follow-up generations ----------------------------------------------------

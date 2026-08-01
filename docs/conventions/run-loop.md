@@ -25,6 +25,18 @@ dirty-checks in that repo) and picks the gate: `kc project test --project <name>
 component; `kc project test` from the sibling's own root when it carries a manifest; no
 deterministic gate otherwise (the reviewer is told the state is unverified).
 
+**The spec repo is a legal `Target:`** — a slice whose whole deliverable is the wire contracts
+names it, and the driver then branches and merges the tree that also holds its own run record.
+The **whole `slices/` tree stays out of the driver's git queries in that repo**: its
+dirty-checks (after every session, at merge), and the resume reset, which becomes a scoped
+`git restore` so an agent's uncommitted plan.md edit survives it. That is not a special case so
+much as the existing rule stated: the workflow's bookkeeping — this run's `log.txt`,
+`state.json` and `phases/**`, and every parallel session's — is never a phase's deliverable, and
+the driver has never checked it when the target was a code repo. Two guards keep the record
+intact: every executor prompt fences it off (stage by name, never `git add -A`), and a run
+record found *committed* onto the phase branch bails before the merge's `git checkout <base>`
+would unlink the file the live log handle is writing to.
+
 **The plan doc is writable by every agent in the loop — deliberately; this is load-bearing.**
 Executors append their done-record and edit later phases their work changes; consult and test
 sessions append phases; the operator edits at will. The driver's mechanical bookkeeping is what

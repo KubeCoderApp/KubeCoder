@@ -38,7 +38,9 @@ Execution state lives in <slice>/state.json (written atomically; the driver
 is its only writer): known phase ids, per-phase rounds, the card list built
 from finding dispositions, per-session transcript paths. Session outputs land
 in <slice>/phases/P<id>/ (review docs, gate logs, verdicts); executor inputs
-come from plan.md, never from copies.
+come from plan.md, never from copies. A phase may target the specs repo
+itself, which holds that whole record — so the `slices/` tree stays out of the
+driver's git queries there (_bookkeeping_pathspec).
 
 All driver and session output goes to <slice>/log.txt (tail -f to watch);
 stdout carries the log-file line plus one terse timestamped line per major
@@ -682,6 +684,18 @@ When done:
 - Commit everything: code on the branch; the plan edit in the specs repo,
   staged by name (shared working tree).
 - Write your verdict to {verdict_path}.
+{bookkeeping}"""
+
+# Carried by every executor dispatch whose target repo holds the slice
+# folder — the specs repo as a `Target:`. The driver's run record is written
+# into that tree while the session works; an agent that sweeps it into a
+# commit takes the live log with it at the merge's `git checkout <base>`.
+BOOKKEEPING_NOTE = """
+The slice folder {slice_dir} sits inside this phase's target repo, and
+everything the driver writes there — log.txt, state.json, phases/ — is the
+live record of this run, changing while you work. Stage what you commit by
+name, never `git add -A`, and commit none of those. The plan doc is yours to
+edit as always.
 """
 
 EXECUTOR_GATE_FIX_PROMPT = """\
@@ -695,7 +709,7 @@ may be more behind it. The phase's work so far is git diff
 checks; test your own work before handing back. Commit your fixes, update the
 phase's done-record if what landed changed, then write your verdict to
 {verdict_path}.
-"""
+{bookkeeping}"""
 
 EXECUTOR_REVIEW_FIX_PROMPT = """\
 You are resolving review findings for phase P{phase_id} of slice
@@ -711,7 +725,7 @@ not rewording it — a fix that grows the section is suspect. Run the gate
 yourself before handing back{gate_hint}. Commit your fixes, update the
 phase's done-record if what landed changed, then write your verdict to
 {verdict_path}.
-"""
+{bookkeeping}"""
 
 OPERATOR_RULING_TAG = """
 
@@ -1123,8 +1137,72 @@ class RunLoop:
     def _current_branch(self, root: Path) -> str:
         return self.git("rev-parse", "--abbrev-ref", "HEAD", root=root)
 
+    def _bookkeeping_pathspec(self, root: Path) -> list[str]:
+        """The pathspec holding the workflow's own bookkeeping outside a git
+        query — empty unless the target repo IS the specs repo.
+
+        A phase targeting the specs repo puts the driver's live run record
+        (log.txt, state.json, phases/**) inside the very tree the driver
+        branches, dirty-checks and resets — and every parallel session's
+        record alongside it. None of that is a phase's deliverable: a
+        slice's product is code, docs, or the wire contracts, never the
+        workflow's own scratch. So the whole `slices/` tree stays out of
+        these queries, which is exactly what the driver has always done
+        when the target was a code repo and this tree lived elsewhere.
+        Uncommitted work under `slices/` is therefore unchecked here too —
+        also as before: an agent's plan.md edit rides the next stamp
+        commit."""
+        spec_root = spec_root_for(self.slice_dir)
+        if spec_root is None:
+            return []
+        try:
+            rel = (spec_root / "slices").relative_to(Path(root).resolve())
+        except ValueError:
+            return []
+        return [".", f":(exclude){rel}"]
+
     def _worktree_dirty(self, root: Path) -> bool:
-        return bool(self.git("status", "--porcelain", root=root))
+        pathspec = self._bookkeeping_pathspec(root)
+        args = ("status", "--porcelain", *(["--", *pathspec] if pathspec
+                                           else []))
+        return bool(self.git(*args, root=root))
+
+    def _reset_tracked(self, root: Path) -> None:
+        """Drop a dead round's uncommitted work before redispatching. Scoped
+        away from the bookkeeping tree when that sits inside the target:
+        `reset --hard` would take an agent's uncommitted plan.md edit with
+        it (the live log and state are untracked, so neither form touches
+        those)."""
+        pathspec = self._bookkeeping_pathspec(root)
+        if not pathspec:
+            self.git("reset", "--hard", "HEAD", root=root)
+            return
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", "--",
+                 *pathspec, root=root)
+
+    def _assert_record_untracked(self, phase_id: str, root: Path, base: str,
+                                 branch: str) -> None:
+        """The driver's run record must stay untracked while the run is in
+        flight. Committed onto the phase branch, the merge's `git checkout
+        <base>` unlinks the file the open log handle is still writing to and
+        the rest of the run's log goes nowhere. Caught here, before the
+        checkout, with the branch still intact."""
+        if not self._bookkeeping_pathspec(root):
+            return
+        rel = self.slice_dir.relative_to(Path(root).resolve())
+        paths = [str(rel / name) for name in ("log.txt", "state.json",
+                                              "phases")]
+        swept = self.git("log", "--name-only", "--pretty=format:",
+                         f"{base}..{branch}", "--", *paths, root=root)
+        if swept:
+            raise Bailout(
+                "protocol_failure", phase=phase_id,
+                details="the driver's own run record was committed onto "
+                        f"{branch} (a `git add -A` in {root}): "
+                        + ", ".join(sorted(set(swept.split())))
+                        + ". Rewrite the branch without those paths, then "
+                          "resume.",
+            )
 
     def _base_branch(self, root: Path) -> str:
         """The base branch of a target repo, recorded the first time the loop
@@ -1243,7 +1321,9 @@ class RunLoop:
 
     def _stamp_done(self, phase_id: str) -> None:
         """The driver's mechanical `✅ DONE` stamp, committed in the specs
-        repo by name. Agents never stamp."""
+        repo by name. Agents never stamp. Called after the phase merged, so
+        the stamp lands on the base branch either way — including when the
+        specs repo IS the target and the merge just checked base out."""
         if not stamp_phase(self.plan_path, phase_id, _today()):
             raise Bailout(
                 "plan_doc", question=True,
@@ -1576,6 +1656,15 @@ class RunLoop:
             return ""
         return f" in the sibling repo {target.git_root}"
 
+    def _bookkeeping_note(self, target: ResolvedTarget) -> str:
+        """The paragraph fencing the driver's run record off from an
+        executor working in the tree that holds it — empty otherwise. Every
+        executor round is a fresh session, so every executor prompt carries
+        it."""
+        if not self._bookkeeping_pathspec(target.git_root):
+            return ""
+        return BOOKKEEPING_NOTE.format(slice_dir=self.slice_dir)
+
     def _gate_hint(self, target: ResolvedTarget) -> str:
         if target.kind == "project":
             return f" (`kc project test --project {target.name}`)"
@@ -1616,7 +1705,7 @@ class RunLoop:
                 self.log(f"[P{phase_id}] resuming at stage {ps['stage']} "
                          "(worktree preserved for reattach)")
             else:
-                self.git("reset", "--hard", "HEAD", root=root)
+                self._reset_tracked(root)
                 self.log(f"[P{phase_id}] resuming at stage {ps['stage']}")
         self._save_state()
 
@@ -1648,7 +1737,8 @@ class RunLoop:
                 phase_id=phase_id, plan_path=self.plan_path,
                 slice_name=self.slice_name, target=phase.target,
                 branch=branch, where=where, gate_hint=gate_hint,
-                verdict_path=vp))
+                verdict_path=vp,
+                bookkeeping=self._bookkeeping_note(target)))
             self._after_session_plan_check()
             ps["stage"] = "gate"
             self._save_state()
@@ -1684,7 +1774,9 @@ class RunLoop:
                                    merge_base=merge_base, where=where,
                                    review_path=outputs
                                    / f"code_review_r{_r}.md",
-                                   gate_hint=gate_hint, verdict_path=vp))
+                                   gate_hint=gate_hint, verdict_path=vp,
+                                   bookkeeping=self._bookkeeping_note(
+                                       target)))
                 self._after_session_plan_check()
                 self._gate_until_green(phase, ps, outputs, target, branch,
                                        merge_base, where, spawn_executor)
@@ -1713,6 +1805,7 @@ class RunLoop:
                         "gate_red", phase=phase_id,
                         details=f"cannot merge a red test gate ({gate_log})",
                     )
+            self._assert_record_untracked(phase_id, root, base, branch)
             self.git("checkout", base, root=root)
             self.git("merge", "--ff-only", branch, root=root)
             self.git("branch", "-D", branch, root=root)
@@ -1773,7 +1866,8 @@ class RunLoop:
                                plan_path=self.plan_path,
                                gate_cmd=" ".join(target.gate_argv or []),
                                gate_log=_log, merge_base=merge_base,
-                               where=where, verdict_path=vp))
+                               where=where, verdict_path=vp,
+                               bookkeeping=self._bookkeeping_note(target)))
             self._after_session_plan_check()
 
     def _review_loop(self, phase: Phase, ps: dict, outputs: Path,
@@ -1847,7 +1941,8 @@ class RunLoop:
                                plan_path=self.plan_path, branch=branch,
                                merge_base=merge_base, where=where,
                                review_path=outputs / f"code_review_r{_r}.md",
-                               gate_hint=gate_hint, verdict_path=vp))
+                               gate_hint=gate_hint, verdict_path=vp,
+                               bookkeeping=self._bookkeeping_note(target)))
             self._after_session_plan_check()
             self._gate_until_green(phase, ps, outputs, target, branch,
                                    merge_base, where, spawn_executor)
