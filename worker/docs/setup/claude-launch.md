@@ -38,6 +38,12 @@ authoritative id + cwd + last-activity into the registry (and holds resumedFrom 
 [../api/localhost-subpath.md](../api/localhost-subpath.md)). This is what makes a session resumable
 after a pod restart.
 
+The hook **no-ops when `$KUBECODER_SESSION_NAME` is unset or empty** — it exits 0 before reading
+stdin. `~/.claude` is shared home, so a `claude` the worker never launched (an operator's own terminal
+session) inherits `settings.json` and with it the hook, but has no session name and so nothing to
+report; without the guard `set -u` would kill it and Claude would print a `SessionStart:startup hook
+error`.
+
 The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
 exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`

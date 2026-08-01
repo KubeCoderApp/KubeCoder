@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+[ -n "${KUBECODER_SESSION_NAME:-}" ] || exit 0
 input="$(cat)"
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 report="$(printf '%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --arg ts "$ts" '{

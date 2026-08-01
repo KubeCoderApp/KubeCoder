@@ -3,7 +3,11 @@ package setup
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -291,6 +295,80 @@ func TestHookScriptBoundedRetryNeverBlocks(t *testing.T) {
 	}
 	if strings.Contains(got, "exit 1") {
 		t.Errorf("hook must never exit non-zero (it would block SessionStart): %q", got)
+	}
+}
+
+// runHookScript writes the hook to a temp file and runs it under /bin/sh with the SessionStart JSON
+// on stdin, returning the script's exit error (nil on 0). sessionName is exported into the child's
+// environment only when non-empty, so the caller can drive the unset case.
+func runHookScript(t *testing.T, reportURL, sessionName, stdin string) error {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "record_session.sh")
+	if err := os.WriteFile(path, []byte(hookScript(reportURL)), 0o755); err != nil {
+		t.Fatalf("write hook: %v", err)
+	}
+	cmd := exec.Command("/bin/sh", path)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if sessionName != "" {
+		cmd.Env = append(cmd.Env, session.EnvVarSessionName+"="+sessionName)
+	}
+	out, err := cmd.CombinedOutput()
+	if len(out) > 0 {
+		t.Logf("hook output: %s", out)
+	}
+	return err
+}
+
+// ~/.claude is shared home, so an operator's own terminal `claude` — one the worker never launched —
+// inherits the SessionStart hook with no $KUBECODER_SESSION_NAME. The hook must then be a silent
+// no-op instead of dying on `set -u` (which surfaces as a SessionStart hook error).
+func TestHookScriptNoOpsWithoutSessionName(t *testing.T) {
+	posts := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		posts <- string(b)
+	}))
+	defer srv.Close()
+	body := `{"session_id":"abc","cwd":"/work/proj","source":"startup"}`
+
+	if err := runHookScript(t, srv.URL, "", body); err != nil {
+		t.Errorf("hook must exit 0 with the session name unset: %v", err)
+	}
+	select {
+	case got := <-posts:
+		t.Errorf("hook must not report without a session name; POSTed %q", got)
+	default:
+	}
+}
+
+// The guard gates nothing else: with the name exported the hook still POSTs its report. Running the
+// reporting half needs the dev image's curl + jq, which the Go toolchain container does not ship —
+// there this skips and the byte-equivalence tests carry the script's shape.
+func TestHookScriptReportsWithSessionName(t *testing.T) {
+	for _, bin := range []string{"jq", "curl"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("no %s on PATH; the hook cannot run here", bin)
+		}
+	}
+	posts := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		posts <- string(b)
+	}))
+	defer srv.Close()
+	body := `{"session_id":"abc","cwd":"/work/proj","source":"startup"}`
+
+	if err := runHookScript(t, srv.URL, "claude-1", body); err != nil {
+		t.Fatalf("hook with a session name: %v", err)
+	}
+	select {
+	case got := <-posts:
+		if !strings.Contains(got, `"name":"claude-1"`) {
+			t.Errorf("report missing the session name: %q", got)
+		}
+	default:
+		t.Errorf("hook did not POST a report")
 	}
 }
 
