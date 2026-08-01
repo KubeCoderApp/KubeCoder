@@ -63,9 +63,12 @@ correction-chains; git holds the history. Then relaunch with `--resume`.
    entry Pending → Completed and `git mv`s the folder to `slices/completed/`, staging by name);
    commit together with the slice artifacts, **including `state.json` and `log.txt`** (the run's
    who-did-what record; only a stale `bailout.json` is dropped).
-2. File one Trello card per entry in `state.json`'s `cards` list (per the host's issue-tracker
-   convention) — the loop recorded every advisory finding disposition there; the list is a
-   mechanical read, not a judgment call.
+2. File `state.json`'s `cards` list on Trello (per the host's issue-tracker convention) — the
+   loop recorded every advisory finding disposition there. Dedupe entries that state the same
+   finding, then: behavioural and design findings file **one card each**; mechanical trivia —
+   comment/formatting residue, cosmetic polish, test-shape nits — batches into **one
+   `Slice NNN residuals` card** listing the items. What goes where is the only judgment call
+   here; the list itself is a mechanical read.
 3. Move the Kanban card to **Done**, notify the operator per the host's notification convention,
    and report short: per-phase rounds from `state.json`, test/doc phase outcomes, the cards
    filed, anything owed.
