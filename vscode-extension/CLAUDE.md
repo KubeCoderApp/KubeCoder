@@ -2,12 +2,13 @@
 
 A small, KubeCoder-owned VS Code **workspace** extension. It makes KubeCoder's state visible in the
 VS Code window connected to an env pod — reopening one terminal panel per live session, contributing
-one window-title variable carrying the environment's identity, and surfacing the environment's
-warnings with the sync the operator presses to act on them. It reads the worker's unauthenticated
-localhost surface (`127.0.0.1:44556`, D071) and `/run/kubecoder/env-name`, and calls the controller's
-surface ① for its own environment bearing this pod's per-env self-action token. It creates no
-sessions, and it writes nothing the operator did not press for — the remit and its boundary are in
-[`docs/conventions.md`](docs/conventions.md).
+one window-title variable carrying the environment's identity, surfacing the environment's warnings
+with the sync the operator presses to act on them, and putting the environment's own verbs on F1
+(starting a Claude session, and each `kc project` verb in the primary repo). It reads the worker's
+unauthenticated localhost surface (`127.0.0.1:44556`, D071), `/run/kubecoder/env-name` and the
+mounted `env.json`, and calls the controller's surface ① for its own environment bearing this pod's
+per-env self-action token. It acts only on an operator's press and never in the background — the
+remit and its boundary are in [`docs/conventions.md`](docs/conventions.md).
 
 ## Environment
 

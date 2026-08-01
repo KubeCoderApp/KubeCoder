@@ -1,9 +1,14 @@
 # How a panel opens, and how it is identified (D169)
 
 Both the [boot restore](restore-flow.md) and the [live SSE path](open-session-events.md) open a
-panel through a **single** helper, `openPanel(panel)` in `extension.js`. There is literally one
-create path, and it does three things: the identity-keyed dedup re-read, the transient
-`createTerminal`, and the reveal.
+**session panel** through a single helper, `openPanel(panel)` in `extension.js`. There is one create
+path for that kind of panel, and it does three things: the identity-keyed dedup re-read, the
+transient `createTerminal`, and the reveal.
+
+A session panel is one of the extension's **two** kinds of terminal. The other is the command panel
+the palette entries open ([palette-commands.md](palette-commands.md)), which is deliberately unlike
+everything below: a shell with a line sent into it rather than a launched process, and carrying no
+injected identity at all.
 
 ## The launch topology
 
@@ -65,9 +70,14 @@ The stake is why this is not cosmetic. A guard that stops matching does not fail
 **second** panel onto the same tmux session, attaching a second tmux client, on every later restore
 or open-session signal.
 
-A terminal the extension did **not** create carries no injected name and reads as `''`. A panel
-descriptor's name is always non-empty, so `''` can never collide with a real session: the operator's
-own shell is never mistaken for a session panel, nor a session panel for it.
+A terminal carrying no injected name reads as `''`, and a panel descriptor's name is always
+non-empty, so `''` can never collide with a real session: no unlabelled terminal is ever mistaken for
+a session panel, nor a session panel for one.
+
+That is a one-way guarantee, and the cost lands on the command panels — they carry no identity
+either, so a session started from the palette is one the guards cannot see. Why the extension has
+nothing to inject there, and what the duplicate costs, are in
+[palette-commands.md](palette-commands.md).
 
 The identity is in-memory and per-activation, and needs to be nothing more — panels are transient,
 so after a reload there are none of ours left to recognise.

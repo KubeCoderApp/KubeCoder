@@ -20,8 +20,11 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification` and
   `followNotification`, the startup notification's copy and its follow-up, the two sync dialogs'
   copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
-  `failureCause`, the named cause a non-ok controller outcome is reported with). Fully
-  unit-assertable against object literals, `followNotification` against a stub thenable.
+  `failureCause`, the named cause a non-ok controller outcome is reported with) and
+  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's command
+  line, the work-root resolution behind their working directories, and `buildCommandTerminalOptions`,
+  the command panel's `createTerminal` options). Fully unit-assertable against object literals,
+  `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
@@ -30,9 +33,15 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   origin's scheme, resolving a decoded body, a controller problem carrying its `type` slug, or a
   named failure).
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
-  per-activation token, and `declaredEventsPath`, the subscribe path that declares it) and
+  per-activation token, and `declaredEventsPath`, the subscribe path that declares it),
   `lib/envname.js` (`node:fs`: `readEnvName`, `watchEnvName`, and the `isEnvNameEvent` filename
-  filter the watch applies).
+  filter the watch applies) and `lib/project.js` (`node:fs`: the `kc project` commands' filesystem
+  half — the env-manifest read behind `resolvePrimaryRepoDir`, the manifest stat, `planProjectCommand`
+  routing one invocation to run/offer/unresolved, and the starter manifest's text and write).
+
+The two `lib/` modules behind the palette commands do **not** import each other: `extension.js`
+resolves the work root out of `lib/commands.js` and passes it into `lib/project.js`. A `lib/` module
+importing another would make the pure half testable only through the filesystem half.
 
 ## What is in `extension.js`
 
@@ -40,7 +49,9 @@ Only the host glue that cannot run under `node --test`: `activate` / `deactivate
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
 status-bar item, the startup notification, the two modal sync dialogs and the flow's in-flight
-serialization), and the title-variable registration.
+serialization), the palette commands' host halves (`runCommandInTerminal`, which creates the panel
+and sends the line into it, and `offerProjectManifest`, which shows the offer and opens the written
+file in an editor), and the title-variable registration.
 
 ## The seam for `vscode` *values*
 
@@ -58,3 +69,8 @@ The startup notification's `Thenable` crosses the seam as itself: `extension.js`
 — the Sync press and a host that rejects rather than resolving to a dismissal. `extension.js` does
 not await that chain, so nothing downstream catches it; keeping both arms in `lib/` is what puts
 the rejection one under `node --test`.
+
+The absent-manifest offer follows that same worked seam: `showErrorMessage`'s thenable goes into
+`followManifestOffer`, which owns the press arm (write the starter manifest) and the arm every other
+response takes (write nothing). Keeping the decline in `lib/` is what makes "a dismissal writes
+nothing" an assertion rather than a claim.

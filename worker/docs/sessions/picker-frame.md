@@ -4,8 +4,16 @@ How the two-tab picker paints itself and what it does with a short terminal. The
 its tabs are in [connect-cli.md](connect-cli.md).
 
 The tab bar renders both labels — `New` and `Reconnect (<count>)`, each space-padded to ` Label ` —
-with the selected one inverted onto a purple background and the other in a light foreground.
-Reconnect carries its row count so an empty list reads `Reconnect (0)` rather than looking broken.
+bold throughout, with the selected one filled with the set's **adaptive `accent`** colour (`#5769f7`
+on a light terminal, `#b1b9f9` on a dark one) under a `#000000` foreground, and the idle one carrying
+no colour of its own. Reconnect carries its row count so an empty list reads `Reconnect (0)` rather
+than looking broken.
+
+That is the *same* accent the selected row's title is drawn in, which is the point of it: the tab and
+the row can never disagree about what "selected" looks like. Black reads against either half of that
+adaptive pair, so the filled cell needs no fixed colour of its own — and an idle tab carrying none at
+all sits at the terminal's own foreground, exactly like an unselected row title. The whole bar
+therefore uses only colours the rest of the picker already uses.
 
 The whole keymap: **←/→** switch tabs, **↑/↓** (with their `k`/`j` aliases) move the *selected* tab's
 cursor, **Enter** chooses, and **Esc**/**Ctrl+C** close. Both pairs **clamp** at their edges rather
@@ -15,8 +23,15 @@ it. Every other key falls through inert. There is no vim alias for the tab switc
 already bound before the rework, whereas a tab-switch alias would be a new binding rather than a
 preserved one.
 
-**Enter on an empty list does nothing** — one rule for both tabs, not a guard bolted onto one. In
-practice only Reconnect ever empties; the New tab's builder always yields at least the target row.
+**Enter on an empty list does nothing** — one rule for both tabs, not a guard bolted onto one. Either
+tab can reach that state: Reconnect with no sessions, New when `--omit-current-folder` drops the row a
+candidate-less env's tab would otherwise have held
+([connect-cli.md](connect-cli.md#the-new-tab--the-only-launch-folder-picker-d104)).
+
+An empty New tab renders the muted line `no repositories found`, chevron-indented like a row and
+**replacing** the row block rather than adding to it, so the frame keeps the shape below and its
+footer stays where it was. Reconnect has no such line — its `(0)` in the tab bar already says it is
+empty.
 
 **Esc means the same thing on both tabs**: close, having started and opened nothing (exit 0). The two
 tabs share **one** closing outcome, and it is the kind that carries no cwd — only a create outcome
@@ -56,7 +71,9 @@ property of the frame assembled, not of the reserved fixed cost. The drop can on
 **empty** row block — a row appears only once the height covers `tabFrameFixedRows` plus that row's
 cost, which already exceeds the floor the drop needs — so the per-tab row costs never reach it. It is
 keyed on the indicator count alone: heights ≤4, ≤5 and ≤6 for zero, one and two indicators, the same
-on **both** tabs and always below `tabFrameFixedRows`.)
+on **both** tabs and always below `tabFrameFixedRows`. The New tab's empty state is the one row-block
+line that is not a row: it shows no indicator and costs one line, so there the drop bites at ≤5 —
+still below the reservation.)
 
 Reserving **both** indicators unconditionally is what keeps that arithmetic non-circular (whether
 either appears depends on the very window being computed), at a deliberate one-row over-reservation:

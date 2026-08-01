@@ -7,6 +7,11 @@ project" runs `kc project build` instead of digging around and doing something p
 green `kc project build && kc project test` is a curated, deterministic "safe to push" signal. It is
 a foreground CLI mode of the worker binary (see [binary-modes.md](binary-modes.md)).
 
+A window attached to the pod reaches the same verbs without a shell: KubeCoder's VS Code extension
+puts one palette entry on each, run in the env's primary repo
+([vscode-extension/docs/palette-commands.md](../../vscode-extension/docs/palette-commands.md)). It is
+this CLI they run — a subprocess in a terminal panel, not the remote surface below.
+
 The same runner is also exposed **remotely** on surface ③ (`GET /projects`,
 `POST /projects/{verb}`) so the north MCP adapter can list an env's projects and run its automation
 without an interactive session; the daemon fans this single-repo, cwd-bound core out over the env's

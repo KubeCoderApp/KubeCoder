@@ -6,12 +6,13 @@ exists already; what is missing is any path by which the connected window learns
 is that path.
 
 The remit runs **both ways**, and it is the way back that needs the boundary. The extension carries
-KubeCoder's state into the window, and it may act back on **its own** environment through
-KubeCoder's own APIs — but only as an action the operator initiated, in that window, by pressing
-something on a surface this extension drew. It never writes in the background: no timer, watch,
-event handler or activation path may change state. The rule names no particular action — the sync
-behind the warning surface is an example of an operator-initiated action, not the extent of what is
-allowed.
+KubeCoder's state into the window, and it may act back on **its own** environment — but only as an
+action the operator initiated, in that window, by pressing something on a surface this extension
+drew. It never acts in the background: no timer, watch, event handler or activation path may change
+state. The rule names no particular action, and no particular mechanism: the sync behind the warning
+surface goes through KubeCoder's own APIs, the palette commands run `kc` in a terminal, and the
+absent-manifest offer writes a file into the operator's own tree — each is an example of an
+operator-initiated action, none is the extent of what is allowed.
 
 ## What the credential reaches (D102)
 
@@ -24,12 +25,12 @@ That set is the guard's to state and to widen:
 [controller/docs/architecture/auth.md](../../controller/docs/architecture/auth.md). Do not express
 it by narrowing the remit above.
 
-## The three things under that remit
+## The four things under that remit
 
 - **Session panels.** The worker revives the tmux sessions themselves on a pod restart, but that
   revival is pod-side — VS Code's reconnecting window has no idea those sessions exist, so the
   panels are gone. The extension reads the live session list and reopens one freshly-attached panel
-  per session. It never starts, stops, or recreates a session:
+  per session. Restoring never starts, stops, or recreates a session:
   [restore-flow.md](restore-flow.md).
 - **The window title.** It contributes a single window-title variable carrying the environment's
   identity, so two env windows are tellable apart at a glance. It contributes the variable and
@@ -40,6 +41,12 @@ it by narrowing the remit above.
   once at activation and stands up a status-bar item and a startup notification; both carry the Sync
   button that runs a sync against this environment — the extension acting back, on the operator's
   press: [environment-warnings.md](environment-warnings.md).
+- **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to
+  the pod could only reach by opening a terminal and typing them. The extension puts them on F1
+  instead: starting a Claude session, and each `kc project` verb in the env's primary repo. Every one
+  runs on an explicit invocation, in a terminal panel the operator can read — and the one that writes
+  (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:
+  [palette-commands.md](palette-commands.md).
 
 The sources feeding those features: the worker's unauthenticated localhost surface
 (`GET http://127.0.0.1:44556/local/sessions` and its `…/events` SSE channel, D071), the per-pod
@@ -48,10 +55,16 @@ alone, called as an in-pod principal (D101).
 
 ## Why this is not a D073 violation
 
-D073 bars the worker from delivering VS Code config or task files into operator `/work/<repo>`
+D073 bars the **worker** from delivering VS Code config or task files into operator `/work/<repo>`
 trees. This extension is a companion to that rule rather than a breach of it: it is installed
 **programmatically** into KubeCoder-owned VS Code server infrastructure, honours no VS Code config
-file, and touches no operator tree. A future reader should not delete it as a D073 violation.
+file, and writes no VS Code configuration anywhere. Its palette entries are the sharpest case — they
+are exactly what a per-repo `tasks.json` would have been, delivered as contributed commands with
+nothing on disk behind them. A future reader should not delete any of it as a D073 violation.
+
+The starter `.kubecoder/project.yaml` the absent-manifest offer writes does land in an operator tree,
+and it is still not that rule: it is neither VS Code configuration nor delivered — the operator asked
+for that file by pressing the button that names it.
 
 The window title holds the same line rather than crossing it. The value is **contributed** through a
 workbench command, so the extension writes no settings file anywhere and the operator's own
@@ -66,6 +79,5 @@ The workspace kind is load-bearing: the extension must run **pod/remote-side** t
 `127.0.0.1:44556` inside the env pod, not on the operator's local UI host. Declaring
 untrusted-workspace support is what lets it activate with no workspace-trust seeding.
 
-Activation is `onStartupFinished`, and the single contributed command is
-`kubecoder.restoreSessions` ("KubeCoder: Restore Session Terminals"), which re-runs the restore on
-demand.
+Activation is `onStartupFinished`, and the contributed commands — every one of them a `KubeCoder:`
+palette entry — are inventoried in [palette-commands.md](palette-commands.md).

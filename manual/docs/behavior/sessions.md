@@ -122,6 +122,15 @@ when your directory has something to reconnect to. It holds **two tabs**, both l
 A **Reconnect** row is headed by the session's [title](#titles), with how long ago it was last
 active and its folder beneath — so the tab reads as a list of conversations rather than of slots.
 
+A **New** row is any folder holding a `CLAUDE.md` that git **tracks** — anywhere inside a repository,
+not just at its root. The repositories searched are the ones
+[`.kubecoder/config.yaml`](../reference/config-yaml.md) names *and* every other git repository sitting
+directly under `/work`, so a repository you cloned inside the pod yourself shows up too: the list is
+rebuilt every time the picker opens, with nothing to sync and no restart. Two things do not count — a
+`CLAUDE.md` git does not know about, and a differently-spelled name (`claude.md`, `CLAUDE.md.bak`).
+So if a folder you expected is missing, the first thing to check is whether its `CLAUDE.md` is
+actually in the repository.
+
 The two entry points differ in where they drop you — and, with it, in which session Reconnect starts
 on. `--ui` always opens on **New**, and arrowing over to Reconnect leaves the cursor on the most
 recently active session in the **whole environment**. Bare `kc session` opens on **Reconnect**, with
@@ -193,7 +202,17 @@ appears. With no `--cwd`, the folder you are standing in is always on it: highli
 is one of the environment's known project folders (so a single Enter launches where you are), and
 listed as **Current folder** when it is not. Name a *different* folder with `--cwd` and the tab aims
 there instead — that folder is preselected, and shown as **Requested folder** when it is not one of
-the known ones. Two consequences worth knowing before you hit a key there:
+the known ones.
+
+**`--omit-current-folder` leaves the *Current folder* row off the tab**, so it offers only the
+environment's own folders. It is for running `kc session` from somewhere that is not worth starting a
+session in — which is exactly why VS Code's *Start Claude Session* command
+[passes it](tunnel.md#the-kubecoder-commands). It removes only that row: a *Requested folder* row — a
+folder you named with `--cwd` and are not standing in — is left alone, and so is anything on the
+**Reconnect** tab. In an environment with no known folders at all it can leave the tab empty, which
+reads `no repositories found`; the flag is never refused or quietly ignored to avoid that.
+
+Two consequences worth knowing before you hit a key there:
 
 - **Esc cancels the create.** Not "launch in the current folder" — the picker closes, having started
   **nothing**. If you dismiss it and then go looking for your session, that is why there isn't one.
@@ -237,12 +256,14 @@ bare, `--new` and `--ui` alike:
 the editor's own panels run), and it never creates a session. It takes neither flag.
 
 **One command to bind, everywhere: `kc session --ui --attach`.** It is the one entry point worth
-wiring to an editor task or a keybinding — in any environment, from any folder. The picker's **New**
-tab chooses where a fresh session launches and its **Reconnect** tab reaches anything already
-running, so the command does not depend on the directory it was invoked from; `--attach` then puts
-the result in the terminal that ran it. That is what retires the per-project
-`kc session --attach --cwd .` entries that used to be copied into every repository's task file: one
-global entry does the job of all of them.
+wiring to a keybinding — in any environment, from any folder. The picker's **New** tab chooses where
+a fresh session launches and its **Reconnect** tab reaches anything already running, so the command
+does not depend on the directory it was invoked from; `--attach` then puts the result in the terminal
+that ran it. That is what retires the per-project `kc session --attach --cwd .` entries that used to
+be copied into every repository's task file: one global entry does the job of all of them.
+
+**In VS Code you do not have to wire it at all.** The extension already ships it as *KubeCoder: Start
+Claude Session* on the command palette — [the KubeCoder commands](tunnel.md#the-kubecoder-commands).
 
 From Telegram, the **Sessions** view on a running environment lists them one row per session, each
 labelled with its [title](#titles), plus **Start new** and **Refresh**. Tapping a row opens that
@@ -350,13 +371,15 @@ with no sessions and waits for you to open one.
 The environment ships a small VS Code extension, installed into the tunnel automatically. When your
 editor connects to the pod, it opens **one terminal panel per live interactive session**, freshly
 attached with `kc session attach`. That is the whole of what it restores, though not the whole of
-what it does: it also contributes the window-title variable, and puts the environment's errors and
-warnings on a [status-bar indicator](tunnel.md#once-you-are-attached). The three parts of the
+what it does: it also contributes the window-title variable, puts the environment's errors and
+warnings on a [status-bar indicator](tunnel.md#once-you-are-attached), and adds
+[the KubeCoder commands](tunnel.md#the-kubecoder-commands) to the palette. The three parts of the
 restore are worth being precise about:
 
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
-  are the ones the environment itself brought back. If there are none, you get no panels; nothing
-  here revives a headless session or invents an interactive one.
+  are the ones the environment itself brought back. If there are none, you get no panels; nothing on
+  this path revives a headless session or invents an interactive one. (Starting one *is* something
+  the extension offers — but as a palette command you press, never as part of a restore.)
 - **Interactive sessions only.** A headless session never gets a panel: it has no terminal to attach
   to, so there is nothing to reopen. Only the sessions you could have attached yourself come back.
 - **The panels it opens at startup are scoped to your open folders.** A session gets a panel when its

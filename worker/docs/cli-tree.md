@@ -24,7 +24,7 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 
 | Command | What it does |
 | --- | --- |
-| `kc session [--new\|--ui] [--attach\|--no-attach] [--cwd P]` | the **one** interactive connect verb: bare is the smart default, `--new` always creates, `--ui` always opens the two-tab picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `kc session [--new\|--ui] [--attach\|--no-attach] [--cwd P] [--omit-current-folder]` | the **one** interactive connect verb: bare is the smart default, `--new` always creates, `--ui` always opens the two-tab picker; `--omit-current-folder` leaves the current-folder row off its New tab ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session; never creates ([sessions/attach.md](sessions/attach.md)) |
 | `kc session list [--output=json]` | read-only, cross-kind list, one `mode`- and `title`-carrying row each ([sessions/session-list-cli.md](sessions/session-list-cli.md)) |
 | `kc session create-headless [--cwd] [--resume] [--agent] [--model] [--reasoning-effort] [-e NAME=VALUE]…` | create a headless session and print its name ([sessions/headless-cli.md](sessions/headless-cli.md)) |

@@ -46,7 +46,10 @@ and none is invented here.
 
 Both surfaces are entry points into one flow and neither syncs on its own. The command behind the
 item's click, `kubecoder.environmentWarnings`, is registered in code and deliberately **not**
-declared in `contributes`, so the palette offers no third entry point.
+declared in `contributes` — alone among this extension's commands
+([palette-commands.md](palette-commands.md)) — so the palette is not a third way in. The item and the
+notification are the only two, which is why an environment reporting nothing cannot be synced from
+this window at all.
 
 ## The two dialogs, and the mode each button issues
 

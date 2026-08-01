@@ -6,9 +6,9 @@ fetch from the controller (D003).
 
 NOTE: the worker still **never clones** — the controller clones the repos itself onto the
 ZFS share before composing the pod (D045). The `repo_dirs` field carries **only the
-directory names of those already-cloned checkouts** so the worker can scope its launch-cwd
-discovery; it is deliberately named `repo_dirs`, **not** `repos`, and reintroduces no
-cloning. The worker's job is: wire github auth, run `setup`, render CLAUDE.md +
+directory names of those already-cloned checkouts** so the worker knows which repos the
+env was configured with; it is deliberately named `repo_dirs`, **not** `repos`, and
+reintroduces no cloning. The worker's job is: wire github auth, run `setup`, render CLAUDE.md +
 launch/resume Claude in `cwd`, and run the tunnel. (Refines worker.md R2 / D005.)
 """
 
@@ -76,8 +76,10 @@ class WorkerEnvConfig(CamelModel):
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
     # Ordered repo directory names (relative to /work) of the already-cloned checkouts — the
-    # primary repo's dir first, then each manifest extra repo in configured order. The worker's
-    # launch-cwd discovery roots (D045: the controller clones, this only names the dirs).
+    # primary repo's dir first, then each manifest extra repo in configured order. It is the
+    # worker's `kc project` fan-out set outright, and the ordered start of its launch-cwd
+    # discovery, which goes on to scan the work root for repos this list does not name
+    # (D045: the controller clones, this only names the dirs).
     repo_dirs: list[str] = Field(default_factory=list)  # wire: repoDirs
     # Present-flags (D085): whether each elevated write kubeconfig is projected for this env
     # (~/.kube/config-dev-write, ~/.kube/config-prd-write). The worker uses them only to

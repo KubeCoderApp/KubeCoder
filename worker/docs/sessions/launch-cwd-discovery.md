@@ -1,26 +1,43 @@
 # Launch-cwd discovery
 
 The worker daemon discovers the env's **launch-cwd candidates** — the folders carrying a tracked
-`CLAUDE.md` across the configured repos — and serves them on two endpoints so the in-pod picker's New
-tab ([connect-cli.md](connect-cli.md)) and the controller can offer the operator a directory to
-launch a Claude session in (D104). It is a pure read: it persists nothing and never touches the
-cluster.
+`CLAUDE.md` across every git repo the env can see — and serves them on two endpoints so the in-pod
+picker's New tab ([connect-cli.md](connect-cli.md)) and the controller can offer the operator a
+directory to launch a Claude session in (D104). It is a pure read: it persists nothing and never
+touches the cluster.
 
 ## What a candidate is
 
-`internal/cwds` (`Discoverer`) scans the env's **configured repo dirs**, taken from
-`cfg.Env.RepoDirs` (the controller populates this — the worker only reads it), in the configured
-order (primary repo first, then the extra repos). It does **not** walk `/work` blindly; a nil/empty
-`RepoDirs` yields an empty candidate list with no `git` invoked.
+`internal/cwds` (`Discoverer`) scans **two** sets of roots, in this order:
 
-The scan runs **here, in the daemon**, and not in the controller — which also holds the checkouts and
-could scan them itself — so that a single implementation serves both consumers over an API rather
-than being duplicated in-pod and control-plane side (D104). That is why the worker is *told* its
-ordered repo dirs: the controller owns the env's configuration, the worker owns the scan, and one
-discoverer backs [both endpoints](#the-two-endpoints).
+- the env's **configured repo dirs**, taken from `cfg.Env.RepoDirs` (the controller populates this —
+  the worker only reads it), in the configured order (primary repo first, then the extra repos);
+- then every **other immediate subdirectory of the work root** (`cfg.WorkRoot`, not a literal
+  `/work`), sorted by directory name.
 
-Each repo dir is turned into an absolute root through the **single** launch-cwd rule
-(`config.ResolveLaunchCwd`, the same rule the rest of the worker uses) — not a second join helper.
+Only directories are listed, and a symlink to one is not a directory here (`os.ReadDir` reports the
+entry's own type), so the scan never follows a link out of the work root. A work-root child that is
+not a git checkout costs one `rev-parse HEAD` per discovery and nothing more — junk directories are
+priced rather than special-cased, which is what makes listing the whole root affordable.
+
+The work root is **re-listed on every discovery**, and only the repo-dir list is snapshotted at
+construction. That is the point of the second pass: a repo that appears inside a running pod becomes
+a candidate on the next picker open, with no pod restart and nothing to sync.
+
+De-duplication keys on the **resolved** root, so a repo named in `RepoDirs` is a manifest repo and
+never also a discovered extra, however the manifest spelled it; a manifest entry repeated twice
+likewise contributes once.
+
+The scan runs **here, in the daemon**, and not in the controller — which holds the manifest repos'
+checkouts and could scan those itself — so that a single implementation serves both consumers over an
+API rather than being duplicated in-pod and control-plane side (D104), and so that a checkout the
+controller never made is discovered anyway. That is why the worker is *told* its ordered repo dirs:
+the controller owns the env's configuration, the worker owns the scan, and one discoverer backs
+[both endpoints](#the-two-endpoints).
+
+Each configured repo dir is turned into an absolute root through the **single** launch-cwd rule
+(`config.ResolveLaunchCwd`, the same rule the rest of the worker uses) — not a second join helper; a
+discovered name is joined onto the work root, which a listed name always sits directly under.
 Within a root, a candidate is a folder containing a **tracked** `CLAUDE.md`, found via
 `git ls-files`. Detection is by **exact basename** (`path.Base(f) == "CLAUDE.md"`, case-sensitive)
 at any depth — `claude.md`, `CLAUDE.md.bak`, `MYCLAUDE.md` do **not** match, and a tracked-only scan
@@ -31,12 +48,13 @@ is skipped — never an error.
 The candidate is the **containing folder** (`path.Dir(f)`; a root-level `CLAUDE.md` ⇒ the repo root
 itself), rendered **`/work`-relative** via [`internal/workpath`](../cwd-resolution.md) (the shared
 D087 display rule, e.g. `/work/DesignAssistant/docs/CLAUDE.md` → `DesignAssistant/docs`). The result
-is ordered: each root's candidates in turn (repo-dir order), and within a root in `git ls-files`
-order.
+is ordered: each root's candidates in turn (the configured repo dirs in configured order, then the
+discovered repos by name), and within a root in `git ls-files` order.
 
 A root that is **missing, not a git checkout, has no `HEAD`, or has no tracked `CLAUDE.md`**
 contributes nothing and MUST NOT error the whole scan — an env where nothing matches yields an empty
-list.
+list. An unreadable work root is the same kind of non-event: it contributes no discovered extras and
+leaves the configured repo dirs' candidates standing.
 
 ## The per-folder HEAD-keyed cache
 
@@ -55,9 +73,13 @@ process exit. Because both endpoints share one discoverer and the two HTTP liste
 concurrently, the whole scan runs under a `sync.Mutex` (a coarse lock — the per-call git work is
 small and the cache-hit path is cheap).
 
-The git surface is a narrow two-method seam (`HeadRev` / `ListTracked`) backed by `exec.Runner`, so
-tests can count `ls-files` invocations independently of the HEAD reads (the cache call-count
-assertions) and never touch the real `/work` or `git`.
+The scan reads the outside world through **two** narrow seams, and both are injected: the git surface
+(`HeadRev` / `ListTracked`, backed by `exec.Runner`) and the work-root listing (`ListDirs`, backed by
+`os.ReadDir`). Splitting git in two lets tests count `ls-files` invocations independently of the HEAD
+reads (the cache call-count assertions); splitting the listing off lets them script what sits under
+the work root, so no test touches the real `/work` or `git`. `ListDirs` promises the names **in any
+order** — the sort that orders the discovered half runs on a copy, so it cannot re-order a listing
+its caller still owns.
 
 ## The two endpoints
 

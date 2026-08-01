@@ -79,6 +79,39 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   editor reconnects; expect the panels to be reopened for the sessions that survived, which for
   interactive sessions is all of them (see [sessions](sessions.md#what-survives-a-pod-restart)).
 
+## The KubeCoder commands
+
+The same extension puts the environment's own verbs on the **command palette** — press `F1` and type
+`KubeCoder` — so you can reach them without opening a terminal and typing `kc`:
+
+| Palette entry | What it does |
+| --- | --- |
+| **KubeCoder: Start Claude Session** | opens a terminal panel running the [session picker](sessions.md#the-picker) and attaches the session you choose *in that panel* |
+| **KubeCoder: Restore Session Terminals** | re-runs the startup restore — [what VS Code restores](sessions.md#what-vs-code-restores) |
+| **KubeCoder: Setup Project**, **Build Project**, **Test Project**, **Lint Project** | runs that [`kc project`](../reference/project-yaml.md) verb in a terminal panel |
+| **KubeCoder: List Project Components** | `kc project list`, in a panel likewise |
+| **KubeCoder: Project Info** | `kc project info`, in a panel likewise |
+
+These are **commands**, not VS Code *tasks*: they are not under "Tasks: Run Task", and nothing is
+written into your repository's `.vscode/` to provide them. There is nothing to set up and nothing to
+copy from one repository to the next — attach the window and they are there.
+
+Two things behave differently from a terminal you opened yourself:
+
+- **The panel stays after the command finishes.** Cancel out of the session picker, or watch a build
+  fail, and the output is still there to read.
+- **The `kc project` entries always run in the environment's own repository** — the one
+  `.kubecoder/config.yaml` was taken from — whatever folder you have open in the editor. They pass no
+  component selection either, so they run the whole project, exactly as bare `kc project build` does
+  from that repository's root. A repository with no `.kubecoder/project.yaml` gets a message saying
+  so, with a button that [creates a starter one](../reference/project-yaml.md#starting-one-from-vs-code).
+
+*Start Claude Session* runs the picker from `/work` with the *Current folder* row left off, so the
+tab offers the environment's project folders and nothing else — there is no reason to start a session
+in `/work` itself. Because the session attaches **in the panel the command opened**, that panel is
+the session; a later *Restore Session Terminals* does not know that, and will open a second panel on
+it if you ask for one.
+
 ## Telling two windows apart — the window title
 
 Two VS Code windows attached to two different environments look identical in the title bar. The

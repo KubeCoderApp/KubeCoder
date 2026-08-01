@@ -27,8 +27,10 @@ Five call sites, in two families.
 - `headless.Engine.Create` — the **headless seam**, with the same semantics in a separate
   implementation: the default unless the request carries a non-empty cwd.
 
-**Repo roots** — the same rule applied to each configured repo dir rather than to a launch cwd, by the
-[launch-cwd discoverer](sessions/launch-cwd-discovery.md) and by the `kc project` env-wide fan-out.
+**Repo roots** — the same rule applied to each **configured** repo dir rather than to a launch cwd, by
+the [launch-cwd discoverer](sessions/launch-cwd-discovery.md) and by the `kc project` env-wide
+fan-out. The discoverer's other half — the repos it finds by listing the work root — needs no rule:
+a listed name is a work-root child by construction, so it is joined and nothing else.
 
 Three create paths feed a caller-chosen cwd into the launch family: the localhost `POST /local/sessions`
 carries the connect CLI's chosen cwd, surface-③ `POST /sessions` carries an optional one (D104; absent

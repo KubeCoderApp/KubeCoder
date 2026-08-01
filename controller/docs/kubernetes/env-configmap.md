@@ -13,8 +13,11 @@ fetches nothing; the HTTP control API is the contract's other half
 contracts model's ([wire model conventions](../../../packages/kubecoder-contracts/docs/conventions.md))
 and nothing here re-spells it. What composition resolves rather than copies:
 
-- **`repoDirs`** — the primary repo's directory name followed by each extra's `path`, in clone order;
-  the worker's launch-cwd candidate source. The primary entry comes from `repo_dir_name`, the same
+- **`repoDirs`** — the primary repo's directory name followed by each extra's `path`, in clone order.
+  It is the worker's `kc project` fan-out set outright, and the *ordered head* of its launch-cwd
+  candidate list, which also picks up repos the controller never cloned
+  ([launch-cwd-discovery.md](../../../worker/docs/sessions/launch-cwd-discovery.md)). The primary
+  entry — first, and relied on as such — comes from `repo_dir_name`, the same
   single derivation the controller actually clones into, so it cannot drift from the on-disk
   checkout. The worker still never clones (D045).
 - **`codeTunnel`** — composed on **every** env, with only `autoStart` resolved

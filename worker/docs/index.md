@@ -114,8 +114,8 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` the
   extension runs (poll-then-attach, never creates).
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
-  launch-cwd candidates across the configured repos, the HEAD-keyed per-folder cache, and the two
-  endpoints (D104).
+  launch-cwd candidates across the configured repos *and* every other git repo under the work root,
+  the HEAD-keyed per-folder cache, and the two endpoints (D104).
 
 ## Capabilities (`capabilities/`)
 

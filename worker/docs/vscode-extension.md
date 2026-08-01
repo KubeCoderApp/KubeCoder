@@ -1,10 +1,10 @@
 # Shipping and installing the VS Code extension
 
-The worker ships a VS Code **session-restore** extension and installs it into the per-pod VS Code
-server, so that when the operator reconnects to a restarted pod the already-restored Claude sessions
-become visible again as terminal panels (D095). This is the worker's side of the feature; the
-extension's own source is the
-[vscode-extension](../../vscode-extension/docs/index.md) subproject.
+The worker ships KubeCoder's VS Code extension and installs it into the per-pod VS Code server, so
+that the window an operator attaches to the pod can see the environment and reach its verbs (D095) —
+most visibly, the already-restored Claude sessions coming back as terminal panels. This page is the
+worker's side of the feature: packaging, delivery, resolution and install. What the extension then
+does is the [vscode-extension](../../vscode-extension/docs/index.md) subproject's.
 
 ## An image file, resolved at runtime — not Go-embedded
 
@@ -26,11 +26,14 @@ start path **gates the `--install-extension` argv on that presence** — present
 read-only path, absent omits the flag entirely with a loud warning — so the flag and the file can never
 diverge ([capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
 
-## Reopening sessions
+## What it runs of the worker's
 
-The extension reopens one terminal per live session by running the worker's non-interactive
-`kc session attach <name>` mode ([sessions/attach.md](sessions/attach.md)). It reopens **panels**; it
-does not recreate sessions — the worker's restore-all does that.
+Restoring a session panel runs the worker's non-interactive `kc session attach <name>` mode
+([sessions/attach.md](sessions/attach.md)): that path reopens **panels** and recreates no session —
+the worker's restore-all does that. The extension's palette entries shell out to `kc` too, at
+`kc session` and `kc project` ([sessions/connect-cli.md](sessions/connect-cli.md),
+[project.md](project.md)), which is what keeps this a delivery relationship: the worker owns the
+verbs, the extension owns where they are offered.
 
 ## Packaging the .vsix
 

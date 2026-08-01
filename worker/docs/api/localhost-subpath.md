@@ -105,8 +105,8 @@ no second registry/tmux implementation.
   shutdown broadcast** likewise ends the handler promptly (the open-session hub's drain, parity with
   `/notifications`; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
-  `CLAUDE.md` across the configured repos), the **same** list as surface-③ `GET /sessions/cwds` from
-  the same discoverer (D104). Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
+  `CLAUDE.md` across every git repo the env can see), the **same** list as surface-③
+  `GET /sessions/cwds` from the same discoverer (D104). Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
   the in-pod client that consumes it is the connect CLI, which fetches the candidates before it

@@ -216,14 +216,29 @@ not. (It also stays live outside `/work`: `workpath.Display` returns such a path
 `/work`-relative candidate can match it, and the target row is the only way the flag can reach the
 tab.)
 
+**`--omit-current-folder` drops exactly the row it is named after** — the appended row in its
+`Current folder (…)` form, the second of the three cases above. The first has no appended row to drop
+and the third keeps its `Requested folder (…)` row, so the flag never takes away a folder the operator
+asked for; and because it reads that same resolution test, `--cwd .` is suppressed *by* the invariant
+above rather than in spite of it. It is a plain bool local to `kc session` (never on `attach`), read
+by value with no `Changed()` probe, carrying **no** mutual exclusion with `--cwd` or anything else,
+and it reaches every path that builds the tab — `--ui` and bare-on-a-TTY alike.
+
 A candidate's row sends its own `/work`-relative string, which round-trips through
 `ResolveLaunchCwd`'s re-rooting; the target row sends the **absolute** target path, so the recorded
 cwd matches future pwd filters (D082). See [../cwd-resolution.md](../cwd-resolution.md).
 
-**The tab is never empty and never hard-fails.** A candidate-fetch error or an empty candidate list
-still yields a usable tab, because the builder always offers the target row — with no candidates the
-result is exactly that row at cursor 0. A fetch error additionally raises a warning, carried into the
-program and printed on the restored terminal.
+**The tab never hard-fails.** A candidate-fetch error or an empty candidate list still yields a usable
+tab, because the builder offers the target row — with no candidates the result is exactly that row at
+cursor 0. A fetch error additionally raises a warning, carried into the program and printed on the
+restored terminal.
+
+**`--omit-current-folder` is the one input that can leave the tab with no rows at all**, and only in
+an env whose candidate list is empty or unfetchable: there the row it drops would have been the tab's
+only one. That is not a case to guard against — the flag is honoured unconditionally, with no
+last-row-survives branch and no startup usage error, so its effect never depends on the rest of the
+list. Enter on the resulting tab is inert like Enter on any empty list, and what the tab paints in
+place of the rows is [picker-frame.md](picker-frame.md)'s. The Reconnect tab is untouched by the flag.
 
 A program **construction/runtime failure** (a `RunPicker` *error*, not a clean Esc) is likewise not a
 dead end: it degrades to a **create in the launch target with a visible stderr warning** (WK-04), and

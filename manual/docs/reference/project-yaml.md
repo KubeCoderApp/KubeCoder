@@ -36,6 +36,11 @@ cd /work/myapp/backend && kc project list  # FAILS: there is no project.yaml her
 So from a shell, **where you stand decides which file runs** — and standing one folder too deep is
 an error, not a quiet fallback. Stand in the repository root.
 
+VS Code's [KubeCoder commands](../behavior/tunnel.md#the-kubecoder-commands) are this same reader with
+the standing done for you: `F1` → *KubeCoder: Build Project* and its siblings run `kc project` in the
+environment's **own** repository — the one `.kubecoder/config.yaml` was taken from — whatever folder
+the editor has open, and with no component selection.
+
 **2. The remote project surface** — how an agent *outside* the environment (via KubeCoder's MCP
 tools: `list_projects`, `build_project`, `test_project`, `lint_project`, `setup_project`) lists and
 runs your automation without shelling in. This one is **not** cwd-bound: it walks **every**
@@ -201,6 +206,23 @@ What the commands do about it:
 [`kc project info`](cli/kc-project-info.md) is the deliberate exception: an absent manifest is a
 normal answer ("this repository has no curated automation"), not an error — so it is the safe thing
 for an agent to run first.
+
+### Starting one from VS Code
+
+Run one of the [KubeCoder project commands](../behavior/tunnel.md#the-kubecoder-commands) in a
+repository that has no `project.yaml` and you get that same "not set up" answer as a notification —
+with a **Create project.yaml** button on it. Press it and KubeCoder writes a starter file at
+`.kubecoder/project.yaml` and opens it in the editor. Dismiss the notification instead, any way you
+like, and nothing is written.
+
+The starter file is **entirely comments**: an annotated skeleton of the keys on this page, with every
+line commented out. That is deliberate — it configures nothing and guesses nothing about your
+toolchain, so `kc project` reads it as a valid manifest with no components until you uncomment and
+edit. And if a `project.yaml` turned up in the meantime, pressing the button **opens** it rather than
+overwriting it.
+
+*KubeCoder: Project Info* never shows the offer: it is the verb that reports the absent manifest
+itself.
 
 ## Using both files together
 

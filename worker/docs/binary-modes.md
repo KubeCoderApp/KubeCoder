@@ -118,6 +118,13 @@ worker only relies on `git`, `tmux`, `jq`, `curl` and the VS Code `code` CLI bei
 The worker delivers **no** VS Code `tasks.json` into operator trees (D073). VS Code ignores
 user/global tasks over a Remote connection, and injecting `.vscode/tasks.json` into an operator's
 `/work/<repo>` checkout risks churn and accidental commits. The `kc` commands are the operator- and
-extension-invocable surface instead, and session reopening is done by the installed extension. Its
-counterpart — installing a programmatic extension into KubeCoder-owned server infrastructure — is
-consistent with this rule, not a reversal of it: it touches no operator tree.
+extension-invocable surface instead, and session reopening is done by the installed extension.
+
+What the rule bars is the **worker writing VS Code configuration into a tree it does not own**, and
+the extension is a companion to that rather than a breach of it: it is installed programmatically
+into KubeCoder-owned server infrastructure, it honours no VS Code config file, and the palette
+entries it offers — including the ones that run `kc project` verbs — are *contributed commands*, so
+what would have been a per-repo task file is now a per-window entry with nothing on disk behind it.
+The one file it can put in an operator tree is a `.kubecoder/project.yaml` the operator pressed a
+button asking for ([vscode-extension/docs/palette-commands.md](../../vscode-extension/docs/palette-commands.md)),
+which is neither VS Code configuration nor unrequested.

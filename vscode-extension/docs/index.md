@@ -27,6 +27,13 @@ one line per doc — read the entry for the area you are changing.
   the mint/inject/declare/decide chain, why both empty cases open, and why the discriminator is an
   extension-minted id rather than the session's cwd.
 
+## The command palette
+
+- [palette-commands.md](palette-commands.md) — the eight contributed entries and why they are commands
+  rather than tasks: the shell-hosted command panel that outlives its command (and the double-open
+  guard it is invisible to), the session-start line, and the `kc project` verbs' primary-repo cwd,
+  guard set and absent-manifest offer.
+
 ## The window title
 
 - [window-title.md](window-title.md) — the single contributed `${kubecoderRootName}` variable

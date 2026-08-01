@@ -113,8 +113,10 @@ Two routes expose the [`kc project`](../project.md) runner **remotely**, so the 
 controller ① client) can list an env's projects and run its curated automation without an interactive
 session. The handlers hold **no** fan-out logic — they delegate to the `runtime.Projects` seam
 (`internal/projects`), which fans the **single-repo, cwd-bound** `kc project` core out over the env's
-`repoDirs`, setting cwd = each repo root per invocation (exactly as [launch-cwd
-discovery](../sessions/launch-cwd-discovery.md) iterates them). It reuses the `projectcli` reader +
+`repoDirs` — the manifest's declared repo dirs alone, in configured order — setting cwd = each repo
+root per invocation. [Launch-cwd discovery](../sessions/launch-cwd-discovery.md) starts from that
+same list and then goes wider, so a repo cloned inside a running pod is a launch folder but **not** a
+fan-out target; whether it should be is a question nobody has asked. It reuses the `projectcli` reader +
 runner over its injectable `Deps` seams (a per-repo byte source + subprocess runner), so the fan-out
 is unit-tested with fakes.
 
