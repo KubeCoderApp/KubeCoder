@@ -35,8 +35,10 @@ settle: leave those docs untouched and return the open questions in your hand-ba
    one or more subprojects (`controller`, `worker`, `bot`, `packages/kubecoder-contracts`,
    `vscode-extension`).
 
-2. **Survey — fan out Explore agents.** Launch Explore agents in parallel (one per scope or area).
-   Give each the documentation model and ask it to return, with `file:line` evidence:
+2. **Survey — fan out Explore agents.** Launch Explore agents in parallel (one per scope or
+   area), on Sonnet — their reports are leads backed by `file:line` evidence, and a claim is
+   verified against the code before it is written into a doc. Give each the documentation model
+   and ask it to return, with `file:line` evidence:
    - the real design, conventions, and behaviours of the scope (what an implementer would need to
      know);
    - what is already documented, and where the docs have **drifted** from the code;
