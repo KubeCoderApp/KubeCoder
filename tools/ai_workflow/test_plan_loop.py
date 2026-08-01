@@ -10,6 +10,7 @@ Run: `python3 tools/ai_workflow/test_plan_loop.py` or via pytest.
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -146,6 +147,22 @@ def test_fresh_slice_happy_path():
         assert "requirements/rulings section is" in writer_prompt
         assert "preserve it verbatim" in writer_prompt
         assert "Target:" in writer_prompt
+
+
+def test_announce_lines_mark_pass_starts(capsys):
+    """stdout carries one terse timestamped line per pass start and the
+    final verdict — the watching caller's progress feed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop) == 0
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+        assert lines, "the loop announced nothing"
+        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", ln) for ln in lines)
+        joined = "\n".join(lines)
+        assert "plan-writer r1" in joined
+        assert "plan-reviewer r1" in joined
+        assert "plan complete" in joined
 
 
 def test_review_issues_exit_for_adjudication_then_one_fix_pass():

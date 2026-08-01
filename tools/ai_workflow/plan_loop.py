@@ -34,8 +34,10 @@ Rulings reach agents through plan.md only — dispatch prompts carry pointers,
 not relayed content. State persists in <slice>/plan_state.json across
 invocations.
 
-All loop and session output goes to <slice>/plan_log.txt; stdout stays silent
-— one line naming the log — unless -v/--verbose echoes it.
+All loop and session output goes to <slice>/plan_log.txt; stdout carries the
+log-file line plus one terse timestamped line per pass start and the final
+verdict, so a watching caller can follow progress cheaply; -v/--verbose
+echoes the full log there too.
 
 Usage:
     plan_loop.py run <slice-dir> [--verbose]
@@ -216,6 +218,12 @@ class PlanLoop:
         ts = datetime.now(UTC).strftime("%H:%M:%S")
         self._emit(f"[{ts}] {msg}")
 
+    def announce(self, msg: str) -> None:
+        """One terse timestamped stdout line per major transition — the
+        caller's window into the loop. Job starts and landings only."""
+        ts = datetime.now(UTC).strftime("%H:%M:%S")
+        print(f"[{ts}] {msg}", flush=True)
+
     # -- git (spec repo, scoped to the slice folder) -------------------------
 
     def git(self, *args: str) -> str:
@@ -377,6 +385,8 @@ class PlanLoop:
             prompt += "\n" + WRITER_RESUME_NOTE.format(
                 questions_file=self.state["pending_questions"])
 
+        self.announce(f"plan-writer r{w}"
+                      + ("" if initial else " (fix pass)"))
         verdict = self._spawn("plan-writer", prompt, verdict_path, w)
         if verdict["outcome"] == "questions":
             self.state.update(pending_questions=str(questions_path),
@@ -401,6 +411,7 @@ class PlanLoop:
             slice_name=self.slice_name, slice_dir=self.slice_dir,
             review_path=review_path, verdict_path=verdict_path)
 
+        self.announce(f"plan-reviewer r{r}")
         verdict = self._spawn("plan-reviewer", prompt, verdict_path, r)
         if verdict["outcome"] == "go":
             self.state.update(pending_review=r, phase="done")
@@ -584,6 +595,8 @@ class PlanLoop:
 
         self.log(f"plan complete: {self.state['writer_rounds']} writer "
                  f"pass(es), review on file")
+        self.announce(f"plan complete: {self.state['writer_rounds']} writer "
+                      f"pass(es), review on file")
         sys.exit(0)
 
 

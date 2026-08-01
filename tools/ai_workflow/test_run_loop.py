@@ -12,6 +12,7 @@ Run: `python3 tools/ai_workflow/test_run_loop.py` or via pytest.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1167,6 +1168,33 @@ def test_dispatch_passes_model_and_effort_explicitly():
         assert by_role["consult"] == ("opus", "xhigh")
         assert by_role["doc-writer"] == ("opus", "xhigh")
         assert by_role["test-agent"] == ("sonnet", None)
+
+
+def test_announce_lines_mark_job_starts(capsys):
+    """stdout carries one terse timestamped line per job start / phase
+    merge / close-out — the watching caller's progress feed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            ("code-writer", {"outcome": "done", "summary": "b"}),
+            ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
+            ("consult", {"outcome": "complete", "summary": "d"}),
+            ("test-agent", {"outcome": "clean", "summary": "ok"}),
+            ("doc-writer", {"outcome": "done", "summary": "ok"}),
+        ]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 0
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+        assert lines, "the run announced nothing"
+        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", ln) for ln in lines)
+        joined = "\n".join(lines)
+        assert "P1 code-writer r1" in joined
+        assert "P1 code-reviewer r1" in joined
+        assert "P1 merged" in joined
+        assert "test-phase" in joined
+        assert "doc-phase" in joined
+        assert "complete:" in joined
 
 
 def test_timed_out_session_bails_without_reattach():

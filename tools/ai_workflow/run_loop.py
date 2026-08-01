@@ -41,8 +41,10 @@ in <slice>/phases/P<id>/ (review docs, gate logs, verdicts); executor inputs
 come from plan.md, never from copies.
 
 All driver and session output goes to <slice>/log.txt (tail -f to watch);
-stdout stays silent — one line naming the log file — unless -v/--verbose
-echoes the log there too.
+stdout carries the log-file line plus one terse timestamped line per major
+transition (each job start, each phase merged, the close-out summary) so a
+watching caller can follow progress cheaply; -v/--verbose echoes the full
+log there too.
 
 Usage:
     run_loop.py run <slice-dir> [--resume] [--verbose] [--dry-run]
@@ -1071,6 +1073,14 @@ class RunLoop:
         ts = datetime.now(UTC).strftime("%H:%M:%S")
         self._emit(f"[{ts}] {msg}")
 
+    def announce(self, msg: str) -> None:
+        """One terse timestamped stdout line per major transition — the
+        caller's window into a run that otherwise reports only into
+        log.txt. Every line lands in the watching session's context: job
+        starts and landings only, never detail."""
+        ts = datetime.now(UTC).strftime("%H:%M:%S")
+        print(f"[{ts}] {msg}", flush=True)
+
     # -- git -----------------------------------------------------------------
 
     def git(self, *args: str, root: Path | None = None,
@@ -1293,6 +1303,9 @@ class RunLoop:
         while True:
             self.log(f"{label} session starting"
                      + (" (resume)" if resume_session else ""))
+            self.announce((f"P{phase_id} " if phase_id else "") + shown
+                          + (f" r{round_}" if round_ else "")
+                          + (" (resume)" if resume_session else ""))
             verdict_path.unlink(missing_ok=True)
 
             self.state["in_flight"] = {
@@ -1680,6 +1693,7 @@ class RunLoop:
             ps.update(status="merged", stage=None)
             self._save_state()
             self.log(f"[P{phase_id}] merged into {base}")
+            self.announce(f"P{phase_id} merged")
             self._stamp_done(phase_id)
 
     def _handle_executor_terminals(self, verdict: dict,
@@ -2246,6 +2260,7 @@ class RunLoop:
         doc phase (both may roll dev); it is NOT released between a
         findings-loop re-entry and the next test round — the slice keeps its
         occupancy while it converges."""
+        self.announce("acquiring devlock (test+doc phases)")
         self.devlock.acquire(f"slice {self.slice_num} test+doc phases",
                              self.log, self._sleep)
         return self._test_phase()
@@ -2287,6 +2302,7 @@ class RunLoop:
             lines.append(f"  card [{card['source']}]: {card['text'][:120]}")
         for line in lines:
             self.log(line)
+        self.announce(lines[0])
 
 
 # ---------------------------------------------------------------------------
