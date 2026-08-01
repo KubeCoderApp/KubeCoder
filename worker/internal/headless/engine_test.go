@@ -55,6 +55,11 @@ func (f *fakeProcess) Kill() {
 	f.mu.Unlock()
 	f.closeLines()
 }
+func (f *fakeProcess) Killed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.killed
+}
 
 type spawnCall struct {
 	argv   []string
@@ -266,7 +271,7 @@ func TestInterruptMarksInterrupted(t *testing.T) {
 	if err := e.Interrupt(snap.Name); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
-	if !p.killed {
+	if !p.Killed() {
 		t.Error("interrupt did not kill the in-flight process")
 	}
 
