@@ -86,9 +86,17 @@ func TestNewDepsReadsWindowIdEnvVar(t *testing.T) {
 	if got := NewDeps(TransportAuto).VSCodeWindowId; got != "win-a" {
 		t.Errorf("VSCodeWindowId = %q, want win-a (read from %s)", got, windowIdEnvVar)
 	}
-	// The --cwd constructor layers on top of NewDeps, so it inherits the same read.
-	if got := NewDepsWithCwd(TransportAuto, "sub", true).VSCodeWindowId; got != "win-a" {
-		t.Errorf("NewDepsWithCwd VSCodeWindowId = %q, want win-a", got)
+	// The `kc session` constructor layers on top of NewDeps, so it inherits the same read.
+	if got := NewConnectDeps(TransportAuto, "sub", true, false).VSCodeWindowId; got != "win-a" {
+		t.Errorf("NewConnectDeps VSCodeWindowId = %q, want win-a", got)
+	}
+}
+
+// NewConnectDeps carries BOTH of `kc session`'s own flags onto the Deps the modes read.
+func TestNewConnectDepsCarriesTheSessionFlags(t *testing.T) {
+	d := NewConnectDeps(TransportAuto, "sub", true, true)
+	if d.LaunchCwd != "sub" || !d.LaunchCwdSet || !d.OmitCurrentFolder {
+		t.Errorf("NewConnectDeps = %+v, want LaunchCwd sub (set) and OmitCurrentFolder true", d)
 	}
 }
 

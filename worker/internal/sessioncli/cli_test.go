@@ -976,6 +976,103 @@ func TestUICwdNeverSkipsThePicker(t *testing.T) {
 	}
 }
 
+// --- R2: --omit-current-folder reaches the New tab through every picker path ---
+
+// The flag threads from Deps into the tab the picker actually runs: the current-folder row is gone
+// and only the candidates remain, on BOTH picker entries — `--ui` and the bare-on-a-TTY path, which
+// opens on Reconnect but keeps a New tab resident that must honour the flag just the same.
+func TestOmitCurrentFolderDropsTheRowOnEveryPickerPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode ConnectMode
+		resp contracts.SessionListResponse
+		tab  tabKind
+	}{
+		{"--ui", ConnectUI, contracts.SessionListResponse{}, tabNew},
+		{"bare with a session in the cwd", ConnectAuto, twoSessions(), tabReconnect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{listResp: tc.resp, cwds: []string{"KubeCoder", "Other"}}
+			var attached []string
+			var runs pickerRun
+			d, _, _ := baseDeps(client, &attached, true)
+			d.RunPicker = runs.runner("esc")
+			d.OmitCurrentFolder = true
+
+			if code := Connect(d, tc.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if m.tab != tc.tab {
+				t.Fatalf("picker opened on tab %v, want %v", m.tab, tc.tab)
+			}
+			if got := folderDisplays(m.folders); len(got) != 2 || !contains(got, "KubeCoder") || !contains(got, "Other") {
+				t.Errorf("New rows = %v, want exactly the two candidates with no current-folder row", got)
+			}
+			if m.folderCursor != 0 {
+				t.Errorf("New cursor = %d, want 0", m.folderCursor)
+			}
+		})
+	}
+}
+
+// The flag composes with --cwd rather than excluding it, and the composition follows the ROW, not the
+// flag's provenance: `--cwd .` names the folder the operator is standing in, so its row is the
+// current-folder one and the flag drops it; a --cwd naming somewhere else keeps its pre-selected
+// `Requested folder (…)` row, which the flag never names.
+func TestOmitCurrentFolderComposesWithCwd(t *testing.T) {
+	const pwd = "/work/Other"
+	for _, tc := range []struct {
+		name       string
+		cwd        string
+		wantRows   []string
+		wantCursor int
+	}{
+		{"--cwd . resolves to the pwd, so its row is dropped", ".", []string{"KubeCoder"}, 0},
+		{"--cwd elsewhere keeps its requested-folder row", "/work/Scratch", []string{"KubeCoder", "Requested folder (Scratch)"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{cwds: []string{"KubeCoder"}}
+			var runs pickerRun
+			d := uiCwdDeps(client, &runs, pwd, tc.cwd, "esc")
+			d.OmitCurrentFolder = true
+
+			if code := Connect(d, ConnectUI); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if got := folderDisplays(m.folders); len(got) != len(tc.wantRows) || got[len(got)-1] != tc.wantRows[len(tc.wantRows)-1] {
+				t.Errorf("New rows = %v, want %v", got, tc.wantRows)
+			}
+			if m.folderCursor != tc.wantCursor {
+				t.Errorf("New cursor = %d, want %d", m.folderCursor, tc.wantCursor)
+			}
+		})
+	}
+}
+
+// The flag is honoured unconditionally: an env with no candidates leaves the New tab with NO rows
+// rather than the current-folder row surviving as a last-one special case. The picker still runs (it
+// is not a usage error), and Enter on that tab starts nothing.
+func TestOmitCurrentFolderWithNoCandidatesLeavesAnEmptyTab(t *testing.T) {
+	client := &fakeClient{}
+	var attached []string
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.RunPicker = runs.runner("enter", "esc")
+	d.OmitCurrentFolder = true
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if m := runs.only(t); len(m.folders) != 0 {
+		t.Errorf("New rows = %v, want none", folderDisplays(m.folders))
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (Enter on an empty tab decides nothing)", client.startCalls)
+	}
+}
+
 // --- the create paths' --cwd (#244): a RELATIVE value resolves against the CALLER's shell cwd ---
 //
 // The flag is caller-cwd-relative, but the worker's single normaliser joins a relative cwd onto /work

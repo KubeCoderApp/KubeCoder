@@ -555,16 +555,48 @@ func TestTabEmptyReconnectTab(t *testing.T) {
 	}
 }
 
-// The New tab is never empty in practice, and this is the invariant that makes it so rather than a
-// branch inside the program: the launch-folder builder yields at least the target row even when the
-// candidate list is empty.
-func TestFolderRowsAreNeverEmpty(t *testing.T) {
-	entries, cursor := buildFolderEntries(nil, "/work/Other", "/work/Other")
+// Without --omit-current-folder the New tab cannot empty, and this is the invariant that makes it so
+// rather than a branch inside the program: the launch-folder builder yields at least the target row
+// even when the candidate list is empty.
+func TestFolderRowsAreNeverEmptyWithoutTheFlag(t *testing.T) {
+	entries, cursor := buildFolderEntries(nil, "/work/Other", "/work/Other", false)
 	if len(entries) != 1 || cursor != 0 {
 		t.Fatalf("buildFolderEntries(nil) = %d rows at cursor %d, want exactly 1 row at cursor 0", len(entries), cursor)
 	}
 	if entries[0].launchCwd != "/work/Other" {
 		t.Errorf("the single row launches %q, want the target folder /work/Other", entries[0].launchCwd)
+	}
+}
+
+// R2: an empty New tab — reachable when --omit-current-folder drops the only row a candidate-less env
+// would have had — renders its empty state instead of a blank row block, keeps the frame glued at both
+// edges, and stays inert: Enter records nothing and the arrows do not walk off the end.
+func TestTabEmptyNewTabRendersTheEmptyState(t *testing.T) {
+	m := tabAppWith(nil, tabSessionRows(2), tabNew)
+	m.height = 20
+
+	frame := plain(m.View())
+	if !strings.Contains(frame, folderEmptyMessage) {
+		t.Errorf("frame = %q, want the %q empty state", frame, folderEmptyMessage)
+	}
+	if !strings.Contains(frame, tabFooter) {
+		t.Errorf("frame = %q, want the footer on an empty tab", frame)
+	}
+	if lines := plainLines(m.View()); len(lines) != 20 {
+		t.Errorf("empty New tab frame is %d lines, want the viewport's 20 (still glued at both edges)", len(lines))
+	}
+
+	entered, cmd := pressTab(m, "enter")
+	if cmd != nil || entered.outcome != (outcome{}) {
+		t.Errorf("Enter on the empty New tab issued %v recording %+v, want the program still running with no decision", cmd, entered.outcome)
+	}
+	if moved := driveTab(m, "down", "down", "up"); moved.folderCursor != 0 {
+		t.Errorf("cursor after moving on the empty New tab = %d, want 0", moved.folderCursor)
+	}
+
+	// The empty state belongs to the New tab alone: switching to Reconnect leaves it behind.
+	if got := plain(driveTab(m, "right").View()); strings.Contains(got, folderEmptyMessage) {
+		t.Errorf("Reconnect frame = %q, want no New-tab empty state", got)
 	}
 }
 

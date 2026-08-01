@@ -14,7 +14,7 @@ import (
 // marker; when the target matches none of them, the target row is appended.
 func TestBuildFolderEntriesOrderAndTargetRow(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder", "DesignAssistant"}
-	entries, cursor := buildFolderEntries(cands, "/work/Other", "/work/Other")
+	entries, cursor := buildFolderEntries(cands, "/work/Other", "/work/Other", false)
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the first candidate, not the target row)", cursor)
 	}
@@ -33,7 +33,7 @@ func TestBuildFolderEntriesOrderAndTargetRow(t *testing.T) {
 // target row is appended — the unchanged behaviour when the target is the caller's pwd.
 func TestBuildFolderEntriesPreHighlightMatch(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder", "DesignAssistant"}
-	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder/worker", "/work/KubeCoder/worker")
+	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder/worker", "/work/KubeCoder/worker", false)
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the matching candidate KubeCoder/worker)", cursor)
 	}
@@ -47,7 +47,7 @@ func TestBuildFolderEntriesPreHighlightMatch(t *testing.T) {
 	}
 
 	// A match on a non-first candidate pre-highlights its index.
-	if _, cursor2 := buildFolderEntries(cands, "/work/KubeCoder", "/work/KubeCoder"); cursor2 != 1 {
+	if _, cursor2 := buildFolderEntries(cands, "/work/KubeCoder", "/work/KubeCoder", false); cursor2 != 1 {
 		t.Errorf("cursor = %d, want 1 (KubeCoder is the second candidate)", cursor2)
 	}
 }
@@ -56,7 +56,7 @@ func TestBuildFolderEntriesPreHighlightMatch(t *testing.T) {
 // target row exists only when nothing matched, so aiming elsewhere cannot conjure one.
 func TestBuildFolderEntriesTargetAwayFromPwdMatchingACandidate(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder", "/work/Elsewhere")
+	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder", "/work/Elsewhere", false)
 	if cursor != 1 || len(entries) != 2 {
 		t.Fatalf("entries = %+v at cursor %d, want the 2 candidates with KubeCoder pre-highlighted", entries, cursor)
 	}
@@ -66,7 +66,7 @@ func TestBuildFolderEntriesTargetAwayFromPwdMatchingACandidate(t *testing.T) {
 // whose label is /work-relative but whose launchCwd is the ABSOLUTE path; the cursor stays on
 // candidate 0.
 func TestBuildFolderEntriesPwdTargetInWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other", "/work/Other")
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other", "/work/Other", false)
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the first candidate, not the target row)", cursor)
 	}
@@ -84,7 +84,7 @@ func TestBuildFolderEntriesPwdTargetInWork(t *testing.T) {
 
 // WK-04: a pwd target OUTSIDE /work renders verbatim in the label and launches the absolute path.
 func TestBuildFolderEntriesPwdTargetOutsideWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/home/me", "/home/me")
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/home/me", "/home/me", false)
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0", cursor)
 	}
@@ -101,7 +101,7 @@ func TestBuildFolderEntriesPwdTargetOutsideWork(t *testing.T) {
 // workpath.Display returns the path verbatim so no /work-relative candidate can ever match it.
 func TestBuildFolderEntriesTargetAwayFromPwdIsPreSelectedAndLabelled(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/home/me/scratch", "/work/Elsewhere")
+	entries, cursor := buildFolderEntries(cands, "/home/me/scratch", "/work/Elsewhere", false)
 	if len(entries) != 3 {
 		t.Fatalf("entries = %+v, want the 2 candidates plus the target row", entries)
 	}
@@ -123,7 +123,7 @@ func TestBuildFolderEntriesTargetAwayFromPwdIsPreSelectedAndLabelled(t *testing.
 // A target away from the pwd but INSIDE /work keeps the /work-relative render in its label while
 // still launching the absolute path.
 func TestBuildFolderEntriesTargetAwayFromPwdInWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Scratch", "/work/Elsewhere")
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Scratch", "/work/Elsewhere", false)
 	if cursor != 1 {
 		t.Fatalf("cursor = %d, want 1 (the pre-selected target row)", cursor)
 	}
@@ -144,7 +144,7 @@ func TestBuildFolderEntriesTargetAwayFromPwdInWork(t *testing.T) {
 // this case — lives in cli_test.go, where Deps.folderTarget runs.)
 func TestBuildFolderEntriesTargetEqualToPwdIsTheCurrentFolderRow(t *testing.T) {
 	const pwd = "/home/me/elsewhere" // not among the candidates, so the target row is reached
-	entries, cursor := buildFolderEntries([]string{"KubeCoder", "Other"}, pwd, pwd)
+	entries, cursor := buildFolderEntries([]string{"KubeCoder", "Other"}, pwd, pwd, false)
 
 	if cursor != 0 {
 		t.Fatalf("cursor = %d, want 0: a target that IS the pwd must not move the highlight off the first candidate", cursor)
@@ -162,7 +162,7 @@ func TestBuildFolderEntriesTargetEqualToPwdIsTheCurrentFolderRow(t *testing.T) {
 // (workpath.Display("/work") == "/work" verbatim) — pre-highlighted, no target row.
 func TestBuildFolderEntriesWorkRootSelfMatch(t *testing.T) {
 	cands := []string{"/work", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/work", "/work")
+	entries, cursor := buildFolderEntries(cands, "/work", "/work", false)
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the /work candidate self-matches)", cursor)
 	}
@@ -171,6 +171,59 @@ func TestBuildFolderEntriesWorkRootSelfMatch(t *testing.T) {
 	}
 	if entries[0].launchCwd != "/work" {
 		t.Errorf("entries[0].launchCwd = %q, want /work (sent verbatim, round-trips through ResolveLaunchCwd)", entries[0].launchCwd)
+	}
+}
+
+// --- R2: --omit-current-folder ---
+
+// The flag drops the appended CURRENT-folder row and nothing else: the candidates survive in order,
+// the cursor stays on the first of them, and no row is left marked as the target.
+func TestBuildFolderEntriesOmitCurrentFolderDropsTheRow(t *testing.T) {
+	cands := []string{"KubeCoder/worker", "KubeCoder"}
+	entries, cursor := buildFolderEntries(cands, "/work/Other", "/work/Other", true)
+
+	if len(entries) != len(cands) || cursor != 0 {
+		t.Fatalf("entries = %+v at cursor %d, want exactly the %d candidates at cursor 0", entries, cursor, len(cands))
+	}
+	for i, e := range entries {
+		if e.display != cands[i] || e.isTarget {
+			t.Errorf("entries[%d] = %+v, want the candidate %q with no target marker", i, e, cands[i])
+		}
+	}
+}
+
+// The flag suppresses the row it is NAMED after, not every target row: a target the operator is not
+// standing in still becomes a pre-selected `Requested folder (…)` row. This is what keeps the flag
+// composable with a `--cwd` naming another folder.
+func TestBuildFolderEntriesOmitCurrentFolderKeepsTheRequestedRow(t *testing.T) {
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Scratch", "/work/Elsewhere", true)
+
+	if len(entries) != 2 || cursor != 1 {
+		t.Fatalf("entries = %+v at cursor %d, want the candidate plus the pre-selected requested-folder row", entries, cursor)
+	}
+	if entries[1].display != "Requested folder (Scratch)" || !entries[1].isTarget {
+		t.Errorf("row = %+v, want the requested-folder row — the flag names the CURRENT-folder row only", entries[1])
+	}
+}
+
+// A target that MATCHES a candidate has no appended row for the flag to drop: the candidate is
+// pre-highlighted exactly as without it, and the candidate itself is never suppressed.
+func TestBuildFolderEntriesOmitCurrentFolderLeavesAMatchAlone(t *testing.T) {
+	cands := []string{"KubeCoder/worker", "KubeCoder"}
+	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder", "/work/KubeCoder", true)
+
+	if len(entries) != len(cands) || cursor != 1 {
+		t.Fatalf("entries = %+v at cursor %d, want the %d candidates with KubeCoder pre-highlighted", entries, cursor, len(cands))
+	}
+}
+
+// The flag is honoured UNCONDITIONALLY (ruled): when the current-folder row would have been the tab's
+// only row, the tab is left with no rows rather than the row surviving as a last-one special case.
+// That empty tab is the state the New tab's empty state renders (tabapp).
+func TestBuildFolderEntriesOmitCurrentFolderCanEmptyTheTab(t *testing.T) {
+	entries, cursor := buildFolderEntries(nil, "/work/Other", "/work/Other", true)
+	if len(entries) != 0 || cursor != 0 {
+		t.Fatalf("entries = %+v at cursor %d, want no rows at cursor 0", entries, cursor)
 	}
 }
 
@@ -188,7 +241,7 @@ func TestBuildFolderEntriesNoCandidatesYieldsTheTargetRow(t *testing.T) {
 		{"the target is elsewhere", "/work/Other", "/work/Elsewhere", "Requested folder (Other)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries, cursor := buildFolderEntries(nil, tc.target, tc.pwd)
+			entries, cursor := buildFolderEntries(nil, tc.target, tc.pwd, false)
 			if len(entries) != 1 || cursor != 0 {
 				t.Fatalf("entries = %+v at cursor %d, want exactly 1 row at cursor 0", entries, cursor)
 			}

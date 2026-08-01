@@ -136,6 +136,13 @@ type Deps struct {
 	// value absolute against Pwd. Both default to the zero value = "no override; create in the pwd".
 	LaunchCwd    string
 	LaunchCwdSet bool
+	// OmitCurrentFolder is the `--omit-current-folder` flag (R2): the New tab is built without its
+	// appended `Current folder (…)` row. It suppresses that row and nothing else — the row keys on the
+	// target resolving to the pwd, never on how the target was named, so `--cwd .` is suppressed like
+	// no flag at all while a `--cwd` naming another folder keeps its `Requested folder (…)` row. It
+	// carries no mutual exclusion with `--cwd`, and it is honoured even when the row was the tab's only
+	// one (buildFolderEntries).
+	OmitCurrentFolder bool
 }
 
 // resolvedLaunchCwd turns the `--cwd <path>` flag value into the launch cwd that leaves the CLI: a
@@ -276,9 +283,10 @@ func Connect(d Deps, mode ConnectMode) int {
 // The candidate fetch lives HERE rather than under `--ui`, because it belongs to every path that
 // builds the New tab — and only to those: the bare 0-branch creates without a picker and must not pay
 // for a fetch it never uses. It never hard-fails (PD-2): a fetch error or an empty candidate list
-// still yields a usable New tab, because buildFolderEntries always offers the target row. Any warning
-// is carried INTO the program and printed once the terminal is restored — a stderr write into a live
-// alt-screen frame corrupts it.
+// still yields a usable New tab, because buildFolderEntries offers the target row — unless
+// `--omit-current-folder` suppressed it, the one input that leaves the tab on its empty state. Any
+// warning is carried INTO the program and printed once the terminal is restored — a stderr write into
+// a live alt-screen frame corrupts it.
 func runPicker(d Deps, tab tabKind, resp contracts.SessionListResponse, attached map[string]bool) int {
 	sessions := buildSessionRows(resp, attached)
 	sessionCursor := 0
@@ -292,7 +300,7 @@ func runPicker(d Deps, tab tabKind, resp contracts.SessionListResponse, attached
 		warning = fmt.Sprintf("warning: could not fetch launch-folder candidates: %v", err)
 		cands = nil
 	}
-	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.Pwd)
+	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.Pwd, d.OmitCurrentFolder)
 
 	final, runErr := d.RunPicker(newTabApp(tabAppInput{
 		folders:       folders,

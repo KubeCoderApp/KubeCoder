@@ -222,16 +222,33 @@ func addLaunchCwdFlag(cmd *cobra.Command) {
 	cmd.Flags().String("cwd", "", "launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it points the New tab at that folder rather than at the current one")
 }
 
-// depsWithCwd builds the production Deps for the `session` command, threading the --cwd override:
-// presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" → the env.cwd default, and
-// an absent flag means "no override"), and the value is read as given. sessioncli resolves a RELATIVE
-// value against the caller's process working directory before it leaves the CLI
+// addOmitCurrentFolderFlag registers the --omit-current-folder bool flag on `kc session` (R2). It
+// carries NO mutual exclusion — unlike the --attach/--no-attach and --new/--ui pairs — and composes
+// with --cwd: the row it suppresses keys on the target resolving to the pwd, so `--cwd .` is
+// suppressed exactly like no flag at all.
+//
+// Its help text is rendered verbatim into the generated CLI reference, so it names the row it drops
+// rather than the tab it appears on.
+func addOmitCurrentFolderFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool("omit-current-folder", false, "leave the current-folder row off the picker's New tab, offering only the discovered launch folders (an empty tab when there are none)")
+}
+
+// sessionDeps builds the production Deps for the `session` command, threading the two flags the
+// command owns.
+//
+// --cwd: presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" → the env.cwd
+// default, and an absent flag means "no override"), and the value is read as given. sessioncli
+// resolves a RELATIVE value against the caller's process working directory before it leaves the CLI
 // (Deps.resolvedLaunchCwd) — the flag is shell-cwd-relative, unlike the New tab's /work-relative
 // candidates. Existence is still NOT validated here; the worker's ResolveLaunchCwd + launch-time
 // fallback handle a bad path (D091).
-func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
+//
+// --omit-current-folder: a plain bool, read by value alone — an unset bool and an explicit
+// `=false` mean the same thing, so it needs no Changed() probe.
+func sessionDeps(cmd *cobra.Command) sessioncli.Deps {
 	cwd, _ := cmd.Flags().GetString("cwd")
-	return sessioncli.NewDepsWithCwd(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"))
+	omit, _ := cmd.Flags().GetBool("omit-current-folder")
+	return sessioncli.NewConnectDeps(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"), omit)
 }
 
 // newSessionCmd builds the `session` category: `kc session` itself IS the interactive connect verb
@@ -259,13 +276,14 @@ func newSessionCmd() *cobra.Command {
 			"`list` prints every session of both kinds.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(connectSession(depsWithCwd(cmd), connectModeOf(cmd)))
+			exit(connectSession(sessionDeps(cmd), connectModeOf(cmd)))
 			return nil
 		},
 	}
 	addTransportFlags(session)
 	addConnectModeFlags(session)
 	addLaunchCwdFlag(session)
+	addOmitCurrentFolderFlag(session)
 
 	session.AddCommand(
 		&cobra.Command{

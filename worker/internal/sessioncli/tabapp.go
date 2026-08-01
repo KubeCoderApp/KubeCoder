@@ -217,8 +217,8 @@ func clampCursor(i, n int) int {
 //
 // On an EMPTY list it does nothing. That is one rule for both tabs, not a guard bolted onto one of
 // them: with the synthetic rows gone a list can genuinely hold no rows, and a tab with no rows has
-// nothing to choose. (In practice only Reconnect ever empties — the launch-folder builder always
-// yields at least the target row — but the rule is a property of an empty list, not of a tab.)
+// nothing to choose. Either tab can reach that state — Reconnect with no sessions, New when
+// `--omit-current-folder` suppresses the row a candidate-less env's only one would have been.
 func (m tabApp) choose() (tea.Model, tea.Cmd) {
 	if m.tab == tabNew {
 		if len(m.folders) == 0 {
@@ -366,6 +366,12 @@ func tabWindow(n, cursor, height, rowsPer, gap int) (int, int) {
 // and that is the only shortcut it advertises.
 const tabFooter = "Esc to cancel"
 
+// folderEmptyMessage is the New tab's empty state, reached only when `--omit-current-folder` drops the
+// row a candidate-less env's tab would otherwise have held. It REPLACES the row block rather than
+// adding to it, so an empty tab keeps the frame's shape (and its footer) instead of reading as broken.
+// The Reconnect tab has no such line: its count in the tab bar already says it is empty.
+const folderEmptyMessage = "no repositories found"
+
 // View renders the selected tab's frame, glued at both edges.
 func (m tabApp) View() string {
 	rows, scrollUp, scrollDown := m.rowLines()
@@ -402,7 +408,8 @@ func (m tabApp) View() string {
 	// cost, which is always more than the floor the drop needs. The per-tab row costs therefore never
 	// reach this arithmetic — the biting height is keyed on the indicator count alone (h<=4, h<=5,
 	// h<=6 for zero, one and two indicators), identical on both tabs and always below
-	// tabFrameFixedRows.
+	// tabFrameFixedRows. The New tab's empty state costs one line in that block and no indicator, so it
+	// bites one row higher (h<=5), still below the reservation.
 	//
 	// It drops LEADING lines, so the footer — the line the operator needs, and the one an alternate
 	// screen would otherwise silently eat — always survives.
@@ -417,6 +424,9 @@ func (m tabApp) View() string {
 func (m tabApp) rowLines() ([]string, bool, bool) {
 	if m.tab == tabNew {
 		n := len(m.folders)
+		if n == 0 {
+			return []string{chevronBlank + m.styles.meta.Render(folderEmptyMessage)}, false, false
+		}
 		top, bottom := tabWindow(n, m.folderCursor, m.height, folderRowsPer, folderRowGap)
 		rows := make([]string, 0, bottom-top)
 		for i := top; i < bottom; i++ {

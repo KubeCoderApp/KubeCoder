@@ -61,9 +61,14 @@ const (
 //
 // It is reached with ANY candidate count, the empty list included: the New tab is built on every path
 // that opens the picker, and a failed or empty candidate fetch must not cost the operator that tab
-// (PD-2). With no candidates the result is exactly the target row at cursor 0, which is why the tab
-// is never empty.
-func buildFolderEntries(cands []string, target, pwd string) ([]folderEntry, int) {
+// (PD-2). With no candidates the result is exactly the target row at cursor 0.
+//
+// omitCurrent is `--omit-current-folder` (R2), and it drops EXACTLY the row it is named after: the
+// appended row in its `Current folder (…)` form. A target that matched a candidate has no appended row
+// to drop, and a `Requested folder (…)` row — a folder the operator is NOT standing in — is a
+// different row and survives. It is honoured unconditionally, so it is also the one input that can
+// leave the tab with no rows at all (a candidate-less env), which the tab renders as an empty state.
+func buildFolderEntries(cands []string, target, pwd string, omitCurrent bool) ([]folderEntry, int) {
 	displayTarget := workpath.Display(target)
 
 	entries := make([]folderEntry, 0, len(cands)+1)
@@ -80,6 +85,9 @@ func buildFolderEntries(cands []string, target, pwd string) ([]folderEntry, int)
 
 	label, cursor := requestedFolderLabel, len(entries)
 	if target == pwd {
+		if omitCurrent {
+			return entries, 0
+		}
 		label, cursor = currentFolderLabel, 0
 	}
 	entries = append(entries, folderEntry{

@@ -20,12 +20,13 @@ Available Commands:
   status          Show a session's status (both kinds); --output=json emits the raw snapshot
 
 Flags:
-      --attach       force an in-place tmux attach and suppress the open-session signal
-      --cwd string   launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it points the New tab at that folder rather than at the current one
-  -h, --help         help for session
-      --new          always create a fresh session; never reuse a live one, never show the picker
-      --no-attach    signal the extension but never fall back to an in-place attach
-      --ui           always show the two-tab picker (New | Reconnect); requires a terminal
+      --attach                force an in-place tmux attach and suppress the open-session signal
+      --cwd string            launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it points the New tab at that folder rather than at the current one
+  -h, --help                  help for session
+      --new                   always create a fresh session; never reuse a live one, never show the picker
+      --no-attach             signal the extension but never fall back to an in-place attach
+      --omit-current-folder   leave the current-folder row off the picker's New tab, offering only the discovered launch folders (an empty tab when there are none)
+      --ui                    always show the two-tab picker (New | Reconnect); requires a terminal
 
 Use "kc session [command] --help" for more information about a command.
 

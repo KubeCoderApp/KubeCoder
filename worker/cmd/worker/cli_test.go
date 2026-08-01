@@ -111,20 +111,21 @@ func TestSessionSubcommands(t *testing.T) {
 // TS-12-02: `kc session` carries the transport pair AND the --new/--ui mode pair; `session attach`
 // carries NEITHER transport flag (WK-11 — it is unchanged, the VS Code extension runs it).
 func TestSessionFlagPresence(t *testing.T) {
+	sessionFlags := []string{"attach", "no-attach", "new", "ui", "cwd", "omit-current-folder"}
 	session := findCmd(t, newRootCmd(), "session")
-	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
+	for _, flag := range sessionFlags {
 		if session.Flags().Lookup(flag) == nil {
 			t.Errorf("kc session must carry the --%s flag", flag)
 		}
 	}
 	attach := findCmd(t, session, "attach")
-	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
+	for _, flag := range sessionFlags {
 		if attach.Flags().Lookup(flag) != nil {
 			t.Errorf("session attach must NOT carry the --%s flag (unchanged, WK-11)", flag)
 		}
 	}
 	// None of them is PERSISTENT on the parent, or they would leak onto attach/list/the drive verbs.
-	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
+	for _, flag := range sessionFlags {
 		if session.PersistentFlags().Lookup(flag) != nil {
 			t.Errorf("session must not carry a persistent --%s flag", flag)
 		}
@@ -508,6 +509,57 @@ func TestLaunchCwdThreadedOnEveryMode(t *testing.T) {
 				t.Errorf("%v threaded LaunchCwdSet=%v LaunchCwd=%q, want %v %q", tc.argv, got.LaunchCwdSet, got.LaunchCwd, tc.wantSet, tc.wantVal)
 			}
 		})
+	}
+}
+
+// --- slice 107 (R2): the --omit-current-folder flag ---
+
+// The flag threads onto the connect seam's Deps on every mode, by VALUE (an absent flag is false, so
+// it needs no Changed() probe), and it composes with --cwd rather than excluding it: `--cwd .
+// --omit-current-folder` is accepted (exit 0), where a mutually-exclusive pair would be a usage
+// error (exit 2).
+func TestOmitCurrentFolderThreadedOnEveryMode(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"session", "--omit-current-folder"}, true},
+		{[]string{"session", "--ui", "--omit-current-folder"}, true},
+		{[]string{"session", "--new", "--omit-current-folder"}, true},
+		{[]string{"session", "--ui", "--attach", "--omit-current-folder"}, true}, // the R4 invocation
+		{[]string{"session", "--ui", "--cwd", ".", "--omit-current-folder"}, true},
+		{[]string{"session", "--ui"}, false},
+	} {
+		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			var got sessioncli.Deps
+			connectSession = func(d sessioncli.Deps, _ sessioncli.ConnectMode) int { got = d; return 0 }
+
+			if code, _, _ := runCLI(t, tc.argv); code != 0 {
+				t.Fatalf("exit = %d, want 0 (the flag carries no mutual exclusion)", code)
+			}
+			if got.OmitCurrentFolder != tc.want {
+				t.Errorf("%v threaded OmitCurrentFolder=%v, want %v", tc.argv, got.OmitCurrentFolder, tc.want)
+			}
+		})
+	}
+}
+
+// The flag is on `kc session` only: `session attach --omit-current-folder` is cobra's unknown-flag
+// usage error (exit 2), like --cwd.
+func TestOmitCurrentFolderRejectedOnAttach(t *testing.T) {
+	origAttach := attachSession
+	t.Cleanup(func() { attachSession = origAttach })
+	calls := 0
+	attachSession = func(sessioncli.AttachDeps, []string) int { calls++; return 0 }
+
+	code, _, _ := runCLI(t, []string{"session", "attach", "mysess", "--omit-current-folder"})
+	if code != 2 {
+		t.Fatalf("session attach --omit-current-folder exit = %d, want 2 (unknown-flag usage error)", code)
+	}
+	if calls != 0 {
+		t.Errorf("attach seam invoked %d times, want 0 (the bad flag is rejected before RunE)", calls)
 	}
 }
 

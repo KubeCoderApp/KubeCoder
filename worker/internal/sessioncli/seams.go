@@ -62,15 +62,17 @@ func NewDeps(transport Transport) Deps {
 	}
 }
 
-// NewDepsWithCwd wires the production seams like NewDeps and additionally threads the `--cwd <path>`
-// override (slice 050, WK-05): cwdSet is cobra's Flags().Changed("cwd") and cwd the flag value. When
-// cwdSet is true every create in the invocation launches there and the picker's New tab aims at that
-// folder. `kc session` is the one command that carries the flag, so it is the one caller of this
-// constructor; `session attach` carries no --cwd and no Deps at all (AttachDeps).
-func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
+// NewConnectDeps wires the production seams like NewDeps and additionally threads the two flags only
+// `kc session` itself carries: the `--cwd <path>` override (slice 050, WK-05 — cwdSet is cobra's
+// Flags().Changed("cwd") and cwd the flag value, so `--cwd ""` stays distinguishable from an absent
+// flag) and `--omit-current-folder` (R2). When cwdSet is true every create in the invocation launches
+// in cwd and the picker's New tab aims at that folder. `session attach` carries neither flag and no
+// Deps at all (AttachDeps).
+func NewConnectDeps(transport Transport, cwd string, cwdSet, omitCurrentFolder bool) Deps {
 	d := NewDeps(transport)
 	d.LaunchCwd = cwd
 	d.LaunchCwdSet = cwdSet
+	d.OmitCurrentFolder = omitCurrentFolder
 	return d
 }
 
