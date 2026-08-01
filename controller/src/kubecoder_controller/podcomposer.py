@@ -313,9 +313,9 @@ SAMBA_INIT_DIR = "/docker-entrypoint-init.d"
 # under ``set -e``, so a non-executable script aborts the entrypoint before ``smbd`` binds 445.
 SAMBA_CONFIG_MODE = 0o755
 
-# The isolated build-tool composition (D144): a catalog toolchain declaring BOTH ``build_script``
-# and ``busybox_share_image`` composes a ``/work``-only kaniko shape INSTEAD of the D117 parity
-# shape (see ``docs/kubernetes/build-toolchains.md``). The kaniko sidecar runs as **root** (from the
+# The isolated build-tool composition (D144): a catalog toolchain declaring ``minimal: true``
+# composes a ``/work``-only kaniko shape INSTEAD of the D117 parity shape (see
+# ``docs/kubernetes/build-toolchains.md``). The kaniko sidecar runs as **root** (from the
 # raw container's ``securityContext``, chart-supplied) and mounts EXACTLY ``/work`` + a busybox
 # share (read-only) + the chart-delivered ``build.sh`` + the two ``/kubecoderenvtools`` mounts its
 # exec daemon needs — no home stack, no kubeconfig, no catalog secret, no shared ``/tmp``//run/user,
@@ -1190,7 +1190,7 @@ class PodComposer:
                 # with its own share. The sidecar itself Starts with the share still empty: its
                 # command is an absolute path into the worker ship ImageVolume, not a shell.
                 # Gated on selection; in selector order.
-                if _is_isolated_build_tool(toolchain):
+                if toolchain.minimal:
                     init_containers.append(self._busybox_share_init(entry.use, toolchain))
                 init_containers.append(
                     self._toolchain_sidecar(env_id, manifest, entry.use, toolchain)
@@ -1306,7 +1306,7 @@ class PodComposer:
         # reject the very selector that emits it — a self-collision. That name is already protected
         # by the contract layer's cross-form tool-name dedup.
         for use, toolchain in selected.items():
-            if _is_isolated_build_tool(toolchain):
+            if toolchain.minimal:
                 reserved.add(_busybox_share_init_name(use))
         # Walks the COMPOSED tool list: a selector dropped for naming no catalog toolchain emits no
         # container, so it has no name to collide with one the composer does emit. "Dropped" means
@@ -1469,7 +1469,7 @@ class PodComposer:
         return [
             {"name": _exec_socket_volume(use), "mountPath": _build_tool_socket_dev_dir(use)}
             for use, toolchain in _selected_toolchains(manifest, self._config)
-            if _is_isolated_build_tool(toolchain)
+            if toolchain.minimal
         ]
 
     def _normalized_shared_repos(
@@ -1612,7 +1612,7 @@ class PodComposer:
         # sidecar) and the ``build.sh`` ConfigMap volume (defaultMode 0o755 makes it executable —
         # the samba SAMBA_CONFIG_MODE precedent). Gated on selection, like the sidecar/init above.
         for use, toolchain in _selected_toolchains(manifest, self._config):
-            if _is_isolated_build_tool(toolchain):
+            if toolchain.minimal:
                 volumes.append({"name": _busybox_share_volume(use), "emptyDir": {}})
                 volumes.append(
                     {
@@ -1939,10 +1939,10 @@ class PodComposer:
         startup), so the composed daemon argv is the only command in play. Inherits the pod-level
         uid (no per-container ``runAsUser``).
 
-        An **isolated build tool** (D144 — ``build_script`` + ``busybox_share_image`` both set)
-        takes the ``/work``-only kaniko path instead (``_build_tool_sidecar``): none of the D117
-        parity stack, no env merge."""
-        if _is_isolated_build_tool(toolchain):
+        A toolchain declaring itself **minimal** (D144) takes the ``/work``-only kaniko path
+        instead (``_build_tool_sidecar``): none of the D117 parity stack, no env merge — so the
+        absent ``KUBECODER_*`` platform block falls out of this one gate."""
+        if toolchain.minimal:
             return self._build_tool_sidecar(name, toolchain)
         container = dict(toolchain.container)
         container["name"] = name  # overwrite — the raw dict may omit/differ
@@ -1963,8 +1963,8 @@ class PodComposer:
 
     def _build_tool_sidecar(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
         """An isolated build-tool (kaniko) sidecar (D144) — the ``/work``-only shape a catalog
-        toolchain declaring both ``build_script`` + ``busybox_share_image`` composes INSTEAD of the
-        D117 parity shape (see ``docs/kubernetes/build-toolchains.md``).
+        toolchain declaring ``minimal: true`` composes INSTEAD of the D117 parity shape (see
+        ``docs/kubernetes/build-toolchains.md``).
 
         Copies the raw catalog ``container`` dict exactly as the parity path does (so
         ``image``/``env``/``resources``/``securityContext`` pass through VERBATIM), overwrites
@@ -2267,8 +2267,9 @@ class _ToolParityEntry:
     D144), keyed by the effective container name ``cexec`` targets (inline by ``.name``, toolchain
     by selector ``.use``): the activation wrapper argv (``None`` = no wrapper), the ``/dev/shm``
     ``sizeLimit`` (``None`` = none), the login ``shell`` + ``skip_parity_checks`` run properties
-    delivered on the tool-activation channel, and whether the toolchain is an isolated build tool
-    (which suppresses the ``/dev/shm`` mount even if ``shm_size`` were set)."""
+    delivered on the tool-activation channel, and whether the toolchain declared itself minimal
+    — the isolated shape, which takes a socket path of its own and suppresses the ``/dev/shm``
+    mount even if ``shm_size`` were set."""
 
     name: str
     activation_wrapper: list[str] | None
@@ -2303,7 +2304,7 @@ def _tool_parity_entries(
                     shm_size=toolchain.shm_size,
                     shell=toolchain.shell,
                     skip_parity_checks=toolchain.skip_parity_checks,
-                    is_isolated=_is_isolated_build_tool(toolchain),
+                    is_isolated=toolchain.minimal,
                 )
             )
         else:
@@ -2346,14 +2347,6 @@ def _shm_volume(name: str) -> str:
     (``shm-<container>``, D117); disjoint from ``home-``/``svc-`` and the fixed base names since it
     derives from an already-unique container name."""
     return f"shm-{name}"
-
-
-def _is_isolated_build_tool(toolchain: ToolchainConfig) -> bool:
-    """Whether a catalog toolchain is an isolated build tool (D144): it declares BOTH
-    ``build_script`` and ``busybox_share_image``. ``config._validate_toolchain`` rejects a
-    half-declared pair at startup, so this flag is never ambiguous — an isolated toolchain always
-    carries both fields, or config load fails."""
-    return toolchain.build_script is not None and toolchain.busybox_share_image is not None
 
 
 def _exec_socket_volume(name: str) -> str:

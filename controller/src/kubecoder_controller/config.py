@@ -183,10 +183,11 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     the worker's ``cexec`` on the off-wire tool-activation channel (podcomposer
     ``_tool_activation_map``): the login shell ``cexec`` runs the remote command under (a
     near-scratch build image may ship only ``sh``), and whether ``cexec`` suppresses its advisory
-    passwd/HOME parity warnings (busybox has no ``getent``). ``build_script`` +
-    ``busybox_share_image`` are the two **isolated-build-tool** fields (D144): present together they
-    flip the toolchain from the D117 parity shape to the ``/work``-only kaniko shape (a root build
-    tool with a chart-delivered ``build.sh`` + a busybox share); see the isolated composition in
+    passwd/HOME parity warnings (busybox has no ``getent``). ``minimal`` is the **declared**
+    isolation posture (D144): it — and nothing else — flips the toolchain from the D117 parity
+    shape to the ``/work``-only kaniko shape (a root build tool with a chart-delivered ``build.sh``
+    + a busybox share); ``build_script`` + ``busybox_share_image`` are the two feature fields that
+    posture consumes, required with it and refused without it. See the isolated composition in
     ``podcomposer`` / ``docs/kubernetes/build-toolchains.md``.
     """
 
@@ -219,12 +220,16 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     # — a near-scratch build image (busybox) has no ``getent``/passwd entry, so the warning is a
     # false alarm. Default off; delivered onward on the tool-activation channel.
     skip_parity_checks: bool = False
-    # The isolated-build-tool pair (D144): a chart ConfigMap name whose ``build.sh`` key is mounted
-    # read-only + executable under ``/kubecoderenvtools/tools``, and the image whose busybox is
-    # copied into the shared ``/busybox`` volume. Present TOGETHER they mark the toolchain isolated
-    # (the ``/work``-only kaniko shape replaces the D117 parity shape); declaring exactly one
-    # refuses startup (see below). Both absent (the default) leaves the parity path untouched
-    # (RE-01).
+    # The MINIMAL-TOOL DECLARATION (D144) — the single signal for the ``/work``-only kaniko shape:
+    # no HOME injection, no home stack, no shared ``/tmp``, no kubeconfig, ``/work``-only mounts and
+    # no ``KUBECODER_*`` platform block. Every composer gate reads THIS; nothing infers the posture
+    # from the two fields below, so a future BuildKit landing deletes the flag, its guard and its
+    # gated branches in one sweep. Default off = a normal D117 parity toolchain (RE-01).
+    minimal: bool = False
+    # The two feature fields a minimal tool consumes (D144): a chart ConfigMap name whose
+    # ``build.sh`` key is mounted read-only + executable under ``/kubecoderenvtools/tools``, and the
+    # image whose busybox is copied into the shared ``/busybox`` volume. They carry DATA, not the
+    # signal — ``minimal`` requires both, and neither may be declared without it (see below).
     build_script: str | None = None
     busybox_share_image: str | None = None
 
@@ -281,15 +286,29 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
             raise ValueError(
                 "toolchain shell must be a non-empty login-shell name (e.g. 'bash' or 'sh')"
             )
-        # The isolated-build-tool pair (D144) is all-or-nothing: declaring exactly one of
-        # ``buildScript`` / ``busyboxShareImage`` without the other is an incompletely-declared
-        # isolated tool. Both present flips the toolchain to the /work-only kaniko shape; both
-        # absent is a normal parity toolchain. Reject the half-declared case at startup.
-        if (self.build_script is None) != (self.busybox_share_image is None):
+        # The isolation posture is DECLARED, never inferred (D144): ``minimal`` alone flips it, so
+        # the two feature fields it consumes must accompany the declaration and must not appear
+        # without it. Both directions refuse startup — a toolchain carrying a buildScript nothing
+        # reads is a mis-declaration, not a parity toolchain.
+        if self.minimal:
+            missing = [
+                key
+                for key, value in (
+                    ("buildScript", self.build_script),
+                    ("busyboxShareImage", self.busybox_share_image),
+                )
+                if value is None
+            ]
+            if missing:
+                raise ValueError(
+                    f"toolchain minimal: true requires {' and '.join(missing)} (a minimal tool "
+                    "composes the /work-only build shape, which needs its build script and the "
+                    "busybox image that fills its only shell)"
+                )
+        elif self.build_script is not None or self.busybox_share_image is not None:
             raise ValueError(
-                "toolchain isolated-build-tool fields buildScript and busyboxShareImage must be "
-                "declared together (both present flips the toolchain to the /work-only build "
-                "shape; declaring one without the other is an incompletely-declared isolated tool)"
+                "toolchain buildScript / busyboxShareImage require minimal: true (they are the "
+                "minimal tool's feature fields; nothing reads them on a parity toolchain)"
             )
         return self
 

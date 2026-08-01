@@ -3528,6 +3528,49 @@ def test_kaniko_nothing_emitted_when_not_selected() -> None:
     assert not any(n.startswith("build-script-") for n in vol_names)
 
 
+def _compose_kaniko_undeclared():
+    """Compose the kaniko catalog entry with both feature fields intact but ``minimal`` OFF. The
+    startup guard refuses that combination, so it is reached by flipping the flag on the loaded
+    model — the only way left to ask the composer whether any gate still INFERS the posture from
+    buildScript + busyboxShareImage being set."""
+    config = ControllerConfig.model_validate(_kaniko_config_dict())
+    config.toolchains["kaniko"].minimal = False
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    return composer.compose(
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate({**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}),
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+    )
+
+
+def test_feature_fields_without_the_declaration_compose_a_parity_sidecar() -> None:
+    # TS-04-06 (slice 104): the posture is DECLARED, never inferred. With buildScript +
+    # busyboxShareImage still set but `minimal` off, EVERY gate falls to the parity side — no
+    # share-init, none of the three isolated volumes, no dev-side socket mount — and the sidecar
+    # itself is the D117 parity shape: the /opt/kubecoder/bin daemon on the shared-runtime socket,
+    # the parity HOME + platform block, the parity mount stack, no /busybox, no forced workingDir.
+    composed = _compose_kaniko_undeclared()
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "kaniko" in init_names
+    assert "kaniko-busybox-share" not in init_names
+    vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert {"busybox-kaniko", "build-script-kaniko", "execsock-kaniko"}.isdisjoint(vol_names)
+    assert "execsock-kaniko" not in _dev_mounts(composed)
+    sidecar = _sidecar(composed, "kaniko")
+    assert sidecar["command"] == ["/opt/kubecoder/bin/cexecd", "/run/user/1000/cexec-kaniko.sock"]
+    assert "workingDir" not in sidecar
+    env = {e["name"]: e for e in sidecar["env"]}
+    assert env["HOME"] == {"name": "HOME", "value": "/home/ubuntu"}
+    assert env["KUBECODER_TOOL_NAME"] == {"name": "KUBECODER_TOOL_NAME", "value": "kaniko"}
+    mounts = _mounts_map(sidecar)
+    assert mounts[WORKER_VOLUME_NAME] == "/opt/kubecoder/bin"
+    assert "/busybox" not in mounts.values()
+    assert _activation_map(composed)["kaniko"]["execSocket"] == "/run/user/1000/cexec-kaniko.sock"
+
+
 # --- TS-05: reserved-name guard + gating + fingerprint stability -----------------------
 
 

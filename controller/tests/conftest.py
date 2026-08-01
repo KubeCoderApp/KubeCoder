@@ -212,7 +212,8 @@ SAMBA_CONFIG_BLOCK: dict[str, Any] = {
     "resources": {"limits": {"memory": "256Mi"}},
 }
 
-# A fully-configured isolated build toolchain (slice 073, D144) — the kaniko catalog entry. Kept
+# A fully-configured minimal (isolated build) toolchain (slice 073, D144) — the kaniko catalog
+# entry, declaring ``minimal: true`` the way the chart does (slice 104). Kept
 # OUT of SAMPLE_CONFIG on purpose (plan §1a, mirroring SAMBA_CONFIG_BLOCK): merging it into the
 # shared fixture would grow every composed pod a kaniko sidecar + share-init + volumes and break the
 # byte-for-byte regression tests. Kaniko tests opt in by adding it to the toolchains catalog under a
@@ -234,6 +235,7 @@ KANIKO_TOOLCHAIN_BLOCK: dict[str, Any] = {
     },
     "shell": "sh",
     "skipParityChecks": True,
+    "minimal": True,
     "buildScript": "kubecoder-kaniko-build",
     "busyboxShareImage": "busybox:musl",
 }

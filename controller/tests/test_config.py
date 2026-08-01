@@ -277,18 +277,19 @@ def test_toolchain_accepts_well_formed_container_env(tmp_path: Path) -> None:
     assert env[1]["valueFrom"] == {"secretKeyRef": {"name": "s", "key": "k"}}
 
 
-# --- slice 073: shell / skipParityChecks run properties + isolated-build-tool fields ----
-#     (CT-01/CT-02/CT-09; TS-01) --------------------------------------------------------
+# --- slice 073: shell / skipParityChecks run properties + the minimal-tool declaration --
+#     and its two feature fields (CT-01/CT-02/CT-09; TS-01) ------------------------------
 
 
 def test_toolchain_run_properties_default(tmp_path: Path) -> None:
-    # TS-01-01 (CT-01/CT-02/RE-01): the stock esp-idf toolchain sets none of the four new keys, so
-    # shell defaults to 'bash', skip_parity_checks to False, and both isolated-build-tool fields to
+    # TS-01-01 (CT-01/CT-02/RE-01): the stock esp-idf toolchain sets none of the new keys, so
+    # shell defaults to 'bash', skip_parity_checks and minimal to False, and both feature fields to
     # None — existing configs are unaffected.
     config = load_config(_write(tmp_path, SAMPLE_CONFIG))
     tc = config.toolchains["esp-idf"]
     assert tc.shell == "bash"
     assert tc.skip_parity_checks is False
+    assert tc.minimal is False
     assert tc.build_script is None
     assert tc.busybox_share_image is None
 
@@ -299,23 +300,27 @@ def test_toolchain_run_properties_camel_and_snake_aliasing(tmp_path: Path) -> No
     camel = _config_with_toolchain_field(
         shell="sh",
         skipParityChecks=True,
+        minimal=True,
         buildScript="kaniko-build",
         busyboxShareImage="busybox:musl",
     )
     tc = load_config(_write(tmp_path, camel)).toolchains["esp-idf"]
     assert tc.shell == "sh"
     assert tc.skip_parity_checks is True
+    assert tc.minimal is True
     assert tc.build_script == "kaniko-build"
     assert tc.busybox_share_image == "busybox:musl"
     snake = _config_with_toolchain_field(
         shell="sh",
         skip_parity_checks=True,
+        minimal=True,
         build_script="kaniko-build",
         busybox_share_image="busybox:musl",
     )
     tc_snake = ControllerConfig.model_validate(snake).toolchains["esp-idf"]
     assert tc_snake.shell == "sh"
     assert tc_snake.skip_parity_checks is True
+    assert tc_snake.minimal is True
     assert tc_snake.build_script == "kaniko-build"
     assert tc_snake.busybox_share_image == "busybox:musl"
 
@@ -334,30 +339,54 @@ def test_toolchain_blank_shell_refuses_start(tmp_path: Path, blank: str) -> None
 @pytest.mark.parametrize(
     "fields",
     [
-        {"buildScript": "kaniko-build"},  # buildScript without busyboxShareImage
-        {"busyboxShareImage": "busybox:musl"},  # busyboxShareImage without buildScript
+        {"minimal": True},  # neither feature field
+        {"minimal": True, "buildScript": "kaniko-build"},  # no busyboxShareImage
+        {"minimal": True, "busyboxShareImage": "busybox:musl"},  # no buildScript
     ],
 )
-def test_toolchain_half_declared_isolated_pair_refuses_start(
+def test_toolchain_minimal_without_both_feature_fields_refuses_start(
     tmp_path: Path, fields: dict
 ) -> None:
-    # TS-01-04 (CT-09): an isolated-build-tool entry declaring exactly one of {buildScript,
-    # busyboxShareImage} without the other refuses startup in BOTH directions (ValidationError +
-    # ConfigError) — an incompletely-declared isolated tool.
+    # TS-01-04 (CT-09, slice 104): `minimal: true` REQUIRES both feature fields it consumes —
+    # every incomplete declaration refuses startup in BOTH directions (ValidationError +
+    # ConfigError), naming the missing key(s).
     data = _config_with_toolchain_field(**fields)
     with pytest.raises(ValidationError):
         ControllerConfig.model_validate(data)
-    with pytest.raises(ConfigError, match="buildScript"):
+    with pytest.raises(ConfigError, match="minimal"):
         load_config(_write(tmp_path, data))
 
 
-def test_toolchain_complete_isolated_pair_parses(tmp_path: Path) -> None:
-    # TS-01-05 (CT-09): declaring BOTH buildScript + busyboxShareImage (a complete isolated tool)
-    # parses cleanly with both fields set.
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"buildScript": "kaniko-build"},
+        {"busyboxShareImage": "busybox:musl"},
+        # The pre-104 shape: both fields, no declaration. It USED to infer the isolated posture;
+        # now nothing reads them without `minimal: true`, so it is a mis-declaration.
+        {"buildScript": "kaniko-build", "busyboxShareImage": "busybox:musl"},
+    ],
+)
+def test_toolchain_feature_fields_without_minimal_refuse_start(
+    tmp_path: Path, fields: dict
+) -> None:
+    # TS-01-04b (CT-09, slice 104): the other direction — neither feature field may be declared
+    # without `minimal: true`, INCLUDING the both-set pair that used to be the signal.
+    data = _config_with_toolchain_field(**fields)
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+    with pytest.raises(ConfigError, match="minimal"):
+        load_config(_write(tmp_path, data))
+
+
+def test_toolchain_declared_minimal_parses(tmp_path: Path) -> None:
+    # TS-01-05 (CT-09): the complete declared form — `minimal: true` plus both feature fields —
+    # parses cleanly.
     data = _config_with_toolchain_field(
-        buildScript="kaniko-build", busyboxShareImage="busybox:musl"
+        minimal=True, buildScript="kaniko-build", busyboxShareImage="busybox:musl"
     )
     tc = load_config(_write(tmp_path, data)).toolchains["esp-idf"]
+    assert tc.minimal is True
     assert tc.build_script == "kaniko-build"
     assert tc.busybox_share_image == "busybox:musl"
 
