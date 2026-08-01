@@ -73,8 +73,9 @@ type Client interface {
 	// List returns the unified session list, most-recently-active first (GET /local/sessions).
 	List() (contracts.SessionListResponse, error)
 	// Cwds returns the launch-cwd candidate list — the /work-relative folders carrying a tracked
-	// CLAUDE.md across the configured repos, in discovery order (GET /local/sessions/cwds). The
-	// in-pod folder picker offers these as launch directories (D104, slice 050).
+	// CLAUDE.md across the configured repos and the other git repos one level under the work root, in
+	// discovery order (GET /local/sessions/cwds). The in-pod folder picker offers these as launch
+	// directories (D104, slice 050).
 	Cwds() ([]string, error)
 	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd), carrying windowId — the
 	// VS Code window this invocation ran in, empty when there is none. suppressEmit=true creates

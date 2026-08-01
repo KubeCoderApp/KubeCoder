@@ -96,7 +96,8 @@ type Projects interface {
 // CwdLister is the launch-cwd discovery surface (D104): the seam both candidate endpoints
 // (surface-③ GET /sessions/cwds and localhost GET /local/sessions/cwds) read through. Cwds returns
 // the env's launch-cwd candidates — the folders carrying a tracked CLAUDE.md across the configured
-// repo dirs, rendered /work-relative — from the discoverer's per-folder HEAD-keyed cache. Exposed
+// repo dirs and the other git repos one level under the work root, rendered /work-relative — from
+// the discoverer's per-folder HEAD-keyed cache. Exposed
 // as an interface so the HTTP layer stays decoupled from the concrete discoverer and tests inject a
 // fake.
 type CwdLister interface {

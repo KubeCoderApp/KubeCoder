@@ -74,8 +74,9 @@ func New(rt *runtime.Runtime) http.Handler {
 	}))
 
 	// The launch-cwd candidate list (D104): the folders carrying a tracked CLAUDE.md across the
-	// configured repo dirs, rendered /work-relative. The same list the localhost
-	// GET /local/sessions/cwds returns; the controller proxies this one on surface ①.
+	// configured repo dirs and the other git repos one level under the work root, rendered
+	// /work-relative. The same list the localhost GET /local/sessions/cwds returns; the controller
+	// proxies this one on surface ①.
 	mux.HandleFunc("GET /sessions/cwds", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, rt.Cwds.Cwds())
 	}))
