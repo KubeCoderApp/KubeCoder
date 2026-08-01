@@ -64,6 +64,5 @@ across sources.
 
 The last leaves one narrow residual the number/protocol rule here cannot close — two ports from
 **different sources** (a `manifest.ports` entry and a `services[].expose`) landing on the same number
-and protocol under different names still reach the API server. It is documented as a known residual in
-`api/controller-api.md`, because an `expose` number's type comes from the controller's catalog, which
-the contract cannot see; those entries get the range check only.
+and protocol under different names still reach the API server. An `expose` number's type comes from
+the controller's catalog, which the contract cannot see, so those entries get the range check only.
