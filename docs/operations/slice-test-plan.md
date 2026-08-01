@@ -44,8 +44,12 @@ and standalone `terraform`/`ansible-playbook` runs — operator territory, per
    (§4). Slice 099 pushed three rebase-only breaks this way; one reached prd and took IoTSupport
    down for ~25 minutes.
 
-4. **Push**, using the inline credential helper form in
-   [deploy-operations.md](deploy-operations.md).
+4. **Push — every repo the slice touched, not just this one.** The plan's `Target:` lines name
+   any sibling repos (HelmCharts, DockerImages, Ansible, …); push each repo's local commits too,
+   using the inline credential helper form in
+   [deploy-operations.md](deploy-operations.md). A reviewed-but-unpushed sibling commit silently
+   never reaches the deploy it was meant for — slice 125's HelmCharts commit crash-looped the
+   dev controller exactly this way.
 
 5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
    [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red
