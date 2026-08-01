@@ -273,9 +273,8 @@ function openPanel(panel) {
 // command — an operator who cancels out of the picker still sees what happened, where a
 // launched process exiting takes its panel and its output with it.
 //
-// This opens no session and dedupes nothing: `kc` decides what to start, and `--attach`
-// keeps whatever it starts inside this panel, so no open-session signal is emitted and
-// the restore loop's identity guard has nothing to key on here.
+// It dedupes nothing: the panel carries no injected session identity — why, and what
+// that costs, at buildCommandTerminalOptions in lib/commands.js.
 function runCommandInTerminal(spec) {
   log('running ' + spec.commandLine + ' in ' + spec.cwd);
   const terminal = vscode.window.createTerminal(

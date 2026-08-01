@@ -38,13 +38,19 @@ function startSessionCommand(env) {
   };
 }
 
-// isTransient: true keeps VS Code from reviving the panel across a window reload. A
-// revived one would carry none of the injected identity the restore loop's dedup keys
-// on, so a panel holding an attach would come back beside the fresh panel the restore
-// opens for the same session — the double-open the identity exists to prevent.
+// isTransient: true keeps VS Code from reviving the panel as a dead shell across a
+// window reload — the same opt-out session panels take (lib/terminal.js, EX-09).
 //
 // No `name`: the tab is free to render the live OSC title once Claude is attached, the
 // same reason buildTerminalOptions passes none.
+//
+// No `env`, and that has a cost: the picker decides which session `kc` starts and
+// `--attach` emits nothing back, so there is no name to inject and a session attached
+// in this panel is invisible to the restore loop's double-open guard. Running
+// `KubeCoder: Restore Session Terminals` afterwards opens a second panel on it, and a
+// second tmux client with it. Closing that needs a mechanism the extension does not
+// have today; the emit suppression does not close it, because the restore path
+// enumerates GET /local/sessions rather than running on signals.
 function buildCommandTerminalOptions(spec, iconPath) {
   return {
     cwd: spec.cwd,
