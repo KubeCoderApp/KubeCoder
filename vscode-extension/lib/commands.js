@@ -1,16 +1,19 @@
 'use strict';
 
 // The vscode-free half of the palette command surface (slice 107, R4 and R5): which
-// command line a palette entry runs, the directory it runs in, and the createTerminal
+// command a palette entry runs, the directory it runs in, and the createTerminal
 // options that host it. Plain data in, plain data out — unit-assertable with no VS Code
 // host. The `kc project` verbs' precondition and its create-offer live next door in
 // lib/project.js, which is the half that touches the filesystem.
 //
-// A command panel is NOT a session panel. A session panel launches `kc session attach`
-// as the terminal's own process and dies with it (docs/panel-lifecycle.md); a command
-// panel is hosted by a shell that the line is sent into, so the panel survives the
-// command exiting and its output stays readable — an operator who cancels out of the
-// picker still sees what happened.
+// A command panel takes the terminal, exactly as a session panel does: the command is
+// the panel's OWN process (shellPath/shellArgs), never a line typed into a shell, so
+// the panel dies with the command rather than dropping the operator at a prompt
+// (docs/panel-lifecycle.md). That is the operator's ruling, and it costs the readable
+// tail of a failed run — a panel whose process exited is gone, with its output.
+//
+// The two kinds of panel now differ in exactly one thing that matters: a session panel
+// carries an injected identity and this one carries none (buildCommandTerminalOptions).
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
@@ -21,12 +24,26 @@ const DEFAULT_WORK_ROOT = '/work';
 // two must agree or the palette entry resolves to nothing.
 const START_SESSION_COMMAND = 'kubecoder.startSession';
 
+// A bare name resolved off PATH, never an absolute path — the same choice, for the same
+// reason, as the attach executable in lib/plan.js: the controller sets PATH as a pod-spec
+// env entry leading with the worker mount root, so hard-coding that root here would add a
+// use outside the one place that owns it (docs/panel-lifecycle.md).
+const KC_EXECUTABLE = 'kc';
+
 // `--attach` suppresses the open-session emit and attaches in place, so the panel this
 // command opens IS the session. `--omit-current-folder` leaves the work root itself off
 // the New tab — the panel runs standing in it, and the work root is not a repo anyone
 // starts a session in. The working directory is the terminal's, never `--cwd` (the R4
 // ruling): the flag would put a picker row back that the command deliberately drops.
-const START_SESSION_COMMAND_LINE = 'kc session --ui --attach --omit-current-folder';
+//
+// An argument VECTOR, not a line: it reaches the process as its own argv, so no shell
+// word-splitting or quoting layer sits between this table and `kc`.
+const START_SESSION_ARGS = Object.freeze([
+  'session',
+  '--ui',
+  '--attach',
+  '--omit-current-folder',
+]);
 
 function resolveWorkRoot(env) {
   const root = env ? env[WORK_ROOT_ENV_VAR] : undefined;
@@ -36,7 +53,8 @@ function resolveWorkRoot(env) {
 function startSessionCommand(env) {
   return {
     cwd: resolveWorkRoot(env),
-    commandLine: START_SESSION_COMMAND_LINE,
+    shellPath: KC_EXECUTABLE,
+    shellArgs: START_SESSION_ARGS.slice(),
   };
 }
 
@@ -70,12 +88,24 @@ const PROJECT_COMMANDS = Object.freeze([
 function projectCommand(verb, repoDir) {
   return {
     cwd: repoDir,
-    commandLine: 'kc project ' + verb,
+    shellPath: KC_EXECUTABLE,
+    shellArgs: ['project', verb],
   };
 }
 
+// What the log line says a panel is running. Display only — nothing executes this string,
+// which is the whole point of carrying an argv vector, so it is free to be plain.
+function describeCommand(spec) {
+  return [spec.shellPath].concat(spec.shellArgs).join(' ');
+}
+
+// shellPath/shellArgs make the command the panel's own process: no shell is created, so
+// nothing is typed anywhere, nothing reaches ~/.bash_history, and the panel closes when
+// the command exits. It is buildTerminalOptions' launch model (lib/terminal.js), reached
+// from a different descriptor.
+//
 // isTransient: true keeps VS Code from reviving the panel as a dead shell across a
-// window reload — the same opt-out session panels take (lib/terminal.js, EX-09).
+// window reload — the same opt-out session panels take (EX-09).
 //
 // No `name`: the tab is free to render the live OSC title once Claude is attached, the
 // same reason buildTerminalOptions passes none.
@@ -87,9 +117,15 @@ function projectCommand(verb, repoDir) {
 // second tmux client with it. Closing that needs a mechanism the extension does not
 // have today; the emit suppression does not close it, because the restore path
 // enumerates GET /local/sessions rather than running on signals.
+//
+// strictEnv is deliberately NOT set here either — see lib/terminal.js for what setting
+// it would silently undo (the window-id injected through the extension's
+// EnvironmentVariableCollection).
 function buildCommandTerminalOptions(spec, iconPath) {
   return {
     cwd: spec.cwd,
+    shellPath: spec.shellPath,
+    shellArgs: spec.shellArgs,
     iconPath,
     isTransient: true,
   };
@@ -99,10 +135,12 @@ module.exports = {
   startSessionCommand,
   projectCommand,
   buildCommandTerminalOptions,
+  describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
   START_SESSION_COMMAND,
-  START_SESSION_COMMAND_LINE,
+  START_SESSION_ARGS,
+  KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
   DEFAULT_WORK_ROOT,
 };

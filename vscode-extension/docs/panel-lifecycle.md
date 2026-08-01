@@ -6,9 +6,9 @@ path for that kind of panel, and it does three things: the identity-keyed dedup 
 transient `createTerminal`, and the reveal.
 
 A session panel is one of the extension's **two** kinds of terminal. The other is the command panel
-the palette entries open ([palette-commands.md](palette-commands.md)), which is deliberately unlike
-everything below: a shell with a line sent into it rather than a launched process, and carrying no
-injected identity at all.
+the palette entries open ([palette-commands.md](palette-commands.md)). It shares the launch topology
+below — the command is the panel's own process and the panel dies with it — and differs in one
+thing: it carries no injected identity at all, so none of the dedup below applies to it.
 
 ## The launch topology
 

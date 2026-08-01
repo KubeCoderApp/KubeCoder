@@ -21,9 +21,10 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   `followNotification`, the startup notification's copy and its follow-up, the two sync dialogs'
   copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
-  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's command
-  line, the work-root resolution behind their working directories, and `buildCommandTerminalOptions`,
-  the command panel's `createTerminal` options). Fully unit-assertable against object literals,
+  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's
+  executable and argv, the work-root resolution behind their working directories, and
+  `buildCommandTerminalOptions`, the command panel's `createTerminal` options). Fully
+  unit-assertable against object literals,
   `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the

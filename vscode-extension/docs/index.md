@@ -18,8 +18,9 @@ one line per doc — read the entry for the area you are changing.
   in-flight serialization, the `planRestore` scoping/ordering/dedupe pipeline, and the
   interactive-only `mode` filter.
 - [panel-lifecycle.md](panel-lifecycle.md) — the shared `openPanel` create path (D169): the attach
-  as the pane's own process with no shell, the injected identity the double-open guard keys on, the
-  two options members that are load-bearing by their absence, and transience.
+  as the pane's own process with no shell — the launch model every panel this extension opens now
+  uses — the injected identity the double-open guard keys on, the two options members that are
+  load-bearing by their absence, and transience.
 - [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): frame
   parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the
   reconnect/teardown behaviour.
@@ -30,9 +31,9 @@ one line per doc — read the entry for the area you are changing.
 ## The command palette
 
 - [palette-commands.md](palette-commands.md) — the eight contributed entries and why they are commands
-  rather than tasks: the shell-hosted command panel that outlives its command (and the double-open
-  guard it is invisible to), the session-start line, and the `kc project` verbs' primary-repo cwd,
-  guard set and absent-manifest offer.
+  rather than tasks: the command panel that launches its command and closes with it (and the
+  double-open guard it is invisible to), the session-start argv, and the `kc project` verbs'
+  primary-repo cwd, guard set and absent-manifest offer.
 
 ## The window title
 

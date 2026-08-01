@@ -6,32 +6,52 @@ const {
   startSessionCommand,
   projectCommand,
   buildCommandTerminalOptions,
+  describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
   START_SESSION_COMMAND,
-  START_SESSION_COMMAND_LINE,
+  START_SESSION_ARGS,
+  KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
 } = require('../lib/commands');
 
 const manifest = require('../package.json');
 
-// The command line is asserted VERBATIM, not by substring: the flag set is the whole
-// behaviour of the entry — `--ui` (the picker), `--attach` (the panel becomes the
-// session rather than a signal opening a second one) and `--omit-current-folder` (the
-// work root the panel stands in is not offered as a launch folder).
-test('runs the ruled session command line, verbatim', () => {
-  assert.strictEqual(
-    startSessionCommand({}).commandLine,
-    'kc session --ui --attach --omit-current-folder'
-  );
-  assert.strictEqual(startSessionCommand({}).commandLine, START_SESSION_COMMAND_LINE);
+// The argv is asserted VERBATIM, not by membership: the flag set is the whole behaviour
+// of the entry — `--ui` (the picker), `--attach` (the panel becomes the session rather
+// than a signal opening a second one) and `--omit-current-folder` (the work root the
+// panel stands in is not offered as a launch folder).
+test('runs the ruled session argv, verbatim', () => {
+  assert.deepStrictEqual(startSessionCommand({}), {
+    cwd: '/work',
+    shellPath: 'kc',
+    shellArgs: ['session', '--ui', '--attach', '--omit-current-folder'],
+  });
+  assert.deepStrictEqual(startSessionCommand({}).shellArgs, [...START_SESSION_ARGS]);
+});
+
+// The executable is a bare name, so PATH resolves it — the same choice lib/plan.js makes
+// for the attach. An absolute path here would hard-code the worker mount root.
+test('launches kc by bare name, not by absolute path', () => {
+  assert.strictEqual(KC_EXECUTABLE, 'kc');
+  assert.strictEqual(startSessionCommand({}).shellPath.includes('/'), false);
+  assert.strictEqual(projectCommand('build', '/work/Repo').shellPath.includes('/'), false);
+});
+
+// The shared constant is frozen, so a caller mutating what it was handed cannot rewrite
+// the flag set for every later invocation.
+test('hands out a private copy of the session argv', () => {
+  const first = startSessionCommand({});
+  first.shellArgs.push('--rogue');
+  assert.deepStrictEqual(startSessionCommand({}).shellArgs, [...START_SESSION_ARGS]);
+  assert.strictEqual(START_SESSION_ARGS.includes('--rogue'), false);
 });
 
 // The negative the R4 ruling turns on: the working directory reaches `kc` as the
 // terminal's cwd, never as `--cwd`. A `--cwd` naming the work root would resolve to
 // pwd and put the "Current folder (…)" row straight back on the New tab.
 test('carries no --cwd flag', () => {
-  assert.strictEqual(START_SESSION_COMMAND_LINE.includes('--cwd'), false);
+  assert.strictEqual(START_SESSION_ARGS.includes('--cwd'), false);
 });
 
 test('runs in the work root the pod-spec env var names', () => {
@@ -51,20 +71,49 @@ test('falls back to /work when the env var is unset, empty or not a string', () 
   assert.strictEqual(startSessionCommand(undefined).cwd, '/work');
 });
 
-// Exact shape, like buildTerminalOptions: two members are load-bearing by their
-// absence. No `shellPath`/`shellArgs` — the line is sent into a shell so the panel
-// outlives the command — and no `name`, so the tab renders Claude's live OSC title.
+// Exact shape, like buildTerminalOptions. `shellPath`/`shellArgs` are what make the
+// command the panel's own process — with them absent the panel would host a shell and
+// outlive its command, which is the behaviour this surface deliberately does not have.
+// Load-bearing by their absence: no `name`, so the tab renders Claude's live OSC title,
+// and no `env`, so nothing here can be mistaken for a session panel's identity.
 test('produces exactly the expected command-terminal options shape', () => {
   const icon = { id: 'sparkle' };
-  const options = buildCommandTerminalOptions({ cwd: '/work', commandLine: 'kc x' }, icon);
+  const options = buildCommandTerminalOptions(
+    { cwd: '/work', shellPath: 'kc', shellArgs: ['x'] },
+    icon
+  );
   assert.deepStrictEqual(options, {
     cwd: '/work',
+    shellPath: 'kc',
+    shellArgs: ['x'],
     iconPath: icon,
     isTransient: true,
   });
   // The icon crosses the seam by reference: it is constructed in extension.js, the
   // only module allowed to import `vscode`.
   assert.strictEqual(options.iconPath, icon);
+});
+
+// Every palette entry goes through the launch model, not a shell: a descriptor that
+// carried a line instead of an argv would land back on sendText.
+test('every palette command is a launched process', () => {
+  const specs = [startSessionCommand({})].concat(
+    PROJECT_COMMANDS.map((spec) => projectCommand(spec.verb, '/work/Repo'))
+  );
+  for (const spec of specs) {
+    assert.strictEqual(typeof spec.shellPath, 'string', describeCommand(spec));
+    assert.ok(Array.isArray(spec.shellArgs), describeCommand(spec));
+    assert.strictEqual('commandLine' in spec, false, describeCommand(spec));
+  }
+});
+
+// Display only — it never reaches a shell, which is why it may be a plain join.
+test('describes a command as its executable and argv', () => {
+  assert.strictEqual(
+    describeCommand(startSessionCommand({})),
+    'kc session --ui --attach --omit-current-folder'
+  );
+  assert.strictEqual(describeCommand(projectCommand('build', '/work/Repo')), 'kc project build');
 });
 
 // The command id is a two-sided contract: registerCommand uses the constant and the
@@ -101,12 +150,13 @@ test('guards every verb except info', () => {
 test('runs the bare verb in the repo it is handed', () => {
   assert.deepStrictEqual(projectCommand('build', '/work/KubeCoder'), {
     cwd: '/work/KubeCoder',
-    commandLine: 'kc project build',
+    shellPath: 'kc',
+    shellArgs: ['project', 'build'],
   });
   for (const spec of PROJECT_COMMANDS) {
     const built = projectCommand(spec.verb, '/work/Repo');
-    assert.strictEqual(built.commandLine, 'kc project ' + spec.verb);
-    assert.strictEqual(built.commandLine.includes('--project'), false);
+    assert.deepStrictEqual(built.shellArgs, ['project', spec.verb]);
+    assert.strictEqual(built.shellArgs.includes('--project'), false);
   }
 });
 

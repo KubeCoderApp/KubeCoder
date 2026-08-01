@@ -98,8 +98,12 @@ copy from one repository to the next — attach the window and they are there.
 
 Two things behave differently from a terminal you opened yourself:
 
-- **The panel stays after the command finishes.** Cancel out of the session picker, or watch a build
-  fail, and the output is still there to read.
+- **The panel closes when the command finishes.** The command *is* the panel — there is no shell
+  underneath it, the way there is none in a [session panel](sessions.md#what-vs-code-restores) — so
+  cancelling out of the session picker or reaching the end of a build closes the tab rather than
+  leaving you at a prompt. Nothing lands in your shell history either. The flip side: a build that
+  fails takes its output with it, so when you want to *read* a run, start it in a terminal of your
+  own.
 - **The `kc project` entries always run in the environment's own repository** — the one
   `.kubecoder/config.yaml` was taken from — whatever folder you have open in the editor. They pass no
   component selection either, so they run the whole project, exactly as bare `kc project build` does

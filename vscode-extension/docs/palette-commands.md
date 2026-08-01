@@ -29,14 +29,20 @@ needs no detection. The handlers are also deliberately **unguarded** — the pro
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
 
-## A command panel is a shell, not a launched process
+## A command panel is a launched process, like every other panel
 
-`runCommandInTerminal` creates a transient terminal and **sends the line into its shell**, unlike
-`openPanel`, which makes the command the panel's own process ([panel-lifecycle.md](panel-lifecycle.md)).
-That difference is the point: a launched process exiting takes its panel and its output with it,
-whereas a command panel outlives its command — an operator who cancels out of the picker, or whose
-build fails, can still read what happened. The panel takes focus, since the operator just picked the
-entry out of the palette.
+`runCommandInTerminal` creates a transient terminal whose **own process is the command** —
+`shellPath: "kc"` plus an argv vector — the same launch model `openPanel` uses for a session panel
+([panel-lifecycle.md](panel-lifecycle.md)), reached from a different descriptor. There is no shell
+in the panel and nothing is typed into one, so the argv reaches `kc` unsplit and unquoted, nothing
+lands in `~/.bash_history`, and **the panel closes when the command exits**. The panel takes focus,
+since the operator just picked the entry out of the palette.
+
+That last property is the **operator's ruling**, and it reverses what slice 107 shipped: the surface
+first hosted a shell precisely so a panel would outlive its command, and the operator does not want
+a terminal left behind. It costs the readable tail of a short or failing run — cancel out of the
+picker, or watch `kc project build` fail, and the panel goes with the process rather than holding
+its output. Reading that output is what a panel the operator opened themselves is for.
 
 `isTransient: true` and the absent `name` hold exactly as they do for session panels, and nothing is
 injected into `env` — which has a cost, below.

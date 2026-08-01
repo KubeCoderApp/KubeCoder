@@ -27,6 +27,7 @@ const {
   startSessionCommand,
   projectCommand,
   buildCommandTerminalOptions,
+  describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
   START_SESSION_COMMAND,
@@ -278,22 +279,21 @@ function openPanel(panel) {
   terminal.show(!panel.takeFocus);
 }
 
-// Open a panel for one of the palette commands and run its line in it (slice 107, R4).
-// Deliberately not openPanel's launch model: the line is SENT INTO the panel's shell
-// rather than becoming the panel's own process, because the panel has to outlive the
-// command — an operator who cancels out of the picker still sees what happened, where a
-// launched process exiting takes its panel and its output with it.
+// Open a panel for one of the palette commands (slice 107, R4). It is openPanel's launch
+// model on a different descriptor: the command is the panel's OWN process
+// (shellPath/shellArgs), so there is nothing to send — the panel comes up already
+// running it, and closes when it exits. Nothing is typed into a shell because there is
+// no shell.
 //
 // It dedupes nothing: the panel carries no injected session identity — why, and what
 // that costs, at buildCommandTerminalOptions in lib/commands.js.
 function runCommandInTerminal(spec) {
-  log('running ' + spec.commandLine + ' in ' + spec.cwd);
+  log('running ' + describeCommand(spec) + ' in ' + spec.cwd);
   const terminal = vscode.window.createTerminal(
     buildCommandTerminalOptions(spec, new vscode.ThemeIcon('sparkle'))
   );
   // The operator picked this entry out of the palette, so the panel takes focus.
   terminal.show();
-  terminal.sendText(spec.commandLine);
 }
 
 // The absent-manifest offer (slice 107, R5). The absent case is the common one — most
