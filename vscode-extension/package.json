@@ -37,6 +37,30 @@
       {
         "command": "kubecoder.startSession",
         "title": "KubeCoder: Start Claude Session"
+      },
+      {
+        "command": "kubecoder.projectSetup",
+        "title": "KubeCoder: Setup Project"
+      },
+      {
+        "command": "kubecoder.projectBuild",
+        "title": "KubeCoder: Build Project"
+      },
+      {
+        "command": "kubecoder.projectTest",
+        "title": "KubeCoder: Test Project"
+      },
+      {
+        "command": "kubecoder.projectLint",
+        "title": "KubeCoder: Lint Project"
+      },
+      {
+        "command": "kubecoder.projectList",
+        "title": "KubeCoder: List Project Components"
+      },
+      {
+        "command": "kubecoder.projectInfo",
+        "title": "KubeCoder: Project Info"
       }
     ]
   },

@@ -6,9 +6,10 @@
 // This is the only module that imports `vscode`; all decision logic lives in the
 // pure lib/plan.js, lib/title.js and lib/warnings.js, the one-shot HTTP read in
 // lib/sessions.js, the long-lived open-session SSE consumer in lib/events.js, the
-// env-name read/watch in lib/envname.js, and the controller surface-① client in
-// lib/controller.js. On activation it runs the restore once, registers the
-// on-demand command, starts the SSE consumer so sessions created after startup
+// env-name read/watch in lib/envname.js, the controller surface-① client in
+// lib/controller.js, and the palette commands' shape and precondition in
+// lib/commands.js and lib/project.js. On activation it runs the restore once, registers
+// the palette commands, starts the SSE consumer so sessions created after startup
 // open immediately, reads the environment's issue list once to stand up the
 // warning surface, and contributes the window-title variable. Both the restore
 // loop and the SSE handler open panels through the single openPanel helper.
@@ -24,9 +25,20 @@ const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/pl
 const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
 const {
   startSessionCommand,
+  projectCommand,
   buildCommandTerminalOptions,
+  resolveWorkRoot,
+  PROJECT_COMMANDS,
   START_SESSION_COMMAND,
 } = require('./lib/commands');
+const {
+  resolvePrimaryRepoDir,
+  projectManifestExists,
+  writeExampleManifest,
+  missingManifestReport,
+  unresolvedReport,
+  writeFailureMessage,
+} = require('./lib/project');
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
 const { composeWindowTitle } = require('./lib/title');
 const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
@@ -285,6 +297,50 @@ function runCommandInTerminal(spec) {
   terminal.sendText(spec.commandLine);
 }
 
+// The absent-manifest offer (slice 107, R5). The absent case is the common one — most
+// repos carry no `.kubecoder/project.yaml` — so it gets a button rather than a bare
+// failure, and accepting writes a starter file and opens it. The file is honest about
+// configuring nothing: it is all comments (lib/project.js EXAMPLE_MANIFEST).
+//
+// A manifest that appeared since the check is opened, not overwritten, so the 'exists'
+// outcome joins 'created' here.
+async function offerProjectManifest(repoDir, verb) {
+  const report = missingManifestReport(repoDir, verb);
+  const choice = await vscode.window.showErrorMessage(report.message, report.button);
+  if (choice !== report.button) {
+    return;
+  }
+  const written = writeExampleManifest(repoDir);
+  if (written.outcome === 'failed') {
+    log('project manifest create failed: ' + written.reason);
+    vscode.window.showErrorMessage(writeFailureMessage(written));
+    return;
+  }
+  log('project manifest ' + written.outcome + ' at ' + written.path);
+  const document = await vscode.workspace.openTextDocument(written.path);
+  await vscode.window.showTextDocument(document);
+}
+
+// F1 → "KubeCoder: Build Project" and its five siblings (slice 107, R5). Every verb runs
+// in the env's primary repo — repoDirs[0] joined onto the work root, never the bare entry
+// and never a workspace folder — and the precondition is stat'd here, at invocation, so
+// nothing is cached and a manifest written since activation just works.
+async function runProjectCommand(spec) {
+  const resolved = resolvePrimaryRepoDir(process.env, resolveWorkRoot(process.env));
+  if (resolved.outcome !== 'ok') {
+    log('project command ' + spec.verb + ' not run: ' + resolved.reason);
+    vscode.window.showErrorMessage(unresolvedReport(resolved.reason).message);
+    return;
+  }
+
+  if (spec.guarded && !projectManifestExists(resolved.dir)) {
+    await offerProjectManifest(resolved.dir, spec.verb);
+    return;
+  }
+
+  runCommandInTerminal(projectCommand(spec.verb, resolved.dir));
+}
+
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
 // constructed here because only this module may import vscode; the pure module hands
 // back the colour's id (the seam pattern, docs/module-split.md).
@@ -503,6 +559,16 @@ function activate(context) {
       runCommandInTerminal(startSessionCommand(process.env))
     )
   );
+
+  // F1 → the six `kc project` entries. Registered unconditionally, like the session one:
+  // each checks its own precondition when invoked, so there is no `when`-clause hiding, no
+  // context key and no watcher. The returned promise is deliberately not caught — these
+  // run long after activation, so a failure is the command's own error to report.
+  for (const spec of PROJECT_COMMANDS) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(spec.id, () => runProjectCommand(spec))
+    );
+  }
 
   // Run once on activation, wrapped so a thrown/rejected error never surfaces as
   // a failed activation (EX-08).

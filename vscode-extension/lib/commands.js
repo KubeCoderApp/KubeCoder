@@ -1,8 +1,10 @@
 'use strict';
 
-// The vscode-free half of the palette command surface (slice 107, R4): which command
-// line a palette entry runs, the directory it runs in, and the createTerminal options
-// that host it. Plain data in, plain data out — unit-assertable with no VS Code host.
+// The vscode-free half of the palette command surface (slice 107, R4 and R5): which
+// command line a palette entry runs, the directory it runs in, and the createTerminal
+// options that host it. Plain data in, plain data out — unit-assertable with no VS Code
+// host. The `kc project` verbs' precondition and its create-offer live next door in
+// lib/project.js, which is the half that touches the filesystem.
 //
 // A command panel is NOT a session panel. A session panel launches `kc session attach`
 // as the terminal's own process and dies with it (docs/panel-lifecycle.md); a command
@@ -38,6 +40,40 @@ function startSessionCommand(env) {
   };
 }
 
+// One palette entry per `kc project` verb (R5). `guarded` is the verb's own behaviour on
+// an absent `.kubecoder/project.yaml`, not a policy choice here: the five execution and
+// listing verbs exit 1 on it (projectcli.go RunVerb, introspect.go RunList), so the
+// command reports the absent manifest itself and offers to create one. `info` is the one
+// verb that reports that state on stdout and exits 0 (introspect.go RunInfo), so it runs
+// ungated and says its own piece.
+//
+// Every id here is contributed in package.json under the same title; the two must agree
+// or the palette entry resolves to nothing.
+const PROJECT_COMMANDS = Object.freeze([
+  { id: 'kubecoder.projectSetup', title: 'KubeCoder: Setup Project', verb: 'setup', guarded: true },
+  { id: 'kubecoder.projectBuild', title: 'KubeCoder: Build Project', verb: 'build', guarded: true },
+  { id: 'kubecoder.projectTest', title: 'KubeCoder: Test Project', verb: 'test', guarded: true },
+  { id: 'kubecoder.projectLint', title: 'KubeCoder: Lint Project', verb: 'lint', guarded: true },
+  {
+    id: 'kubecoder.projectList',
+    title: 'KubeCoder: List Project Components',
+    verb: 'list',
+    guarded: true,
+  },
+  { id: 'kubecoder.projectInfo', title: 'KubeCoder: Project Info', verb: 'info', guarded: false },
+].map(Object.freeze));
+
+// The bare verb and nothing else: no `--project` selection (the palette has no way to ask
+// for one) and no `-v`. The working directory is the terminal's, as it is for the session
+// command — `kc project` resolves its manifest relative to the process cwd with no upward
+// tree-walk, so the cwd IS the repo selection.
+function projectCommand(verb, repoDir) {
+  return {
+    cwd: repoDir,
+    commandLine: 'kc project ' + verb,
+  };
+}
+
 // isTransient: true keeps VS Code from reviving the panel as a dead shell across a
 // window reload — the same opt-out session panels take (lib/terminal.js, EX-09).
 //
@@ -61,8 +97,10 @@ function buildCommandTerminalOptions(spec, iconPath) {
 
 module.exports = {
   startSessionCommand,
+  projectCommand,
   buildCommandTerminalOptions,
   resolveWorkRoot,
+  PROJECT_COMMANDS,
   START_SESSION_COMMAND,
   START_SESSION_COMMAND_LINE,
   WORK_ROOT_ENV_VAR,

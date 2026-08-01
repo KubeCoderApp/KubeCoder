@@ -4,8 +4,10 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   startSessionCommand,
+  projectCommand,
   buildCommandTerminalOptions,
   resolveWorkRoot,
+  PROJECT_COMMANDS,
   START_SESSION_COMMAND,
   START_SESSION_COMMAND_LINE,
   WORK_ROOT_ENV_VAR,
@@ -74,6 +76,53 @@ test('contributes the registered command id to the palette', () => {
   );
   assert.ok(entry, 'package.json contributes no ' + START_SESSION_COMMAND + ' command');
   assert.strictEqual(entry.title, 'KubeCoder: Start Claude Session');
+});
+
+// All six `kc project` verbs, and only those six — a seventh entry here would be a palette
+// command for a subcommand `kc project` does not have.
+test('covers exactly the six kc project verbs', () => {
+  assert.deepStrictEqual(
+    PROJECT_COMMANDS.map((spec) => spec.verb),
+    ['setup', 'build', 'test', 'lint', 'list', 'info']
+  );
+});
+
+// The guard set is the verbs' own behaviour, not a policy choice: five exit 1 on an absent
+// manifest, and `info` is the one that reports that state itself and exits 0.
+test('guards every verb except info', () => {
+  for (const spec of PROJECT_COMMANDS) {
+    assert.strictEqual(spec.guarded, spec.verb !== 'info', spec.verb);
+  }
+});
+
+// The bare verb, verbatim: the working directory is the terminal's, so there is no
+// `--project` selection to make and no path on the line. `kc project` resolves its
+// manifest relative to its own cwd with no upward tree-walk, so the cwd IS the selection.
+test('runs the bare verb in the repo it is handed', () => {
+  assert.deepStrictEqual(projectCommand('build', '/work/KubeCoder'), {
+    cwd: '/work/KubeCoder',
+    commandLine: 'kc project build',
+  });
+  for (const spec of PROJECT_COMMANDS) {
+    const built = projectCommand(spec.verb, '/work/Repo');
+    assert.strictEqual(built.commandLine, 'kc project ' + spec.verb);
+    assert.strictEqual(built.commandLine.includes('--project'), false);
+  }
+});
+
+// The same two-sided contract as the session entry, once per verb: registerCommand uses
+// the id from this table and the palette entry comes from package.json.
+test('contributes every project command id and title to the palette', () => {
+  for (const spec of PROJECT_COMMANDS) {
+    const entry = manifest.contributes.commands.find((command) => command.command === spec.id);
+    assert.ok(entry, 'package.json contributes no ' + spec.id + ' command');
+    assert.strictEqual(entry.title, spec.title);
+  }
+  // The operator's own example wording for the surface.
+  assert.strictEqual(
+    PROJECT_COMMANDS.find((spec) => spec.verb === 'build').title,
+    'KubeCoder: Build Project'
+  );
 });
 
 // Every contributed entry is a palette entry under the one prefix the operator types
