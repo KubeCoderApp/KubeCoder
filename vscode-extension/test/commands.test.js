@@ -5,7 +5,8 @@ const assert = require('node:assert');
 const {
   startSessionCommand,
   projectCommand,
-  buildCommandTerminalOptions,
+  buildLaunchedCommandOptions,
+  buildShellCommandOptions,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -35,7 +36,6 @@ test('runs the ruled session argv, verbatim', () => {
 test('launches kc by bare name, not by absolute path', () => {
   assert.strictEqual(KC_EXECUTABLE, 'kc');
   assert.strictEqual(startSessionCommand({}).shellPath.includes('/'), false);
-  assert.strictEqual(projectCommand('build', '/work/Repo').shellPath.includes('/'), false);
 });
 
 // The shared constant is frozen, so a caller mutating what it was handed cannot rewrite
@@ -72,13 +72,12 @@ test('falls back to /work when the env var is unset, empty or not a string', () 
 });
 
 // Exact shape, like buildTerminalOptions. `shellPath`/`shellArgs` are what make the
-// command the panel's own process — with them absent the panel would host a shell and
-// outlive its command, which is the behaviour this surface deliberately does not have.
-// Load-bearing by their absence: no `name`, so the tab renders Claude's live OSC title,
-// and no `env`, so nothing here can be mistaken for a session panel's identity.
-test('produces exactly the expected command-terminal options shape', () => {
+// command the panel's own process, so leaving the session closes the tab. Load-bearing
+// by their absence: no `name`, so the tab renders Claude's live OSC title, and no `env`,
+// so nothing here can be mistaken for a session panel's identity.
+test('produces exactly the expected launched-command options shape', () => {
   const icon = { id: 'sparkle' };
-  const options = buildCommandTerminalOptions(
+  const options = buildLaunchedCommandOptions(
     { cwd: '/work', shellPath: 'kc', shellArgs: ['x'] },
     icon
   );
@@ -94,26 +93,42 @@ test('produces exactly the expected command-terminal options shape', () => {
   assert.strictEqual(options.iconPath, icon);
 });
 
-// Every palette entry goes through the launch model, not a shell: a descriptor that
-// carried a line instead of an argv would land back on sendText.
-test('every palette command is a launched process', () => {
-  const specs = [startSessionCommand({})].concat(
-    PROJECT_COMMANDS.map((spec) => projectCommand(spec.verb, '/work/Repo'))
-  );
-  for (const spec of specs) {
-    assert.strictEqual(typeof spec.shellPath, 'string', describeCommand(spec));
-    assert.ok(Array.isArray(spec.shellArgs), describeCommand(spec));
-    assert.strictEqual('commandLine' in spec, false, describeCommand(spec));
+// The shell shape, and the absence that defines it: no `shellPath`/`shellArgs`, so VS
+// Code starts a shell the line is sent into and the panel outlives the command. A
+// `shellPath` appearing here would silently close a failing build's output.
+test('produces exactly the expected shell-command options shape', () => {
+  const icon = { id: 'sparkle' };
+  const options = buildShellCommandOptions({ cwd: '/work/Repo', commandLine: 'kc x' }, icon);
+  assert.deepStrictEqual(options, {
+    cwd: '/work/Repo',
+    iconPath: icon,
+    isTransient: true,
+  });
+});
+
+// The split is the operator's ruling, and each half is asserted as itself: the session
+// entry launches (leaving it must close the tab), every project verb runs in a shell
+// (its output must survive the command). Drifting either way is a behaviour change.
+test('the session entry launches; every project verb keeps its shell', () => {
+  const session = startSessionCommand({});
+  assert.strictEqual(typeof session.shellPath, 'string');
+  assert.ok(Array.isArray(session.shellArgs));
+  assert.strictEqual('commandLine' in session, false);
+
+  for (const spec of PROJECT_COMMANDS) {
+    const built = projectCommand(spec.verb, '/work/Repo');
+    assert.strictEqual(typeof built.commandLine, 'string', spec.verb);
+    assert.strictEqual('shellPath' in built, false, spec.verb);
+    assert.strictEqual('shellArgs' in built, false, spec.verb);
   }
 });
 
 // Display only — it never reaches a shell, which is why it may be a plain join.
-test('describes a command as its executable and argv', () => {
+test('describes a launched command as its executable and argv', () => {
   assert.strictEqual(
     describeCommand(startSessionCommand({})),
     'kc session --ui --attach --omit-current-folder'
   );
-  assert.strictEqual(describeCommand(projectCommand('build', '/work/Repo')), 'kc project build');
 });
 
 // The command id is a two-sided contract: registerCommand uses the constant and the
@@ -150,13 +165,12 @@ test('guards every verb except info', () => {
 test('runs the bare verb in the repo it is handed', () => {
   assert.deepStrictEqual(projectCommand('build', '/work/KubeCoder'), {
     cwd: '/work/KubeCoder',
-    shellPath: 'kc',
-    shellArgs: ['project', 'build'],
+    commandLine: 'kc project build',
   });
   for (const spec of PROJECT_COMMANDS) {
     const built = projectCommand(spec.verb, '/work/Repo');
-    assert.deepStrictEqual(built.shellArgs, ['project', spec.verb]);
-    assert.strictEqual(built.shellArgs.includes('--project'), false);
+    assert.strictEqual(built.commandLine, 'kc project ' + spec.verb);
+    assert.strictEqual(built.commandLine.includes('--project'), false);
   }
 });
 

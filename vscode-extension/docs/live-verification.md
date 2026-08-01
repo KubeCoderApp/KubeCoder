@@ -47,13 +47,13 @@ Everything downstream of `createTerminal` belongs to the host. Five things are o
 - that a launch failure is **visible**. `kc` failing to resolve off `PATH` should be unreachable
   since the pod spec sets it, but if the executable cannot be launched the panel must say so rather
   than sitting there empty;
-- that a **command panel dies with its command**, which is what the operator asked for over the
-  shell-hosted panel slice 107 shipped — cancel out of the picker from **KubeCoder: Start Claude
-  Session**, or run a failing **KubeCoder: Build Project**, and the tab must close rather than drop
-  you at a prompt. Worth watching on the same pass: whether a **non-zero** exit lingers long enough
-  to read, since a failing `kc project` verb is the common way to meet that. Nothing under
-  `node --test` can pin either: both are properties of what VS Code does with a launched terminal
-  process.
+- that the two command-panel launch models behave as they are meant to, since neither is pinnable
+  under `node --test` — both are properties of what VS Code does with a terminal:
+    - **Start Claude Session dies with its session.** Leave the session, or cancel out of the
+      picker, and the tab must close rather than drop you at a prompt. This is the operator ruling
+      that replaced the shell slice 107 shipped, and the reason the entry exists at all.
+    - **A `kc project` panel outlives its command.** Run a failing **KubeCoder: Build Project** and
+      the panel must still be there with the output in it.
 
 ## The `kc project` palette commands
 

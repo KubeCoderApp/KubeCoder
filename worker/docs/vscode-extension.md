@@ -30,7 +30,7 @@ diverge ([capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
 
 Restoring a session panel runs the worker's non-interactive `kc session attach <name>` mode
 ([sessions/attach.md](sessions/attach.md)): that path reopens **panels** and recreates no session —
-the worker's restore-all does that. The extension's palette entries launch `kc` too, at
+the worker's restore-all does that. The extension's palette entries run `kc` too, at
 `kc session` and `kc project` ([sessions/connect-cli.md](sessions/connect-cli.md),
 [project.md](project.md)), which is what keeps this a delivery relationship: the worker owns the
 verbs, the extension owns where they are offered.

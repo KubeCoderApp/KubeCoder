@@ -29,23 +29,34 @@ needs no detection. The handlers are also deliberately **unguarded** — the pro
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
 
-## A command panel is a launched process, like every other panel
+## Two launch models, on purpose
 
-`runCommandInTerminal` creates a transient terminal whose **own process is the command** —
-`shellPath: "kc"` plus an argv vector — the same launch model `openPanel` uses for a session panel
-([panel-lifecycle.md](panel-lifecycle.md)), reached from a different descriptor. There is no shell
-in the panel and nothing is typed into one, so the argv reaches `kc` unsplit and unquoted, nothing
-lands in `~/.bash_history`, and **the panel closes when the command exits**. The panel takes focus,
-since the operator just picked the entry out of the palette.
+The entries do not all open their panel the same way, and the split is an **operator ruling** rather
+than an inconsistency to tidy up:
 
-That last property is the **operator's ruling**, and it reverses what slice 107 shipped: the surface
-first hosted a shell precisely so a panel would outlive its command, and the operator does not want
-a terminal left behind. It costs the readable tail of a short or failing run — cancel out of the
-picker, or watch `kc project build` fail, and the panel goes with the process rather than holding
-its output. Reading that output is what a panel the operator opened themselves is for.
+| | Start Claude Session | the six `kc project` verbs |
+| --- | --- | --- |
+| opened by | `runLaunchedCommand` | `runShellCommand` |
+| options builder | `buildLaunchedCommandOptions` | `buildShellCommandOptions` |
+| descriptor carries | `shellPath` + `shellArgs` | `commandLine` |
+| the panel's process | `kc` itself | a shell the line is sent into |
+| when the command exits | the panel **closes** | the panel **stays**, output readable |
 
-`isTransient: true` and the absent `name` hold exactly as they do for session panels, and nothing is
-injected into `env` — which has a cost, below.
+**Start Claude Session takes the terminal.** Its command is the panel's own process, the same model
+`openPanel` uses for a session panel ([panel-lifecycle.md](panel-lifecycle.md)) — no shell, so the
+argv reaches `kc` unsplit and unquoted, nothing lands in `~/.bash_history`, and leaving the session
+closes the tab instead of dropping the operator at a prompt in a panel they never asked for. Slice
+107 shipped this one shell-hosted; the leftover terminal is what the operator ruled against.
+
+**The `kc project` verbs keep their shell**, because a build's output has to stay readable after the
+build ends — cancel out of a run or watch one fail, and a launched process would take the panel and
+the output with it. The shell is not the right instrument for that, though: a **VS Code task** is,
+and moving these verbs onto one is a change of its own (filed on the triage board, 2026-08-01). Until
+that lands, the shell is what keeps the output on screen.
+
+Both panels take focus, since the operator just picked the entry out of the palette. `isTransient:
+true` and the absent `name` hold for both exactly as they do for session panels, and neither injects
+anything into `env` — which has a cost, below.
 
 ### A session started here is invisible to the double-open guard
 

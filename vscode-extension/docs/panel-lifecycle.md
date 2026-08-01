@@ -6,9 +6,10 @@ path for that kind of panel, and it does three things: the identity-keyed dedup 
 transient `createTerminal`, and the reveal.
 
 A session panel is one of the extension's **two** kinds of terminal. The other is the command panel
-the palette entries open ([palette-commands.md](palette-commands.md)). It shares the launch topology
-below — the command is the panel's own process and the panel dies with it — and differs in one
-thing: it carries no injected identity at all, so none of the dedup below applies to it.
+the palette entries open ([palette-commands.md](palette-commands.md)), and it carries no injected
+identity at all, so none of the dedup below applies to it. It splits on the launch topology: **Start
+Claude Session** uses the one described below, so leaving the session closes its tab, while the `kc
+project` verbs deliberately host a shell instead, so a finished build's output stays readable.
 
 ## The launch topology
 

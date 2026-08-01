@@ -6,14 +6,21 @@
 // host. The `kc project` verbs' precondition and its create-offer live next door in
 // lib/project.js, which is the half that touches the filesystem.
 //
-// A command panel takes the terminal, exactly as a session panel does: the command is
-// the panel's OWN process (shellPath/shellArgs), never a line typed into a shell, so
-// the panel dies with the command rather than dropping the operator at a prompt
-// (docs/panel-lifecycle.md). That is the operator's ruling, and it costs the readable
-// tail of a failed run — a panel whose process exited is gone, with its output.
+// The entries here split across the two launch models, and the split is the operator's
+// ruling rather than a symmetry worth restoring:
 //
-// The two kinds of panel now differ in exactly one thing that matters: a session panel
-// carries an injected identity and this one carries none (buildCommandTerminalOptions).
+//   - **Start Claude Session takes the terminal.** The command is the panel's OWN process
+//     (shellPath/shellArgs), the same model as a session panel (docs/panel-lifecycle.md),
+//     so leaving the session closes the tab instead of dropping the operator at a prompt
+//     in a panel they did not ask for. That was the whole point of the entry.
+//   - **The `kc project` verbs keep their shell**, because a build's output has to stay
+//     readable after it exits, and a launched process takes its panel and its output with
+//     it. That readability is a real requirement, and a shell is the wrong instrument for
+//     it — a VS Code **task** is the right one. Until that lands, the shell stays.
+//
+// So the two shapes below are deliberately different: a launched descriptor carries
+// shellPath + shellArgs, a shell descriptor carries a commandLine, and each has its own
+// options builder. Neither is a fallback for the other.
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
@@ -85,24 +92,29 @@ const PROJECT_COMMANDS = Object.freeze([
 // for one) and no `-v`. The working directory is the terminal's, as it is for the session
 // command — `kc project` resolves its manifest relative to the process cwd with no upward
 // tree-walk, so the cwd IS the repo selection.
+//
+// A command LINE, because this one is typed into a shell — see the header for why these
+// verbs kept theirs when the session entry gave its up.
 function projectCommand(verb, repoDir) {
   return {
     cwd: repoDir,
-    shellPath: KC_EXECUTABLE,
-    shellArgs: ['project', verb],
+    commandLine: 'kc project ' + verb,
   };
 }
 
-// What the log line says a panel is running. Display only — nothing executes this string,
-// which is the whole point of carrying an argv vector, so it is free to be plain.
+// What the log line says a launched panel is running. Display only — nothing executes
+// this string, which is the whole point of carrying an argv vector, so it is free to be
+// plain.
 function describeCommand(spec) {
   return [spec.shellPath].concat(spec.shellArgs).join(' ');
 }
 
-// shellPath/shellArgs make the command the panel's own process: no shell is created, so
-// nothing is typed anywhere, nothing reaches ~/.bash_history, and the panel closes when
-// the command exits. It is buildTerminalOptions' launch model (lib/terminal.js), reached
-// from a different descriptor.
+// The launched model, for Start Claude Session. shellPath/shellArgs make the command the
+// panel's own process: no shell is created, so nothing is typed anywhere, nothing reaches
+// ~/.bash_history, and the panel closes when the command exits. It is buildTerminalOptions'
+// model (lib/terminal.js), reached from a different descriptor.
+//
+// The three members below hold for both builders:
 //
 // isTransient: true keeps VS Code from reviving the panel as a dead shell across a
 // window reload — the same opt-out session panels take (EX-09).
@@ -121,7 +133,7 @@ function describeCommand(spec) {
 // strictEnv is deliberately NOT set here either — see lib/terminal.js for what setting
 // it would silently undo (the window-id injected through the extension's
 // EnvironmentVariableCollection).
-function buildCommandTerminalOptions(spec, iconPath) {
+function buildLaunchedCommandOptions(spec, iconPath) {
   return {
     cwd: spec.cwd,
     shellPath: spec.shellPath,
@@ -131,10 +143,22 @@ function buildCommandTerminalOptions(spec, iconPath) {
   };
 }
 
+// The shell model, for the `kc project` verbs: no shellPath/shellArgs, so VS Code starts
+// the default shell and the caller sends the line into it. That absence is the whole
+// difference, and it is what keeps a finished build's output on screen.
+function buildShellCommandOptions(spec, iconPath) {
+  return {
+    cwd: spec.cwd,
+    iconPath,
+    isTransient: true,
+  };
+}
+
 module.exports = {
   startSessionCommand,
   projectCommand,
-  buildCommandTerminalOptions,
+  buildLaunchedCommandOptions,
+  buildShellCommandOptions,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,

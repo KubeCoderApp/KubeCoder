@@ -21,9 +21,9 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   `followNotification`, the startup notification's copy and its follow-up, the two sync dialogs'
   copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
-  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's
-  executable and argv, the work-root resolution behind their working directories, and
-  `buildCommandTerminalOptions`, the command panel's `createTerminal` options). Fully
+  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
+  command line, the work-root resolution behind their working directories, and the two command-panel
+  `createTerminal` builders, `buildLaunchedCommandOptions` and `buildShellCommandOptions`). Fully
   unit-assertable against object literals,
   `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
@@ -50,9 +50,10 @@ Only the host glue that cannot run under `node --test`: `activate` / `deactivate
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
 status-bar item, the startup notification, the two modal sync dialogs and the flow's in-flight
-serialization), the palette commands' host halves (`runCommandInTerminal`, which creates the panel
-and sends the line into it, and `offerProjectManifest`, which shows the offer and opens the written
-file in an editor), and the title-variable registration.
+serialization), the palette commands' host halves (`runLaunchedCommand`, which creates the panel the
+session command *is*, `runShellCommand`, which creates a panel and sends a `kc project` line into its
+shell, and `offerProjectManifest`, which shows the offer and opens the written file in an editor),
+and the title-variable registration.
 
 ## The seam for `vscode` *values*
 

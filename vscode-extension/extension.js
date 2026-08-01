@@ -26,7 +26,8 @@ const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal'
 const {
   startSessionCommand,
   projectCommand,
-  buildCommandTerminalOptions,
+  buildLaunchedCommandOptions,
+  buildShellCommandOptions,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -279,21 +280,36 @@ function openPanel(panel) {
   terminal.show(!panel.takeFocus);
 }
 
-// Open a panel for one of the palette commands (slice 107, R4). It is openPanel's launch
-// model on a different descriptor: the command is the panel's OWN process
-// (shellPath/shellArgs), so there is nothing to send — the panel comes up already
-// running it, and closes when it exits. Nothing is typed into a shell because there is
-// no shell.
+// Start Claude Session (slice 107, R4). It is openPanel's launch model on a different
+// descriptor: the command is the panel's OWN process (shellPath/shellArgs), so there is
+// nothing to send — the panel comes up already running it, and closes when the operator
+// leaves the session rather than dropping them at a prompt. Nothing is typed into a shell
+// because there is no shell.
 //
 // It dedupes nothing: the panel carries no injected session identity — why, and what
-// that costs, at buildCommandTerminalOptions in lib/commands.js.
-function runCommandInTerminal(spec) {
-  log('running ' + describeCommand(spec) + ' in ' + spec.cwd);
+// that costs, at buildLaunchedCommandOptions in lib/commands.js.
+function runLaunchedCommand(spec) {
+  log('launching ' + describeCommand(spec) + ' in ' + spec.cwd);
   const terminal = vscode.window.createTerminal(
-    buildCommandTerminalOptions(spec, new vscode.ThemeIcon('sparkle'))
+    buildLaunchedCommandOptions(spec, new vscode.ThemeIcon('sparkle'))
   );
   // The operator picked this entry out of the palette, so the panel takes focus.
   terminal.show();
+}
+
+// The `kc project` verbs (slice 107, R5). Deliberately NOT the model above: the line is
+// SENT INTO the panel's shell, because the panel has to outlive the command — a build
+// that fails must leave its output on screen, where a launched process exiting takes the
+// panel and the output with it. A VS Code task is the right instrument for that and this
+// is not one; until tasks land, the shell is what keeps the output readable.
+function runShellCommand(spec) {
+  log('running ' + spec.commandLine + ' in ' + spec.cwd);
+  const terminal = vscode.window.createTerminal(
+    buildShellCommandOptions(spec, new vscode.ThemeIcon('sparkle'))
+  );
+  // The operator picked this entry out of the palette, so the panel takes focus.
+  terminal.show();
+  terminal.sendText(spec.commandLine);
 }
 
 // The absent-manifest offer (slice 107, R5). The absent case is the common one — most
@@ -340,7 +356,7 @@ async function runProjectCommand(spec) {
     return;
   }
 
-  runCommandInTerminal(projectCommand(spec.verb, plan.dir));
+  runShellCommand(projectCommand(spec.verb, plan.dir));
 }
 
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
@@ -558,7 +574,7 @@ function activate(context) {
   // operator as the command's own error rather than being swallowed here.
   context.subscriptions.push(
     vscode.commands.registerCommand(START_SESSION_COMMAND, () =>
-      runCommandInTerminal(startSessionCommand(process.env))
+      runLaunchedCommand(startSessionCommand(process.env))
     )
   );
 
