@@ -92,9 +92,10 @@ slice.md — there is no fix-verify loop behind it. Handle the exit:
 - **Exit 4 — review pending adjudication.** Read the review, bring every finding to the
   operator, and record the rulings in plan.md's rulings section — **editing a superseded
   ruling in place, never appending a correction-chain** (the round history lives in
-  `plan_review_r*.md`). Apply the accepted fixes to plan.md/verification.json yourself, or
-  leave them untouched and the rerun dispatches one writer fix pass. Commit, rerun. No review
-  follows the fixes — your sanity-read in §4 is the second look.
+  `plan_review_r*.md`). Then apply the accepted fixes to the plan's phases/verification.json
+  yourself, or leave those untouched and the rerun dispatches one writer fix pass — recording
+  the rulings does not count as applying them. Commit, rerun. No review follows the fixes —
+  your sanity-read in §4 is the second look.
 - **Exit 3 — bailed** (`blocked` / `timeout` / `protocol_failure`): diagnose; fix only what is
   genuinely environmental, otherwise defer to the operator.
 

@@ -191,14 +191,66 @@ def test_session_applied_fixes_skip_the_fix_pass():
         slice_dir = make_slice(tmp)
         loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES])
         assert run_to_exit(loop) == 4
-        # The interactive session adjudicates and applies the fixes itself.
+        # The interactive session adjudicates, records the ruling AND applies
+        # the fix itself — the phase text changed, so the plan stands.
         plan = slice_dir / "plan.md"
-        plan.write_text(plan.read_text()
-                        + "\n- Ruling (2026-07-31): finding rejected.\n")
+        plan.write_text(
+            plan.read_text()
+            .replace("1. The operator's first requirement, verbatim.",
+                     "1. The operator's first requirement, verbatim.\n"
+                     "- Ruling (2026-07-31): split P1.")
+            .replace("Outcome: the thing works.",
+                     "Outcome: the thing works, in two steps."))
         loop2 = ScriptedLoop(slice_dir, [])
         assert run_to_exit(loop2) == 0
         assert not loop2.spawned, "no session may be spawned"
         assert load_state(slice_dir)["phase"] == "done"
+
+
+def test_recorded_rulings_alone_still_dispatch_the_fix_pass():
+    """The adjudication procedure REQUIRES the rulings to be written into
+    plan.md before the rerun. That edit must not read as applied fixes —
+    otherwise the fix-pass arm is unreachable in the documented flow and the
+    loop exits 0 with the overturned mechanisms still in the plan."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES])
+        assert run_to_exit(loop) == 4
+        plan = slice_dir / "plan.md"
+        plan.write_text(plan.read_text().replace(
+            "1. The operator's first requirement, verbatim.",
+            "1. The operator's first requirement, verbatim.\n"
+            "- Ruling (2026-08-02): both mechanisms overturned; use the "
+            "existing watch."))
+        loop2 = ScriptedLoop(slice_dir, [W_DONE])
+        assert run_to_exit(loop2) == 0
+        assert [s[0] for s in loop2.spawned] == ["plan-writer"], (
+            "recording the rulings suppressed the fix pass it feeds")
+        assert "rulings recorded in plan.md supersede" in loop2.prompts[0][1]
+
+
+def test_strip_rulings_section_bounds():
+    stripped = plan_loop.strip_rulings_section(PLAN_HEADER + PHASE_BLOCK)
+    assert "operator's first requirement" not in stripped
+    assert "## Requirements / rulings" not in stripped
+    # Everything from the next heading on survives — the section ends there.
+    assert "## Ordering constraints" in stripped
+    assert "None." in stripped
+    assert "### P1 — First phase" in stripped
+    assert "Target: app" in stripped
+    # A plan with no rulings heading comes back whole.
+    assert plan_loop.strip_rulings_section(PHASE_BLOCK) == PHASE_BLOCK
+
+
+def test_strip_rulings_section_stops_at_a_phase_heading():
+    """A rulings section followed directly by phases (no intervening `##`)
+    must not swallow the phase queue."""
+    text = ("# Slice\n\n## Requirements / rulings\n\n- R1. Do the thing.\n\n"
+            "### P1 — Only phase\n\nTarget: app\n")
+    stripped = plan_loop.strip_rulings_section(text)
+    assert "R1. Do the thing." not in stripped
+    assert "### P1 — Only phase" in stripped
+    assert "Target: app" in stripped
 
 
 def test_writer_questions_pause_and_resume():

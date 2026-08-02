@@ -14,7 +14,10 @@ findings or questions — pauses with the review on file: the interactive sessio
 the findings with the operator and records the rulings in plan.md's rulings section, **edited
 in place** (a ruling that corrects an earlier one replaces it; the round history lives in
 `plan_review_r*.md`). The session applies the accepted fixes itself, or the rerun dispatches
-one writer fix pass that reads the review plus the rulings. Nobody re-reviews the result — the
+one writer fix pass that reads the review plus the rulings. The rerun tells the two apart by
+the plan's **phases and `verification.json`** — the rulings section is excluded, because the
+procedure requires it to be rewritten either way, so recording rulings never counts as
+applying the fixes. Nobody re-reviews the result — the
 operator's read is the second look, and it is the cheapest review pass there is. Post-GO
 corrections are the same move without the loop: edit the plan in place, sanity-check with
 `run_loop.py run <slice-dir> --dry-run`.

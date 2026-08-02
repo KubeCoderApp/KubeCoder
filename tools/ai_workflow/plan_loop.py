@@ -16,8 +16,9 @@ blocking findings or operator questions — exits 4 with the review on file:
 the interactive session adjudicates the findings with the operator, records
 the rulings in plan.md's rulings section (edited in place, never
 correction-chained), and either applies the accepted fixes itself or leaves
-them to the rerun, which dispatches ONE writer fix pass when the artifacts
-are unchanged since the review. No confirming review follows — the
+them to the rerun, which dispatches ONE writer fix pass when the plan's
+phases and verification.json are unchanged since the review — the recorded
+rulings themselves never count as a fix. No confirming review follows — the
 operator's read is the second look.
 
   exit 0 — plan complete: a reviewer verdict is on file and the plan parses
@@ -51,6 +52,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -99,6 +101,32 @@ LOOP_OWNED_FILES = frozenset({
     "plan_state.json",    # loop-owned state; survives so a rerun can resume
     "plan_bailout.json",  # bail record, rewritten each run
 })
+
+# plan.md's requirements/rulings section is the one part the adjudication
+# procedure REQUIRES the interactive session to rewrite before rerunning, so
+# it can never be evidence that the accepted fixes were applied. Everything
+# else in the plan — phases, ordering constraints, not-in-scope — is fix
+# territory. The heading is matched loosely because the section is seeded by
+# hand; the template's form is `## Requirements / rulings`.
+RULINGS_HEADING_RE = re.compile(r"^##\s+.*\b(requirement|ruling)s?\b",
+                                re.IGNORECASE)
+ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
+
+
+def strip_rulings_section(text: str) -> str:
+    """plan.md minus its requirements/rulings section — the content a writer
+    fix pass would have to change. The section runs from its `##` heading to
+    the next heading of any level (rulings are a flat list, never nested). A
+    plan carrying no such heading comes back whole."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        if skipping and not ANY_HEADING_RE.match(line):
+            continue
+        skipping = bool(RULINGS_HEADING_RE.match(line))
+        if not skipping:
+            out.append(line)
+    return "".join(out)
 
 
 class Bailout(Exception):
@@ -237,16 +265,24 @@ class PlanLoop:
         return result.stdout.strip()
 
     def _artifact_hashes(self) -> dict:
-        """Content hashes of the reviewed artifacts — how a rerun detects
-        that the interactive session already applied the adjudicated fixes
-        (a shared-tree HEAD moves for unrelated reasons; file content does
-        not)."""
+        """Content hashes of what a writer fix pass would have to change —
+        plan.md **minus its requirements/rulings section**, plus
+        verification.json. This is how a rerun after an adjudication exit
+        tells applied fixes from recorded rulings. Hashing plan.md whole
+        cannot: the procedure requires the session to write the rulings
+        before rerunning, so the file always differs and the fix pass would
+        be unreachable. (Content hashes rather than revisions because a
+        shared-tree HEAD moves for unrelated reasons; file content does
+        not.)"""
         hashes = {}
         for name in ("plan.md", "verification.json"):
             try:
                 data = (self.slice_dir / name).read_bytes()
             except OSError:
                 data = b""
+            if name == "plan.md":
+                data = strip_rulings_section(
+                    data.decode("utf-8", "replace")).encode()
             hashes[name] = hashlib.sha256(data).hexdigest()
         return hashes
 
@@ -472,8 +508,10 @@ class PlanLoop:
               "adjudicate the findings with the operator, and record the "
               "rulings in plan.md's rulings section (edit superseded "
               "rulings in place — no correction-chains). Apply the accepted "
-              "fixes to the plan yourself, or leave them to the rerun's "
-              "single writer fix pass. Commit, then rerun.",
+              "fixes to the phases and verification.json yourself, or leave "
+              "those untouched for the rerun's single writer fix pass — "
+              "recording the rulings does not count as applying them. "
+              "Commit, then rerun.",
               file=sys.stderr)
         sys.exit(4)
 
@@ -552,18 +590,23 @@ class PlanLoop:
         # A questions exit resumes into the pass that raised (or must absorb)
         # the questions, now answered in plan.md's rulings section. An
         # adjudication exit resumes into the fix pass — unless the session
-        # already applied the fixes (the artifacts changed since the review),
-        # in which case the plan is complete as it stands.
+        # already applied the fixes itself, which shows up as a change to the
+        # plan's phases or verification.json. The recorded rulings do not
+        # count: the adjudication procedure requires them, so they are the
+        # one edit that says nothing about whether the fixes landed.
         if self.state["phase"] == "questions":
             self.state["phase"] = ("fixing" if self.state["pending_review"]
                                    else "writing")
             self._save_state()
         elif self.state["phase"] == "adjudicating":
             if self._artifact_hashes() != self.state.get("reviewed_hashes"):
-                self.log("adjudicated fixes already applied (the artifacts "
-                         "changed since the review) — no fix pass")
+                self.log("adjudicated fixes already applied (the plan's "
+                         "phases or verification.json changed since the "
+                         "review) — no fix pass")
                 self.state["phase"] = "done"
             else:
+                self.log("only rulings recorded since the review — "
+                         "dispatching the writer fix pass")
                 self.state["phase"] = "fixing"
             self._save_state()
 
