@@ -5,6 +5,14 @@
 worker being unreachable is ``502 worker-unreachable``. The control token is read back from the
 per-env Secret (the controller generated it at bring-up but keeps no copy — no DB, D019).
 
+Past the gate a worker-origin non-2xx becomes the controller's own problem+json rather than a raw
+500: the worker's three tunnel routes answer with one error, ``409 capability-unavailable`` (the
+env's manifest leaves the code-tunnel capability off), and it keeps that slug here; anything else
+is ``500 internal``. The mapping is also what makes the unauthenticated ``…/tunnel/open`` collapse
+total — that route catches ``ProblemException`` **specifically** (a genuine bug must still 500), so
+an unmapped worker error escaped it as a raw 500 and told an anonymous caller the env exists
+(D2 no-leak).
+
 Resolving the target (env status, pod IP, control token) touches disk + k8s, so it runs off
 the event loop via ``anyio.to_thread``; the worker call itself is async ``httpx``.
 """
@@ -12,8 +20,11 @@ the event loop via ``anyio.to_thread``; the worker call itself is async ``httpx`
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Coroutine
+from typing import TypeVar
 
 import anyio.to_thread
+import httpx
 
 from kubecoder_contracts import EnvStatus, ProblemType, TunnelStatus
 
@@ -25,6 +36,8 @@ from .store import EnvironmentStore
 from .worker_client import WorkerClient, WorkerUnreachable
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 class TunnelService:
@@ -41,27 +54,32 @@ class TunnelService:
         self._worker = worker_client
 
     async def start(self, env_id: str) -> TunnelStatus:
-        pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
-        try:
-            return await self._worker.start_tunnel(pod_ip, token)
-        except WorkerUnreachable as exc:
-            raise self._unreachable(env_id, "start", exc) from exc
+        return await self._proxy(env_id, "start", self._worker.start_tunnel)
 
     async def status(self, env_id: str) -> TunnelStatus:
-        pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
-        try:
-            return await self._worker.get_tunnel(pod_ip, token)
-        except WorkerUnreachable as exc:
-            raise self._unreachable(env_id, "status", exc) from exc
+        return await self._proxy(env_id, "status", self._worker.get_tunnel)
 
     async def stop(self, env_id: str) -> None:
-        pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
-        try:
-            await self._worker.stop_tunnel(pod_ip, token)
-        except WorkerUnreachable as exc:
-            raise self._unreachable(env_id, "stop", exc) from exc
+        await self._proxy(env_id, "stop", self._worker.stop_tunnel)
 
     # --- helpers -----------------------------------------------------------------------
+
+    async def _proxy(
+        self,
+        env_id: str,
+        op: str,
+        call: Callable[[str, str], Coroutine[object, object, T]],
+    ) -> T:
+        """Resolve the target, run the worker call, and map both transport failures (→ 502) and
+        worker-origin HTTP errors (409 → capability-unavailable, else 500 → internal). ``op`` is
+        the log tag the three ops are told apart by — see :meth:`_unreachable`."""
+        pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
+        try:
+            return await call(pod_ip, token)
+        except WorkerUnreachable as exc:
+            raise self._unreachable(env_id, op, exc) from exc
+        except httpx.HTTPStatusError as exc:
+            raise self._worker_origin(env_id, op, exc) from exc
 
     def _resolve(self, env_id: str) -> tuple[str, str]:
         """(pod IP, control token) for a running env, or a mapped ProblemException."""
@@ -94,3 +112,31 @@ class TunnelService:
         two tags the line identifies neither the environment nor what was attempted."""
         logger.warning("worker tunnel %s unreachable env=%s: %s", op, env_id, exc)
         return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
+
+    @staticmethod
+    def _worker_origin(env_id: str, op: str, exc: httpx.HTTPStatusError) -> ProblemException:
+        """Map a worker-origin HTTP status to the controller's own problem+json — a worker **409 →
+        409 capability-unavailable** (the only error the worker's three tunnel routes raise: the
+        env's manifest does not enable the capability), everything else (incl. 500) → 500 internal
+        — and log the raw httpx error, which the operator-facing problem deliberately never carries.
+
+        The tunnel's **own** status map, not a share of the session/project ones: a worker 409 means
+        a third thing here. The slug is what carries that — the gate's env-not-running refusal is a
+        409 too, so only ``capability-unavailable`` vs ``conflict`` tells an ① driver "this env has
+        no tunnel to start" from "start the env first".
+
+        The level follows the outcome, as in the other two proxies: the mapped 409 is an ordinary
+        result whose curated title says what happened, so it logs at ``debug``; the 500
+        fall-through leaves the operator a bare title, so it logs at ``warning``."""
+        status = exc.response.status_code
+        if status == 409:
+            problem = ProblemException(
+                409,
+                ProblemType.capability_unavailable,
+                "code-tunnel is not enabled for this environment",
+            )
+        else:
+            problem = ProblemException(500, ProblemType.internal, "worker tunnel op failed")
+        log = logger.warning if problem.problem.status == 500 else logger.debug
+        log("worker tunnel %s failed env=%s status=%s: %s", op, env_id, status, exc)
+        return problem

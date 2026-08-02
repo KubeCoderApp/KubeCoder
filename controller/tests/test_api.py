@@ -38,6 +38,7 @@ from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    ControllerApp,
     FakeCoreV1,
     FakeMetricsV1,
     _api_exception,
@@ -1228,6 +1229,60 @@ def test_tunnel_open_404_when_worker_unreachable_502(
     context.tunnel_service.status = _stub_status(
         ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
     )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
+
+
+def _tunnel_worker_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> ControllerApp:
+    # A running env whose worker refuses the tunnel routes with 409 capability-unavailable (the
+    # manifest leaves the capability off). Driven through the REAL TunnelService — the point is
+    # that the service's mapping is what the routes see, so the worker call itself is the only stub.
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    built.context.cache.set_pod(
+        ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+
+    async def refuse(_pod_ip: str, _token: str) -> TunnelStatus:
+        request = httpx.Request("GET", "http://10.0.0.7:44555/capabilities/code-tunnel")
+        raise httpx.HTTPStatusError(
+            "Client error '409 Conflict'",
+            request=request,
+            response=httpx.Response(409, request=request),
+        )
+
+    built.context.tunnel_service._worker.get_tunnel = refuse  # type: ignore[method-assign]
+    return built
+
+
+def test_tunnel_status_route_maps_worker_409_to_capability_unavailable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 064: end-to-end at the route level, a worker-origin 409 reaches ① as the controller's
+    # own problem+json carrying the capability-unavailable slug — distinct from the gate's
+    # env-not-running 409 conflict — instead of escaping as a raw FastAPI 500.
+    built = _tunnel_worker_409(config, settings, metadata_store)
+    resp = TestClient(built.app).get(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
+    assert resp.status_code == 409
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert resp.json()["type"] == "capability-unavailable"
+
+
+def test_tunnel_open_404_when_worker_returns_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The no-leak invariant on the unauthenticated route, restored by the mapping rather than by
+    # widening the route's catch: this route catches ProblemException SPECIFICALLY (a genuine bug
+    # must still 500), so before the mapping the worker's 409 escaped as a raw 500 — telling an
+    # anonymous caller the env exists. Now it collapses like every other non-redirect outcome.
+    built = _tunnel_worker_409(config, settings, metadata_store)
+    client = TestClient(built.app, follow_redirects=False)
     _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
 
 

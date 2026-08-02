@@ -5,6 +5,7 @@ import base64
 import logging
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from kubecoder_contracts import TunnelState, TunnelStatus
@@ -22,10 +23,28 @@ ENV_ID = "pvginkel-da-abc123"
 TOKEN = "control-token-xyz"
 
 
+def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    """The exception ``raise_for_status`` itself raises, so its message is httpx's real text — the
+    worker URL plus the MDN status link. The tunnel's mapping tests face the genuine article for
+    the same reason the session/project ones do: that text must never reach the operator."""
+    request = httpx.Request("POST", "http://10.0.0.7:44555/capabilities/code-tunnel/start")
+    response = httpx.Response(status, request=request)
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        response.raise_for_status()
+    return exc.value
+
+
 class FakeWorker:
-    def __init__(self, result: TunnelStatus | None = None, *, unreachable: bool = False) -> None:
+    def __init__(
+        self,
+        result: TunnelStatus | None = None,
+        *,
+        unreachable: bool = False,
+        http_status: int | None = None,
+    ) -> None:
         self.result = result or TunnelStatus(state=TunnelState.active, url="https://t/x")
         self.unreachable = unreachable
+        self.http_status = http_status
         self.calls: list[tuple[str, str, str]] = []
 
     async def start_tunnel(self, pod_ip: str, token: str) -> TunnelStatus:
@@ -41,6 +60,8 @@ class FakeWorker:
         self.calls.append((op, pod_ip, token))
         if self.unreachable:
             raise WorkerUnreachable("connection refused")
+        if self.http_status is not None:
+            raise _http_status_error(self.http_status)
         return self.result
 
 
@@ -174,6 +195,83 @@ def test_unreachable_log_distinguishes_the_three_tunnel_ops(
     for op, line in zip(("start", "status", "stop"), lines, strict=True):
         assert op in line
         assert f"env={ENV_ID}" in line
+
+
+# --- worker-origin status mapping: the tunnel's own map (slice 064) ----------------------
+
+
+def test_worker_409_maps_to_capability_unavailable_on_all_three_ops(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """A tunnel-disabled env answers every tunnel route with a worker 409
+    ``capability-unavailable`` — mapped to the controller's own 409 with that slug intact, NOT to
+    the gate's env-not-running ``conflict`` and NOT escaping as a raw ``HTTPStatusError``."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=409))
+
+    for call in (svc.start, svc.status, svc.stop):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(call(ENV_ID))
+        assert exc.value.problem.status == 409
+        assert exc.value.problem.type == "capability-unavailable"
+        assert exc.value.problem.title == "code-tunnel is not enabled for this environment"
+
+
+def test_worker_500_maps_to_internal(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """Anything the tunnel's map does not name → 500 internal, still the controller's own
+    problem+json rather than an uncaught exception."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.start(ENV_ID))
+
+    assert exc.value.problem.status == 500
+    assert exc.value.problem.type == "internal"
+
+
+def test_worker_origin_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Same posture as the session and project proxies: the httpx repr (worker URL + MDN link)
+    never reaches the operator, and the raw text lands in the pod log instead — tagged with the env
+    and the op, since all three ops funnel through the one helper."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.tunnel"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.stop(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.detail is None
+    body = problem.model_dump_json()
+    assert "http://" not in body
+    assert "developer.mozilla.org" not in body
+    assert "http://10.0.0.7:44555/capabilities/code-tunnel/start" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
+    assert "stop" in caplog.text
+
+
+def test_curated_worker_409_logs_below_warning(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A capability-unavailable env is an ordinary outcome with curated operator copy — its raw
+    text is recorded at ``debug``, not as a warning."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=409))
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.tunnel"):
+        with pytest.raises(ProblemException):
+            asyncio.run(svc.status(ENV_ID))
+
+    levels = [r.levelno for r in caplog.records if r.name == "kubecoder_controller.tunnel"]
+    assert levels == [logging.DEBUG]
+    assert f"env={ENV_ID}" in caplog.text
 
 
 # --- the control token comes from the one fail-closed reader (slice 064) -----------------
