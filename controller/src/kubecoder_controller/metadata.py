@@ -310,9 +310,10 @@ class MetadataStore:
     concurrent mutator too, or the create-vs-mutate pair would leak the same lost update back in.
 
     **Reads stay lock-free** — and the reason is structural, not just performance. The tmp+rename
-    write already guarantees a reader sees a complete file, and ``EventReconciler.reconcile`` calls
-    :meth:`read` (via ``_event_for``) *while holding its own lock* (``events.py``), so locking the
-    read path introduces a reconciler-lock → store-lock ordering edge. The quarantine branch of
+    write already guarantees a reader sees a complete file, and ``EventReconciler.reconcile`` takes
+    its whole derive — the projection's read and ``_event_for``'s — *while holding its own lock*
+    (``events.py``), so locking the read path introduces a reconciler-lock → store-lock ordering
+    edge. The quarantine branch of
     :meth:`read` takes that edge knowingly and is the ONE read that does; it stays acyclic because
     the edge runs one way only — no holder of this lock reconciles, and no mutator here calls into
     the reconciler. The happy path must stay lock-free: closing the edge on every read would put

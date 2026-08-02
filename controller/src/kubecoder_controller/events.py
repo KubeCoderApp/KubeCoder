@@ -236,12 +236,31 @@ class EventReconciler:
                 self._last_detail[env.env_id] = _detail_for(env)
 
     def reconcile(self, env_id: str) -> None:
-        env = self._store.get(env_id)
-        live_pod = self._store.live_pod(env_id)
+        """Derive, compare and enqueue as ONE unit under ``_lock``.
+
+        The derive is *inside* the lock deliberately. With it outside, two threads reconciling the
+        same env interleave in exactly the wrong order: the one holding the OLDER snapshot enqueues
+        after the newer one (``provisioning`` landing on the card after ``ready``) and writes that
+        older status/restart/detail state into the ``_last*`` maps, so the controller then stays
+        quiet on a card it has just made wrong. Enqueue is a non-blocking ``queue.put``, so holding
+        the lock across the emits costs nothing.
+
+        **Lock ordering — the invariant this rests on.** ``_lock`` sits ABOVE whatever
+        :meth:`EnvironmentStore.get` takes: the live cache's lock, and — on the poison-record repair
+        branch — the per-env ``MetadataStore`` lock. So this method holds ``_lock`` across a store
+        *write*; that repair is the one exempt write, and ``metadata.py`` keeps its reads lock-free
+        precisely to keep the edge that narrow. What makes it acyclic is that the edge runs ONE WAY:
+        **no caller may hold a metadata env lock across a ``reconcile``**. The three holders of
+        ``MetadataStore.locked`` outside the store — ``PodAliveObserver.observe``,
+        ``DepartureDetector.check`` and ``UpgradeRollService._record_failure`` — each leave their
+        ``with`` block before reconciling. The one call a lock holder does make into this class is
+        the quarantine's :meth:`emit_error`, which takes no lock here and reconciles nothing."""
         restart_event: EventEnvelope | None = None
         transition_event: EventEnvelope | None = None
         detail_event: EventEnvelope | None = None
         with self._lock:
+            env = self._store.get(env_id)
+            live_pod = self._store.live_pod(env_id)
             if env is None:
                 self._last.pop(env_id, None)
                 self._last_restart.pop(env_id, None)
@@ -294,19 +313,19 @@ class EventReconciler:
             if detail_changed and restart_event is None and transition_event is None:
                 detail_event = self._envelope(EventType.updated, env)
 
-        if restart_event is not None:
-            assert live_pod is not None  # the emit gate above proves it
-            logger.info(
-                "environment %s restarted: %s (exit %s)",
-                env_id,
-                live_pod.restart_reason,
-                live_pod.restart_exit_code,
-            )
-            self._emitter.emit(restart_event)
-        if transition_event is not None:
-            self._emitter.emit(transition_event)
-        if detail_event is not None:
-            self._emitter.emit(detail_event)
+            if restart_event is not None:
+                assert live_pod is not None  # the emit gate above proves it
+                logger.info(
+                    "environment %s restarted: %s (exit %s)",
+                    env_id,
+                    live_pod.restart_reason,
+                    live_pod.restart_exit_code,
+                )
+                self._emitter.emit(restart_event)
+            if transition_event is not None:
+                self._emitter.emit(transition_event)
+            if detail_event is not None:
+                self._emitter.emit(detail_event)
 
     def emit_deleted(self, env_id: str, repo: str, name: str | None) -> None:
         # ``name`` is captured at delete-request time and threaded through teardown: by the time

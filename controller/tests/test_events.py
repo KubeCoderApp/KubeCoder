@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from kubecoder_contracts import (
+    Environment,
     EnvironmentDeletedData,
     EnvIssue,
     EnvStatus,
@@ -18,14 +23,17 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.events import EventEmitter, EventReconciler
-from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    FakeCoreV1,
+    _api_exception,
     make_context,
     make_store,
+    seed_pod,
     seed_worker_status,
     write_corrupt_env,
     write_env,
@@ -1292,3 +1300,167 @@ def test_a_mid_life_corruption_announces_the_repair_and_the_transition_it_caused
         EventType.error,
     ]
     assert emitter.events[quiet_from:] == []
+
+
+# --- reconcile is ONE atomic unit, and the lock edge it opens is one-way (slice 063) ----
+
+
+class ParkingStore:
+    """An ``EnvironmentStore``-shaped stub whose FIRST ``get`` parks the calling thread inside the
+    derive and then hands back the STALE snapshot; every later ``get`` returns the fresh one.
+
+    Two REAL threads, deliberately: the reconciler's ``_lock`` is a plain non-reentrant
+    ``threading.Lock``, so a same-thread re-entrant hook (a nested reconcile fired from inside
+    ``get``) would deadlock rather than reproduce the interleaving under test."""
+
+    def __init__(self, stale: Environment, fresh: Environment) -> None:
+        self._stale = stale
+        self._fresh = fresh
+        self._calls = 0
+        self._calls_lock = threading.Lock()
+        self.parked = threading.Event()
+        self.release = threading.Event()
+
+    def get(self, _env_id: str) -> Environment:
+        with self._calls_lock:
+            self._calls += 1
+            first = self._calls == 1
+        if not first:
+            return self._fresh
+        self.parked.set()
+        assert self.release.wait(5), "the parked derive was never released"
+        return self._stale
+
+    def live_pod(self, _env_id: str) -> LivePod | None:
+        # The restart trigger is not what is under test, and a ``None`` fingerprint fires nothing —
+        # so both snapshots answer the same, whichever thread asks.
+        return None
+
+
+def test_a_stale_snapshot_can_never_emit_after_a_newer_one(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R4: derive, compare and enqueue are ONE unit. Two threads reconcile the same env — the first
+    # parked inside its derive holding the `provisioning` snapshot, the second running a complete
+    # reconcile off the `running` one. With the derive outside the lock the parked thread wakes and
+    # enqueues `provisioning` AFTER `ready`, and writes that stale status back into `_last` — so the
+    # card is left wrong and the controller then stays quiet about it.
+    write_env(metadata_store, "e-1", "pvginkel/DA", op=EnvOp.create)
+    cache = LiveCache()
+    real = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
+    provisioning = real.get("e-1")
+    cache.set_pod("e-1", _ready_pod())
+    running = real.get("e-1")
+    assert (provisioning.status, running.status) == (EnvStatus.provisioning, EnvStatus.running)
+
+    emitter = CaptureEmitter()
+    store = ParkingStore(provisioning, running)
+    rec = EventReconciler(store, metadata_store, emitter)  # type: ignore[arg-type]
+    fresh_done = threading.Event()
+
+    def _fresh_reconcile() -> None:
+        rec.reconcile("e-1")
+        fresh_done.set()
+
+    stale = threading.Thread(target=rec.reconcile, args=("e-1",), name="stale-reconcile")
+    fresh = threading.Thread(target=_fresh_reconcile, name="fresh-reconcile")
+    stale.start()
+    assert store.parked.wait(5), "the first reconcile never reached its derive"
+    fresh.start()
+    try:
+        # The atomicity itself: the newer reconcile cannot get past the older one's derive.
+        # Asserting it here — not only on the emitted order — is what makes the test fail on the
+        # interleaving rather than on a lucky schedule.
+        assert not fresh_done.wait(0.3), (
+            "the second reconcile ran while the first was still deriving"
+        )
+    finally:
+        store.release.set()  # a failed assertion must unpark the thread, never hang it
+    for thread in (stale, fresh):
+        thread.join(timeout=10)
+        assert not thread.is_alive(), f"{thread.name} did not finish — the reconciler deadlocked"
+
+    assert [e.type for e in emitter.events] == [EventType.provisioning, EventType.ready]
+    assert rec._last["e-1"] is EnvStatus.running  # …and the newer state is the one recorded
+
+
+class LockTrackingStore(MetadataStore):
+    """A store that remembers, per thread, which env locks that thread is currently holding — the
+    only seam from which "this reconcile was entered under a store lock" is observable at all."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self._holds = threading.local()
+
+    def held_here(self) -> list[str]:
+        ids: list[str] | None = getattr(self._holds, "ids", None)
+        if ids is None:
+            ids = []
+            self._holds.ids = ids
+        return ids
+
+    @contextmanager
+    def locked(self, env_id: str) -> Iterator[None]:
+        held = self.held_here()
+        held.append(env_id)
+        try:
+            with super().locked(env_id):
+                yield
+        finally:
+            held.pop()
+
+
+class UndeletablePodCore(FakeCoreV1):
+    """A cluster whose pod delete always fails — graceful and force alike — so the boot roll runs
+    into its failure recorder, the third holder of the store's per-env lock."""
+
+    def delete_namespaced_pod(self, name: str, _ns: str, **_kwargs: Any) -> Any:
+        raise _api_exception(500)
+
+
+def test_no_holder_of_a_metadata_env_lock_reconciles_while_holding_it(
+    config: ControllerConfig, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The acyclicity invariant the atomic reconcile rests on. The reconciler lock now sits above the
+    # per-env metadata lock (the derive is inside it, and the poison-record repair takes that lock),
+    # so the edge is safe only while it runs ONE WAY: nothing may enter `reconcile` already holding
+    # an env lock. Driven over all THREE holders outside the store — the pod-alive stamp and the
+    # departure record through the composed change hook that wires them ahead of the reconciler, and
+    # the upgrade roll's failure recorder — each asserted to have really run, so the test cannot
+    # pass by never reaching the lock at all.
+    meta = LockTrackingStore(tmp_path / "zfs")
+    entries: list[list[str]] = []
+    reconcile = EventReconciler.reconcile
+
+    def watched(self: EventReconciler, env_id: str) -> None:
+        entries.append(list(meta.held_here()))
+        reconcile(self, env_id)
+
+    monkeypatch.setattr(EventReconciler, "reconcile", watched)
+
+    core = FakeCoreV1()
+    context = make_context(config, settings, meta, core_v1=core)
+    on_change = context.watch._on_change
+    write_env(meta, "e-live", "pvginkel/DA", op=EnvOp.create)
+    seed_pod(core, "e-live")
+    context.cache.set_pod("e-live", _ready_pod())
+    on_change("e-live")
+    assert meta.read("e-live").pod_alive_at is not None  # holder 1 (pod_alive.observe) ran
+
+    terminating = seed_pod(core, "e-live", deleting=True, ready=False)
+    context.cache.set_pod("e-live", live_pod_from_obj(terminating))
+    on_change("e-live")
+    assert meta.read("e-live").has_error  # holder 2 (departure.check) ran
+
+    # Holder 3 gets its own context because it needs a cluster that refuses every pod delete; the
+    # share is shared, and the already-errored `e-live` is not a roll candidate.
+    roll_core = UndeletablePodCore()
+    roll_context = make_context(config, settings, meta, core_v1=roll_core)
+    write_env(meta, "e-wedged", "pvginkel/DA", op=EnvOp.start)
+    stale_pod = seed_pod(roll_core, "e-wedged", deployment_id="2026-07-01 08:00:00Z")
+    roll_context.cache.set_pod("e-wedged", live_pod_from_obj(stale_pod))
+    roll_context.upgrade_roll.roll()
+    assert meta.read("e-wedged").has_error  # holder 3 (upgrade_roll's recorder) ran
+
+    assert len(entries) >= 3
+    assert [held for held in entries if held] == []
