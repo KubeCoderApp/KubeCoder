@@ -243,14 +243,21 @@ class EventReconciler:
         after the newer one (``provisioning`` landing on the card after ``ready``) and writes that
         older status/restart/detail state into the ``_last*`` maps, so the controller then stays
         quiet on a card it has just made wrong. Enqueue is a non-blocking ``queue.put``, so holding
-        the lock across the emits costs nothing.
+        the lock across the emits costs nothing. The unit is atomic against the other holders of
+        ``_lock``, not against the watch thread — it writes the live cache without this lock, so
+        ``env`` and ``live_pod`` can still straddle a cache update. That skew is bounded and
+        self-correcting: the pod update that caused it fires its own ``on_change``, and the next
+        reconcile's detail gate emits the corrected projection.
 
         **Lock ordering — the invariant this rests on.** ``_lock`` sits ABOVE whatever
         :meth:`EnvironmentStore.get` takes: the live cache's lock, and — on the poison-record repair
         branch — the per-env ``MetadataStore`` lock. So this method holds ``_lock`` across a store
         *write*; that repair is the one exempt write, and ``metadata.py`` keeps its reads lock-free
         precisely to keep the edge that narrow. What makes it acyclic is that the edge runs ONE WAY:
-        **no caller may hold a metadata env lock across a ``reconcile``**. The three holders of
+        **no caller may hold a metadata env lock across a call into this class that takes
+        ``_lock``** — :meth:`reconcile`, :meth:`baseline` and :meth:`emit_deleted` alike, since the
+        cycle closes through any of them (each can wait on ``_lock`` while its holder waits on that
+        env's metadata lock inside a repair). The three holders of
         ``MetadataStore.locked`` outside the store — ``PodAliveObserver.observe``,
         ``DepartureDetector.check`` and ``UpgradeRollService._record_failure`` — each leave their
         ``with`` block before reconciling. The one call a lock holder does make into this class is
