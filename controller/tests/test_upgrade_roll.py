@@ -435,9 +435,9 @@ def test_an_env_whose_record_the_repair_reseeded_is_not_rolled(
 def test_an_env_with_a_job_in_flight_is_not_rolled(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Gate 3 (CT-09): the recovery kick that runs just before the pass can submit a teardown
-    # (delete-resume), and the roll must never start fighting a live job. Holding the env's job slot
-    # is exactly what job_in_flight reports.
+    # Gate 3 (CT-09): the roll must never start fighting a live job. The pass runs behind the socket
+    # bind, so a mutating surface-① op can hold an env's job slot when the walk arrives. Holding the
+    # env's job slot is exactly what job_in_flight reports.
     core = FakeCoreV1()
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, "env-busy", REPO, op=EnvOp.start)

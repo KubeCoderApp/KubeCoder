@@ -1187,8 +1187,10 @@ class PodComposer:
                 # The ``<use>-busybox-share`` init is run-to-completion, so it fills ``/busybox``
                 # before the dev container — the only cexec client — starts; it is emitted
                 # immediately BEFORE the native sidecar it feeds so each selected tool is paired
-                # with its own share. The sidecar itself Starts with the share still empty: its
-                # command is an absolute path into the worker ship ImageVolume, not a shell.
+                # with its own share, and so the copy is not gated on the startup of the container
+                # that consumes it (k8s holds each init container until the preceding native sidecar
+                # reports Started). The sidecar would Start on an empty share anyway: its command is
+                # an absolute path into the worker ship ImageVolume, not a shell.
                 # Gated on selection; in selector order.
                 if toolchain.minimal:
                     init_containers.append(self._busybox_share_init(entry.use, toolchain))

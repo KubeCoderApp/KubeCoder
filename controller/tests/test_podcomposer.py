@@ -3476,10 +3476,12 @@ def test_kaniko_busybox_share_volume_rw_init_ro_sidecar() -> None:
 def test_kaniko_busybox_share_before_sidecar_and_home_seed() -> None:
     # TS-04-03 (CT-06): the run-to-completion share-init that populates /busybox is emitted BEFORE
     # the kaniko native sidecar it feeds, and before home-seed, which remains the last init
-    # container. /busybox carries the only shell the isolated tool has — every cexec'd body runs
-    # `<shell> -lc` — and being run-to-completion is what puts the share in place before the dev
-    # container (the cexec client) starts. The sidecar's own command is an absolute path into the
-    # worker ship ImageVolume, so it Starts regardless of the share.
+    # container. The ORDER is what is pinned, because k8s holds each init container until the
+    # preceding native sidecar reports Started: emitted after the sidecar, the copy that fills
+    # /busybox would be gated on the startup of the container that consumes it. Emitted before, the
+    # dependency runs one way only. (/busybox carries the only shell the isolated tool has — every
+    # cexec'd body runs `<shell> -lc`; the sidecar's own command is an absolute path into the worker
+    # ship ImageVolume, so it Starts either way.)
     init_names = [c["name"] for c in _compose_kaniko().pod["spec"]["initContainers"]]
     assert init_names[-1] == "home-seed"
     assert init_names.index("kaniko-busybox-share") < init_names.index("kaniko")
@@ -3487,13 +3489,14 @@ def test_kaniko_busybox_share_before_sidecar_and_home_seed() -> None:
 
 
 def test_isolated_build_tool_share_init_precedes_its_own_sidecar() -> None:
-    # TS-04-03b (CT-06): the ordering invariant expressed GENERICALLY, not against the literal name
-    # 'kaniko': for a selected isolated build tool with selector <use>, the derived
-    # '<use>-busybox-share' init precedes ITS OWN <use> sidecar in initContainers. Tying each
-    # share-init to its own tool's sidecar is the guard against this class of ordering bug
-    # false-greening again. (This asserts composition ORDER only; that the share is really
-    # populated before a cexec'd shell runs in the tool is deploy-owed live proof, not something a
-    # unit test can show.)
+    # TS-04-03b (CT-06): the ordering invariant above expressed GENERICALLY, not against the literal
+    # name 'kaniko': for a selected isolated build tool with selector <use>, the derived
+    # '<use>-busybox-share' init precedes ITS OWN <use> sidecar in initContainers. Deriving each
+    # pair from the sidecar's own name is the guard: an assertion written against the literal
+    # 'kaniko' pins one tool's pair and says nothing about a second tool's, so a composition that
+    # emitted a share-init after its own sidecar could still green it. (This asserts composition
+    # ORDER only; that the share is really populated before a cexec'd shell runs in the tool is
+    # deploy-owed live proof, not something a unit test can show.)
     composed = _compose_kaniko()
     init_names = [c["name"] for c in composed.pod["spec"]["initContainers"]]
     # Derive each sidecar's expected share-init name from the sidecar's OWN name; assert every

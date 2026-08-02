@@ -975,10 +975,14 @@ def test_fingerprint_has_exactly_nine_members() -> None:
 # settled compare is post-slice pod vs post-slice candidate — like against like. The roll runs
 # behind the socket bind, so the window before it reaches an env is servable: a safe sync landing
 # there compares a pre-slice pod and answers 409 restart_required (a full sync recomposes the pod
-# itself), and the roll clears that when it reaches the env. One leg leaves the compare reachable
-# long outside the window: gate 3 skips an env whose job slot a mutating op took ahead of the walk,
-# nothing recomposes its pod afterwards, and `_skip_in_flight` warns with the only remedy — Stop
-# the env, then Start it.
+# itself), and the roll clears that when it reaches the env. Two legs leave the compare reachable
+# long outside the window, and both end in the same place — the env under a bring-up op with a live,
+# stale-stamped pod that nothing recomposes: gate 3 skips an env whose job slot a mutating op took
+# ahead of the walk (`_skip_in_flight` warns, naming Stop-then-Start), and a `_tear_down` whose
+# graceful stop() and force kill() BOTH fail records the error under op=start with the pod still
+# alive (`upgrade_roll.py` — "the pod may still be running the old worker"). That end state is
+# exactly what the roll's gates select, so the next controller boot clears either leg with no
+# operator action; Stop-then-Start is the remedy that does not wait for one.
 
 # The shipped profile block task 05 adds (the post-release configuration).
 _PROFILE_ENV = [
@@ -1091,9 +1095,10 @@ def test_pre_slice_pod_against_shipped_profile_reports_env() -> None:
     # against a candidate composed from the shipped profile reports an `env` delta — empty vs two
     # pairs. That is correct, not a bug. A safe sync that beats the boot roll to its env sees
     # exactly this and answers 409 restart_required, which the roll then clears by recomposing the
-    # pod; for an env the roll skipped (the section header above) nothing recomposes it, so the
-    # compare stays reachable until the operator Stops and Starts it. Encoding the true behaviour
-    # beats encoding a comfortable one.
+    # pod; for an env the roll left on its old pod (either leg in the section header above) nothing
+    # recomposes it, so the compare stays reachable until an operator Stop/Start — or the next
+    # controller boot's roll — gets there. Encoding the true behaviour beats encoding a
+    # comfortable one.
     running = _compose_env(None)
     candidate = _compose_env(_PROFILE_ENV)
     assert _running_fp(running).env == ()

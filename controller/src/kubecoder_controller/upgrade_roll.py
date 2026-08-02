@@ -63,10 +63,10 @@ that is the whole of what the roll can still do about it.
 an async job in flight (the roll never fights a live job, and never re-drives an env converging
 down). If that env's pod is *stale*, the pass returns with it still running the previous
 deployment's worker: the invariant's single, named exception. It is not silent — the skip logs at
-**warning**, per env, and is counted apart from the benign skips. At boot today it cannot happen to
-a stale env at all (the only job the recovery kick that runs just before this pass can submit is the
-delete-resume teardown, whose envs are ``op=delete`` and are already excluded by gate 2); the gate,
-and this warning, exist for the reordering that would make it reachable.
+**warning**, per env, and is counted apart from the benign skips. One source can put an env there:
+the pass runs behind the socket bind, so a mutating surface-① op can take an env's job slot before
+the walk reaches it. The boot recovery kick's delete-resume teardown cannot — its envs carry
+``op=delete``, which gate 2 declines a gate earlier.
 
 **Idempotent by construction.** After a roll the env's new pod carries the current id, so a second
 boot on the same deployment rolls nothing; a controller OOM / crash-loop / in-place container
@@ -312,10 +312,11 @@ class UpgradeRollService:
     Wired into the app lifespan **after the watch has warmed the cache** (mandatory — the pass reads
     pod state from the live cache, and an unwarmed cache shows every env pod-less, so the pass would
     silently roll **nothing**) and **after the one-shot recovery kick** (so recovery judges "stuck"
-    against the pre-roll world and any teardown it resumes is already in flight and visible to gate
-    3). It is the lifespan's one **background** pass: O(fleet) work runs behind uvicorn's socket
-    bind, so the controller answers probes while it rolls, and the subscriber set converges through
-    ``on_env_changed``. See ``architecture/wiring.md``.
+    against the pre-roll world; the two act on disjoint sets either way, since a teardown recovery
+    resumes runs on an ``op=delete`` env and gate 2 declines it). It is the lifespan's one
+    **background** pass: O(fleet) work runs behind uvicorn's socket bind, so the controller answers
+    probes while it rolls, and the subscriber set converges through ``on_env_changed``. See
+    ``architecture/wiring.md``.
 
     It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
     executor, and that bring-up rides the pod's termination grace exactly as the full-sync restart
@@ -443,11 +444,12 @@ class UpgradeRollService:
         # whose error is the poison-record repair's own — gate 5.
         if meta.op not in BRINGUP_OPS:
             return _Outcome.converging_down
-        # Gate 3 — no async job is in flight for it. Two sources feed it: a teardown the boot
-        # recovery kick submitted (delete-resume) can still be running when the walk arrives, and —
-        # the pass running behind the socket bind — any mutating surface-① op the operator issues
-        # against an env the walk has not reached yet. It sits BEFORE the stamp compare and stays
-        # there: whatever the stamp says, an env with a live job is not rolled. The stamp only
+        # Gate 3 — no async job is in flight for it. One source reaches it: the pass runs behind the
+        # socket bind, so any mutating surface-① op the operator issues against an env the walk has
+        # not reached yet still holds that env's job slot when the walk arrives. A teardown the boot
+        # recovery kick resumed does NOT — ``resume_delete`` submits only for an env recorded
+        # ``op=delete``, which gate 2 declines a gate earlier. It sits BEFORE the stamp compare and
+        # stays there: whatever the stamp says, an env with a live job is not rolled. The stamp only
         # decides which of the two skips this is — benign, or the invariant's loud exception.
         if self._env_service.job_in_flight(env_id) is not None:
             return self._skip_in_flight(env_id, pod.deployment_id)

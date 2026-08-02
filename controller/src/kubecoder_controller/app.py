@@ -138,9 +138,9 @@ def create_app(context: ControllerContext) -> FastAPI:
         #     before the warm and every env reads pod-less, so it would silently roll NOTHING — a
         #     missed roll, the exact hole slice 083 closes. (Same guard as the recovery kick above.)
         #   - AFTER the recovery kick — so recovery judges "stuck" against the PRE-roll world (the
-        #     roll refreshes op_set_at via set_op) and any teardown it resumes is already in flight
-        #     and visible to the roll's job-in-flight gate. The two act on disjoint sets, so this is
-        #     legibility, not a race.
+        #     roll refreshes op_set_at via set_op). The two act on disjoint sets whichever way round
+        #     they run — a teardown recovery resumes runs on an op=delete env, which the roll's
+        #     gate 2 declines — so this is legibility, not a race.
         # Its position relative to notifications.start() carries nothing: the subscriber set
         # converges through on_env_changed. The open socket does reach the pass, though — a mutating
         # surface-① op can take an env's job slot ahead of the walk, and gate 3 then skips that env

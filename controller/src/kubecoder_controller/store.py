@@ -126,8 +126,9 @@ def _composed_profile_name(manifest: Manifest | None, config: ControllerConfig) 
     warning naming both. So "an environment running on a profile its manifest does not name" is a
     supported state, and the projection has to resolve the name the way composition does or the env
     card contradicts the very warning it carries — reporting a ``profile`` the environment is
-    demonstrably not running, and with it the wrong ``memory_limit``, which is what the
-    ``/capacity`` view sums (see [admission.md](../../docs/lifecycle/admission.md)).
+    demonstrably not running, and with it the wrong ``memory_limit`` — the figure the ``/capacity``
+    view reports for an env that has **no pod** (a running env's row sums every container limit in
+    its live pod spec instead; see [admission.md](../../docs/lifecycle/admission.md)).
 
     **This is not the read-time reconstruction Q8 rejected.** Nothing here re-derives the
     compose-time *decision*: no warning is produced, the catalog Secret is not read, and an unknown

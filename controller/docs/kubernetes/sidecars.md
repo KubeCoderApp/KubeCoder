@@ -18,16 +18,17 @@ The composer appends in exactly this sequence, and the pod spec preserves it:
 4. **The home-seed init**, always last.
 
 Two of those positions carry meaning. The share-init is emitted **immediately before** the sidecar it
-feeds, so each selected build tool is paired with its own share. What the ordering has to guarantee
-is not the sidecar's *startup* — that sidecar Starts with `/busybox` still empty, because its command
-is an absolute path into the worker ship ImageVolume, not a shell — but that no `cexec`'d
-`<shell> -lc` can run in it before the share is populated: `/busybox` holds the **only** shell an
-isolated build tool has ([build-toolchains.md](build-toolchains.md)). Being run-to-completion is what
-delivers that: the share-init runs to the end before the next container in the list starts, and the
-dev container — the only `cexec` client, since it alone mounts the activation channel — starts after
-every init. And home-seed is last because it is
-run-to-completion too: keeping it at the tail means every sidecar has already Started when the pod's
-dotfiles are settled.
+feeds, so each selected build tool is paired with its own share, and so the copy is never gated on
+the startup of the container that consumes it — k8s holds each init container until the preceding
+native sidecar reports Started, so the reverse order would make populating `/busybox` wait on the
+very sidecar that needs it. (That sidecar would Start on an empty share anyway: its command is an
+absolute path into the worker ship ImageVolume, not a shell.) Separately, no `cexec`'d `<shell> -lc`
+can run in it before the share is populated — `/busybox` holds the **only** shell an isolated build
+tool has ([build-toolchains.md](build-toolchains.md)) — and being run-to-completion is what delivers
+that: the share-init runs to the end before the next container in the list starts, and the dev
+container — the only `cexec` client, since it alone mounts the activation channel — starts after
+every init. And home-seed is last because it is run-to-completion too: keeping it at the tail means
+every sidecar has already Started when the pod's dotfiles are settled.
 
 ## Service sidecars are raw container YAML (D029)
 

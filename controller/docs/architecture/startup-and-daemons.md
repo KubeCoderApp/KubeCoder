@@ -38,9 +38,9 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 Two correctness predecessors are what keep the roll after steps 2 and 4 rather than at the top of
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
 miss it exists to prevent. Run before the recovery kick, recovery would judge "stuck" against a
-post-roll world, and a teardown recovery resumed would not yet be visible to the roll's
-job-in-flight gate. Its position relative to the notification subscribers carries nothing: that set
-converges through `on_env_changed`.
+post-roll world. The two passes act on disjoint sets either way: a teardown recovery resumes runs on
+an `op=delete` env, which the roll's gate 2 declines. Its position relative to the notification
+subscribers carries nothing: that set converges through `on_env_changed`.
 
 Steps 2–5 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
 slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
