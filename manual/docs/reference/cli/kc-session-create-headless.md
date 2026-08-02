@@ -11,7 +11,7 @@ Usage:
 
 Flags:
       --agent string              the agent to drive
-      --cwd string                launch directory (no CLI validation; the worker resolves it, D091)
+      --cwd string                launch directory (no CLI validation; the worker resolves it by D091's rule, with no launch-time fallback — a missing directory fails the spawn)
   -e, --env stringArray           pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins)
   -h, --help                      help for create-headless
       --model string              the model to drive

@@ -167,7 +167,7 @@ func newRootCmd() *cobra.Command {
 // MarkFlagsMutuallyExclusive makes cobra return a usage error (validated BEFORE RunE) when both are
 // set, which main maps to exit 2.
 func addTransportFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("attach", false, "force an in-place tmux attach and suppress the open-session signal")
+	cmd.Flags().Bool("attach", false, "force an in-place tmux attach and suppress the open-session signal; requires a terminal")
 	cmd.Flags().Bool("no-attach", false, "signal the extension but never fall back to an in-place attach")
 	cmd.MarkFlagsMutuallyExclusive("attach", "no-attach")
 }
@@ -388,7 +388,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("cwd", "", "launch directory (no CLI validation; the worker resolves it, D091)")
+	cmd.Flags().String("cwd", "", "launch directory (no CLI validation; the worker resolves it by D091's rule, with no launch-time fallback — a missing directory fails the spawn)")
 	cmd.Flags().String("resume", "", "resume a prior session by its sessionId")
 	cmd.Flags().String("agent", "", "the agent to drive")
 	cmd.Flags().String("model", "", "the model to drive")
