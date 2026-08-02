@@ -37,11 +37,10 @@ class LivePod:
     restart_exit_code: int | None = None
     # Why the pod *died* (slice 110, #211): the terminal reason of the instance that just died —
     # container `state.terminated`, or a pod-level `status.reason` terminal token the corpse carries
-    # beyond `Evicted` (a node reboot's `Shutdown`, an admission reject's `NodeAffinity`). Kept
-    # DISTINCT from restart_reason on purpose: that answers "why did it *restart*" and feeds the
-    # `environment.restarted` fingerprint, which must not advance on a death. Both None where the
-    # corpse carries no terminal token (the unverified-kubelet #213 posture — never a synthesized
-    # cause).
+    # beyond `Evicted` (an admission reject's `NodeAffinity`). Kept DISTINCT from restart_reason on
+    # purpose: that answers "why did it *restart*" and feeds the `environment.restarted`
+    # fingerprint, which must not advance on a death. Both None where the corpse carries no terminal
+    # token (the #213 posture — never a synthesized cause).
     death_reason: str | None = None
     death_exit_code: int | None = None
     # The raw `state.waiting.reason` of the first container in a waiting state (init or main)
@@ -255,18 +254,17 @@ def _death_reason(obj: Any) -> tuple[str | None, int | None]:
     reads the two places the *just-died* reason actually lives, **pod-level winning**:
 
     - **Pod-level** ``status.reason`` — any terminal token the corpse carries **beyond**
-      ``Evicted`` (a graceful node reboot's ``Shutdown``, an admission reject's ``NodeAffinity`` /
-      ``UnexpectedAdmissionError``). ``Evicted`` is excluded on purpose: it stays the departure
-      detector's own branch via :func:`_restart_reason`, so the death field must not duplicate it.
-      Carries no exit code.
+      ``Evicted`` (an admission reject's ``NodeAffinity`` / ``UnexpectedAdmissionError``).
+      ``Evicted`` is excluded on purpose: it stays the departure detector's own branch via
+      :func:`_restart_reason`, so the death field must not duplicate it. Carries no exit code.
     - **Container** ``state.terminated`` — the terminal state of the instance that just died (NOT
       ``last_state.terminated``, the previous survived instance). A clean stop (``Completed`` /
       exit 0) is reused as the involuntary guard, so it is not a death cause. Carries the exit code.
 
-    Pod-level wins because it names the pod-wide cause (the reboot, the admission verdict); the
-    container's terminal reason is only a fallout of it (``ContainerStatusUnknown``). Read whichever
-    fields exist — where the corpse carries neither, yield ``(None, None)``, the same outcome as
-    today; never synthesize a cause (the unverified-kubelet #213 posture)."""
+    Pod-level wins because it names the pod-wide cause (the admission verdict, or whatever else the
+    node reported for the pod as a whole); a container's own terminal reason under such a pod is
+    only a fallout of it. Read whichever fields exist — where the corpse carries neither, yield
+    ``(None, None)``, the same outcome as today; never synthesize a cause (the #213 posture)."""
     pod_reason = _get(obj, "status", "reason")
     if pod_reason is not None and pod_reason != "Evicted":
         return pod_reason, None

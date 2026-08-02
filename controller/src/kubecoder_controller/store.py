@@ -197,7 +197,7 @@ _FAILED_POD_DETAIL = (
 # ``live._death_reason``, slice 110): it names that Kubernetes reported a terminal reason, in the
 # operator's terms — never the raw token (departure.py's curation contract; the log dumps it). The
 # generic ``_FAILED_POD_DETAIL`` is kept byte-for-byte where the field is ``None`` (a corpse whose
-# terminal token the controller could not read — the unverified-kubelet #213 posture).
+# terminal token the controller could not read — the #213 posture).
 _FAILED_POD_DETAIL_NAMED = (
     "The pod terminated and will not come back on its own; Kubernetes reported a terminal reason "
     "for it. Start the environment again to bring it back up."

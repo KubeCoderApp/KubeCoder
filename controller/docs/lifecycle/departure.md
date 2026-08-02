@@ -83,7 +83,7 @@ death from advancing the `environment.restarted` fingerprint.
 | what the corpse carries | what the detail says |
 | --- | --- |
 | pod-level `Evicted` | the eviction sentence: the node came under memory or disk pressure, the pod is dead, Start it. |
-| a **death token** (a node reboot, an admission reject, a container that terminated) | Kubernetes reported a terminal reason for the death, in the operator's terms — never the raw token. |
+| a **death token** (an admission reject, a container that terminated) | Kubernetes reported a terminal reason for the death, in the operator's terms — never the raw token. |
 | **neither** | the controller has **no cause to name**, and says nothing about what the cluster did or did not report — it read only what `death_reason` could lift. |
 
 Neither of the last two rows guesses *"perhaps an eviction"*: an eviction always carries pod-level

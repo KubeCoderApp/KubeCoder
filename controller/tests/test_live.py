@@ -394,8 +394,9 @@ def test_corpse_container_terminated_carries_death_reason_and_exit_code() -> Non
 
 
 def test_node_reboot_pod_level_token_wins_over_container_terminal() -> None:
-    # A graceful node reboot carries BOTH: pod-level status.reason=Shutdown (the pod-wide cause)
-    # and the container's ContainerStatusUnknown (only a fallout). Precedence: pod-level wins.
+    # A corpse carrying BOTH: a pod-level status.reason (the pod-wide cause) and the dead
+    # container's own state.terminated under it (only a fallout). Precedence: pod-level wins. The
+    # lift is token-agnostic, so the pair below is illustrative rather than a shape to expect.
     pod = _pod(
         phase="Failed",
         ready=False,

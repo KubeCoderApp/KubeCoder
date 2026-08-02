@@ -528,10 +528,10 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
 def test_the_node_reboot_corpse_names_the_terminal_cause_it_now_carries(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-01, the headline behaviour change: the operator's motivating case, in the shape kubelet
-    # ACTUALLY leaves — a graceful node reboot. The pod goes `Failed` with pod-level `Shutdown`, and
-    # the container that just died carries its terminal reason in `state.terminated`
-    # (`ContainerStatusUnknown`), with `restart_count: 0` — never restarted, so no `last_state`.
+    # CT-01, the headline behaviour change: a corpse carrying BOTH tokens. The pod goes `Failed`
+    # with a pod-level reason, and the container that just died carries its own terminal reason in
+    # `state.terminated`, with `restart_count: 0` — never restarted, so no `last_state`. The lift
+    # is token-agnostic, so the pair below is illustrative rather than a shape to expect.
     #
     # `live._death_reason` (slice 110) reads the pod-level token (beyond `Evicted`) and the
     # just-died container's `state.terminated`, so this corpse now reaches the recorder with a
@@ -605,10 +605,11 @@ def test_a_pod_level_only_token_names_the_cause_without_dumping_it(
     token: str,
 ) -> None:
     # CT-01 + CT-30g: the corpse whose reason is pod-level ONLY — a kubelet admission reject
-    # (`NodeAffinity`, `UnexpectedAdmissionError`) or a graceful shutdown that left no container
-    # status. `live._restart_reason` lifts a pod-level token only when it is `Evicted`, so
-    # `restart_reason` stays `None`; but `live._death_reason` (slice 110) reads any pod-level token
-    # beyond `Evicted`, pod-level winning, so all of these now land on `death_reason`.
+    # (`NodeAffinity`, `UnexpectedAdmissionError`), or any other pod-level token arriving with no
+    # container status at all. `live._restart_reason` lifts a pod-level token only when it is
+    # `Evicted`, so `restart_reason` stays `None`; but `live._death_reason` (slice 110) reads any
+    # pod-level token beyond `Evicted`, pod-level winning, so all of these now land on
+    # `death_reason`.
     #
     # So the card NAMES that a terminal reason was reported — the opposite of the old "no cause to
     # name" — while still holding the curation contract (no raw token) and never alleging the
@@ -1701,10 +1702,9 @@ def test_the_node_reboot_corpse_log_names_the_terminal_cause_and_dumps_it(
     metadata_store: MetadataStore,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # CT-35 + CT-01: the common real-world corpse, in the shape kubelet ACTUALLY leaves — a graceful
-    # node reboot (pod-level `Shutdown`, the dead container's `state.terminated:
-    # ContainerStatusUnknown`). `live._death_reason` (slice 110) reads the pod-level token, so the
-    # corpse now reaches this line with a death cause on `death_reason`.
+    # CT-35 + CT-01: a corpse carrying both a pod-level reason and the dead container's own
+    # `state.terminated` under it. `live._death_reason` (slice 110) reads the pod-level token, so
+    # the corpse reaches this line with a death cause on `death_reason`.
     #
     # The log NAMES the terminal reason and dumps the token verbatim (the log is where dumping
     # belongs, unlike the card). It is the one branch besides the eviction that may caption a token
