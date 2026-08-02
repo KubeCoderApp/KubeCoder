@@ -44,10 +44,6 @@ author prose docs.
     (cache reads dominate session cost): read the plan and the files it cites together; when files
     have no dependency on each other, issue all the Write/Edit calls in one message. Read what a
     citation pins (±40 lines), not the whole file; let your own research be targeted.
-
-    **Delegate what your context doesn't need.** Wide searches, log trawls, surveying unfamiliar
-    files — hand to a subagent on the smallest model that fits (Haiku for mechanical, Sonnet for
-    comprehension) and take back its conclusion.
 11. **Commit everything before handing back** — code on the phase branch; plan-doc edits in the
     specs repo, staged **by name** (it is a shared working tree).
 

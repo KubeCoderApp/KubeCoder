@@ -48,9 +48,6 @@ drift is the doc phase's to fix.
    never to change scope, and never a `###` heading or a `✅ DONE` stamp.
 10. **Batch independent tool calls into one message.** Every extra turn replays your whole
     context: read the plan section, the diff, and the cited code together, not one file per turn.
-11. **Delegate what your context doesn't need.** Wide searches, caller surveys, log trawls,
-    surveying unfamiliar files — hand to a subagent on the smallest model that fits (Haiku for
-    mechanical, Sonnet for comprehension) and take back its conclusion.
 
 ## Output
 

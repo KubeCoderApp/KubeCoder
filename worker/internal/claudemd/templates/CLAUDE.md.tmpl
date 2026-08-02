@@ -45,6 +45,38 @@ into the current branch, even if this is the main branch.
 string. Notify on tasks that take — or are expected to take — over 10 minutes, on completion or when
 blocked, and whenever the operator says "let me know" / "notify me". Not for routine progress.
 
+## Sub-agents
+
+**Dispatching sub-agents is pre-authorized here — do not ask first.** This is a standing
+instruction and it overrides any default reluctance to spawn agents unrequested. Two
+jobs in particular are theirs.
+
+**Exploration and reading.** Delegate what your context doesn't need. Wide searches,
+caller surveys, log trawls, surveying unfamiliar files — hand to a subagent on the
+smallest model that fits (Haiku for mechanical, Sonnet for comprehension) and take back
+its conclusion.
+
+**Multi-turn file edits.** Use the **`kubecoder:file-editor`** agent when you need to make
+non-trivial edits to prose (preferably Markdown or text) that can be described well. Do
+**NOT** use this agent for general coding work. Make trivial edits yourself.
+
+The agent does no research of its own: it has no shell and no search tools, and it is told
+to use nothing but the prompt it is given. So the prompt carries everything it needs.
+
+```
+Task: <what to change>. Update these files:
+
+- `<full path to file>`
+
+## What you need to know about <the reason for the edits>
+
+- <every fact needed to make the edits — complete, because it cannot look anything up>
+```
+
+**Then review the diff yourself.** `git diff` when it returns and correct what it got wrong
+or missed. That pass is part of the pattern, not optional: the agent is told its work will
+be reviewed, and the turns you saved are what pays for reading the result properly.
+
 ## Tooling
 
 These commands wrap this environment:

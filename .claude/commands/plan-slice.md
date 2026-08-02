@@ -55,8 +55,7 @@ bring open choices, contradictions, and anything that changes the shape. Don't r
 input — a requirement that arrives pinned is absorbed as spec, not reopened.
 
 - **Targeted exploration only, for load-bearing uncertainty** (e.g. "who reads the session
-  title") — dispatch a focused sub-agent per question, on the smallest model that fits (Haiku
-  for mechanical lookups, Sonnet for comprehension), never a fan-out, and never pre-read code
+  title") — one focused sub-agent per question, never a fan-out, and never pre-read code
   ranges yourself that the planner will read again: what you read rides your context for the
   rest of the slice.
 - **A hedged answer is not a ruling**: an answer that selects no option, or rules conditionally
