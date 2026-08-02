@@ -178,7 +178,7 @@ def test_non_composition_edits_report_no_delta() -> None:
 
 
 def test_instructions_text_change_reports_no_delta() -> None:
-    # Slice 077 (GC-1 / D147): the CLAUDE.md instruction projection rides env.json, not the pod, so
+    # Slice 077 (GC-1 / D147): the instruction projection rides env.json, not the pod, so
     # changing a service/toolchain/inline-tool/preamble `instructions` TEXT (without adding or
     # removing a whole service/tool) is a non-composition edit → an empty restart delta. Compose a
     # running/candidate pair identical except for every instructions blurb.

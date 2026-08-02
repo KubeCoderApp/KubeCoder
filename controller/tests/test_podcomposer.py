@@ -230,7 +230,7 @@ def test_env_config_map_packages_empty_by_default() -> None:
     assert env["packages"] == []
 
 
-# --- slice 077: CLAUDE.md instruction projection (D147, CT-01/CT-08/CT-09) --------------
+# --- slice 077: the instruction projection (D147, CT-01/CT-08/CT-09) --------------------
 
 
 def _instr_config() -> dict:
@@ -280,7 +280,7 @@ def test_env_config_map_instruction_sections_empty_by_default() -> None:
 
 
 def test_env_config_map_instruction_sections_pinned_order() -> None:
-    # CT-08/CT-09: the load-bearing order the worker CLAUDE.md goldens depend on — services in
+    # CT-08/CT-09: the load-bearing order `kc env describe` prints the sections in — services in
     # manifest order, THEN tools in manifest.tools declaration order with inline tools and toolchain
     # selectors interleaved exactly as authored. A selector's blurb is the resolved CATALOG
     # toolchain's instructions (a ToolchainSelector has no instructions field of its own); an inline

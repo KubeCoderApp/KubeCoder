@@ -61,8 +61,7 @@ operator-facing and is **not** projected — the composer reads only `.instructi
 ([config-model.md](../config/config-model.md)).
 
 The worker reads both feeds back off the mounted `env.json` for **`kc env describe`** (D186), joining
-them with the env self-read to give the agent a full per-env rundown; the order above is the order
-that command lists them in.
+them with the env self-read to give the agent a full per-env rundown.
 
 ## `tool-activation.json` is the second data key
 
