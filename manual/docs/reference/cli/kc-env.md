@@ -7,6 +7,7 @@
 env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name; `describe` prints a full rundown of this environment.
 
 Usage:
+  kc env [flags]
   kc env [command]
 
 Available Commands:

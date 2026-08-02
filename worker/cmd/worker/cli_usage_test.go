@@ -138,6 +138,12 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 		{"env rename without a name", []string{"env", "rename"},
 			[]string{"accepts 1 arg(s), received 0"}, "kc env rename"},
 
+		// --- the category parents: a typo'd subcommand rejects rather than succeeding (slice 098) ---
+		{"env stray token", []string{"env", "bogus"},
+			[]string{"unknown command", "bogus"}, "kc env"},
+		{"project stray token", []string{"project", "bogus"},
+			[]string{"unknown command", "bogus"}, "kc project"},
+
 		// --- all four project execution verbs (one shared constructor, four registrations) ---
 		{"project setup bogus flag", []string{"project", "setup", "--bogus-flag"},
 			[]string{"unknown flag", "--bogus-flag"}, "kc project setup"},

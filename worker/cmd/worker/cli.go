@@ -465,16 +465,23 @@ func newEndCmd() *cobra.Command {
 }
 
 // newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with
-// `sync`, `rename`, and `describe` as its members. It STAYS a plain parent (no RunE, no Args
-// validator), so bare `kc env` and any `kc env <unknown>` render the env help (listing the members)
-// and exit 0 — a plain parent with subcommands but no RunE/Args does not error on a stray token
-// (verified against cobra v1.9.1; exit-2-on-stray requires the session parent's Args:NoArgs+RunE,
-// which env deliberately does not add).
+// `sync`, `rename`, and `describe` as its members. Bare `kc env` renders the env help on stdout and
+// exits 0; a typo'd `kc env <unknown>` is the tree's resolved-command rejection instead — the error
+// line plus this command's usage block, exit 2 — matching the `session` parent.
+//
+// `Args` and `RunE` are load-bearing TOGETHER, not separately: cobra's execute() returns
+// flag.ErrHelp at its `!Runnable()` check BEFORE it reaches ValidateArgs (cobra v1.9.1), so NoArgs
+// on a parent carrying no Run/RunE is never consulted. The RunE is what makes the parent runnable,
+// which is also why it must render the bare-`kc env` help itself.
 func newEnvCmd() *cobra.Command {
 	env := &cobra.Command{
 		Use:   "env",
 		Short: "Per-env operations (sync / rename / describe)",
 		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name; `describe` prints a full rundown of this environment.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 	env.AddCommand(newEnvSyncCmd(), newEnvRenameCmd(), newEnvDescribeCmd())
 	return env
@@ -630,10 +637,10 @@ func newTopStatusCmd() *cobra.Command {
 }
 
 // newProjectCmd builds the `project` category parent: the pure-local build/test/lint/setup runner
-// over `.kubecoder/project.yaml` (slice 074, D148). Like `env` it STAYS a plain parent (no RunE, no
-// Args validator), so bare `kc project` and any `kc project <unknown>` render the project help and
-// exit 0. The four execution verbs plus the two introspection verbs (`list`/`info`) are registered
-// here.
+// over `.kubecoder/project.yaml` (slice 074, D148). The four execution verbs plus the two
+// introspection verbs (`list`/`info`) are registered here. It carries the same Args+RunE pair as
+// `env`, for the same cobra reason: bare `kc project` renders the project help and exits 0, while a
+// typo'd `kc project <unknown>` is a usage rejection (exit 2) rather than a silent success.
 func newProjectCmd() *cobra.Command {
 	project := &cobra.Command{
 		Use:   "project",
@@ -643,6 +650,10 @@ func newProjectCmd() *cobra.Command {
 			"fail-fast, with terse init.d-style output; `list` and `info` introspect the manifest " +
 			"without running anything. It is pure-local: it reads the file and runs " +
 			"subprocesses, with no worker daemon, controller, or Kubernetes contact.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 	project.AddCommand(
 		newProjectVerbCmd(projectcli.VerbSetup, "Run each selected component's setup statements"),

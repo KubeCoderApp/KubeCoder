@@ -7,6 +7,7 @@
 project runs the curated automation declared in .kubecoder/project.yaml. The execution verbs (setup/build/test/lint) run each selected component's statements in file order, fail-fast, with terse init.d-style output; `list` and `info` introspect the manifest without running anything. It is pure-local: it reads the file and runs subprocesses, with no worker daemon, controller, or Kubernetes contact.
 
 Usage:
+  kc project [flags]
   kc project [command]
 
 Available Commands:

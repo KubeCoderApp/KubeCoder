@@ -295,19 +295,25 @@ func TestRetiredSessionVerbsAreUsageErrors(t *testing.T) {
 	}
 }
 
-// TS-03-05 / TS-03-06 (was TS-02-06): with `sync` present but env still a plain parent (no
-// RunE/Args), bare `kc env` AND `kc env bogus` both render the env help (listing `sync`) to
-// stdout and exit 0 — the REAL cobra v1.9.1 behaviour for a plain parent with subcommands but no
-// RunE/Args; neither exits 2.
-func TestEnvPlainParentRendersHelp(t *testing.T) {
-	for _, args := range [][]string{{"env"}, {"env", "bogus"}} {
-		code, stdout, _ := runCLI(t, args)
-		if code != 0 {
-			t.Fatalf("%v exit = %d, want 0 (plain parent renders help, never exit 2)", args, code)
-		}
-		if !strings.Contains(stdout, "sync") {
-			t.Errorf("%v did not render the env help listing `sync`; got:\n%s", args, stdout)
-		}
+// TS-03-05 / TS-03-06 (was TS-02-06): bare `kc env` renders the env help (listing `sync`) to stdout
+// and exits 0 — the bare category is deliberately untouched. A typo'd `kc env <unknown>` is the
+// opposite: a usage rejection naming the offending token (exit 2), so an in-env agent never gets a
+// success exit for a command that did nothing (slice 098).
+func TestEnvCategoryHelpAndStrayToken(t *testing.T) {
+	code, stdout, _ := runCLI(t, []string{"env"})
+	if code != 0 {
+		t.Fatalf("bare kc env exit = %d, want 0 (the category renders its help)", code)
+	}
+	if !strings.Contains(stdout, "sync") {
+		t.Errorf("bare kc env did not render the env help listing `sync`; got:\n%s", stdout)
+	}
+
+	code, _, stderr := runCLI(t, []string{"env", "bogus"})
+	if code != 2 {
+		t.Fatalf("kc env bogus exit = %d, want 2 (a typo'd subcommand must not succeed)", code)
+	}
+	if !strings.Contains(stderr, "unknown command") || !strings.Contains(stderr, "bogus") {
+		t.Errorf("kc env bogus must print an error naming the stray token to stderr; got:\n%s", stderr)
 	}
 }
 
@@ -898,20 +904,28 @@ func TestProjectVerbUsageErrors(t *testing.T) {
 	}
 }
 
-// bare `kc project`, `kc project --help`, and a stray `kc project <unknown>` all render the project
-// help (listing the verbs) and exit 0 — the plain-parent behaviour it shares with `env` (a plain
-// parent with subcommands but no RunE/Args does not error on a stray token, cobra v1.9.1).
-func TestBareProjectRendersHelp(t *testing.T) {
-	for _, argv := range [][]string{{"project"}, {"project", "--help"}, {"project", "bogus"}} {
+// bare `kc project` and `kc project --help` render the project help (listing the verbs) and exit 0,
+// while a stray `kc project <unknown>` is a usage rejection (exit 2) — the same split `env` and
+// `session` carry (slice 098).
+func TestProjectCategoryHelpAndStrayToken(t *testing.T) {
+	for _, argv := range [][]string{{"project"}, {"project", "--help"}} {
 		code, stdout, _ := runCLI(t, argv)
 		if code != 0 {
-			t.Fatalf("%v exit = %d, want 0 (plain parent renders help)", argv, code)
+			t.Fatalf("%v exit = %d, want 0 (the category renders its help)", argv, code)
 		}
 		for _, want := range []string{"setup", "build", "test", "lint"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("%v help did not list verb %q; got:\n%s", argv, want, stdout)
 			}
 		}
+	}
+
+	code, _, stderr := runCLI(t, []string{"project", "bogus"})
+	if code != 2 {
+		t.Fatalf("kc project bogus exit = %d, want 2 (a typo'd subcommand must not succeed)", code)
+	}
+	if !strings.Contains(stderr, "unknown command") || !strings.Contains(stderr, "bogus") {
+		t.Errorf("kc project bogus must print an error naming the stray token to stderr; got:\n%s", stderr)
 	}
 }
 
@@ -1538,9 +1552,10 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 		{"session", "--help"},                // …and its explicit help
 		{"session", "attach", "--help"},      // a leaf, one level down
 		{"session", "create-headless", "-h"}, // a leaf's shorthand
-		{"env"},                              // a bare (plain-parent) category
+		{"env"},                              // a bare category, whose RunE renders its own help
 		{"env", "sync", "--help"},            // a leaf under it
-		{"project", "--help"},                // the project category
+		{"project"},                          // the other such category
+		{"project", "--help"},                // …and its explicit help
 		{"project", "build", "--help"},       // a factory-built verb
 		{"help", "cexec"},                    // cexec's cobra help (its Long)
 	} {
