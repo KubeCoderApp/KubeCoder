@@ -26,6 +26,7 @@ from kubecoder_controller.podcomposer import (
     BUILD_TOOL_SOCKET_DIR,
     BUILD_TOOL_WORKER_MOUNT_PATH,
     CATALOG_UNAVAILABLE_TITLE,
+    CONTROL_PORT,
     DEFAULT_TOOL_SHELL,
     EXEC_DAEMON_BINARY,
     REQUIRED_CATALOG_KEYS,
@@ -52,6 +53,7 @@ from kubecoder_controller.restart_fingerprint import (
     fingerprint,
     fingerprint_from_composed,
 )
+from kubecoder_controller.worker_client import CONTROL_PORT as DIALED_CONTROL_PORT
 
 from .conftest import (
     CATALOG_SECRET_NAME,
@@ -846,6 +848,47 @@ def test_dev_container_launches_worker_daemon() -> None:
     dev = pod["spec"]["containers"][0]
     assert dev["args"] == ["/opt/kubecoder/bin/worker"]
     assert "serve" not in dev["args"]
+
+
+# --- slice 064: the dev container's readiness probe -------------------------------------
+
+
+def test_dev_container_readiness_probe_is_readyz_on_the_control_port() -> None:
+    # The env's readiness signal: the worker's own ``GET /readyz``, 503 until its setup run
+    # completes. Whole-dict equality — a dropped or added probe key changes what the kubelet
+    # does with a not-ready env pod, so no key here is incidental.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    assert dev["readinessProbe"] == {
+        "httpGet": {"path": "/readyz", "port": CONTROL_PORT},
+        "initialDelaySeconds": 5,
+        "periodSeconds": 5,
+        "failureThreshold": 60,
+    }
+    # The probed port must be the one the worker actually binds — handed to it in
+    # KUBECODER_CONTROL_PORT, declared on the container as ``control``, and dialed by the
+    # controller itself. worker_client's constant carries only a "must match" comment; this is
+    # the assertion behind it, so a one-sided edit reds here instead of in production.
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["KUBECODER_CONTROL_PORT"]["value"] == str(CONTROL_PORT)
+    control = next(p for p in dev["ports"] if p["name"] == "control")
+    assert control["containerPort"] == CONTROL_PORT
+    assert DIALED_CONTROL_PORT == CONTROL_PORT
+
+
+def test_dev_container_readiness_tolerates_a_slow_first_setup() -> None:
+    # A first setup on a cold env clones repos and installs toolchains, and /readyz answers 503
+    # throughout. Nothing may kill the container over that: the composer adds a readiness probe
+    # and no liveness or startup probe, so a slow setup only leaves the pod's Ready condition
+    # false (which is what the controller reads for env readiness, ``live.py``) for as long as it
+    # takes. The failureThreshold window is the tolerance AFTER readiness — a stretch of 503s
+    # this long before the kubelet pulls the pod out of the front Service.
+    dev = _compose().pod["spec"]["containers"][0]
+    assert "livenessProbe" not in dev
+    assert "startupProbe" not in dev
+    probe = dev["readinessProbe"]
+    window = probe["initialDelaySeconds"] + probe["failureThreshold"] * probe["periodSeconds"]
+    assert window >= 300
 
 
 def test_dev_container_tz_honors_configured_timezone() -> None:
