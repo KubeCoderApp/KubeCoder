@@ -322,6 +322,11 @@ func newSessionCmd() *cobra.Command {
 			// so its codes/messages stay unchanged across the migration — and, because RunE still returns
 			// nil, cobra appends no usage block to it. A bad FLAG is still cobra's own usage error.
 			// No transport flags (WK-11).
+			//
+			// Completion offers INTERACTIVE sessions only — the liveness check is tmux-only, so a
+			// headless name could never attach — and labels the non-running ones, the tree's only
+			// completion descriptions.
+			ValidArgsFunction: sessionNameCompletion(contracts.SessionModeInteractive, attachPollLabel),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				exit(attachSession(sessioncli.NewAttachDeps(), args))
 				return nil
@@ -441,6 +446,8 @@ func newSendCmd() *cobra.Command {
 		Use:   "send <name>",
 		Short: "Send a prompt to a headless session and stream its response synchronously",
 		Args:  cobra.ExactArgs(1),
+		// Headless-only completion, mirroring the verb's own rejection of an interactive target.
+		ValidArgsFunction: sessionNameCompletion(contracts.SessionModeHeadless, nil),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(sendSession(driveSendDeps(), args[0], promptFile, responseFile, verbose))
 			return nil
@@ -459,6 +466,8 @@ func newInterruptCmd() *cobra.Command {
 		Use:   "interrupt <name>",
 		Short: "Interrupt a headless session's in-flight turn",
 		Args:  cobra.ExactArgs(1),
+		// Headless-only completion, like `send`: an interactive target is rejected at run time.
+		ValidArgsFunction: sessionNameCompletion(contracts.SessionModeHeadless, nil),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(interruptSession(driveDeps(), args[0]))
 			return nil
@@ -475,6 +484,8 @@ func newStatusCmd() *cobra.Command {
 		Use:   "status <name>",
 		Short: "Show a session's status (both kinds); --output=json emits the raw snapshot",
 		Args:  cobra.ExactArgs(1),
+		// Both kinds complete: status acts on either, so nothing is filtered out.
+		ValidArgsFunction: sessionNameCompletion(anySessionMode, nil),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {
 				return nil
@@ -494,6 +505,8 @@ func newEndCmd() *cobra.Command {
 		Use:   "end <name>",
 		Short: "End a session (both kinds); idempotent",
 		Args:  cobra.ExactArgs(1),
+		// Both kinds complete: end acts on either, so nothing is filtered out.
+		ValidArgsFunction: sessionNameCompletion(anySessionMode, nil),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(endSession(driveDeps(), args[0]))
 			return nil

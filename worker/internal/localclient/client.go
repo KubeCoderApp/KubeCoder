@@ -121,6 +121,17 @@ func NewWithBaseURL(baseURL string) *HTTPClient {
 	}
 }
 
+// NewShortDeadline builds a client pointed at baseURL whose buffered ops carry `timeout` as their
+// TOTAL bound instead of the 10 s default — for a caller that must fail fast rather than wait out a
+// sick daemon (the shell-completion reads; statuscli's probeTimeout is the same reasoning applied to
+// the health probe). The streaming client is left as NewWithBaseURL built it: a fail-fast caller has
+// no response stream to consume.
+func NewShortDeadline(baseURL string, timeout time.Duration) *HTTPClient {
+	c := NewWithBaseURL(baseURL)
+	c.http.Timeout = timeout
+	return c
+}
+
 func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	var out contracts.SessionListResponse
 	resp, err := c.http.Get(c.baseURL + "/local/sessions")

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -223,5 +224,24 @@ func TestClientOpenExistingNotFound(t *testing.T) {
 	_, err := c.OpenExisting("nope", "")
 	if !errors.Is(err, localclient.ErrNotFound) {
 		t.Fatalf("OpenExisting(unknown) err = %v, want localclient.ErrNotFound", err)
+	}
+}
+
+// NewShortDeadline's client abandons a hung daemon at ITS bound rather than the 10s default: the
+// handler here never answers, so only the short total timeout can end the call. (The shell-completion
+// reads are the caller — a TAB press must not wait out a sick daemon.)
+func TestNewShortDeadlineBoundsTheCall(t *testing.T) {
+	hang := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		<-hang
+	}))
+	defer func() { close(hang); srv.Close() }()
+
+	start := time.Now()
+	if _, err := localclient.NewShortDeadline(srv.URL, 50*time.Millisecond).List(); err == nil {
+		t.Fatal("List against a hung daemon returned nil error, want the timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("List returned after %v; the short deadline was not applied (the 10s default was)", elapsed)
 	}
 }
