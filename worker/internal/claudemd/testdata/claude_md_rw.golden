@@ -77,6 +77,10 @@ These commands wrap this environment:
   exactly as given, like `kubectl exec`; for compound commands use
   `cexec frontend sh -c 'cd web && npm run build'`.
 
+**`track_build.py`** is on PATH: it waits for a pushed Jenkins build, and the pipeline
+that build triggers, to finish — `track_build.py Org/Repo --hash <sha>`, needs
+`$JENKINS_TOKEN`.
+
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
 sync and lifecycle — **load the `/kubecoder:kubecoder-env` skill** rather than working
 it out yourself.

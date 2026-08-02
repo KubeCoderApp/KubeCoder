@@ -75,6 +75,9 @@ func TestToolingSection(t *testing.T) {
 			"a full rundown of",
 			"run a command in a sibling tool container, in your",
 			"Arguments are passed\n  exactly as given, like `kubectl exec`",
+			// track_build.py ships in the worker binaries image, so it resolves by bare name on
+			// PATH in every env pod; the preamble is what tells the agent it is there at all.
+			"**`track_build.py`** is on PATH",
 			"/kubecoder:kubecoder-env",
 		} {
 			if !strings.Contains(out, want) {
