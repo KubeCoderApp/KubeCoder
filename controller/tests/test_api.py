@@ -980,6 +980,10 @@ def test_sync_409_when_not_running(
     assert resp.status_code == 409
     assert resp.headers["content-type"] == "application/problem+json"
     assert resp.json()["type"] == "conflict"
+    # Slice 064: and it carries NO `restartReason`. The two 409s on this route are told apart
+    # downstream by the field's PRESENCE, not by the slug — `kc env sync` keys on exactly that —
+    # so a not-running conflict that leaked the key would be misread as a restart-required refusal.
+    assert "restartReason" not in resp.json()
 
 
 def test_sync_404_when_unknown(
@@ -998,7 +1002,7 @@ def test_sync_bodyless_and_explicit_safe_sync_return_200(
     # TS-05-04: a body-less POST (no body at all) defaults to safe-sync — must NOT 422 — and a
     # POST with {"mode":"safe-sync"} both return 200 + a camelCase SyncResult. With a present
     # primary on disk the light-touch sync clones nothing, so repos is empty (the present repo
-    # is omitted) — the camelCase wire shape (restartNeeded/restartPerformed) is still present.
+    # is omitted) — the camelCase wire shape (restartReason/restartPerformed) is still present.
     client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     for resp in (
         client.post("/environments/pvginkel-da-abc/sync", headers=AUTH),
@@ -1009,7 +1013,7 @@ def test_sync_bodyless_and_explicit_safe_sync_return_200(
         assert resp.status_code == 200
         body = resp.json()
         assert body["mode"] == "safe-sync"
-        assert body["restartNeeded"] == []
+        assert body["restartReason"] is None
         assert body["restartPerformed"] is False
         assert body["repos"] == []  # present primary omitted (light touch)
 
@@ -1081,7 +1085,7 @@ def test_sync_safe_sync_needing_restart_is_restart_required_409(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-05-05: composed candidate differs from the running pod (added port) → 409 with type
-    # `restart-required` + restartNeeded — distinct from the not-running `conflict` 409.
+    # `restart-required` + restartReason — distinct from the not-running `conflict` 409.
     on_disk = {
         **SAMPLE_MANIFEST,
         "ports": [
@@ -1099,7 +1103,7 @@ def test_sync_safe_sync_needing_restart_is_restart_required_409(
     assert resp.headers["content-type"] == "application/problem+json"
     body = resp.json()
     assert body["type"] == "restart-required"
-    assert "ports" in body["restartNeeded"]
+    assert body["restartReason"] == "the exposed ports changed"
 
 
 def test_sync_full_sync_restarts_the_pod(
@@ -1124,7 +1128,7 @@ def test_sync_full_sync_restarts_the_pod(
     body = resp.json()
     assert body["mode"] == "full-sync"
     assert body["restartPerformed"] is True
-    assert "ports" in body["restartNeeded"]
+    assert body["restartReason"] == "the exposed ports changed"
     # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
     assert ("pod", "pvginkel-da-abc") in core.deleted
     assert "pvginkel-da-abc" in core.pods_named

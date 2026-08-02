@@ -552,10 +552,17 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 #   header          = "<b>Synced</b> " (14) + env_id           = 77
 #                     env_ids are controller-minted Kubernetes resource names, so RFC 1123 bounds
 #                     them at ≤ 63 chars; 14 + 63 = 77.
-#   "Left unapplied — needs restart: " (32) + every humanized delta (all seven join to 98) = 130
+#   "Left unapplied — needs restart: " (32) + the restart reason (≤192)      = 224
+#                     The reason is the controller's class-level prose over a CLOSED vocabulary —
+#                     one phrase per restart-fingerprint member, never an interpolated manifest
+#                     value — so its maximum is the whole vocabulary joined (every member changed
+#                     at once), 192 chars today. That is what makes this line bounded without a
+#                     clamp; the guard measures it against the controller's own vocabulary rather
+#                     than a copy, so growing the vocabulary moves the number here, not silently.
 #   "\n" joins      = 17 lines − 1                             = 16
-#   total           = 1470 + 77 + 130 + 16 = 1693 < 4096  ✓
+#   total           = 1470 + 77 + 224 + 16 = 1787 < 4096  ✓
 #   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 77 + 15 = 1562.)
+# See test_render.py::test_sync_result_view_worst_case_* for the measured, non-vacuous guards.
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 
@@ -1298,44 +1305,16 @@ def session_clear_confirm(env_id: str, index: str, name: str) -> RenderedMessage
 
 # --- sync -------------------------------------------------------------------------------
 
-# Lightly humanized labels for the restart-needed field classes (RestartDeltaField slugs).
-# Keyed by the slug's STRING value so it resolves both a RestartDeltaField member (a StrEnum
-# compares equal to its value, and `.get(member)` hashes to the same key) and the raw `str`
-# read off the 409 problem body's `restartNeeded` extension. An unknown/future slug falls back
-# to itself (REQ-12) — same `.get(...)`-with-fallback idiom as `_status_word`.
-_DELTA_LABEL = {
-    "profile": "profile",
-    "services": "services / sidecars",
-    "ports": "exposed ports",
-    "secrets": "secret mappings",
-    "github": "GitHub access",
-    "memory": "memory",
-    "tools": "tool sidecars",
-    "shared-repos": "shared repos",
-    "env": "environment variables",
-}
-
-
-def _humanize_delta(slug: object) -> str:
-    """A short human label for one restart-needed field class, robust to unknown/future
-    slugs (renders an unrecognized slug as itself rather than raising)."""
-    return _DELTA_LABEL.get(str(slug), str(slug))
-
-
-def _humanize_deltas(deltas: list) -> str:
-    return ", ".join(_humanize_delta(d) for d in deltas)
-
-
-def sync_restart_dialog(env_id: str, label: str, restart_needed: list) -> RenderedMessage:
+def sync_restart_dialog(env_id: str, label: str, reason: str) -> RenderedMessage:
     """The three-option needs-restart dialog (BT-02). States a restart is needed and what is
-    changing (the humanized ``restartNeeded`` field classes), with three buttons — sync +
-    restart, sync only (no restart), abort. Mirrors ``delete_confirm``'s two-step keyboard
-    style; abort reuses ``cb(CB_ENV, env_id)`` (back to the env detail). The ``label`` is the
-    display name when set, else the env_id (BT-04); ``env_id`` stays the callback key."""
+    changing (the controller's own prose ``restartReason``, rendered as it arrives — the bot holds
+    no vocabulary of its own), with three buttons — sync + restart, sync only (no restart), abort.
+    Mirrors ``delete_confirm``'s two-step keyboard style; abort reuses ``cb(CB_ENV, env_id)`` (back
+    to the env detail). The ``label`` is the display name when set, else the env_id (BT-04);
+    ``env_id`` stays the callback key."""
     text = (
         f"<b>Restart needed</b> for <b>{esc(label)}</b>\n"
-        "These manifest changes need a pod restart to take effect:\n"
-        f"{esc(_humanize_deltas(restart_needed))}\n\n"
+        f"These manifest changes need a pod restart to take effect — {esc(reason)}.\n\n"
         "Choose how to sync:"
     )
     buttons = [
@@ -1372,16 +1351,16 @@ def _repo_outcome_lines(result: SyncResult) -> list[str]:
 
 def sync_result_view(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
     """The in-place sync-result sub-view (BT-04, BT-06). One line per cloned repo (its ``path``
-    + ``cloned``) and, when ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied —
-    needs restart: …' line listing the humanized field classes. Carries a
-    ``« Back → cb(CB_ENV, env_id)`` back control — edited in place off the detail message,
-    mirroring ``sessions_view``. The ``label`` heads the view (display name when set, else the
-    env_id, BT-04); ``env_id`` stays the back-control callback key."""
+    + ``cloned``) and, when the result carries a ``restart_reason``, a 'left unapplied — needs
+    restart: …' line quoting it. The reason means *detected*, so 'left unapplied' is this view's
+    own reading of it: only the partial-sync path routes here (the full-sync report, which
+    performed the restart, does not). Carries a ``« Back → cb(CB_ENV, env_id)`` back control —
+    edited in place off the detail message, mirroring ``sessions_view``. The ``label`` heads the
+    view (display name when set, else the env_id, BT-04); ``env_id`` stays the back-control
+    callback key."""
     lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
-    if result.restart_needed:
-        lines.append(
-            f"Left unapplied — needs restart: {esc(_humanize_deltas(result.restart_needed))}"
-        )
+    if result.restart_reason:
+        lines.append(f"Left unapplied — needs restart: {esc(result.restart_reason)}")
     return RenderedMessage("\n".join(lines), [[button("« Back", cb(CB_ENV, env_id))]])
 
 
@@ -1446,8 +1425,8 @@ def _parse_memory(quantity: str) -> float | None:
 def _to_gi(quantity: str) -> str:
     """Normalise a k8s memory quantity string to a uniform ``Gi`` display rounded to one decimal
     (R10). Handles the binary (``Ki``/``Mi``/``Gi``/…) and decimal (``k``/``M``/``G``/…) suffixes
-    and a bare byte count. Robust like :func:`_humanize_delta` / :func:`display_label_or`: an
-    unparseable or unexpected quantity is returned verbatim rather than raising."""
+    and a bare byte count. Robust like :func:`display_label_or`: an unparseable or unexpected
+    quantity is returned verbatim rather than raising."""
     value = _parse_memory(quantity)
     if value is None:
         return quantity

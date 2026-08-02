@@ -9,17 +9,18 @@ fingerprint + the lifecycle service + the store, so it is its own per-env servic
 Sync is a **light touch** (D045/D090): it **never pulls** and **never deletes** an
 already-present checkout — a present repo (clean or with in-flight work) is left exactly as it
 was, and a checkout dropped from the manifest stays on disk. The only repo mutation a sync
-makes is cloning a missing extra. The fixed order is **resolve → detect deltas → (clone
-missing) → (full-sync) restart**:
+makes is cloning a missing extra. The fixed order is **resolve → detect a restart reason →
+(clone missing) → (full-sync) restart**:
 
 1. resolve the running env exactly as the tunnel proxy does (404 unknown / 409 not-running).
 2. re-read the on-disk manifest fresh + default ``cwd`` exactly as ``_bring_up``, compose a
-   candidate ``ComposedEnv``, read the running pod+Service, and detect deltas.
+   candidate ``ComposedEnv``, read the running pod+Service, and compare their fingerprints into
+   a prose restart reason (``None`` when they agree).
 3. mode-gate:
-   - **safe-sync** with deltas → ``409 restart-required`` (the deltas ride the body); no
-     restart.
-   - **safe-sync** with no delta → reconcile the repos + front Services; return the result.
-   - **partial-sync** → reconcile the repos + front Services; never restart; return the deltas
+   - **safe-sync** with a reason → ``409 restart-required`` (the reason rides the body's
+     ``restartReason`` extension); no restart.
+   - **safe-sync** with no reason → reconcile the repos + front Services; return the result.
+   - **partial-sync** → reconcile the repos + front Services; never restart; return the reason
      detected-but-unapplied.
    - **full-sync** → reconcile the repos, then trigger the existing stop→start restart; return
      ``restartPerformed = true`` (the restart was *initiated*, not awaited).
@@ -61,7 +62,7 @@ from .manifest_reader import (
 from .metadata import MetadataStore
 from .podcomposer import CATALOG_UNAVAILABLE_TITLE, CatalogUnavailable, PodComposer
 from .restart_fingerprint import (
-    compute_restart_deltas,
+    compute_restart_reason,
     fingerprint,
     fingerprint_from_composed,
 )
@@ -154,26 +155,29 @@ class SyncService:
         candidate_fp = fingerprint_from_composed(
             candidate, catalog_secret_name=self._catalog_secret_name
         )
-        restart_needed = compute_restart_deltas(running_fp, candidate_fp)
+        restart_reason = compute_restart_reason(running_fp, candidate_fp)
 
-        if mode == SyncMode.safe_sync and restart_needed:
+        if mode == SyncMode.safe_sync and restart_reason:
             logger.info(
-                "env %s safe-sync needs a restart (%s); no mutation", env_id, restart_needed
+                "env %s safe-sync needs a restart (%s); no mutation", env_id, restart_reason
             )
             raise ProblemException(
                 409,
                 ProblemType.restart_required,
                 "environment needs a restart to apply manifest changes",
-                extensions={"restartNeeded": restart_needed},
+                # The refusal's presence of this extension is what tells an ① client a
+                # restart-required 409 from the env-not-running one: both are 409s and the
+                # worker's `kc env sync` discriminates on the field, not the problem slug.
+                extensions={"restartReason": restart_reason},
             )
 
         repos = self._sync_repos(env_id, repo, manifest)
         logger.info(
-            "env %s sync mode=%s: %d repos cloned, restartNeeded=%s",
+            "env %s sync mode=%s: %d repos cloned, restartReason=%s",
             env_id,
             mode,
             len(repos),
-            restart_needed,
+            restart_reason,
         )
 
         restart_performed = False
@@ -196,7 +200,7 @@ class SyncService:
         return SyncResult(
             mode=mode,
             repos=repos,
-            restart_needed=restart_needed,
+            restart_reason=restart_reason,
             restart_performed=restart_performed,
         )
 

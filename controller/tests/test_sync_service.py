@@ -20,7 +20,6 @@ from kubecoder_contracts import (
     IssueSeverity,
     Manifest,
     RepoSyncOutcome,
-    RestartDeltaField,
     SyncMode,
 )
 from kubecoder_controller import naming
@@ -132,7 +131,7 @@ def test_sync_present_repos_are_not_pulled_or_reported(
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
     assert result.mode == SyncMode.safe_sync
-    assert result.restart_needed == []
+    assert result.restart_reason is None
     assert result.restart_performed is False
     assert result.repos == []  # present repos omitted entirely (light touch)
     assert git.syncs == []  # no clone happened for a present checkout
@@ -165,7 +164,7 @@ def test_safe_sync_with_delta_is_fail_closed(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert RestartDeltaField.ports in exc.value.problem.restartNeeded
+    assert "the exposed ports" in exc.value.problem.restartReason
     assert git.syncs == []  # detect-before-pull: nothing pulled
     assert ("pod", ENV_ID) not in core.deleted
 
@@ -200,8 +199,8 @@ def test_safe_sync_tool_edit_reports_tools_delta(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert RestartDeltaField.tools in exc.value.problem.restartNeeded
-    assert RestartDeltaField.services not in exc.value.problem.restartNeeded
+    assert "the tool sidecars" in exc.value.problem.restartReason
+    assert "the service sidecars" not in exc.value.problem.restartReason
     assert git.syncs == []  # detect-before-pull
 
 
@@ -231,7 +230,7 @@ def test_partial_sync_returns_deltas_without_restart(
     result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
 
     assert result.mode == SyncMode.partial_sync
-    assert RestartDeltaField.ports in result.restart_needed
+    assert "the exposed ports" in result.restart_reason
     assert result.restart_performed is False
     assert git.syncs == []  # present checkout never pulled (light touch)
     assert ("pod", ENV_ID) not in core.deleted
@@ -244,7 +243,7 @@ def test_full_sync_restarts(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-02-07 (CT-04): full-sync triggers stop->start (InlineExecutor) → the pod is deleted and
-    # recreated; restartPerformed True; restartNeeded carries the deltas. No pull happened.
+    # recreated; restartPerformed True; the reason still states what needed one. No pull happened.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk["ports"] = [
         {"name": "web", "port": 5000, "type": "http"},
@@ -264,7 +263,7 @@ def test_full_sync_restarts(
 
     assert result.mode == SyncMode.full_sync
     assert result.restart_performed is True
-    assert RestartDeltaField.ports in result.restart_needed
+    assert "the exposed ports" in result.restart_reason
     assert git.syncs == []  # present checkouts never pulled, even on a full-sync restart
     assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
     assert ENV_ID in core.pods_named  # start recreated it (inline bring-up)
@@ -654,7 +653,7 @@ def test_sync_unknown_catalog_name_composes_a_degraded_candidate(
     assert set(type(result).model_fields) == {
         "mode",
         "repos",
-        "restart_needed",
+        "restart_reason",
         "restart_performed",
     }
 
@@ -688,7 +687,7 @@ def test_sync_of_an_env_brought_up_degraded_leaves_the_warning_that_names_the_ty
     # The other side of the test above, and the case the no-delta rule is most often read wrongly
     # for. "A sync tells you nothing about the typo" is a claim about the SYNC, never about the
     # list: an environment brought up with the typo ALREADY present was composed degraded around
-    # it, so re-syncing that same manifest is squarely the no-delta class (empty restartNeeded,
+    # it, so re-syncing that same manifest is squarely the no-delta class (no restart reason,
     # 200) while the list still carries that bring-up's warning, naming the very name the sync is
     # silent about. A `200` is therefore not evidence that the list is silent too.
     #
@@ -715,7 +714,7 @@ def test_sync_of_an_env_brought_up_degraded_leaves_the_warning_that_names_the_ty
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []  # the no-delta class: the pod already runs the degrade
+    assert result.restart_reason is None  # the no-delta class: the pod already runs the degrade
     meta = metadata_store.read(ENV_ID)
     assert meta is not None
     assert meta.issues == filed  # the sync neither added to the list nor cleared it...
@@ -727,7 +726,7 @@ def test_full_sync_of_a_no_delta_typo_files_the_warning_through_its_restart(
 ) -> None:
     # THE MODE DIMENSION of the two tests above, and what stops "this sync tells you nothing about
     # this typo" being read as a rule about every sync. A full-sync restarts UNCONDITIONALLY — its
-    # branch in SyncService.sync is not gated on restart_needed, unlike the safe-sync 409 above it —
+    # branch in SyncService.sync is not gated on the restart reason, unlike the safe-sync 409 —
     # and that stop -> start is a REAL bring-up: start() clears the issue list at the entry point
     # and _bring_up's own compose re-files whatever it degrades. So on precisely the scenario the
     # safe-sync tests leave silent — a no-delta typo added since the last bring-up — a full-sync
@@ -751,7 +750,7 @@ def test_full_sync_of_a_no_delta_typo_files_the_warning_through_its_restart(
 
     # Squarely the no-delta class — dropping the mistyped name lands back on what the pod runs —
     # and the full-sync restarts regardless, which is the whole point.
-    assert result.restart_needed == []
+    assert result.restart_reason is None
     assert result.restart_performed is True
 
     expected = degrade_catalog_names(
@@ -770,7 +769,7 @@ def test_full_sync_of_a_no_delta_typo_files_the_warning_through_its_restart(
     assert "GHOST_VAR" in meta.issues[0].title
 
 
-def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
+def test_sync_of_a_newly_broken_name_reports_restart_required_not_a_warning(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-19, recorded so a reviewer meeting this in a test does not read it as a defect. A degrade
@@ -793,7 +792,7 @@ def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert RestartDeltaField.services in exc.value.problem.restartNeeded
+    assert "the service sidecars" in exc.value.problem.restartReason
     meta = metadata_store.read(ENV_ID)
     assert meta is not None and meta.issues == []  # and still nothing recorded from a sync
 
@@ -831,7 +830,7 @@ def test_sync_of_a_degrade_that_reproduces_the_running_pod_sees_no_delta(
     # reproduces the RUNNING composition. It does not turn on whether the mistyped name is newly
     # added (rows 1-3) or was one the running pod was genuinely composed from (row 4) — the last
     # row is squarely the latter and still answers 200, because substituting an unknown profile
-    # lands on the default the pod already runs on. Every row here asserts an EMPTY restartNeeded,
+    # lands on the default the pod already runs on. Every row here asserts NO restart reason,
     # so the operator gets no sync-visible signal at all in this class: no 409, no warning (these
     # envs' last bring-up carried none) and, per CT-16, nothing recorded on the issue list.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
@@ -846,7 +845,7 @@ def test_sync_of_a_degrade_that_reproduces_the_running_pod_sees_no_delta(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []  # no 409 was raised, and nothing to restart for
+    assert result.restart_reason is None  # no 409 was raised, and nothing to restart for
     assert result.restart_performed is False
     meta = metadata_store.read(ENV_ID)
     assert meta is not None and meta.issues == []
@@ -960,7 +959,7 @@ def test_safe_sync_no_delta_deletes_front_service_on_offload_off(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []  # offload is never a fingerprint member
+    assert result.restart_reason is None  # offload is never a fingerprint member
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted  # no restart
     assert front not in core.services_named  # the front Service was deleted
@@ -991,7 +990,7 @@ def test_safe_sync_blocked_by_real_delta_applies_no_front_service_change(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert RestartDeltaField.ports in exc.value.problem.restartNeeded
+    assert "the exposed ports" in exc.value.problem.restartReason
     assert git.syncs == []  # nothing pulled
     assert front not in core.services_named  # no front Service created
     assert ("pod", ENV_ID) not in core.deleted
@@ -1019,7 +1018,7 @@ def test_safe_sync_add_shared_repo_is_409_restart_required(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert RestartDeltaField.shared_repos in exc.value.problem.restartNeeded
+    assert "the shared repositories" in exc.value.problem.restartReason
     assert git.syncs == []  # detect-before-pull: nothing cloned
     assert ("pod", ENV_ID) not in core.deleted
 
@@ -1039,7 +1038,7 @@ def test_full_sync_shared_repo_recreates(
 
     assert result.mode == SyncMode.full_sync
     assert result.restart_performed is True
-    assert RestartDeltaField.shared_repos in result.restart_needed
+    assert "the shared repositories" in result.restart_reason
     assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
 
 
@@ -1059,7 +1058,7 @@ def test_sync_clones_absent_shared_repo_into_pool(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []  # same shared set on both sides → no restart
+    assert result.restart_reason is None  # same shared set on both sides → no restart
     assert shared_dest in [d for _u, d, _r in git.syncs]  # cloned into the pool
     assert git.gc_disabled == [shared_dest]  # gc.auto=0 on the fresh shared clone
     # reported keyed by the /work mount path, not the repo-slug
@@ -1090,7 +1089,7 @@ def test_safe_sync_over_a_pod_from_the_previous_deployment_does_not_409(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []
+    assert result.restart_reason is None
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted
 
@@ -1133,7 +1132,7 @@ def test_safe_sync_env_edit_is_409_restart_required(
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "restart-required"
-    assert exc.value.problem.restartNeeded == [RestartDeltaField.env]
+    assert exc.value.problem.restartReason == "the environment variables changed"
     assert git.syncs == []  # detect-before-pull: nothing cloned
     assert ("pod", ENV_ID) not in core.deleted
 
@@ -1153,7 +1152,7 @@ def test_partial_sync_reports_env_delta_unapplied(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
 
-    assert result.restart_needed == [RestartDeltaField.env]
+    assert result.restart_reason == "the environment variables changed"
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted
 
@@ -1174,7 +1173,7 @@ def test_full_sync_env_edit_recreates(
     result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
 
     assert result.restart_performed is True
-    assert result.restart_needed == [RestartDeltaField.env]
+    assert result.restart_reason == "the environment variables changed"
     assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
     recreated = core.pods_named[ENV_ID]["spec"]["containers"][0]["env"]
     assert {"name": "APP_MODE", "value": "prod"} in recreated  # start composed the new value
@@ -1194,6 +1193,6 @@ def test_safe_sync_unchanged_env_does_not_409(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert result.restart_needed == []
+    assert result.restart_reason is None
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted

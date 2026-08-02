@@ -22,7 +22,6 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     EventType,
-    RestartDeltaField,
     SessionOpResult,
     SessionState,
     SyncMode,
@@ -1578,7 +1577,7 @@ def test_sync_tap_fires_safe_sync(controller) -> None:  # TS-02-01 / BT-01 / TS-
     # _sync now GETs the env first (GET-before-sync, M2) to resolve the result/dialog label — seed
     # by_id so the GET succeeds; the safe-sync call is still present.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.sync_result = make_sync_result(repos=[synced_repo()], restart_needed=[])
+    controller.sync_result = make_sync_result(repos=[synced_repo()])
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
@@ -1594,7 +1593,7 @@ def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / B
     # env and assert the GET precedes the single safe-sync call and the dialog carries the label.
     controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
     controller.raise_on["sync_environment"] = restart_required_error(
-        [RestartDeltaField.services, RestartDeltaField.ports]
+        "the service sidecars and the exposed ports changed"
     )
 
     async def body(d) -> None:
@@ -1607,7 +1606,7 @@ def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / B
         assert cb(render.CB_SYNC_ONLY, "e-1") in data
         assert cb(render.CB_ENV, "e-1") in data  # abort
         text = d.rec.last_text()
-        assert "services / sidecars" in text and "exposed ports" in text
+        assert "the service sidecars and the exposed ports changed" in text
         assert "My Env" in text  # the restart dialog carries the resolved label
         # branch on the slug, not the status: exactly one safe-sync call
         sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
@@ -1622,28 +1621,25 @@ def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / B
     drive(controller, body)
 
 
-def test_sync_restart_dialog_humanizes_the_env_and_shared_repos_classes(controller) -> None:
-    # The two classes the label map was missing, through the real 409 path — the deltas arrive as
-    # raw `str` off the problem body's `restartNeeded`, not as enum members. `shared-repos` is
-    # asserted absent to prove the humanizing happened rather than `_humanize_delta`'s raw-slug
-    # fallback silently standing in for it (the failure mode that hid the gap in the first place).
+def test_sync_restart_dialog_shows_the_controllers_reason_verbatim(controller) -> None:
+    # Slice 064: the reason arrives as prose off the problem body's `restartReason` and the bot
+    # renders it AS SENT. The bot held a slug→label map until this slice; the property that
+    # replaced it is that it holds no vocabulary at all, so assert the whole sentence rather than
+    # a word from it — a bot-side rewording would pass a substring check.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["sync_environment"] = restart_required_error(
-        [RestartDeltaField.env, RestartDeltaField.shared_repos]
+        "the shared repositories and the environment variables changed"
     )
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        text = d.rec.last_text()
-        assert "environment variables" in text
-        assert "shared repos" in text
-        assert "shared-repos" not in text  # the raw slug never reaches the operator
+        assert "the shared repositories and the environment variables changed" in d.rec.last_text()
 
     drive(controller, body)
 
 
 def test_sync_abort_does_no_sync_or_restart(controller) -> None:  # TS-02-03 / BT-02
-    controller.raise_on["sync_environment"] = restart_required_error([RestartDeltaField.services])
+    controller.raise_on["sync_environment"] = restart_required_error("the service sidecars changed")
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -1848,7 +1844,7 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
     controller.sync_result = make_sync_result(
         mode=SyncMode.partial_sync,
         repos=[synced_repo("LibC")],
-        restart_needed=[RestartDeltaField.secrets],
+        restart_reason="the secret mappings changed",
     )
 
     async def body(d) -> None:
@@ -1858,7 +1854,7 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # in place
         text = d.rec.last_text()
         assert "Left unapplied" in text
-        assert "secret mappings" in text
+        assert "the secret mappings changed" in text
         assert "LibC" in text  # the cloned checkout's path
         assert "cloned" in text
 
@@ -1872,7 +1868,6 @@ def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02
             synced_repo("DesignAssistant"),
             synced_repo("LibC"),
         ],
-        restart_needed=[],
     )
 
     async def body(d) -> None:

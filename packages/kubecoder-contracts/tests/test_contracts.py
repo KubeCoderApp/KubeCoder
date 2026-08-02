@@ -67,7 +67,6 @@ from kubecoder_contracts import (
     RenameEnvironmentRequest,
     RepoSyncOutcome,
     RepoSyncResult,
-    RestartDeltaField,
     ResultEvent,
     RuntimeState,
     SambaCapability,
@@ -2736,66 +2735,51 @@ def test_sync_result_serialises_camel_case() -> None:
         repos=[
             RepoSyncResult(path="Lib", outcome=RepoSyncOutcome.cloned),
         ],
-        restart_needed=[
-            RestartDeltaField.ports,
-            RestartDeltaField.services,
-            RestartDeltaField.tools,
-        ],
+        restart_reason="the exposed ports and the tool sidecars changed",
         restart_performed=True,
     )
     wire = result.model_dump(by_alias=True)
     assert wire["mode"] == "full-sync"
-    assert wire["restartNeeded"] == ["ports", "services", "tools"]
+    assert wire["restartReason"] == "the exposed ports and the tool sidecars changed"
     assert wire["restartPerformed"] is True
     assert wire["repos"][0] == {"path": "Lib", "outcome": "cloned"}
 
 
-def test_restart_delta_field_has_tools_value() -> None:
-    # TS-09-01 (slice 023, D5): the new `tools` restart-delta class exists with value 'tools'
-    # and round-trips through a SyncResult carrying it.
-    assert RestartDeltaField.tools == "tools"
-    result = SyncResult(mode=SyncMode.safe_sync, restart_needed=[RestartDeltaField.tools])
+def test_restart_reason_is_free_prose_the_contract_does_not_close() -> None:
+    # Slice 064 (R4): what crosses the wire is ONE human-readable reason, not a machine-readable
+    # field-class list. The contract closes no vocabulary here on purpose — the restart-fingerprint
+    # members stay controller-internal — so a consumer renders the string and parses nothing.
+    result = SyncResult(
+        mode=SyncMode.safe_sync,
+        restart_reason="the exposed ports and the secret mappings changed",
+    )
+    wire = result.model_dump(by_alias=True)
+    assert wire["restartReason"] == "the exposed ports and the secret mappings changed"
+    parsed = SyncResult.model_validate(wire)
+    assert parsed.restart_reason == "the exposed ports and the secret mappings changed"
+
+
+def test_restart_reason_means_detected_not_left_unapplied() -> None:
+    # A full-sync APPLIED the restart and still reports why one was needed: the field is the
+    # detection, and 'left unapplied' is the caller's own routing off `restartPerformed`.
+    result = SyncResult(
+        mode=SyncMode.full_sync,
+        restart_reason="the profile changed",
+        restart_performed=True,
+    )
     parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
-    assert parsed.restart_needed == [RestartDeltaField.tools]
+    assert parsed.restart_reason == "the profile changed"
+    assert parsed.restart_performed is True
 
 
-def test_restart_delta_field_has_shared_repos_value() -> None:
-    # SC-03 (slice 058): the new `shared-repos` restart-delta class exists with the hyphenated
-    # value 'shared-repos', is distinct from every other member, and round-trips through a
-    # SyncResult carrying it.
-    assert RestartDeltaField.shared_repos == "shared-repos"
-    assert RestartDeltaField.shared_repos.value == "shared-repos"
-    assert RestartDeltaField.shared_repos is not RestartDeltaField.tools
-    values = [m.value for m in RestartDeltaField]
-    assert values.count("shared-repos") == 1
-    result = SyncResult(
-        mode=SyncMode.safe_sync,
-        restart_needed=[RestartDeltaField.shared_repos, RestartDeltaField.tools],
-    )
-    wire = result.model_dump(by_alias=True)
-    assert wire["restartNeeded"] == ["shared-repos", "tools"]
-    parsed = SyncResult.model_validate(wire)
-    assert parsed.restart_needed == [RestartDeltaField.shared_repos, RestartDeltaField.tools]
-
-
-def test_restart_delta_field_has_env_value() -> None:
-    # EN-13 (slice 102, R5 wire half): the `env` restart-delta class exists with value 'env', is
-    # distinct from every other member, and round-trips through a SyncResult carrying it. This
-    # only mints the value the controller reports — DETECTING that a manifest `env` change needs
-    # a restart is the sync fingerprint's job, not the contract's.
-    assert RestartDeltaField.env == "env"
-    assert RestartDeltaField.env.value == "env"
-    assert RestartDeltaField.env is not RestartDeltaField.tools
-    values = [m.value for m in RestartDeltaField]
-    assert values.count("env") == 1
-    result = SyncResult(
-        mode=SyncMode.safe_sync,
-        restart_needed=[RestartDeltaField.env, RestartDeltaField.tools],
-    )
-    wire = result.model_dump(by_alias=True)
-    assert wire["restartNeeded"] == ["env", "tools"]
-    parsed = SyncResult.model_validate(wire)
-    assert parsed.restart_needed == [RestartDeltaField.env, RestartDeltaField.tools]
+def test_restart_reason_absent_means_nothing_was_detected() -> None:
+    # Nothing detected → null, and a body omitting the key entirely parses the same way: the
+    # "no restart needed" reading is the field's ABSENCE, which is also what a 409 body without it
+    # means to a client telling a restart-required refusal from an env-not-running one.
+    assert SyncResult(mode=SyncMode.safe_sync).restart_reason is None
+    parsed = SyncResult.model_validate({"mode": "safe-sync", "repos": []})
+    assert parsed.restart_reason is None
+    assert parsed.model_dump(by_alias=True)["restartReason"] is None
 
 
 def test_sync_result_round_trips_from_camel_case() -> None:
@@ -2803,7 +2787,7 @@ def test_sync_result_round_trips_from_camel_case() -> None:
     parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
     assert parsed == result
     assert parsed.repos == []
-    assert parsed.restart_needed == []
+    assert parsed.restart_reason is None
     assert parsed.restart_performed is False
 
 

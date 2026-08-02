@@ -9,15 +9,19 @@ was; a checkout dropped from the manifest stays on disk). It detects which manif
 a pod restart by comparing the freshly-composed candidate against the running pod+Service, and
 gates the outcome on a request ``mode``:
 
-- ``safe-sync`` (default) — no restart-needed delta → reconcile the repos; a restart-needed
-  delta → ``409 restart-required`` (the deltas ride the problem body), no restart.
-- ``partial-sync`` — reconcile the repos; never restart; return the deltas
-  detected-but-unapplied.
+- ``safe-sync`` (default) — nothing detected → reconcile the repos; a restart-needed change →
+  ``409 restart-required`` (the reason rides the problem body's ``restartReason`` extension),
+  no restart.
+- ``partial-sync`` — reconcile the repos; never restart; return the reason detected-but-unapplied.
 - ``full-sync`` — reconcile the repos, then trigger the existing stop→start restart; return
   ``restartPerformed = true`` (the restart was *initiated*, not awaited-to-Ready).
 
-The restart-needed deltas are a plain list of field-class labels (D4): no old→new value
-detail. Each repo result is keyed by its checkout path under ``/work`` (D7).
+What crosses the wire is **one human-readable reason**, not a machine-readable field list: the
+restart-fingerprint members stay controller-internal, and the reason is class-level prose naming
+which *classes* of thing changed (``"the exposed ports and the secret mappings changed"``). It
+never interpolates a manifest value — no port number, no secret or service name — so a consumer
+rendering it into a size-bounded surface has a bounded line. Each repo result is keyed by its
+checkout path under ``/work`` (D7).
 """
 
 from __future__ import annotations
@@ -35,20 +39,6 @@ class SyncMode(StrEnum):
     safe_sync = "safe-sync"
     partial_sync = "partial-sync"
     full_sync = "full-sync"
-
-
-class RestartDeltaField(StrEnum):
-    """A restart-needed field class — the level the controller reports at (D4)."""
-
-    profile = "profile"
-    services = "services"
-    ports = "ports"
-    secrets = "secrets"
-    github = "github"
-    memory = "memory"
-    tools = "tools"  # a manifest tool-sidecar content edit / add / remove (slice 023, D5)
-    shared_repos = "shared-repos"  # a change to the set of shared-repo mounts (add/remove/toggle)
-    env = "env"  # a manifest `env` change; env vars are baked into the pod spec (slice 102)
 
 
 class RepoSyncOutcome(StrEnum):
@@ -79,5 +69,8 @@ class SyncResult(CamelModel):
 
     mode: SyncMode
     repos: list[RepoSyncResult] = Field(default_factory=list)
-    restart_needed: list[RestartDeltaField] = Field(default_factory=list)
+    # Why a restart is needed, as prose; ``None`` = nothing was detected. It means DETECTED, not
+    # left-unapplied: a full-sync returns the same reason alongside ``restart_performed`` — whether
+    # this sync applied it is the caller's routing, not this field's meaning.
+    restart_reason: str | None = None
     restart_performed: bool = False  # true only when a full-sync initiated stop→start

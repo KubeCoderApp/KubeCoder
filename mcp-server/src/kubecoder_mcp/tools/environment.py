@@ -101,8 +101,9 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         ] = SyncMode.safe_sync,
     ) -> SyncResult:
         """Reconcile an environment to its current on-disk manifest. In `safe-sync` a change that
-        needs a pod restart is refused with a `restart-required` tool error carrying the deltas —
-        re-run with `full-sync` to apply it."""
+        needs a pod restart is refused with a `restart-required` tool error — re-run with
+        `full-sync` to apply it. On a result, `restartReason` states in prose why a restart is
+        needed (null when none is), whether or not this sync performed it (`restartPerformed`)."""
         return await call_controller(controller.sync_environment(env, mode))
 
     @mcp.tool()

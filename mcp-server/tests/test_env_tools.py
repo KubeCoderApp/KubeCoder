@@ -48,6 +48,15 @@ def _tool_input_schema(context: Any, name: str) -> dict:
     return asyncio.run(_run())
 
 
+def _tool_output_schema(context: Any, name: str) -> dict:
+    async def _run() -> dict:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return next(t.outputSchema for t in tools.tools if t.name == name)
+
+    return asyncio.run(_run())
+
+
 def _recorder(response: httpx.Response, seen: dict) -> object:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["method"] = request.method
@@ -139,7 +148,7 @@ def test_sync_defaults_to_safe_sync_and_threads_mode() -> None:
                 json={
                     "mode": "safe-sync",
                     "repos": [],
-                    "restartNeeded": [],
+                    "restartReason": None,
                     "restartPerformed": False,
                 },
             ),
@@ -152,6 +161,18 @@ def test_sync_defaults_to_safe_sync_and_threads_mode() -> None:
     assert result.isError is False
     assert seen["path"] == "/environments/e-1/sync"
     assert json.loads(seen["body"]) == {"mode": "safe-sync"}
+
+
+def test_sync_declares_the_restart_reason_as_prose_in_its_output_schema() -> None:
+    # Slice 064 (R4): the return annotation IS the declared output schema, so a client reads
+    # `restartReason` as structured output. Pin that it is a nullable STRING and that no
+    # machine-readable field-class list survives beside it — an agent must not be handed a
+    # vocabulary to branch on where the contract now promises prose.
+    context = make_context(_recorder(httpx.Response(200), {}))
+    schema = _tool_output_schema(context, "sync_environment")
+    reason = schema["properties"]["restartReason"]
+    assert set(schema["properties"]) == {"mode", "repos", "restartReason", "restartPerformed"}
+    assert {"type": "string"} in reason["anyOf"] and {"type": "null"} in reason["anyOf"]
 
 
 def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:

@@ -5,8 +5,10 @@ test can write the running resource strings verbatim, which is what makes the D2
 canonicalisation-equivalence trap expressible). The candidate side is a real
 ``PodComposer.compose`` against a constructed ``Manifest``. The extractor reduces both to the
 same nine-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
-— slice 058, D122 — and ``env`` — slice 102, D167) and ``compute_restart_deltas`` reports the
-differing members. The count is load-bearing, not incidental: a controller-internal pod annotation
+— slice 058, D122 — and ``env`` — slice 102, D167) and ``compute_restart_reason`` names the
+differing members in prose. Every assertion here therefore reads the reason string: the members
+are controller-internal, so the phrase is the only thing an operator (and a test) sees them
+through. The count is load-bearing, not incidental: a controller-internal pod annotation
 the composer adds (the slice-083 deployment stamp) is inert only because the fingerprint reads
 exactly these nine and nothing else, so ``test_fingerprint_has_exactly_nine_members`` pins it.
 """
@@ -19,19 +21,21 @@ from dataclasses import fields
 from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_contracts import Manifest, RestartDeltaField, is_platform_env_name
+from kubecoder_contracts import Manifest, is_platform_env_name
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.podcomposer import ComposedEnv, PodComposer
 from kubecoder_controller.restart_fingerprint import (
     _FIXED_INITS,
+    RESTART_REASON_PHRASES,
     RestartFingerprint,
     _env,
     _tool_content,
-    compute_restart_deltas,
+    compute_restart_reason,
     fingerprint,
     fingerprint_from_composed,
+    longest_restart_reason,
 )
 
 from .conftest import (
@@ -77,8 +81,8 @@ def _candidate_fp(composed: ComposedEnv):
     return fingerprint_from_composed(composed, catalog_secret_name=CATALOG)
 
 
-def _deltas(running: ComposedEnv, candidate: ComposedEnv) -> list[RestartDeltaField]:
-    return compute_restart_deltas(_running_fp(running), _candidate_fp(candidate))
+def _reason(running: ComposedEnv, candidate: ComposedEnv) -> str | None:
+    return compute_restart_reason(_running_fp(running), _candidate_fp(candidate))
 
 
 # --- positive: each restart-needed field class reports a delta -------------------------
@@ -97,7 +101,7 @@ def test_profile_image_change_reports_profile() -> None:
         "env-abc.self-tok",
         None,
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.profile]
+    assert _reason(running, candidate) == "the profile changed"
 
 
 def test_memory_value_change_reports_memory() -> None:
@@ -116,14 +120,14 @@ def test_memory_value_change_reports_memory() -> None:
         "env-abc.self-tok",
         None,
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.memory]
+    assert _reason(running, candidate) == "the memory limit changed"
 
 
 def test_added_service_reports_services() -> None:
     # TS-02-03: a candidate adding/changing a catalog service (+ its expose ports) → `services`.
     running = _compose({"services": ["postgres"]})
     candidate = _compose({"services": [{"use": "minio", "expose": [9000]}, "postgres"]})
-    assert _deltas(running, candidate) == [RestartDeltaField.services]
+    assert _reason(running, candidate) == "the service sidecars changed"
 
 
 def test_added_app_port_reports_ports() -> None:
@@ -137,7 +141,7 @@ def test_added_app_port_reports_ports() -> None:
             ]
         }
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.ports]
+    assert _reason(running, candidate) == "the exposed ports changed"
 
 
 def test_changed_named_secret_reports_secrets() -> None:
@@ -146,14 +150,14 @@ def test_changed_named_secret_reports_secrets() -> None:
     candidate = _compose(
         {"secrets": {"OPENAI_API_KEY": "openai-api-key", "EXTRA": "github-rw"}}
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.secrets]
+    assert _reason(running, candidate) == "the secret mappings changed"
 
 
 def test_changed_github_level_reports_github() -> None:
     # TS-02-06: github projection appears/disappears → `github`.
     running = _compose({"capabilities": {"github": "rw"}})
     candidate = _compose({"capabilities": {"github": "none"}})
-    assert _deltas(running, candidate) == [RestartDeltaField.github]
+    assert _reason(running, candidate) == "the GitHub access changed"
 
 
 # --- CT-05 negatives: non-composition edits report NOTHING ------------------------------
@@ -174,7 +178,7 @@ def test_non_composition_edits_report_no_delta() -> None:
             ],
         }
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_instructions_text_change_reports_no_delta() -> None:
@@ -208,7 +212,7 @@ def test_instructions_text_change_reports_no_delta() -> None:
 
     running = _compose_instructions("original guidance")
     candidate = _compose_instructions("rewritten guidance")
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_run_kubecoder_mount_reports_no_delta() -> None:
@@ -231,7 +235,7 @@ def test_run_kubecoder_mount_reports_no_delta() -> None:
     ]
 
     assert _running_fp(composed) == _running_fp(without)
-    assert _deltas(composed, without) == []
+    assert _reason(composed, without) is None
 
 
 def test_self_action_token_diff_reports_no_delta() -> None:
@@ -255,7 +259,7 @@ def test_self_action_token_diff_reports_no_delta() -> None:
         running.secret["stringData"]["selfActionToken"]
         != candidate.secret["stringData"]["selfActionToken"]
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_environment_name_diff_reports_no_delta() -> None:
@@ -277,7 +281,7 @@ def test_environment_name_diff_reports_no_delta() -> None:
     candidate_env = {e["name"]: e for e in candidate.pod["spec"]["containers"][0]["env"]}
     assert running_env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "old-name"
     assert candidate_env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "new-name"
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_packages_only_diff_reports_no_delta_by_construction() -> None:
@@ -286,7 +290,7 @@ def test_packages_only_diff_reports_no_delta_by_construction() -> None:
     # produces no fingerprint delta by construction.
     running = _compose({"packages": []})
     candidate = _compose({"packages": ["jq", "ripgrep"]})
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_offload_only_diff_reports_no_delta() -> None:
@@ -297,7 +301,7 @@ def test_offload_only_diff_reports_no_delta() -> None:
     candidate = _compose(
         {"ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]}
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 # --- D2 value-based compare: canonicalisation-equivalent quantities = NO delta ----------
@@ -332,7 +336,7 @@ def test_canonicalisation_equivalent_resources_report_no_delta() -> None:
         running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
 
-    assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
+    assert compute_restart_reason(running_fp, _candidate_fp(candidate)) is None
 
 
 def test_cpu_value_change_reports_profile() -> None:
@@ -363,7 +367,7 @@ def test_cpu_value_change_reports_profile() -> None:
         "env-abc.self-tok",
         None,
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.profile]
+    assert _reason(running, candidate) == "the profile changed"
 
 
 # --- ordering normalisation -------------------------------------------------------------
@@ -391,7 +395,7 @@ def test_ordering_is_normalised_before_compare() -> None:
             "secrets": {"EXTRA": "github-rw", "OPENAI_API_KEY": "openai-api-key"},
         }
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 # --- noise exclusion: control port / control token / GH_TOKEN never in ports/secrets ----
@@ -427,7 +431,7 @@ def test_full_composition_change_reports_multiple_deltas() -> None:
             "capabilities": {"github": "none"},
         }
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.github, RestartDeltaField.ports]
+    assert _reason(running, candidate) == "the exposed ports and the GitHub access changed"
 
 
 # --- tool-aware fingerprint (slice 023, D6; CT-10/11) ----------------------------------
@@ -450,14 +454,14 @@ def test_unchanged_tool_yields_no_delta() -> None:
     # TS-06-01: a running pod and candidate with the SAME tool content → no delta.
     running = _compose({"tools": [_tool()]})
     candidate = _compose({"tools": [_tool()]})
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_tool_image_change_reports_tools_only() -> None:
     # TS-06-02: differ only in a tool's image → `tools` (and only `tools`).
     running = _compose({"tools": [_tool()]})
     candidate = _compose({"tools": [_tool(image="registry:5000/buildtool:v2")]})
-    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+    assert _reason(running, candidate) == "the tool sidecars changed"
 
 
 def test_tool_workingdir_and_env_changes_report_tools() -> None:
@@ -470,7 +474,7 @@ def test_tool_workingdir_and_env_changes_report_tools() -> None:
         {"env": [{"name": "LOG", "value": "debug"}]},
     ):
         candidate = _compose({"tools": [_tool(**override)]})
-        assert _deltas(running, candidate) == [RestartDeltaField.tools], override
+        assert _reason(running, candidate) == "the tool sidecars changed", override
 
 
 def test_composed_daemon_command_is_not_a_fingerprint_member() -> None:
@@ -487,14 +491,14 @@ def test_composed_daemon_command_is_not_a_fingerprint_member() -> None:
     tool_init["command"] = ["cat"]  # the pre-125 keep-alive
     tool_init["tty"] = True
     candidate = _compose({"tools": [_tool()]})
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_tool_resources_change_reports_tools() -> None:
     # TS-06-02: a genuine tool resources change → `tools`.
     running = _compose({"tools": [_tool(resources={"limits": {"memory": "1Gi"}})]})
     candidate = _compose({"tools": [_tool(resources={"limits": {"memory": "2Gi"}})]})
-    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+    assert _reason(running, candidate) == "the tool sidecars changed"
 
 
 def test_tool_resources_canonicalisation_equivalent_yields_no_delta() -> None:
@@ -506,7 +510,7 @@ def test_tool_resources_canonicalisation_equivalent_yields_no_delta() -> None:
     candidate = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "4096Mi", "cpu": "1000m"}})]}
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def _mirror_limits_into_requests(pod: dict[str, Any]) -> None:
@@ -537,13 +541,13 @@ def test_tool_requests_ignored_entirely_yields_no_delta() -> None:
     running_fp = fingerprint(
         candidate.pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
-    assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
+    assert compute_restart_reason(running_fp, _candidate_fp(candidate)) is None
 
     # ...but a genuinely different LIMIT still reports a `tools` delta (limits are what is compared)
     bigger = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "1Gi", "cpu": "500m"}})]}
     )
-    assert compute_restart_deltas(running_fp, _candidate_fp(bigger)) == [RestartDeltaField.tools]
+    assert compute_restart_reason(running_fp, _candidate_fp(bigger)) == "the tool sidecars changed"
 
 
 def test_prezeroing_running_pod_yields_no_delta_against_zeroed_candidate() -> None:
@@ -563,7 +567,7 @@ def test_prezeroing_running_pod_yields_no_delta_against_zeroed_candidate() -> No
     running_fp = fingerprint(
         running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
-    assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
+    assert compute_restart_reason(running_fp, _candidate_fp(candidate)) is None
 
 
 def test_tool_explicit_different_requests_yields_no_delta() -> None:
@@ -582,25 +586,25 @@ def test_tool_explicit_different_requests_yields_no_delta() -> None:
             ]
         }
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_added_tool_reports_tools_not_services() -> None:
     # TS-06-03: a candidate adding a tool relative to the running pod → `tools`, NOT `services`.
     running = _compose({"tools": []})
     candidate = _compose({"tools": [_tool()]})
-    deltas = _deltas(running, candidate)
-    assert RestartDeltaField.tools in deltas
-    assert RestartDeltaField.services not in deltas
+    reason = _reason(running, candidate)
+    assert "the tool sidecars" in reason
+    assert "the service sidecars" not in reason
 
 
 def test_removed_tool_reports_tools_not_services() -> None:
     # TS-06-03: a candidate removing a tool → `tools`, NOT `services`.
     running = _compose({"tools": [_tool()]})
     candidate = _compose({"tools": []})
-    deltas = _deltas(running, candidate)
-    assert RestartDeltaField.tools in deltas
-    assert RestartDeltaField.services not in deltas
+    reason = _reason(running, candidate)
+    assert "the tool sidecars" in reason
+    assert "the service sidecars" not in reason
 
 
 def test_catalog_service_expose_change_reports_services_not_tools() -> None:
@@ -612,9 +616,9 @@ def test_catalog_service_expose_change_reports_services_not_tools() -> None:
     candidate = _compose(
         {"services": [{"use": "minio", "expose": [9000, 9001]}], "tools": [_tool()]}
     )
-    deltas = _deltas(running, candidate)
-    assert RestartDeltaField.services in deltas
-    assert RestartDeltaField.tools not in deltas
+    reason = _reason(running, candidate)
+    assert "the service sidecars" in reason
+    assert "the tool sidecars" not in reason
 
 
 def test_tool_annotation_order_independent() -> None:
@@ -624,7 +628,7 @@ def test_tool_annotation_order_independent() -> None:
     tool_b = _tool(name="beta")
     running = _compose({"tools": [tool_a, tool_b]})
     candidate = _compose({"tools": [tool_b, tool_a]})
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_expose_delta_clears_after_create_service_reconcile() -> None:
@@ -650,7 +654,7 @@ def test_expose_delta_clears_after_create_service_reconcile() -> None:
     before_fp = fingerprint(
         candidate.pod, running_service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
-    assert compute_restart_deltas(before_fp, candidate_fp) == [RestartDeltaField.services]
+    assert compute_restart_reason(before_fp, candidate_fp) == "the service sidecars changed"
 
     # Reconcile in place via create_service (the running Service already exists).
     core = FakeCoreV1()
@@ -667,7 +671,7 @@ def test_expose_delta_clears_after_create_service_reconcile() -> None:
     after_fp = fingerprint(
         candidate.pod, reconciled, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
-    assert compute_restart_deltas(after_fp, candidate_fp) == []
+    assert compute_restart_reason(after_fp, candidate_fp) is None
 
 
 def test_composed_pod_stamps_tool_annotation() -> None:
@@ -704,7 +708,7 @@ def test_parity_home_only_diff_yields_no_tools_delta() -> None:
                 e["value"] = "/home/someone-else"
                 changed = True
     assert changed  # sanity: the tool sidecar really carried a parity HOME to mutate
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_author_tool_env_diff_still_reports_tools() -> None:
@@ -718,7 +722,7 @@ def test_author_tool_env_diff_still_reports_tools() -> None:
             i for i in composed.pod["spec"]["initContainers"] if i["name"] == "buildtool"
         )
         assert any(e["name"] == "HOME" for e in tool["env"])
-    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+    assert _reason(running, candidate) == "the tool sidecars changed"
 
 
 def test_tool_parity_volume_mounts_are_not_fingerprint_members() -> None:
@@ -734,7 +738,7 @@ def test_tool_parity_volume_mounts_are_not_fingerprint_members() -> None:
         if init["name"] == "buildtool":
             init["volumeMounts"] = [m for m in init["volumeMounts"] if m["name"] == "work"]
     assert _running_fp(composed) == _running_fp(without)
-    assert _deltas(composed, without) == []
+    assert _reason(composed, without) is None
 
 
 # --- slice 088: the tool-sidecar platform env block is FINGERPRINTED (CT-09) ------------
@@ -756,7 +760,7 @@ def test_pre_block_pod_reports_tools_delta_the_migration_path() -> None:
         init["env"] = [e for e in init["env"] if not e["name"].startswith("KUBECODER_")]
         stripped = len(init["env"]) < before
     assert stripped  # sanity: the tool sidecar really carried the block to strip
-    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+    assert _reason(running, candidate) == "the tool sidecars changed"
 
 
 def test_rename_reports_no_delta_for_env_with_tool() -> None:
@@ -765,7 +769,7 @@ def test_rename_reports_no_delta_for_env_with_tool() -> None:
     # dev container, whose KUBECODER_* env the `env` member filters out as platform-owned.
     running = _compose({"tools": [_tool()]})
     renamed = _compose({"tools": [_tool()]}, name="My Env")
-    assert _deltas(running, renamed) == []
+    assert _reason(running, renamed) is None
 
 
 # --- _FIXED_INITS shrink + the worker-ImageVolume migration (slice 057, D121) -----------
@@ -819,7 +823,7 @@ def test_legacy_worker_app_pod_triggers_one_time_services_delta() -> None:
     assert ("worker-app", ()) in running_fp.services
     assert ("worker-app", ()) not in candidate_fp.services
     # → a one-time services restart delta vs the fresh candidate
-    assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.services]
+    assert compute_restart_reason(running_fp, candidate_fp) == "the service sidecars changed"
 
 
 # --- slice 058: the shared_repos member (TS-06, CT-09/RE-01, M2) ------------------------
@@ -836,7 +840,7 @@ def test_adding_shared_repo_reports_shared_repos() -> None:
     # TS-06-01: running (no shared) vs candidate that ADDS a shared repo → [shared_repos].
     running = _compose()
     candidate = _compose({"repos": [_SHARED]})
-    assert _deltas(running, candidate) == [RestartDeltaField.shared_repos]
+    assert _reason(running, candidate) == "the shared repositories changed"
 
 
 def test_removing_or_toggling_shared_repo_reports_shared_repos() -> None:
@@ -845,15 +849,15 @@ def test_removing_or_toggling_shared_repo_reports_shared_repos() -> None:
     running = _compose({"repos": [_SHARED]})
     removed = _compose()
     toggled = _compose({"repos": [{**_SHARED, "shared": False}]})
-    assert _deltas(running, removed) == [RestartDeltaField.shared_repos]
-    assert _deltas(running, toggled) == [RestartDeltaField.shared_repos]
+    assert _reason(running, removed) == "the shared repositories changed"
+    assert _reason(running, toggled) == "the shared repositories changed"
 
 
 def test_identical_shared_set_reports_no_shared_repos() -> None:
     # TS-06-03: an unchanged shared set on both sides → no shared_repos delta.
     running = _compose({"repos": [_SHARED]})
     candidate = _compose({"repos": [_SHARED]})
-    assert RestartDeltaField.shared_repos not in _deltas(running, candidate)
+    assert _reason(running, candidate) is None
 
 
 def test_ordinary_extra_change_reports_no_shared_repos() -> None:
@@ -862,7 +866,7 @@ def test_ordinary_extra_change_reports_no_shared_repos() -> None:
     candidate = _compose(
         {"repos": [{"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}]}
     )
-    assert RestartDeltaField.shared_repos not in _deltas(running, candidate)
+    assert _reason(running, candidate) is None
 
 
 def test_no_annotation_both_sides_reports_no_shared_repos() -> None:
@@ -871,7 +875,7 @@ def test_no_annotation_both_sides_reports_no_shared_repos() -> None:
     running = _compose()
     candidate = _compose()
     assert _running_fp(running).shared_repos == frozenset()
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_shared_toggle_keeps_tools_classified_and_only_shared_differs() -> None:
@@ -885,7 +889,7 @@ def test_shared_toggle_keeps_tools_classified_and_only_shared_differs() -> None:
     # tools intact on both sides (not lost to the services classification)
     assert len(running_fp.tools) == 1 and running_fp.tools == candidate_fp.tools
     assert running_fp.services == candidate_fp.services  # the tool never leaked into services
-    assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.shared_repos]
+    assert compute_restart_reason(running_fp, candidate_fp) == "the shared repositories changed"
 
 
 # --- slice 083: the deployment stamp is INERT for the fingerprint (D156) ----------------
@@ -903,11 +907,11 @@ def test_stale_deployment_stamp_yields_no_restart_delta() -> None:
     assert (
         candidate.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION] == SAMPLE_DEPLOYMENT_ID
     )
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
     # A pre-slice pod (no stamp at all) against a stamped candidate is equally inert.
     del running.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION]
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_image_pull_policy_change_yields_no_delta() -> None:
@@ -943,7 +947,7 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
     assert candidate.pod["spec"]["containers"][0]["imagePullPolicy"] == "Always"
     assert running.pod != candidate.pod
 
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_fingerprint_has_exactly_nine_members() -> None:
@@ -961,6 +965,43 @@ def test_fingerprint_has_exactly_nine_members() -> None:
         "shared_repos",
         "env",
     ]
+
+
+# --- slice 064: the reason the differing members are reported as (R4) -------------------
+
+
+def test_every_fingerprint_member_has_a_reason_phrase() -> None:
+    # The reason is built by walking RESTART_REASON_PHRASES, so a member added to the fingerprint
+    # without a phrase is not a rendering bug — it is a member that can NEVER be reported: the
+    # env would 409 on every safe-sync with a reason naming everything but the actual change.
+    # Pin the two sides equal, in order, so the next member fails here and not in production.
+    assert list(RESTART_REASON_PHRASES) == [f.name for f in fields(RestartFingerprint)]
+
+
+def test_reason_names_only_the_changed_classes_and_never_a_manifest_value() -> None:
+    # Class-level prose (the slice's ruling): one phrase per differing member, joined into a
+    # sentence — and NO interpolated manifest value, which is what keeps the line length-bounded.
+    running = _compose()
+    candidate = _compose(
+        {
+            "ports": [{"name": "api", "port": 8080, "type": "http"}],
+            "secrets": {"TOKEN": "openai_api_key"},
+        }
+    )
+    reason = _reason(running, candidate)
+    assert reason == "the exposed ports and the secret mappings changed"
+    assert "8080" not in reason and "openai_api_key" not in reason
+
+
+def test_longest_reason_is_the_whole_vocabulary_and_stays_short() -> None:
+    # The bound consumers size themselves against: every member changed at once. It is a real
+    # sentence over the closed vocabulary, not a synthetic figure, and it stays a fraction of the
+    # bot's 4096-char Telegram budget (bot/tests/test_render.py measures the rendered line).
+    longest = longest_restart_reason()
+    assert longest.endswith(" changed")
+    for phrase in RESTART_REASON_PHRASES.values():
+        assert phrase in longest
+    assert len(longest) == 192
 
 
 # --- slice 102: the merged plain-`env` member (R5, D167) --------------------------------
@@ -1066,7 +1107,7 @@ def test_post_release_steady_state_reports_no_env_delta() -> None:
         ("KEYCLOAK_REALM", "homelab"),
         ("KEYCLOAK_URL", "https://keycloak.home"),
     )
-    assert compute_restart_deltas(_live_fp(running), _candidate_fp(candidate)) == []
+    assert compute_restart_reason(_live_fp(running), _candidate_fp(candidate)) is None
 
 
 def test_empty_valued_env_reads_the_same_from_composed_and_live_shapes() -> None:
@@ -1102,14 +1143,14 @@ def test_pre_slice_pod_against_shipped_profile_reports_env() -> None:
     running = _compose_env(None)
     candidate = _compose_env(_PROFILE_ENV)
     assert _running_fp(running).env == ()
-    assert _deltas(running, candidate) == [RestartDeltaField.env]
+    assert _reason(running, candidate) == "the environment variables changed"
 
 
 def test_manifest_env_value_change_reports_env_only() -> None:
     # R5: a manifest `env` VALUE edit → exactly the `env` delta, and no other member moves.
     running = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
     candidate = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "prod"}]})
-    assert _deltas(running, candidate) == [RestartDeltaField.env]
+    assert _reason(running, candidate) == "the environment variables changed"
 
 
 def test_manifest_env_entry_added_and_removed_reports_env() -> None:
@@ -1119,8 +1160,8 @@ def test_manifest_env_entry_added_and_removed_reports_env() -> None:
         _PROFILE_ENV,
         {"env": [{"name": "APP_MODE", "value": "dev"}, {"name": "LOG", "value": "debug"}]},
     )
-    assert _deltas(one, two) == [RestartDeltaField.env]  # added
-    assert _deltas(two, one) == [RestartDeltaField.env]  # removed
+    assert _reason(one, two) == "the environment variables changed"  # added
+    assert _reason(two, one) == "the environment variables changed"  # removed
 
 
 def test_profile_env_change_with_unchanged_manifest_reports_env() -> None:
@@ -1135,7 +1176,7 @@ def test_profile_env_change_with_unchanged_manifest_reports_env() -> None:
         [{"name": "KEYCLOAK_URL", "value": "https://keycloak.other"}, _PROFILE_ENV[1]],
         overrides,
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.env]
+    assert _reason(running, candidate) == "the environment variables changed"
 
 
 def test_reordered_manifest_env_reports_no_delta() -> None:
@@ -1143,7 +1184,7 @@ def test_reordered_manifest_env_reports_no_delta() -> None:
     pairs = [{"name": "APP_MODE", "value": "dev"}, {"name": "LOG", "value": "debug"}]
     running = _compose_env(_PROFILE_ENV, {"env": pairs})
     candidate = _compose_env(_PROFILE_ENV, {"env": list(reversed(pairs))})
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def test_platform_env_block_is_not_in_the_env_member() -> None:
@@ -1178,7 +1219,7 @@ def test_name_in_both_env_and_secrets_lands_in_both_members_with_no_delta() -> N
     fp = _running_fp(running)
     assert ("OPENAI_API_KEY", "plain-value") in fp.env
     assert ("OPENAI_API_KEY", "openai-api-key") in fp.secrets
-    assert _deltas(running, candidate) == []
+    assert _reason(running, candidate) is None
 
 
 def _to_model(value: Any) -> Any:
@@ -1276,7 +1317,7 @@ def test_empty_valued_tool_env_reports_no_tools_delta() -> None:
     # side (a vacuous empty==empty pass proves nothing).
     live_tool_env = dict(dict(dict(_live_fp(composed).tools)["buildtool"])["env"])
     assert live_tool_env["FOO"] == ""
-    assert compute_restart_deltas(_live_fp(composed), _candidate_fp(composed)) == []
+    assert compute_restart_reason(_live_fp(composed), _candidate_fp(composed)) is None
 
 
 def test_tool_valuefrom_env_still_fingerprinted_no_valuefrom_filter() -> None:

@@ -63,7 +63,6 @@ from kubecoder_contracts import (
     RepoItem,
     RepoSyncOutcome,
     RepoSyncResult,
-    RestartDeltaField,
     SambaCapability,
     ScoredRepoItem,
     SessionMode,
@@ -600,13 +599,13 @@ def make_sync_result(
     *,
     mode: SyncMode = SyncMode.safe_sync,
     repos: list[RepoSyncResult] | None = None,
-    restart_needed: list[RestartDeltaField] | None = None,
+    restart_reason: str | None = None,
     restart_performed: bool = False,
 ) -> SyncResult:
     return SyncResult(
         mode=mode,
         repos=repos if repos is not None else [],
-        restart_needed=restart_needed if restart_needed is not None else [],
+        restart_reason=restart_reason,
         restart_performed=restart_performed,
     )
 
@@ -615,14 +614,14 @@ def synced_repo(path: str = "DesignAssistant") -> RepoSyncResult:
     return RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned)
 
 
-def restart_required_error(deltas: list[RestartDeltaField]) -> ControllerError:
-    """A ``409 restart-required`` carrying the detected deltas under the problem body's
-    ``restartNeeded`` extension member — mirrors :func:`admission_error`."""
+def restart_required_error(reason: str) -> ControllerError:
+    """A ``409 restart-required`` carrying the controller's prose reason under the problem body's
+    ``restartReason`` extension member — mirrors :func:`admission_error`."""
     problem = Problem(
         type="restart-required",
         title="restart needed",
         status=409,
-        restartNeeded=[d.value for d in deltas],
+        restartReason=reason,
     )
     return ControllerError(409, problem)
 

@@ -48,7 +48,7 @@ from kubecoder_controller.podcomposer import (
     validate_shared_repos,
 )
 from kubecoder_controller.restart_fingerprint import (
-    compute_restart_deltas,
+    compute_restart_reason,
     fingerprint,
     fingerprint_from_composed,
 )
@@ -3633,7 +3633,7 @@ def test_kaniko_env_fingerprint_stable() -> None:
         composed.pod, composed.service, catalog_secret_name=CATALOG_SECRET, dev_container_name="dev"
     )
     candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET)
-    assert compute_restart_deltas(running, candidate) == []
+    assert compute_restart_reason(running, candidate) is None
 
 
 # --- RE-01: a bash toolchain's channel entry resolves to the defaults object -----------

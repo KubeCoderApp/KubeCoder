@@ -107,7 +107,6 @@ from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .sync import (
     RepoSyncOutcome,
     RepoSyncResult,
-    RestartDeltaField,
     SyncMode,
     SyncRequest,
     SyncResult,
@@ -234,7 +233,6 @@ __all__ = [
     # sync
     "RepoSyncOutcome",
     "RepoSyncResult",
-    "RestartDeltaField",
     "SyncMode",
     "SyncRequest",
     "SyncResult",

@@ -18,7 +18,6 @@ from kubecoder_contracts import (
     Port,
     PortType,
     Problem,
-    RestartDeltaField,
     ServiceStatus,
     SessionState,
     SetupStatus,
@@ -28,6 +27,12 @@ from kubecoder_contracts import (
     TunnelState,
     TunnelStatus,
 )
+
+# The bot's byte budget for the restart reason is measured against the CONTROLLER's own closed
+# vocabulary, not a copy of it — the controller is already a dev-group dependency here (the
+# cross-app suite drives its real ASGI app), and a literal would drift the moment a
+# restart-fingerprint member is added.
+from kubecoder_controller.restart_fingerprint import longest_restart_reason
 
 from .conftest import (
     dead_weight_issue,
@@ -1239,7 +1244,7 @@ def test_sync_views_head_with_label() -> None:  # TS-02-07
     result = make_sync_result(repos=[synced_repo("DesignAssistant")])
     assert "My Env" in render.sync_result_view("e-1", "My Env", result).text
     assert "My Env" in render.sync_outcomes_report("e-1", "My Env", result).text
-    dialog = render.sync_restart_dialog("e-1", "My Env", [RestartDeltaField.services])
+    dialog = render.sync_restart_dialog("e-1", "My Env", "the service sidecars changed")
     assert "My Env" in dialog.text
     assert cb(render.CB_ENV, "e-1") in _flat_data(dialog)  # back still keyed on env_id
 
@@ -1949,7 +1954,8 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.session_detail("e-1", "0", make_session("claude"), now=_NOW),  # detail back
         render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
         render.session_clear_confirm("e-1", "0", "claude"),  # session clear-confirm cancel
-        render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),  # sync-restart back
+        # sync-restart dialog « Back
+        render.sync_restart_dialog("e-1", "e-1", "the service sidecars changed"),
         render.sync_result_view(
             "e-1", "e-1", make_sync_result(repos=[synced_repo()])
         ),  # sync-result back
@@ -2006,7 +2012,7 @@ def test_back_button_navigation_targets() -> None:  # BT-04
             cb(render.CB_SESSIONS, "e-1"),
         ),
         (
-            render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),
+            render.sync_restart_dialog("e-1", "e-1", "the service sidecars changed"),
             cb(render.CB_ENV, "e-1"),
         ),
         (
@@ -2046,14 +2052,14 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.session_stop_confirm("e-1", "0", "claude"),
         render.session_clear_confirm("e-1", "0", "claude"),
         render.sync_restart_dialog(
-            "e-1", "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
+            "e-1", "e-1", "the service sidecars and the exposed ports changed"
         ),
         render.sync_result_view(
             "e-1",
             "e-1",
             make_sync_result(
                 repos=[synced_repo("LibC")],
-                restart_needed=[RestartDeltaField.secrets],
+                restart_reason="the secret mappings changed",
             ),
         ),
         render.issues_notification(
@@ -2503,37 +2509,25 @@ def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01
         assert not any(d == sync or d.startswith(sync + ":") for d in data)
 
 
-def test_sync_restart_dialog_three_options_and_field_classes() -> None:  # TS-01-03 / BT-02
+def test_sync_restart_dialog_three_options_and_the_reason() -> None:  # TS-01-03 / BT-02
     msg = render.sync_restart_dialog(
-        "e-1", "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
+        "e-1", "e-1", "the service sidecars and the exposed ports changed"
     )
     data = _flat_data(msg)
     assert cb(render.CB_SYNC_RESTART, "e-1") in data
     assert cb(render.CB_SYNC_ONLY, "e-1") in data
     assert cb(render.CB_ENV, "e-1") in data  # abort → back to the env detail
-    # the humanized field classes for services + ports are named, plus a restart statement
-    assert "services / sidecars" in msg.text
-    assert "exposed ports" in msg.text
+    # the controller's reason is stated as sent, plus a restart statement of the bot's own
+    assert "the service sidecars and the exposed ports changed" in msg.text
     assert "restart" in msg.text.lower()
 
 
-def test_sync_restart_dialog_accepts_raw_string_slugs() -> None:  # TS-01-04 / M-1 (409 path)
-    # On the 409 path the deltas arrive as raw `str` (read off problem.model_extra), not the
-    # RestartDeltaField enum — the dialog must handle both. A known slug humanizes; an unknown
-    # one renders as itself, no crash.
-    msg = render.sync_restart_dialog("e-1", "e-1", ["secrets", "future-thing"])
-    assert "secret mappings" in msg.text  # known slug, humanized from a plain str
-    assert "future-thing" in msg.text  # unknown/future slug renders as itself
-
-
-def test_every_restart_delta_field_has_a_humanized_label() -> None:
-    # `_humanize_delta`'s fallback (the test above) makes a stale map INVISIBLE: a class the
-    # controller reports but the map lacks renders as its raw slug instead of failing. That is
-    # correct for a *future* slug from a newer controller (REQ-12), but it also let
-    # `shared-repos` ship unlabelled from the slice that added it to the enum. Pin the classes
-    # this bot's own contracts declare, so the next addition fails here and not in Telegram.
-    unlabelled = [f.value for f in RestartDeltaField if f.value not in render._DELTA_LABEL]
-    assert unlabelled == []
+def test_sync_restart_dialog_escapes_the_reason() -> None:  # M-1 (409 path)
+    # The reason is a free string off the 409 problem body, so it reaches the renderer unvalidated
+    # and must be HTML-escaped like every other wire field the bot prints — Telegram parses the
+    # message as HTML and an unescaped `<` breaks the whole send, not just the line.
+    msg = render.sync_restart_dialog("e-1", "e-1", "<b>the profile</b> changed")
+    assert "&lt;b&gt;the profile&lt;/b&gt; changed" in msg.text
 
 
 def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
@@ -2544,13 +2538,12 @@ def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
             synced_repo("LibB"),
             synced_repo("LibC"),
         ],
-        restart_needed=[],
     )
     msg = render.sync_result_view("e-1", "e-1", result)
     for path in ("DesignAssistant", "LibA", "LibB", "LibC"):
         assert path in msg.text
     assert msg.text.count("cloned") == 4  # every listed repo is a cloned checkout
-    assert "Left unapplied" not in msg.text  # restart_needed empty → no unapplied line
+    assert "Left unapplied" not in msg.text  # no restart reason → no unapplied line
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
 
 
@@ -2558,20 +2551,19 @@ def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-
     result = make_sync_result(
         mode=SyncMode.partial_sync,
         repos=[synced_repo("DesignAssistant")],
-        restart_needed=[RestartDeltaField.secrets, RestartDeltaField.memory],
+        restart_reason="the memory limit and the secret mappings changed",
     )
     msg = render.sync_result_view("e-1", "e-1", result)
     assert "DesignAssistant" in msg.text
     assert "Left unapplied" in msg.text
-    assert "secret mappings" in msg.text  # humanized field classes for secrets + memory
-    assert "memory" in msg.text
+    assert "the memory limit and the secret mappings changed" in msg.text
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
 
 
 def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (BT-04)
     # An empty repos list renders a short "nothing needed cloning" fallback line rather than an
     # empty body — sync is clone-only, so an empty result means every checkout was already present.
-    msg = render.sync_result_view("e-1", "e-1", make_sync_result(repos=[], restart_needed=[]))
+    msg = render.sync_result_view("e-1", "e-1", make_sync_result(repos=[]))
     assert msg.text.strip() != ""
     assert "Nothing to clone" in msg.text
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
@@ -2611,41 +2603,67 @@ def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None: 
     assert partial.text.splitlines()[1:] == report.text.splitlines()[1:]
 
 
-def test_tool_restart_delta_humanizes_to_tool_sidecars() -> None:  # BT-03
-    # The new tools delta class renders as "tool sidecars" in both the restart-needed dialog and
-    # the sync-result "Left unapplied" line, distinct from the "services / sidecars" entry.
-    dialog = render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.tools])
-    assert "tool sidecars" in dialog.text
-    result = make_sync_result(
-        mode=SyncMode.partial_sync,
-        repos=[synced_repo("DesignAssistant")],
-        restart_needed=[RestartDeltaField.tools],
-    )
-    view = render.sync_result_view("e-1", "e-1", result)
-    assert "Left unapplied" in view.text
-    assert "tool sidecars" in view.text
-
-
-def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
-    # A pathological SyncResult — 30 cloned repos, each with a multi-thousand-char path, plus
-    # every restart-delta unapplied — renders under Telegram's 4096-char limit for BOTH the
-    # partial-sync view and the full-sync follow-up, shows "… and N more", and the two views
-    # render byte-identical per-repo bodies.
-    repos = [synced_repo(f"repo-{i}/" + "p" * 5000) for i in range(30)]
-    restart_needed = list(RestartDeltaField)
-    partial = render.sync_result_view(
+def test_the_reason_reaches_both_sync_surfaces_unrewritten() -> None:  # BT-03
+    # The same prose renders in the restart-needed dialog and in the sync-result "Left unapplied"
+    # line: the bot has one vocabulary — the controller's — and never a second rendering of it.
+    reason = "the tool sidecars changed"
+    assert reason in render.sync_restart_dialog("e-1", "e-1", reason).text
+    view = render.sync_result_view(
         "e-1",
         "e-1",
         make_sync_result(
-            mode=SyncMode.partial_sync, repos=repos, restart_needed=restart_needed
+            mode=SyncMode.partial_sync,
+            repos=[synced_repo("DesignAssistant")],
+            restart_reason=reason,
         ),
+    )
+    assert "Left unapplied" in view.text
+    assert reason in view.text
+
+
+def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 (R4)
+    # The measured counterpart of render.py's _SYNC_PATH_BUDGET preamble, in the
+    # test_env_detail_worst_case_* family's style: the view's largest reachable shape is
+    # _SYNC_REPO_CAP repos at the full path budget (no "… and N more" tail — that line is shorter
+    # than the cloned line it replaces), a max-length env id heading it, and the longest reason the
+    # controller can produce. The reason comes from the CONTROLLER's own vocabulary rather than a
+    # literal copy, so growing that vocabulary moves this number instead of silently eating the
+    # headroom the "no clamp needed" argument rests on.
+    reason = longest_restart_reason()
+    assert len(reason) == 192  # the closed vocabulary joined, every member changed at once
+    msg = render.sync_result_view(
+        "e-1",
+        "e" * 63,  # RFC 1123 bounds a controller-minted env id
+        make_sync_result(
+            mode=SyncMode.partial_sync,
+            repos=[synced_repo("p" * 200) for _ in range(render._SYNC_REPO_CAP)],
+            restart_reason=reason,
+        ),
+    )
+    assert "… and" not in msg.text  # exactly at the cap: every repo listed, no summarizing tail
+    assert reason in msg.text  # the whole reason renders — unclamped, which is the claim
+    # Exact, not merely `< 4096`: this IS the maximum, so a regression eating the headroom
+    # stays visible rather than silently drawing it down.
+    assert len(msg.text) == 1787
+    assert len(msg.text) < 4096
+
+
+def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
+    # A pathological SyncResult — 30 cloned repos, each with a multi-thousand-char path, plus the
+    # longest reason the controller's vocabulary can produce — renders under Telegram's 4096-char
+    # limit for BOTH the partial-sync view and the full-sync follow-up, shows "… and N more", and
+    # the two views render byte-identical per-repo bodies.
+    repos = [synced_repo(f"repo-{i}/" + "p" * 5000) for i in range(30)]
+    reason = longest_restart_reason()
+    partial = render.sync_result_view(
+        "e-1",
+        "e-1",
+        make_sync_result(mode=SyncMode.partial_sync, repos=repos, restart_reason=reason),
     )
     report = render.sync_outcomes_report(
         "e-1",
         "e-1",
-        make_sync_result(
-            mode=SyncMode.full_sync, repos=repos, restart_needed=restart_needed
-        ),
+        make_sync_result(mode=SyncMode.full_sync, repos=repos, restart_reason=reason),
     )
     assert len(partial.text) < 4096
     assert len(report.text) < 4096

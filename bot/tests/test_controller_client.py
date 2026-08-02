@@ -514,7 +514,7 @@ def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
             json={
                 "mode": "safe-sync",
                 "repos": [{"path": "DesignAssistant", "outcome": "cloned"}],
-                "restartNeeded": [],
+                "restartReason": None,
                 "restartPerformed": False,
             },
         )
@@ -526,7 +526,7 @@ def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
     assert b'"mode":"safe-sync"' in seen["body"]  # the mode is sent explicitly
     assert result.mode == SyncMode.safe_sync
     assert [r.path for r in result.repos] == ["DesignAssistant"]
-    assert result.restart_needed == []
+    assert result.restart_reason is None
 
 
 def test_sync_full_sends_non_default_mode() -> None:  # TS-03-02
@@ -536,7 +536,12 @@ def test_sync_full_sends_non_default_mode() -> None:  # TS-03-02
         seen["body"] = request.content
         return httpx.Response(
             200,
-            json={"mode": "full-sync", "repos": [], "restartNeeded": [], "restartPerformed": True},
+            json={
+                "mode": "full-sync",
+                "repos": [],
+                "restartReason": None,
+                "restartPerformed": True,
+            },
         )
 
     result = asyncio.run(_client(handler).sync_environment("e-1", SyncMode.full_sync))
@@ -544,7 +549,7 @@ def test_sync_full_sends_non_default_mode() -> None:  # TS-03-02
     assert result.restart_performed is True
 
 
-def test_sync_restart_required_raises_carrying_deltas() -> None:  # TS-03-03 / BT-05 / D-Q3
+def test_sync_restart_required_raises_carrying_the_reason() -> None:  # TS-03-03 / BT-05 / D-Q3
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
@@ -552,7 +557,7 @@ def test_sync_restart_required_raises_carrying_deltas() -> None:  # TS-03-03 / B
                 "type": "restart-required",
                 "title": "restart needed",
                 "status": 409,
-                "restartNeeded": ["services", "ports"],
+                "restartReason": "the service sidecars and the exposed ports changed",
             },
             headers={"content-type": "application/problem+json"},
         )
@@ -563,5 +568,7 @@ def test_sync_restart_required_raises_carrying_deltas() -> None:  # TS-03-03 / B
     except ControllerError as exc:
         assert exc.status == 409
         assert exc.problem.type == "restart-required"
-        # the deltas ride the problem body's extension members
-        assert (exc.problem.model_extra or {}).get("restartNeeded") == ["services", "ports"]
+        # the reason rides the problem body's extension members
+        assert (exc.problem.model_extra or {}).get("restartReason") == (
+            "the service sidecars and the exposed ports changed"
+        )

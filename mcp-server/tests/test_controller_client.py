@@ -147,13 +147,17 @@ def test_sync_posts_mode_and_parses_result() -> None:
         seen["body"] = request.content
         return httpx.Response(
             200,
-            json={"mode": "full-sync", "repos": [], "restartNeeded": [], "restartPerformed": True},
+            json={"mode": "full-sync", "repos": [], "restartReason": "the profile changed",
+                  "restartPerformed": True},
         )
 
     result = asyncio.run(make_client(handler).sync_environment("e-1", SyncMode.full_sync))
     assert seen["url"] == "http://controller:8080/environments/e-1/sync"
     assert b'"mode":"full-sync"' in seen["body"]
     assert result.restart_performed is True
+    # The reason means DETECTED, not unapplied: a full-sync performed the restart and still says
+    # what needed one, so an MCP client reading the structured result learns why its env bounced.
+    assert result.restart_reason == "the profile changed"
 
 
 def test_sync_restart_required_raises() -> None:
@@ -161,7 +165,7 @@ def test_sync_restart_required_raises() -> None:
         return httpx.Response(
             409,
             json={"type": "restart-required", "title": "restart needed", "status": 409,
-                  "restartNeeded": ["ports"]},
+                  "restartReason": "the exposed ports changed"},
             headers={"content-type": "application/problem+json"},
         )
 

@@ -2,7 +2,9 @@
 
 Detect which manifest edits need a pod restart by reducing **both** the freshly-composed
 candidate and the running pod (+Service) to one small, fixed *restart fingerprint* and
-comparing member-by-member. The deltas are the set of differing field classes.
+comparing member-by-member. The differing members are named to the operator as prose — one phrase
+per member over the closed :data:`RESTART_REASON_PHRASES` vocabulary — and the members themselves
+never leave this module.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
 yielding exactly nine members (the only fields a manifest edit can change that require a pod
@@ -54,7 +56,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from kubecoder_contracts import RestartDeltaField, is_platform_env_name
+from kubecoder_contracts import is_platform_env_name
 
 from .live import _get
 from .podcomposer import (
@@ -447,27 +449,49 @@ def fingerprint_from_composed(
     )
 
 
-def compute_restart_deltas(
+# One phrase per fingerprint member — the CLOSED vocabulary the wire's restart reason is built
+# from, in :class:`RestartFingerprint`'s own declaration order (a test pins the two equal, so a
+# member added without a phrase here cannot silently become unreportable).
+#
+# Class-level prose: a phrase names the *class* of thing that changed and never interpolates a
+# manifest value (a port number, an overlay path, a service or secret name). That is what keeps the
+# rendered reason length-bounded, which the bot's Telegram 4096-char budget is measured against —
+# see :func:`longest_restart_reason`.
+RESTART_REASON_PHRASES: dict[str, str] = {
+    "profile": "the profile",
+    "memory": "the memory limit",
+    "services": "the service sidecars",
+    "ports": "the exposed ports",
+    "secrets": "the secret mappings",
+    "github": "the GitHub access",
+    "tools": "the tool sidecars",
+    "shared_repos": "the shared repositories",
+    "env": "the environment variables",
+}
+
+
+def _reason_sentence(phrases: list[str]) -> str:
+    if len(phrases) == 1:
+        return f"{phrases[0]} changed"
+    return f"{', '.join(phrases[:-1])} and {phrases[-1]} changed"
+
+
+def compute_restart_reason(
     running: RestartFingerprint, candidate: RestartFingerprint
-) -> list[RestartDeltaField]:
-    """The sorted set of differing fingerprint members (the restart-needed deltas)."""
-    deltas: list[RestartDeltaField] = []
-    if running.profile != candidate.profile:
-        deltas.append(RestartDeltaField.profile)
-    if running.services != candidate.services:
-        deltas.append(RestartDeltaField.services)
-    if running.ports != candidate.ports:
-        deltas.append(RestartDeltaField.ports)
-    if running.secrets != candidate.secrets:
-        deltas.append(RestartDeltaField.secrets)
-    if running.github != candidate.github:
-        deltas.append(RestartDeltaField.github)
-    if running.memory != candidate.memory:
-        deltas.append(RestartDeltaField.memory)
-    if running.tools != candidate.tools:
-        deltas.append(RestartDeltaField.tools)
-    if running.shared_repos != candidate.shared_repos:
-        deltas.append(RestartDeltaField.shared_repos)
-    if running.env != candidate.env:
-        deltas.append(RestartDeltaField.env)
-    return sorted(deltas)
+) -> str | None:
+    """Why a restart is needed, as prose over :data:`RESTART_REASON_PHRASES` — ``None`` when the
+    two fingerprints agree. The differing members themselves stay controller-internal: what
+    crosses the wire is what an operator reads."""
+    changed = [
+        phrase
+        for member, phrase in RESTART_REASON_PHRASES.items()
+        if getattr(running, member) != getattr(candidate, member)
+    ]
+    return _reason_sentence(changed) if changed else None
+
+
+def longest_restart_reason() -> str:
+    """The longest reason the closed vocabulary can produce (every member changed). It is the
+    bound a consumer with a size-limited surface measures itself against — the bot renders the
+    reason into a Telegram message capped at ~4096 chars and guards that budget with it."""
+    return _reason_sentence(list(RESTART_REASON_PHRASES.values()))

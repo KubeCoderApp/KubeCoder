@@ -1063,9 +1063,9 @@ async def _sync(
     except ControllerError as exc:
         if exc.problem.type != ProblemType.restart_required:
             raise
-        deltas = (exc.problem.model_extra or {}).get("restartNeeded", [])
+        reason = (exc.problem.model_extra or {}).get("restartReason", "")
         await send_or_edit(
-            context.bot, chat_id, render.sync_restart_dialog(env_id, label, deltas), message_id
+            context.bot, chat_id, render.sync_restart_dialog(env_id, label, reason), message_id
         )
         return
     await send_or_edit(
@@ -1126,7 +1126,7 @@ async def _sync_only(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """Sync only (no restart) → partial-sync. Render the result sub-view in place; the result
-    carries ``restart_needed``, so the view shows the 'left unapplied' line. The env is GETted
+    carries the ``restart_reason``, so the view shows the 'left unapplied' line. The env is GETted
     first to resolve the result view's display label (M2); a GET failure refuses with no sync
     fired. A ``ControllerError`` from the sync propagates to the outer ``_refuse``."""
     controller = _controller(context)
