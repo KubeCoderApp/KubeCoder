@@ -465,7 +465,7 @@ test('requestSync posts the mode and nothing else, for each of the three modes',
     const seen = {};
     const srv = await scriptedServer(
       200,
-      { mode, repos: [], restartNeeded: [], restartPerformed: false },
+      { mode, repos: [], restartReason: null, restartPerformed: false },
       seen
     );
     try {
@@ -505,7 +505,7 @@ test('requestSync returns the decoded sync result on a 200', async () => {
   const body = {
     mode: 'full-sync',
     repos: [{ path: 'Lib', outcome: 'cloned' }],
-    restartNeeded: ['ports', 'services'],
+    restartReason: 'the service sidecars and the exposed ports changed',
     restartPerformed: true,
   };
   const seen = {};
@@ -518,14 +518,14 @@ test('requestSync returns the decoded sync result on a 200', async () => {
   }
 });
 
-// CT-12 — the restart refusal reaches the caller as its slug, with the deltas intact.
-test('requestSync hands back the restart-required slug and its restartNeeded deltas', async () => {
+// CT-12 — the restart refusal reaches the caller as its slug, with the reason intact.
+test('requestSync hands back the restart-required slug and its restartReason', async () => {
   const problem = {
     type: 'restart-required',
     title: 'Restart required',
     status: 409,
     detail: 'the manifest changes need a pod restart',
-    restartNeeded: ['services', 'tools', 'secrets'],
+    restartReason: 'the service sidecars, the secret mappings and the tool sidecars changed',
   };
   const seen = {};
   const srv = await scriptedServer(409, problem, seen);
@@ -537,7 +537,10 @@ test('requestSync hands back the restart-required slug and its restartNeeded del
       type: 'restart-required',
       problem,
     });
-    assert.deepStrictEqual(result.problem.restartNeeded, ['services', 'tools', 'secrets']);
+    assert.strictEqual(
+      result.problem.restartReason,
+      'the service sidecars, the secret mappings and the tool sidecars changed'
+    );
   } finally {
     await srv.close();
   }

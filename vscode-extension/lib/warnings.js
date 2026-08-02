@@ -168,15 +168,16 @@ function buildFirstDialog(env) {
 }
 
 // The second dialog, shown only on a safe-sync refused restart-required. Here the
-// refusal itself is the signal, so naming the restart need is grounded. The deltas are
-// the wire's own self-describing slugs, deliberately not humanised: the bot's
-// slug→label map is bot-local by design and is not duplicated here. The third choice
-// is the modal's own Cancel: abort fires nothing, and the refused sync changed
-// nothing, so there is nothing to re-read for.
-function buildSecondDialog(deltas) {
+// refusal itself is the signal, so naming the restart need is grounded. The reason is
+// the controller's own class-level prose ("the exposed ports and the secret mappings
+// changed") and is rendered verbatim as the clause it is written to be — no consumer
+// holds a restart vocabulary of its own, and the controller's closed one is what keeps
+// this line bounded. The third choice is the modal's own Cancel: abort fires nothing,
+// and the refused sync changed nothing, so there is nothing to re-read for.
+function buildSecondDialog(restartReason) {
   let detail = '';
-  if (deltas.length > 0) {
-    detail += 'Changes that need the restart: ' + deltas.join(', ') + '.\n\n';
+  if (restartReason !== '') {
+    detail += 'The restart is needed because ' + restartReason + '.\n\n';
   }
   detail +=
     '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
@@ -244,9 +245,13 @@ function afterSyncOutcome(mode, outcome, issues) {
     return { presentation, action: 'reread' };
   }
   if (outcome.outcome === 'problem' && outcome.type === 'restart-required' && mode === SAFE_SYNC) {
-    // The deltas ride the problem's restartNeeded extension; read as the bot reads
-    // them, defaulting to [] when absent.
-    return { presentation, action: 'second-dialog', deltas: outcome.problem.restartNeeded || [] };
+    // The reason rides the problem's restartReason extension as prose; read as the bot
+    // reads it, defaulting to '' when absent.
+    return {
+      presentation,
+      action: 'second-dialog',
+      restartReason: outcome.problem.restartReason || '',
+    };
   }
   return { presentation, action: 'report-failure', reason: failureCause(outcome) };
 }

@@ -282,25 +282,28 @@ test('first dialog copy makes none of the forbidden claims', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Second-dialog copy (CT-12): the refusal is the signal, the deltas are the wire's
-// own slugs, and Cancel is the abort.
+// Second-dialog copy (CT-12): the refusal is the signal, the reason is the
+// controller's prose rendered verbatim, and Cancel is the abort.
 // ---------------------------------------------------------------------------
 
-test('second dialog names the refused deltas by their wire slugs', () => {
-  assert.deepStrictEqual(buildSecondDialog(['services', 'tools']), {
-    message:
-      "The sync was refused: pending configuration changes need the environment's pod recreated.",
-    detail:
-      'Changes that need the restart: services, tools.\n\n' +
-      '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
-      '"Sync & Restart" applies everything and recreates the pod. ' +
-      'Cancel makes no change — the refused sync changed nothing.',
-    buttons: ['Sync Without Restart', 'Sync & Restart'],
-  });
+test("second dialog renders the controller's prose reason verbatim", () => {
+  assert.deepStrictEqual(
+    buildSecondDialog('the service sidecars and the secret mappings changed'),
+    {
+      message:
+        "The sync was refused: pending configuration changes need the environment's pod recreated.",
+      detail:
+        'The restart is needed because the service sidecars and the secret mappings changed.\n\n' +
+        '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
+        '"Sync & Restart" applies everything and recreates the pod. ' +
+        'Cancel makes no change — the refused sync changed nothing.',
+      buttons: ['Sync Without Restart', 'Sync & Restart'],
+    }
+  );
 });
 
-test('second dialog with no deltas skips the delta line', () => {
-  const dialog = buildSecondDialog([]);
+test('second dialog with no reason skips the reason line', () => {
+  const dialog = buildSecondDialog('');
   assert.strictEqual(
     dialog.detail,
     '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
@@ -336,7 +339,7 @@ const RESTART_REFUSAL = {
   problem: {
     type: 'restart-required',
     title: 'environment needs a restart to apply manifest changes',
-    restartNeeded: ['services', 'env'],
+    restartReason: 'the service sidecars and the environment variables changed',
   },
 };
 const OTHER_409 = {
@@ -366,22 +369,22 @@ test('a successful sync routes to the re-read, item reverted to warning', () => 
   });
 });
 
-test('a safe-sync restart-required refusal opens the second dialog with the deltas intact', () => {
+test('a safe-sync restart-required refusal opens the second dialog with the reason intact', () => {
   assert.deepStrictEqual(afterSyncOutcome('safe-sync', RESTART_REFUSAL, FOUR_ISSUES), {
     presentation: WARNING_STATE,
     action: 'second-dialog',
-    deltas: ['services', 'env'],
+    restartReason: 'the service sidecars and the environment variables changed',
   });
 });
 
-test('a restart-required problem without the restartNeeded extension yields empty deltas', () => {
+test('a restart-required problem without the restartReason extension yields an empty reason', () => {
   const refusal = {
     outcome: 'problem',
     status: 409,
     type: 'restart-required',
     problem: { type: 'restart-required', title: 'environment needs a restart' },
   };
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', refusal, FOUR_ISSUES).deltas, []);
+  assert.strictEqual(afterSyncOutcome('safe-sync', refusal, FOUR_ISSUES).restartReason, '');
 });
 
 test('a 409 on another slug is a failure, not the second dialog — slug, never status code', () => {

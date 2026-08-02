@@ -416,7 +416,7 @@ async function warningFlowOnce() {
     applyWarningPresentation(step.presentation);
 
     if (step.action === 'second-dialog') {
-      const second = buildSecondDialog(step.deltas);
+      const second = buildSecondDialog(step.restartReason);
       const secondChoice = await vscode.window.showWarningMessage(
         second.message,
         { modal: true, detail: second.detail },

@@ -22,8 +22,8 @@
 // The problem shape hands back the stable `type` slug and the whole document with its
 // extension members, and decides nothing about what they mean: the caller
 // discriminates on the slug — never on the status code, since five of the
-// controller's fourteen slugs are 409s — and reads a restart refusal's deltas off
-// `problem.restartNeeded` itself.
+// controller's fourteen slugs are 409s — and reads a restart refusal's reason off
+// `problem.restartReason` itself.
 //
 // This is NOT one of the quiet-failure layers (docs/code-style.md): nothing here
 // logs, and every failure is returned as a named cause for the caller to surface.
@@ -225,8 +225,8 @@ function fetchEnvironment(config, options) {
 
 // requestSync issues POST /environments/{envId}/sync carrying the mode (one of
 // SYNC_MODES). A `safe-sync` with a restart-forcing delta pending answers a problem
-// whose slug is `restart-required` and whose `restartNeeded` extension carries the
-// delta field classes; the caller decides what to do with both.
+// whose slug is `restart-required` and whose `restartReason` extension carries the
+// controller's prose reason; the caller decides what to do with both.
 function requestSync(config, mode, options) {
   // A mode outside the three wire values is refused here rather than sent: an absent
   // one would be dropped from the body by JSON.stringify, and the controller answers
