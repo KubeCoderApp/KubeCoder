@@ -419,7 +419,7 @@ container's own entrypoint.
 | `KUBECODER_WORK_ROOT` | where the checkouts are: `/work` |
 | `KUBECODER_CONTROLLER_URL` | the in-cluster address of the KubeCoder controller |
 | `KUBECODER_CONTROL_PORT` | the port KubeCoder's in-pod agent listens on |
-| `KUBECODER_CONTROL_TOKEN`, `KUBECODER_ENV_TOKEN` | the platform's own credentials for that agent, delivered as Kubernetes secret references — no value is written into your repository or into the pod's spec |
+| `KUBECODER_CONTROL_TOKEN`, `KUBECODER_ENV_TOKEN` | the platform's own credentials, delivered as Kubernetes secret references — no value is written into your repository or into the pod's spec. The first is the one that reaches that agent; the second travels the other way, to the controller |
 
 `KUBECODER_TOOL_NAME` is the one to reach for. A shell you open with `kc cexec -t frontend bash`
 otherwise looks just like a shell in the dev container; putting the name in the prompt, from the tool
@@ -431,9 +431,10 @@ PS1='[$KUBECODER_TOOL_NAME] \w\$ '
 
 Two things follow from the block being the platform's:
 
-- **It wins over your own `env:`.** A tool's `env:` does not reject a `KUBECODER_` name the way the
-  dev container's [`env`](#env) does — the entry is accepted and then dropped when the pod is
-  composed, so the platform's value is what the tool sees. Do not name one.
+- **It wins over your own `env:`.** A tool's `env:` does not reject the names above the way the dev
+  container's [`env`](#env) does — `HOME` as much as a `KUBECODER_` one. The entry is accepted and
+  then dropped when the pod is composed, so the platform's value is what the tool sees. Do not name
+  one.
 - **An isolated build toolchain has none of it.** A deployment's catalog can declare a toolchain as
   a stripped, `/work`-only build tool — an image builder is the usual case (see
   [`toolchains`](controller-yaml.md#toolchains)) — and that shape deliberately carries neither

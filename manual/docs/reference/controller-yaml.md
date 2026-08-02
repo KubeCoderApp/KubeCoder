@@ -395,11 +395,11 @@ mounts and environment it needs when it composes the pod. Its memory limit is th
 own Kubernetes limit, and it has no default: a profile that omits it refuses controller startup.
 
 That figure does **not** decide whether an environment is admitted — the [admission gate](#nodes)
-counts environments per node and reads no memory figure at all. Where it surfaces is the
-[capacity view](../using/telegram.md#the-capacity-view), and there it stands in for an environment
+counts environments per node and reads no memory figure at all. It surfaces in the
+[capacity view](../using/telegram.md#the-capacity-view), where it stands in for an environment
 that has **no pod**: a stopped one, or one still being set up. A *running* environment's line is
-measured from its live pod instead, summing the dev container and every service and tool sidecar
-beside it — so it reads larger than the figure written here, by however much those sidecars hold.
+measured from its live pod instead, summing every container in it that declares a memory limit — so
+an environment with sidecars beside the dev container reads larger than the figure written here.
 That is what a healthy environment looks like, not a sign that something ignored this limit.
 
 **`env`** is the deployment-wide default set of plain, non-secret environment variables — the values
