@@ -89,9 +89,10 @@ def test_ensure_env_provisions_declared_and_toolchain_overlays(tmp_path: Path) -
     assert (base / "home" / ".cache").is_dir()
 
 
-def test_reset_work_preserves_home_overlays(tmp_path: Path) -> None:
-    # TS-STO-02 (RE-01): a reset wipes only work/ and preserves the home/ persistent overlays
-    # (manifest- and toolchain-declared alike) + sidecars/.
+def test_reset_env_discards_the_overlays_and_sidecars(tmp_path: Path) -> None:
+    # TS-STO-02 (RE-01, #84): a reset is a clean re-provision — the persistent home overlays
+    # (manifest- and toolchain-declared alike) and the sidecar data are exactly what it discards,
+    # alongside work/. Nothing is recreated here; the bring-up's ensure_env does that.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".m2", ".espressif"], ["postgres"])
     base = tmp_path / "env" / "envs" / "1"
@@ -100,12 +101,11 @@ def test_reset_work_preserves_home_overlays(tmp_path: Path) -> None:
     (base / "home" / ".espressif" / "tc").write_text("e", encoding="utf-8")
     (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
 
-    mgr.reset_work("env-1")
+    mgr.reset_env("env-1")
 
-    assert not (base / "work" / "checkout").exists()  # work/ wiped
-    assert (base / "home" / ".m2" / "blob").read_text(encoding="utf-8") == "n"
-    assert (base / "home" / ".espressif" / "tc").read_text(encoding="utf-8") == "e"
-    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
+    assert not (base / "work").exists()
+    assert not (base / "home").exists()
+    assert not (base / "sidecars").exists()
 
 
 def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
@@ -258,34 +258,58 @@ def test_remove_env_partial_child_failure_raises_keeping_metadata(
     assert base.is_dir()  # the folder is still present → resumable
 
 
-def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:
-    # TS-04-03 (CT-08): reset_work wipes-and-recreates ONLY work/, leaving metadata.json, the
-    # per-env persistent overlays (home/), the service subfolder (sidecars/), and the shared home
-    # intact.
+def test_reset_env_keeps_only_metadata_and_recreates_nothing(tmp_path: Path) -> None:
+    # TS-04-03 (CT-08, #84): reset_env clears the env folder down to metadata.json — every child
+    # goes, including one no constant in this module names (the wipe iterates the folder rather
+    # than re-spelling its layout) and a symlinked one (unlinked, never followed). The folder and
+    # the durable identity stay; the shared home is elsewhere and untouched; nothing is recreated
+    # (re-provisioning is ensure_env's job on the bring-up that follows).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
     mgr.ensure_system_home()
     base = tmp_path / "env" / "envs" / "1"
-    # a checkout file under work/, a sibling metadata.json, a persistent-overlay file, a service
-    # subfolder file, a shared-home file
     (base / "work" / "DesignAssistant").mkdir(parents=True)
     (base / "work" / "DesignAssistant" / "file.txt").write_text("x", encoding="utf-8")
     (base / "metadata.json").write_text("{}", encoding="utf-8")
     (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
     (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+    (base / "future-subfolder").mkdir()  # a child this module names nowhere
+    (base / "loose.txt").write_text("stray", encoding="utf-8")  # …and a plain-file child
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("k", encoding="utf-8")
+    (base / "escape").symlink_to(outside)
     home_file = tmp_path / "system" / "home" / ".claude.json"
     home_file.write_text("{}", encoding="utf-8")
 
-    mgr.reset_work("env-1")
+    mgr.reset_env("env-1")
 
-    assert not (base / "work" / "DesignAssistant").exists()  # the work tree was wiped
-    assert (base / "work").is_dir()  # work/ recreated (empty)
-    assert list((base / "work").iterdir()) == []
+    assert [p.name for p in base.iterdir()] == ["metadata.json"]  # nothing else, nothing recreated
     assert (base / "metadata.json").read_text(encoding="utf-8") == "{}"  # identity survives
-    # the persistent overlay + the service data both survive a reset
-    assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
-    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
+    assert (outside / "keep.txt").is_file()  # the symlink was unlinked, its target left alone
     assert home_file.read_text(encoding="utf-8") == "{}"  # the shared home is untouched
+
+
+def test_reset_env_child_failure_raises_keeping_metadata(tmp_path: Path, monkeypatch) -> None:
+    # A child whose removal fails is NOT swallowed (no ignore_errors, as remove_env): reset_env
+    # raises so _bring_up records a failed bring-up, instead of bringing the env back up over
+    # content the operator asked to have discarded. metadata.json and the folder are untouched.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [".cache"], [])
+    base = tmp_path / "env" / "envs" / "1"
+    (base / "metadata.json").write_text("{}", encoding="utf-8")
+
+    def boom(_path: Path) -> None:
+        raise OSError("rmtree failed")
+
+    monkeypatch.setattr(storage_mod.shutil, "rmtree", boom)
+
+    with pytest.raises(OSError, match="rmtree failed"):
+        mgr.reset_env("env-1")
+
+    assert (base / "metadata.json").is_file()
+    assert base.is_dir()
 
 
 # --- slice 044: worker-private state dir lifecycle (TS-06) ------------------------------
@@ -371,56 +395,24 @@ def test_state_dir_chown_tolerates_non_root_and_absent_dir(tmp_path: Path) -> No
     mgr._chown_state_tree(tmp_path / "nowhere")  # absent dir → no raise
 
 
-def test_reset_state_then_ensure_env_rechowns_the_recreated_dir(
+def test_reset_env_then_ensure_env_rechowns_the_recreated_state_dir(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Slice 080 CT-05: the reset route (reset_state rmtree+mkdir's the dir as root, then ensure_env
-    # runs) ends with state/ owned by the home uid — silently broken under create-once, since the
-    # recreated dir already existed by the time ensure_env looked.
+    # Slice 080 CT-05: the reset route (reset_env removes state/ with every other child, then the
+    # bring-up's ensure_env recreates it as the root-running controller) ends with state/ owned by
+    # the home uid — silently broken under create-once, since the recreated dir already existed by
+    # the time ensure_env looked.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
     base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
 
-    mgr.reset_state("env-1")
+    mgr.reset_env("env-1")
     chowned = _chown_spy(monkeypatch)
     mgr.ensure_env("env-1", [], [])  # the reset bring-up's ensure_env
 
     assert not (base / "state" / "worker.db").exists()  # the reset wiped it
     assert (base / "state", HOME_UID, HOME_UID, True) in chowned  # …and the dir is re-chowned
-
-
-def test_reset_state_wipes_and_recreates(tmp_path: Path) -> None:
-    # TS-06-03 (CT-08): reset_state empties + recreates the state dir (the file is gone).
-    mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env" / "envs" / "1"
-    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
-
-    mgr.reset_state("env-1")
-
-    assert (base / "state").is_dir()  # recreated
-    assert not (base / "state" / "worker.db").exists()  # contents wiped
-    assert list((base / "state").iterdir()) == []
-
-
-def test_reset_state_leaves_work_and_overlays(tmp_path: Path) -> None:
-    # reset_state is single-responsibility: it touches ONLY state/, leaving work/, home/ and
-    # sidecars/ intact (the parallel to reset_work's 'ONLY work/' contract).
-    mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [".cache"], ["postgres"])
-    base = tmp_path / "env" / "envs" / "1"
-    (base / "work" / "checkout").mkdir(parents=True)
-    (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
-    (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
-    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
-
-    mgr.reset_state("env-1")
-
-    assert not (base / "state" / "worker.db").exists()  # state wiped
-    assert (base / "work" / "checkout").is_dir()  # work untouched
-    assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
-    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
 
 
 def test_remove_env_removes_state_dir(tmp_path: Path) -> None:
@@ -434,21 +426,6 @@ def test_remove_env_removes_state_dir(tmp_path: Path) -> None:
     mgr.remove_env("env-1")
     assert not (base / "state").exists()
     assert not base.exists()
-
-
-def test_reset_work_preserves_state_dir(tmp_path: Path) -> None:
-    # reset_work touches ONLY work/, so the worker-private state survives a work-only wipe (it is
-    # reset_state that clears it).
-    mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env" / "envs" / "1"
-    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
-    (base / "work" / "checkout").mkdir(parents=True)
-
-    mgr.reset_work("env-1")
-
-    assert not (base / "work" / "checkout").exists()  # work wiped
-    assert (base / "state" / "worker.db").read_text(encoding="utf-8") == "priv"  # state survives
 
 
 # --- slice 058: nested layout + shared-repo clone pool (TS-03, D122) --------------------
@@ -467,9 +444,10 @@ def test_ensure_env_provisions_nested_and_not_flat(tmp_path: Path) -> None:
     assert not (tmp_path / "proj-a1b2c3").exists()  # never the flat path
 
 
-def test_reset_work_leaves_shared_clone(tmp_path: Path) -> None:
-    # TS-03-02 (CT-07): reset wipes only <slug>/envs/<hash>/work; the project's shared clone under
-    # <slug>/repos/ is untouched (it lives outside the env folder).
+def test_reset_env_leaves_shared_clone(tmp_path: Path) -> None:
+    # TS-03-02 (CT-07): reset clears only <slug>/envs/<hash>/; the project's shared clone under
+    # <slug>/repos/ is a SIBLING of that folder, so the wipe cannot reach it — the load-bearing
+    # boundary, since every env of the project mounts that one clone.
     mgr = _manager(tmp_path)
     mgr.ensure_env("proj-a1b2c3", [], [])
     clone = mgr.shared_repo_dir("proj-a1b2c3", "netide-thing")
@@ -477,9 +455,9 @@ def test_reset_work_leaves_shared_clone(tmp_path: Path) -> None:
     (clone / "file.txt").write_text("shared", encoding="utf-8")
     (mgr.work_dir("proj-a1b2c3") / "checkout").mkdir(parents=True)
 
-    mgr.reset_work("proj-a1b2c3")
+    mgr.reset_env("proj-a1b2c3")
 
-    assert not (mgr.work_dir("proj-a1b2c3") / "checkout").exists()  # work wiped
+    assert not mgr.work_dir("proj-a1b2c3").exists()  # work wiped
     assert (clone / "file.txt").read_text(encoding="utf-8") == "shared"  # clone survives
 
 

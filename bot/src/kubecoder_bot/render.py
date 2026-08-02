@@ -919,8 +919,9 @@ def delete_confirm(env_id: str, label: str) -> RenderedMessage:
 
 
 def reset_confirm(env_id: str, label: str) -> RenderedMessage:
-    """Confirm a reset before wiping the env's working tree. Reset clears ``/work`` and rebuilds
-    it from the on-disk manifest (reusing the same env-id), then brings the env back up — both
+    """Confirm a reset before wiping the env's storage. Reset discards the env's whole folder bar
+    its identity — the checkout, the persistent home folders and the sidecars' data — rebuilds it
+    from the on-disk manifest (reusing the same env-id), then brings the env back up. All three
     consequences are stated so the operator is not surprised. No shared-home line: reset never
     touches the shared home, so naming it would only add noise. The cancel mirrors the other
     confirm dialogs, routing back to the env detail (``cb(CB_ENV, env_id)``) rather than the env
@@ -928,8 +929,9 @@ def reset_confirm(env_id: str, label: str) -> RenderedMessage:
     differ only in target."""
     text = (
         f"Reset <b>{esc(label)}</b>?\n"
-        "This wipes <code>/work</code> and rebuilds it from the manifest — any uncommitted "
-        "changes are lost. The env then starts back up."
+        "This wipes the env's storage — <code>/work</code>, the persistent home folders and "
+        "the services' data — and rebuilds from the manifest; any uncommitted changes are lost. "
+        "The env then starts back up."
     )
     buttons = [
         [button("Yes, reset", cb(CB_RESET_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]

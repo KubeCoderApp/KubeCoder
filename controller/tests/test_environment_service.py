@@ -1067,7 +1067,7 @@ def _stopped_env(
 
 def test_reset_rebuilds_work_same_env_id(tmp_path: Path) -> None:
     # TS-04-01 (CT-06): reset on a stopped env demonstrates the wipe->re-clone causal chain on
-    # disk (the REAL StorageManager.reset_work runs — NOT mocked). Seed a sentinel under work/
+    # disk (the REAL StorageManager.reset_env runs — NOT mocked). Seed a sentinel under work/
     # before reset; after reset the sentinel is GONE (the wipe ran on disk) AND the primary
     # checkout/manifest was re-created in work/ (the re-clone ran). Same env-id, op=start,
     # naming.new_env_id never called, objects re-applied, snapshot starting.
@@ -1101,7 +1101,7 @@ def test_reset_rebuilds_work_same_env_id(tmp_path: Path) -> None:
     assert result.env_id == env_id  # same env-id before/after
     assert result.status == EnvStatus.starting  # snapshot reads starting (no pod yet)
     assert spy_calls == []  # reset NEVER mints a new env-id
-    assert not sentinel.exists()  # the wipe removed the sentinel (the real reset_work ran)
+    assert not sentinel.exists()  # the wipe removed the sentinel (the real reset_env ran)
     assert manifest_file.is_file()  # the wiped checkout/manifest was re-created (the re-clone ran)
     assert h.meta.read(env_id).op == EnvOp.start  # reuses the start op marker
     # the per-env objects were re-applied through the shared bring-up
@@ -1110,9 +1110,10 @@ def test_reset_rebuilds_work_same_env_id(tmp_path: Path) -> None:
     assert env_id in h.core.pods_named
 
 
-def test_reset_preserves_home_and_metadata(tmp_path: Path) -> None:
-    # TS-04-02 (CT-07): metadata.json (durable identity) survives the wipe and <zfs>/system/home
-    # is untouched.
+def test_reset_preserves_metadata_and_the_shared_home(tmp_path: Path) -> None:
+    # TS-04-02 (CT-07): metadata.json (durable identity) survives the wipe and the SHARED home at
+    # <zfs>/system/home — a different tree from the env's own home/ overlays, which the reset does
+    # discard (below) — is untouched.
     h, env_id = _stopped_env(tmp_path)
     meta_before = h.meta.read(env_id)
     home_file = tmp_path / "system" / "home" / ".claude.json"
@@ -1129,7 +1130,7 @@ def test_reset_preserves_home_and_metadata(tmp_path: Path) -> None:
 
 
 def test_reset_bringup_wipes_state_dir(tmp_path: Path) -> None:
-    # TS-08-02 (CT-08): reset() -> _bring_up(reset=True) calls reset_state BEFORE the recreating
+    # TS-08-02 (CT-08): reset() -> _bring_up(reset=True) calls reset_env BEFORE the recreating
     # ensure_env, so a prior file under <env-id>/state is gone and the dir is recreated fresh
     # (the REAL StorageManager runs on disk — not mocked).
     h, env_id = _stopped_env(tmp_path)
@@ -1141,6 +1142,25 @@ def test_reset_bringup_wipes_state_dir(tmp_path: Path) -> None:
 
     assert state.is_dir()  # recreated by the post-wipe ensure_env
     assert not (state / "worker.db").exists()  # the reset wiped the prior contents
+
+
+def test_reset_discards_home_overlays_and_sidecar_data(tmp_path: Path) -> None:
+    # #84: a reset is a clean re-provision — the per-env persistent home overlays and the sidecar
+    # data folders are exactly what it discards, and the bring-up that follows does not bring them
+    # back (only what the freshly-read manifest declares). The REAL StorageManager runs on disk.
+    h, env_id = _stopped_env(tmp_path)
+    env_dir = h.meta.env_dir(env_id)
+    (env_dir / "home" / ".cache").mkdir(parents=True, exist_ok=True)
+    (env_dir / "home" / ".cache" / "blob").write_text("cached", encoding="utf-8")
+    (env_dir / "sidecars" / "postgres").mkdir(parents=True, exist_ok=True)
+    (env_dir / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
+
+    h.service.reset(env_id)
+
+    cache = env_dir / "home" / ".cache"
+    assert list(cache.iterdir()) == []  # a still-declared overlay comes back EMPTY, not preserved
+    assert not (env_dir / "sidecars" / "postgres").exists()  # no such service → not re-provisioned
+    assert h.meta.metadata_path(env_id).is_file()  # the identity stayed
 
 
 def test_create_and_restart_preserve_state_dir(tmp_path: Path) -> None:
@@ -1250,14 +1270,14 @@ def test_reset_blocked_when_node_at_cap(tmp_path: Path) -> None:
 
 
 def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
-    # TS-04-04 (CT-06 / A3): reset_work raising inside _bring_up is caught by the error handler →
+    # TS-04-04 (CT-06 / A3): reset_env raising inside _bring_up is caught by the error handler →
     # status error, an error entry recorded, env retained. SEPARATE from the on-disk re-clone.
     h, env_id = _stopped_env(tmp_path)
 
     def boom(_env_id: str) -> None:
         raise OSError("wipe failed")
 
-    h.service._storage.reset_work = boom  # type: ignore[method-assign]
+    h.service._storage.reset_env = boom  # type: ignore[method-assign]
 
     result = h.service.reset(env_id)
 

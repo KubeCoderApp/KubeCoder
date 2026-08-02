@@ -235,14 +235,16 @@ class EnvironmentService:
     # --- reset -------------------------------------------------------------------------
 
     def reset(self, env_id: str) -> Environment:
-        """Wipe ``work/`` and rebuild it under the same env-id by re-running the shared
-        bring-up. Permitted ONLY on a ``stopped`` env — every other status (including
-        ``error``, ``running``, ``deleting``, and the transients) is refused ``409`` (RD-2).
+        """Clear the env's folder down to ``metadata.json`` and re-provision it under the same
+        env-id by re-running the shared bring-up. Permitted ONLY on a ``stopped`` env — every other
+        status (including ``error``, ``running``, ``deleting``, and the transients) is refused
+        ``409`` (RD-2).
 
         Mirrors the start path: it reuses ``EnvOp.start`` (no new op), applies the same
         node-admission gate, clears any recorded error, and schedules the async bring-up — but
-        with ``reset=True`` so the bring-up wipes ``work/`` first. The route answers ``202``;
-        the wiped tree is re-cloned by ``_bring_up``'s clone-if-absent path."""
+        with ``reset=True`` so the bring-up clears the env folder first. The route answers ``202``;
+        the wiped checkout is re-cloned by ``_bring_up``'s clone-if-absent path and the home
+        overlays + sidecar folders come back empty from ``ensure_env``."""
         env = self._store.get(env_id)
         if env is None:
             raise self._not_found(env_id)
@@ -260,7 +262,7 @@ class EnvironmentService:
         self._meta.set_op(env_id, EnvOp.start)
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
-        logger.info("env %s reset: wiping work and re-driving bring-up", env_id)
+        logger.info("env %s reset: clearing the env folder and re-driving bring-up", env_id)
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
         self._executor.submit(self._bring_up, env_id, env.repo, gen, reset=True)
         return starting
@@ -300,9 +302,9 @@ class EnvironmentService:
         the bring-up re-checks it against the gate at three safe points and aborts (applying /
         creating nothing further) if a stop/kill/delete has superseded it since (I3).
 
-        When ``reset`` is True, wipe ``work/`` first (the reset path, slice 030) — done inside
-        this error-protected region so a wipe failure is recorded as ``error`` like any other
-        bring-up failure, not an uncaught worker-thread exception.
+        When ``reset`` is True, clear the env folder down to ``metadata.json`` first (the reset
+        path) — done inside this error-protected region so a wipe failure is recorded as ``error``
+        like any other bring-up failure, not an uncaught worker-thread exception.
 
         Catches everything: a failure here has no pod to read a Failed phase from, so it is
         recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``.
@@ -348,11 +350,10 @@ class EnvironmentService:
                     )
                     self._meta.append_issue(env_id, tunnel_warning)
                 if reset:
-                    self._storage.reset_work(env_id)
-                    # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any
-                    # ensure_env below recreates + chowns it fresh, so a reset starts the worker's
-                    # state clean.
-                    self._storage.reset_state(env_id)
+                    # Everything under the env folder but metadata.json — checkout, worker-private
+                    # state, home overlays, sidecar data — goes BEFORE the ensure_env calls below
+                    # re-provision what the freshly-read manifest asks for.
+                    self._storage.reset_env(env_id)
                 self._storage.ensure_system_home()
                 # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest
                 # isn't read yet, so home/ + sidecars/ are provisioned post-manifest below. The

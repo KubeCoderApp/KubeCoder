@@ -2091,10 +2091,12 @@ def test_reset_confirm_yes_and_cancel() -> None:  # BT-02
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail (not the list)
 
 
-def test_reset_confirm_copy_names_both_consequences_and_omits_shared_home() -> None:  # BT-02
+def test_reset_confirm_copy_names_every_consequence_and_omits_shared_home() -> None:  # BT-02
     text = render.reset_confirm("e-1", "e-1").text
     assert "e-1" in text
     assert "/work" in text  # the working-tree wipe
+    assert "persistent home" in text  # …and the per-env home overlays go with it
+    assert "services' data" in text  # …as does the sidecars' data (slice 064: the whole folder)
     assert "uncommitted" in text  # uncommitted changes are lost
     assert "starts back up" in text  # the come-back-up consequence
     assert "shared home" not in text  # reset never touches the shared home — no noise line

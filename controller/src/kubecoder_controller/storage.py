@@ -17,15 +17,15 @@ object/label/DNS name) is UNCHANGED — only the on-disk path nests. Every ``env
 routes through :func:`layout.env_rel_path` so provisioned + mounted dirs cannot drift (CT-20).
 
 A shared clone (``repos/<repo-slug>``) is a **project** resource: it is cloned once and mounted
-into every env of the project, so a reset (wipes only ``envs/<hash>/work``) and a delete (removes
-only ``envs/<hash>/``, never the ``<slug>/`` parent or ``repos/``) leave it intact by construction
-(CT-07/CT-08).
+into every env of the project, so a reset (clears only the children of ``envs/<hash>/``) and a
+delete (removes only ``envs/<hash>/``, never the ``<slug>/`` parent or ``repos/``) leave it intact
+by construction (CT-07/CT-08).
 
 ``state/`` is the worker's private state directory (D099 / slice 044): the controller owns its
 *lifecycle* — created on every bring-up (its contents preserved, so a restart keeps the worker's
-sessions) with its ownership **reconciled** to the home uid each time (slice 080), wiped on reset
-(:meth:`reset_state`), removed on delete with the env folder — but never reads or writes its
-*contents*. Env pods hostPath-mount the *node* paths
+sessions) with its ownership **reconciled** to the home uid each time (slice 080), removed on reset
+with every other child (:meth:`reset_env`) and on delete with the env folder — but never reads or
+writes its *contents*. Env pods hostPath-mount the *node* paths
 ``<zfsHostPath>/<slug>/envs/<hash>/{work, home/*, sidecars/*, state}`` — D050; the dev container
 mounts ``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
@@ -229,10 +229,11 @@ class StorageManager:
         bring-up, whether or not this call created the dir (slice 080).
 
         The dir gets created root-owned behind the controller's back — the pod's hostPath mount is
-        ``DirectoryOrCreate`` (the kubelet creates it as root if the pod wins the race), and
-        :meth:`reset_state` recreates it as the root-running controller. The worker runs as the home
-        uid, so a root-owned ``state/`` makes its registry write fail EACCES and ``session create``
-        500 forever — and a create-once chown never repaired it. Recursive (so a root-owned
+        ``DirectoryOrCreate`` (the kubelet creates it as root if the pod wins the race), and on a
+        reset (which removed it with every other child) it is this same ``ensure_env``, running as
+        the root controller, that recreates it a step earlier. The worker runs as the home uid, so
+        a root-owned ``state/`` makes its registry write fail EACCES and ``session create`` 500
+        forever — and a create-once chown never repaired it. Recursive (so a root-owned
         ``runtime-state.json`` is healed too) and never follows symlinks, exactly like
         :meth:`chown_env_work`; tolerates a non-root controller (logs instead of failing) so tests
         don't need root.
@@ -286,52 +287,60 @@ class StorageManager:
         except OSError as exc:
             logger.warning("chown of %s to uid %d failed: %s", path, uid, exc)
 
-    def reset_work(self, env_id: str) -> None:
-        """Wipe-and-recreate ONLY ``<zfs>/<env-id>/work`` — the env's working tree (its
-        checkouts). The env's ``metadata.json`` (durable identity), the per-env persistent home
-        overlays (``home/``), the service-data subfolders (``sidecars/``) — all siblings of
-        ``work/`` — and the shared home at ``<zfs>/system/home`` (elsewhere) are left intact
-        (D090/D096). Distinct from :meth:`remove_env`, which removes the whole env folder; a
-        reset rebuilds the checkout under the same env-id (slice 030)."""
-        work = self.work_dir(env_id)
-        shutil.rmtree(work, ignore_errors=True)
-        work.mkdir(parents=True, exist_ok=True)
-        logger.info("wiped work tree for env %s", env_id)
+    def reset_env(self, env_id: str) -> None:
+        """Clear the env's folder down to ``metadata.json`` — a reset is a clean re-provision, so
+        everything else under ``<zfs>/<slug>/envs/<hash>`` goes: the checkout (``work/``), the
+        worker-private ``state/`` (D099), the per-env persistent home overlays (``home/``) and the
+        sidecar data folders (``sidecars/``). Only the durable identity survives; the shared home
+        at ``<zfs>/system/home`` is elsewhere entirely (D061) and never in reach.
 
-    def reset_state(self, env_id: str) -> None:
-        """Wipe-and-recreate ONLY ``<zfs>/<env-id>/state`` — the worker's private state dir (D099
-        / slice 044). A reset rebuilds the env under the same env-id, so the worker's private state
-        starts fresh. The dir is recreated **root-owned** (the controller runs as root); it is the
-        reconciling chown in the subsequent ``ensure_env`` (:meth:`_chown_state_tree`) that hands it
-        back to the home uid. Sibling of :meth:`reset_work` (which keeps its 'ONLY work/' contract).
-        The controller never reads or writes the dir's contents."""
-        state = self.env_dir(env_id) / STATE_DIRNAME
-        shutil.rmtree(state, ignore_errors=True)
-        state.mkdir(parents=True, exist_ok=True)
-        logger.info("wiped state dir for env %s", env_id)
+        Nothing is recreated here: the bring-up's :meth:`ensure_env` re-provisions exactly the dirs
+        the freshly-read manifest asks for, so a subfolder the manifest no longer declares does not
+        come back.
+
+        **Layout-agnostic**: it iterates the folder :func:`layout.env_rel_path` derives, naming no
+        child of it — a future subfolder is discarded without an edit here. The project's shared
+        clones sit in the ``repos/`` **sibling** of that folder (D122), out of reach by
+        construction: a reset must never touch a resource every env of the project shares.
+
+        A child that cannot be removed **raises** — the call runs inside ``_bring_up``'s
+        error-protected region, so the failure is recorded as a failed bring-up rather than the env
+        coming back up over content the operator asked to have discarded."""
+        self._remove_children_except_metadata(self.env_dir(env_id))
+        logger.info("reset env %s: cleared its folder down to metadata.json", env_id)
 
     def remove_env(self, env_id: str) -> None:
         """Durably remove the env folder (the shared home is untouched — it is durable ZFS),
         removing ``metadata.json`` **last** (slice 062, D131).
 
-        Every child except ``metadata.json`` is removed **without** ``ignore_errors`` — a partial
-        removal raises, so teardown records it as an error and (because ``metadata.json`` is still
-        present) the env stays resumable. Only once the folder is otherwise empty is
-        ``metadata.json`` unlinked and the directory removed, so a crash mid-removal always leaves
-        either ``metadata.json`` (delete-resume) or a metadata-less remnant (the orphan sweep
-        reaps it). Tolerates a missing folder, so it is idempotent for delete-resume and reused by
-        the sweep on a metadata-less orphan (which just falls through the metadata step)."""
+        Every other child goes first, and a failed removal raises
+        (:meth:`_remove_children_except_metadata`), so teardown records it as an error and (because
+        ``metadata.json`` is still present) the env stays resumable. Only once the folder is
+        otherwise empty is ``metadata.json`` unlinked and the directory removed, so a crash
+        mid-removal always leaves either ``metadata.json`` (delete-resume) or a metadata-less
+        remnant (the orphan sweep reaps it). Tolerates a missing folder, so it is idempotent for
+        delete-resume and reused by the sweep on a metadata-less orphan (which just falls through
+        the metadata step)."""
         env_dir = self.env_dir(env_id)
         if not env_dir.exists():
             return
-        for child in env_dir.iterdir():
-            if child.name == METADATA_FILENAME:
-                continue  # removed last, below
-            if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child)  # raises on failure — NOT swallowed
-            else:
-                child.unlink()
+        self._remove_children_except_metadata(env_dir)
         metadata_file = env_dir / METADATA_FILENAME
         if metadata_file.exists():
             metadata_file.unlink()
         env_dir.rmdir()
+
+    @staticmethod
+    def _remove_children_except_metadata(env_dir: Path) -> None:
+        """Remove every child of the env folder but ``metadata.json``, **without**
+        ``ignore_errors`` — a failed removal raises, so neither caller reports success over content
+        it left behind. A symlinked dir is unlinked, never followed. Shared by :meth:`reset_env`
+        (which stops here, keeping the folder and the identity file) and :meth:`remove_env` (which
+        goes on to remove ``metadata.json`` last, then the folder)."""
+        for child in env_dir.iterdir():
+            if child.name == METADATA_FILENAME:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
