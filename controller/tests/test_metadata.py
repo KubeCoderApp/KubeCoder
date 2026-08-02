@@ -926,10 +926,11 @@ def test_a_repair_that_cannot_be_written_reads_as_absent(
     assert "could not be written" in caplog.text
 
 
-class _TeardownRacingStore(MetadataStore):
-    """A store whose env folder is removed by a concurrent teardown *between* the quarantine's
-    in-lock re-read and its writes — the window the IO ruling is written for. ``remove_env`` holds
-    no metadata env lock while it unlinks, so nothing excludes this interleave."""
+class _TeardownBeforeTheLockStore(MetadataStore):
+    """A store whose env folder is removed by a concurrent teardown *before* the quarantine takes
+    the env lock — it unlinks after every successful read, ``read``'s own outer one included.
+    ``remove_env`` holds no metadata env lock while it unlinks, so nothing excludes this
+    interleave."""
 
     def _read_bytes(self, env_id: str) -> bytes | None:
         raw = super()._read_bytes(env_id)
@@ -938,14 +939,15 @@ class _TeardownRacingStore(MetadataStore):
         return raw
 
 
-def test_a_teardown_racing_the_repair_neither_resurrects_the_env_nor_raises(
+def test_a_teardown_before_the_repair_takes_the_lock_reads_as_absent(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The repair creates NO directory — it writes the reseed straight to the path rather than
-    # through `write`, whose mkdir would rebuild the env folder a delete had just removed. A deleted
-    # env therefore stays deleted, and the read gives the same "absent" answer it gives for every
-    # other IO failure instead of raising into the caller.
-    store = _TeardownRacingStore(tmp_path)
+    # The quarantine's in-lock RE-READ is what answers this one: by the time the reader owns the
+    # env lock the record is gone, so the repair returns before it declares the corruption or
+    # writes anything, and the read gives the same "absent" answer every other IO failure gives
+    # instead of raising into the caller. (The writes themselves are driven by the between-the-
+    # writes case below — this fake never reaches them.)
+    store = _TeardownBeforeTheLockStore(tmp_path)
     announced: list[str] = []
     store.on_quarantine = announced.append
     write_corrupt_env(store, "e-bad")
@@ -954,6 +956,46 @@ def test_a_teardown_racing_the_repair_neither_resurrects_the_env_nor_raises(
         assert store.read("e-bad") is None
 
     assert announced == []
+    assert "is corrupt" not in caplog.text  # the repair returned ahead of its own declaration
+    assert not store.env_dir("e-bad").exists()
+    assert store.list_env_ids() == []
+
+
+class _TeardownBetweenTheWritesStore(MetadataStore):
+    """A store whose env folder is removed by a concurrent teardown *between* the quarantine's two
+    writes — after the corrupt bytes are preserved beside the record, before the reseed lands.
+
+    That is the only interleave in which the reseed's write path is observable at all: with the
+    folder already gone the preserve-the-bytes write raises first and the reseed is never
+    attempted. The trigger is the preserved sibling's existence, which nothing but that first write
+    produces; ``metadata_path`` is the reseed's next call either way — ``write`` resolves the path
+    ahead of its ``mkdir``."""
+
+    def metadata_path(self, env_id: str) -> Path:
+        path = super().metadata_path(env_id)
+        if (path.parent / QUARANTINE_FILENAME).exists():
+            shutil.rmtree(path.parent)
+        return path
+
+
+def test_a_teardown_between_the_repairs_writes_leaves_the_env_deleted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The repair creates NO directory — it writes the reseed straight to the path rather than
+    # through `write`, whose mkdir would rebuild the env folder the delete just removed and bring
+    # the env back as `unknown/unknown`, errored, after the operator deleted it. Here the reseed
+    # write is genuinely attempted and fails on the vanished folder: the record reads as absent,
+    # nothing is announced, and the env stays deleted.
+    store = _TeardownBetweenTheWritesStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    write_corrupt_env(store, "e-bad")
+
+    with caplog.at_level(logging.ERROR):
+        assert store.read("e-bad") is None
+
+    assert announced == []
+    assert "could not be written" in caplog.text  # the reseed write was reached, and failed
     assert not store.env_dir("e-bad").exists()  # NOT resurrected
     assert store.list_env_ids() == []
 
