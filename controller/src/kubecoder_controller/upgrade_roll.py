@@ -87,7 +87,14 @@ from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from .events import EventReconciler
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
-from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
+from .metadata import (
+    BRINGUP_OPS,
+    METADATA_FILENAME,
+    QUARANTINE_FILENAME,
+    EnvMetadata,
+    EnvOp,
+    MetadataStore,
+)
 from .status import derive_status
 
 if TYPE_CHECKING:
@@ -120,6 +127,9 @@ class _Outcome(StrEnum):
     job_in_flight = "job-in-flight"  # gate 3, pod already current: a benign skip
     stale_job_in_flight = "left-stale"  # gate 3, pod STALE: skipped, still stale — and warned about
     current = "already-current"  # gate 4: the pod already carries this deployment's id
+    # Gate 5: the record is the poison-record repair's stand-in (slice 063). Like the gate-3 stale
+    # skip this leaves a stale worker running, so it never shares a bucket with the benign skips.
+    quarantined = "record-corrupt"
 
 
 # How much of the failure's own text an operator-facing message carries. The cause is embedded
@@ -357,9 +367,10 @@ class UpgradeRollService:
             except Exception:  # noqa: BLE001 — one env's failure must never abort the pass
                 logger.exception("upgrade roll failed for env %s; the pass moves on", env_id)
                 outcomes[_Outcome.failed] += 1
-        # The stale-and-skipped envs (gate 3 on a stale pod) are deliberately NOT in this total: a
-        # skip that leaves a stale worker running is the invariant's exception and gets its own term
-        # on the line, so it can never be absorbed into the benign `already-current` count.
+        # The stale-and-skipped envs (gate 3 on a stale pod, gate 5 on a repaired record) are
+        # deliberately NOT in this total: a skip that leaves a stale worker running is the
+        # invariant's exception and gets its own term on the line, so it can never be absorbed into
+        # the benign `already-current` count.
         skipped = (
             outcomes[_Outcome.not_running]
             + outcomes[_Outcome.converging_down]
@@ -377,6 +388,13 @@ class UpgradeRollService:
             if left_stale
             else ""
         )
+        quarantined = outcomes[_Outcome.quarantined]
+        quarantined_term = (
+            f", {quarantined} LEFT STALE (their {METADATA_FILENAME} was corrupt and the record is "
+            "the repair's stand-in — see the warnings above)"
+            if quarantined
+            else ""
+        )
         # The summary is emitted even when nothing rolled — a pass that rolls nothing must still be
         # visibly a pass that RAN (CT-14).
         logger.info(
@@ -392,11 +410,11 @@ class UpgradeRollService:
             outcomes[_Outcome.converging_down],
             outcomes[_Outcome.job_in_flight],
             outcomes[_Outcome.current],
-            stale_term,
+            stale_term + quarantined_term,
         )
 
     def _roll_one(self, env_id: str) -> _Outcome:
-        """**The predicate** (CT-09) — an env is rolled iff **all four** gates hold. They are stated
+        """**The predicate** (CT-09) — an env is rolled iff **all five** gates hold. They are stated
         here, once, and each one is an acceptance criterion rather than an implementation detail."""
         # Gate 1 — its pod is ALIVE: present, not terminating, not a failed corpse. Read off the
         # warmed live cache through 082's single alive/terminating/failed predicate (``live.py``),
@@ -421,7 +439,8 @@ class UpgradeRollService:
         # STALE worker — the exact skew this slice closes — and nothing else would ever replace that
         # pod, because a ``/start`` against a live same-named pod leaves the pod in place. It is
         # rolled; ``start()`` clears the recorded error and re-drives, and if the bring-up fails
-        # again the error is re-recorded (CT-10).
+        # again the error is re-recorded (CT-10). The one error env that is NOT re-driven is one
+        # whose error is the poison-record repair's own — gate 5.
         if meta.op not in BRINGUP_OPS:
             return _Outcome.converging_down
         # Gate 3 — no async job is in flight for it. Two sources feed it: a teardown the boot
@@ -439,7 +458,38 @@ class UpgradeRollService:
         # no annotation of its own.
         if pod.deployment_id == self._deployment_id:
             return _Outcome.current
+        # Gate 5 — its record is the env's OWN, not the poison-record repair's stand-in (slice 063).
+        # A rolled env is torn down and re-driven off what its record says, and a reseeded record
+        # says nothing the controller read: its ``repo`` may be ``unknown/unknown``, so the bring-up
+        # would clone a repository that does not exist — and ``start()``'s issue clear would erase
+        # the quarantine error on the way, so the fault would go invisible again inside the same
+        # boot that found it (the baseline meets the corruption, then this pass runs). Gate 2 is
+        # what makes this reachable at all: an env in ``error`` with a live pod is deliberately
+        # rolled, and a repaired env is exactly that. The operator's own op clears the marker.
+        if meta.quarantined_at is not None:
+            return self._skip_quarantined(env_id, pod.deployment_id)
         return self._restart(env_id, pod.deployment_id)
+
+    def _skip_quarantined(self, env_id: str, stamp: str | None) -> _Outcome:
+        """Gate 5 declined the env — and, like the gate-3 stale skip, that leaves a live pod running
+        the previous deployment's worker. The operator has to be told, at **warning**, naming the
+        env, its stamp and what to do: the roll cannot repair a record, and re-driving the env off
+        the stand-in would destroy the running pod for a bring-up that has no real repo to clone."""
+        logger.warning(
+            "env %s: NOT rolled — its %s was corrupt and this record is the repair's stand-in, not "
+            "the environment's own, so the roll will not tear its pod down and re-drive it off "
+            "invented identity. Its pod was composed by %s and this controller is %s: this "
+            "environment is still running a worker from the previous KubeCoder deployment. Repair "
+            "%s on the share (the corrupt bytes are kept beside it as %s) and Start it, or delete "
+            "the environment",
+            env_id,
+            METADATA_FILENAME,
+            stamp if stamp else UNSTAMPED,
+            self._deployment_id,
+            METADATA_FILENAME,
+            QUARANTINE_FILENAME,
+        )
+        return _Outcome.quarantined
 
     def _skip_in_flight(self, env_id: str, stamp: str | None) -> _Outcome:
         """Gate 3 declined the env — and *which* skip that is depends on the stamp the gate never

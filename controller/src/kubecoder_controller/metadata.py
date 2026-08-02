@@ -66,6 +66,10 @@ QUARANTINE_FILENAME = METADATA_FILENAME + ".corrupt"
 # What a reseeded record says a repo it could not read is. It reaches the wire as
 # ``Environment.repo``, so it must read as unknown rather than name a repository nobody read.
 UNKNOWN_REPO = "unknown/unknown"
+# …and the same treatment for a creation time it could not read. The repair's own ``now`` would
+# assert that a months-old env was created at the moment it broke, and sort it as the newest env on
+# the share (``EnvironmentStore.list``); the epoch reads as the unknown it is.
+UNKNOWN_CREATED_AT = datetime(1970, 1, 1, tzinfo=UTC)
 
 # The quarantine's operator-facing copy (D165 — producers own their prose). It NAMES the preserved
 # file: that name is the operator's only route to the bytes that broke.
@@ -149,6 +153,20 @@ class EnvMetadata(BaseModel):
     # is; and a create writes a brand-new record (``new_metadata``), unstamped by construction.
     # An old ``metadata.json`` without the field loads as marker-absent (``extra="ignore"``).
     pod_alive_at: datetime | None = None
+    # THE REPAIR MARKER (slice 063): this record was written by the poison-record repair
+    # (:meth:`MetadataStore._quarantine`) — the env's own record did not validate and is preserved
+    # beside it as ``metadata.json.corrupt``. What it says is *the fields above are a stand-in, not
+    # this environment's own facts*, and that is load-bearing rather than informational: nothing may
+    # RE-DRIVE the env off them on its own. The boot upgrade roll deliberately rolls an env in
+    # ``error`` whose pod is still alive, so without this marker it would delete a running pod and
+    # re-clone a ``repo`` nobody read — and ``start()``'s issue clear would erase the quarantine
+    # error on the way, undoing the loud outcome inside the same boot that produced it. It declines
+    # a marked record instead (upgrade_roll.py, gate 5).
+    #
+    # Cleared by ``set_op`` and nothing else: an operator-issued op is the decision the marker was
+    # waiting for, and after it the record is the operator's, not the repair's. An old
+    # ``metadata.json`` loads as unmarked (``extra="ignore"``).
+    quarantined_at: datetime | None = None
 
     @property
     def op_instance(self) -> tuple[EnvOp, datetime]:
@@ -274,8 +292,12 @@ class MetadataStore:
     marker) — so each read-modify-write is held under the env's own lock and is one indivisible
     unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
     lock guards only find-or-create, never the work), so one env's file IO never serialises
-    another's, and it is held across the store's own file IO and nothing else — never a k8s call,
-    a reconcile or an event emit (the §6.6 lock-ordering rule, ``env_gate.py``).
+    another's, and it is held across the store's own file IO and nothing else — never a k8s call
+    and never a reconcile (the §6.6 lock-ordering rule, ``env_gate.py``). The one thing that DOES
+    run under it besides that IO is the quarantine's announcement (:meth:`_quarantine`): every
+    mutator takes its read *inside* its own hold, so a repair reached from there announces with the
+    env lock still held. That stays acyclic because the listener reconciles nothing and takes no
+    reconciler lock.
 
     The one thing that may be *read* under it is a **leaf** in-memory query — one that takes no
     further lock and does no IO. The departure detector re-checks the gate's ``job_epoch`` inside
@@ -445,12 +467,22 @@ class MetadataStore:
         path empty would drop the env out of ``list``, the capacity view and the admission count,
         and offer it to the orphan-folder sweep as a remnant.
 
-        The listener fires OUTSIDE the lock and is what makes the fault loud — the startup baseline
-        seeds ``error`` for the repaired env without emitting, so nothing downstream ever would. It
-        projects, so it can reach a SECOND env's lock (a sibling record that is also poison) while
-        an outer holder still owns this one's. That cannot cycle: the reseed is written before the
-        listener runs, so a thread only ever waits on the lock of a record that is *still* corrupt
-        — and that lock is held by a thread inside its own repair, which is file IO and waits on
+        The repair's own writes are guarded exactly like the read: a share that is momentarily not
+        writable leaves the record reading as **absent** rather than raising into the startup
+        baseline — a poison record whose repair raises would crash-loop the controller just as the
+        unguarded parse did. The reseed is written straight to the path and NEVER through
+        :meth:`write`, whose ``mkdir`` would recreate an env folder a concurrent teardown had just
+        removed; the repair creates no directory, so it can resurrect nothing.
+
+        The listener is what makes the fault loud — the startup baseline seeds ``error`` for the
+        repaired env without emitting, so nothing downstream ever would. It fires after this
+        method's own hold, but not outside every lock: every mutator reads *inside* its own
+        ``locked(env_id)`` hold, so a repair reached from there announces with that lock still held
+        (class docstring). It projects, so it can also reach a SECOND env's lock (a sibling record
+        that is also poison) while an outer holder still owns this one's. Neither can cycle: the
+        listener reconciles nothing and takes no reconciler lock, and the reseed is written before
+        it runs, so a thread only ever waits on the lock of a record that is *still* corrupt — and
+        that lock is held by a thread inside its own repair, which is file IO and waits on
         nothing."""
         with self.locked(env_id):
             raw = self._read_bytes(env_id)
@@ -467,9 +499,19 @@ class MetadataStore:
                     exc,
                     QUARANTINE_FILENAME,
                 )
-            (self.env_dir(env_id) / QUARANTINE_FILENAME).write_bytes(raw)
             reseeded = _reseed(env_id, raw)
-            self.write(reseeded)
+            try:
+                (self.env_dir(env_id) / QUARANTINE_FILENAME).write_bytes(raw)
+                _atomic_write(self.metadata_path(env_id), _record_json(reseeded))
+            except OSError:
+                logger.error(
+                    "env %s: %s is corrupt and the repair could not be written; treating the "
+                    "record as absent",
+                    env_id,
+                    METADATA_FILENAME,
+                    exc_info=True,
+                )
+                return None
         self.on_quarantine(env_id)
         return reseeded
 
@@ -480,7 +522,7 @@ class MetadataStore:
         with self.locked(meta.env_id):
             path = self.metadata_path(meta.env_id)
             path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(path, meta.model_dump_json(by_alias=True, indent=2) + "\n")
+            _atomic_write(path, _record_json(meta))
 
     def set_op(self, env_id: str, op: EnvOp) -> EnvMetadata:
         """Record a new desired op — and, with it, **clear the pod-alive marker**.
@@ -488,7 +530,13 @@ class MetadataStore:
         The marker means "under the *current* op, the pod was observed alive", so a new op
         invalidates it by definition: this is the marker's ONE clearer (slice 082). It is what makes
         every commanded pod removal structurally quiet — stop/kill/delete all record their op before
-        touching the pod, so the env carries no evidence by the time the pod goes away."""
+        touching the pod, so the env carries no evidence by the time the pod goes away.
+
+        It is also the ONE clearer of the quarantine marker (slice 063), for the same reason from
+        the other side: that marker says the record is the repair's stand-in and no automatic pass
+        may re-drive the env off it, and recording an op is exactly the operator decision it was
+        waiting for. Every op reaches this method operator-first — the one automatic re-drive
+        (``upgrade_roll``) declines a marked record before it gets here."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
@@ -496,7 +544,12 @@ class MetadataStore:
             # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
             # resets the recovery grace window (D1).
             updated = meta.model_copy(
-                update={"op": op, "op_set_at": datetime.now(UTC), "pod_alive_at": None}
+                update={
+                    "op": op,
+                    "op_set_at": datetime.now(UTC),
+                    "pod_alive_at": None,
+                    "quarantined_at": None,
+                }
             )
             self.write(updated)
             return updated
@@ -609,15 +662,21 @@ def _reseed(env_id: str, corrupt: bytes) -> EnvMetadata:
     surface. ``env_id`` comes from the path, which is authoritative.
 
     Identity is salvaged where the corrupt bytes still carry it — a hand-edited or partially
-    written record usually does — and reads as unknown where they do not."""
+    written record usually does — and reads as unknown where they do not: neither the repo nor the
+    creation time may come back as a plausible value the repair invented.
+
+    ``quarantined_at`` marks the whole record as the stand-in it is, which is what keeps the boot
+    upgrade roll from re-driving the env off these fields (``EnvMetadata.quarantined_at``)."""
     salvaged = _salvage(corrupt)
     now = datetime.now(UTC)
     return EnvMetadata(
         env_id=env_id,
         repo=salvaged.get("repo") or UNKNOWN_REPO,
         op=EnvOp.create,
-        created_at=salvaged.get("created_at") or now,
+        created_at=salvaged.get("created_at") or UNKNOWN_CREATED_AT,
         op_set_at=now,
+        name=salvaged.get("name"),
+        quarantined_at=now,
         issues=[
             EnvIssue(
                 severity=IssueSeverity.error,
@@ -630,7 +689,8 @@ def _reseed(env_id: str, corrupt: bytes) -> EnvMetadata:
 
 
 def _salvage(corrupt: bytes) -> dict[str, Any]:
-    """What a corrupt record still says about its own identity: ``repo`` and ``created_at``.
+    """What a corrupt record still says about its own identity: ``repo``, ``created_at`` and the
+    operator's display ``name``.
 
     A record that fails validation often still parses as JSON — one hand-edited field, one bad
     enum, a truncated tail — and where it does, what it says beats what the repair would invent.
@@ -647,6 +707,11 @@ def _salvage(corrupt: bytes) -> dict[str, Any]:
     repo = data.get("repo")
     if isinstance(repo, str) and repo:
         salvaged["repo"] = repo
+    # The display name is salvaged under the same condition as the repo: dropping it would revert a
+    # renamed env's card to its env-id label on top of the corruption it is already reporting.
+    name = data.get("name")
+    if isinstance(name, str) and name:
+        salvaged["name"] = name
     created_at = data.get("createdAt")
     if isinstance(created_at, str):
         try:
@@ -658,6 +723,13 @@ def _salvage(corrupt: bytes) -> dict[str, Any]:
         if parsed.tzinfo is not None:
             salvaged["created_at"] = parsed
     return salvaged
+
+
+def _record_json(meta: EnvMetadata) -> str:
+    """The on-disk text of one record — the one place its serialisation shape is decided, so the
+    repair's direct write (:meth:`MetadataStore._quarantine`) and :meth:`MetadataStore.write`
+    cannot drift apart."""
+    return meta.model_dump_json(by_alias=True, indent=2) + "\n"
 
 
 def _atomic_write(path: Path, text: str) -> None:

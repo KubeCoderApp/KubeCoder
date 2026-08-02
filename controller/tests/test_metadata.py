@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -13,6 +14,7 @@ import pytest
 from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
+    UNKNOWN_CREATED_AT,
     UNKNOWN_REPO,
     EnvMetadata,
     EnvOp,
@@ -769,6 +771,7 @@ _SALVAGEABLE = json.dumps(
         "repo": "pvginkel/DesignAssistant",
         "op": "stop",  # salvaged? never — see the reseed test below
         "createdAt": "2026-07-01T10:00:00Z",
+        "name": "design work",
         "opSetAt": "not a timestamp",  # THE fault: parses as JSON, fails validation
     }
 )
@@ -822,7 +825,9 @@ def test_the_reseed_records_create_so_the_env_derives_error(tmp_path: Path) -> N
 
 def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path: Path) -> None:
     # A record that parses as JSON but fails validation — the hand-edited or partially written case
-    # — usually still carries its identity. Keeping what it says beats inventing a replacement.
+    # — usually still carries its identity. Keeping what it says beats inventing a replacement, and
+    # the display name rides with the rest: dropping it would revert a renamed env's card to its
+    # env-id label on top of the corruption it is already reporting.
     store = MetadataStore(tmp_path)
     write_corrupt_env(store, "e-bad", _SALVAGEABLE)
 
@@ -831,11 +836,14 @@ def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path
     assert meta is not None
     assert meta.repo == "pvginkel/DesignAssistant"
     assert meta.created_at == datetime(2026, 7, 1, 10, 0, tzinfo=UTC)
+    assert meta.name == "design work"
 
 
-def test_the_reseed_admits_an_unknown_repo_rather_than_inventing_one(tmp_path: Path) -> None:
-    # Nothing is salvageable from bytes that do not even parse. `repo` reaches the wire as
-    # `Environment.repo`, so it must read as unknown — never as a repository nobody read.
+def test_the_reseed_admits_an_unknown_identity_rather_than_inventing_one(tmp_path: Path) -> None:
+    # Nothing is salvageable from bytes that do not even parse, and BOTH invented facts get the
+    # unknown treatment: `repo` reaches the wire as `Environment.repo`, so it must never name a
+    # repository nobody read, and `created_at` must not claim the env was created at the moment it
+    # broke — which would also sort a months-old env as the newest one in `list`.
     store = MetadataStore(tmp_path)
     write_corrupt_env(store, "e-bad", "\x00\x01 truncated")
 
@@ -843,6 +851,22 @@ def test_the_reseed_admits_an_unknown_repo_rather_than_inventing_one(tmp_path: P
 
     assert meta is not None
     assert meta.repo == UNKNOWN_REPO
+    assert meta.created_at == UNKNOWN_CREATED_AT
+    assert meta.name is None
+
+
+def test_the_reseed_marks_the_record_as_the_repairs_stand_in(tmp_path: Path) -> None:
+    # The marker is what stops an automatic pass re-driving the env off invented identity (the boot
+    # upgrade roll's gate 5 — test_upgrade_roll.py). It survives every mutator except `set_op`:
+    # recording an op is the operator decision the marker was waiting for.
+    store = MetadataStore(tmp_path)
+    write_corrupt_env(store, "e-bad")
+
+    assert store.read("e-bad").quarantined_at is not None
+    assert store.append_issue("e-bad", BRINGUP_ERROR).quarantined_at is not None
+
+    assert store.set_op("e-bad", EnvOp.start).quarantined_at is None
+    assert store.read("e-bad").quarantined_at is None  # …and durably so
 
 
 def test_the_quarantine_announces_the_repair_exactly_once(tmp_path: Path) -> None:
@@ -881,6 +905,59 @@ def test_an_io_failure_never_quarantines_and_never_reseeds(
     assert "could not be read" in caplog.text
 
 
+def test_a_repair_that_cannot_be_written_reads_as_absent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The repair's own WRITES are guarded exactly like its read. A poison record on a share that is
+    # momentarily not writable (ENOSPC, a quota, a read-only remount) must not raise out of `read`:
+    # that raise travels the projection → baseline → watch.start → lifespan path and crash-loops the
+    # controller, which is the outage the whole degrade exists to prevent. It reads as absent.
+    store = MetadataStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    write_corrupt_env(store, "e-bad")
+    (store.env_dir("e-bad") / QUARANTINE_FILENAME).mkdir()  # the preserve-the-bytes write will fail
+
+    with caplog.at_level(logging.ERROR):
+        assert store.read("e-bad") is None
+
+    assert announced == []
+    assert store.metadata_path("e-bad").read_text(encoding="utf-8") == "{ not json"  # not reseeded
+    assert "could not be written" in caplog.text
+
+
+class _TeardownRacingStore(MetadataStore):
+    """A store whose env folder is removed by a concurrent teardown *between* the quarantine's
+    in-lock re-read and its writes — the window the IO ruling is written for. ``remove_env`` holds
+    no metadata env lock while it unlinks, so nothing excludes this interleave."""
+
+    def _read_bytes(self, env_id: str) -> bytes | None:
+        raw = super()._read_bytes(env_id)
+        if raw is not None:
+            shutil.rmtree(self.env_dir(env_id))
+        return raw
+
+
+def test_a_teardown_racing_the_repair_neither_resurrects_the_env_nor_raises(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The repair creates NO directory — it writes the reseed straight to the path rather than
+    # through `write`, whose mkdir would rebuild the env folder a delete had just removed. A deleted
+    # env therefore stays deleted, and the read gives the same "absent" answer it gives for every
+    # other IO failure instead of raising into the caller.
+    store = _TeardownRacingStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    write_corrupt_env(store, "e-bad")
+
+    with caplog.at_level(logging.ERROR):
+        assert store.read("e-bad") is None
+
+    assert announced == []
+    assert not store.env_dir("e-bad").exists()  # NOT resurrected
+    assert store.list_env_ids() == []
+
+
 class _RacingStore(MetadataStore):
     """A store whose readers all reach the corrupt bytes BEFORE any of them takes the env lock —
     the interleave the quarantine's in-lock re-read exists for.
@@ -906,8 +983,8 @@ class _RacingStore(MetadataStore):
 
 def test_two_readers_meeting_one_poison_record_quarantine_it_once(tmp_path: Path) -> None:
     # Idempotent under concurrency: one quarantine, one announcement, and the loser reads back the
-    # reseed rather than writing a second one. Two reseeds would carry different `created_at`
-    # stamps (nothing is salvageable from these bytes).
+    # reseed rather than writing a second one. Two reseeds would carry different `op_set_at` stamps
+    # (the reseed stamps it with its own `now`).
     store = _RacingStore(tmp_path)
     announced: list[str] = []
     store.on_quarantine = announced.append
@@ -927,6 +1004,6 @@ def test_two_readers_meeting_one_poison_record_quarantine_it_once(tmp_path: Path
 
     assert announced == ["e-bad"]
     assert results["a"] is not None and results["b"] is not None
-    assert results["a"].created_at == results["b"].created_at  # ONE reseed, read by both
+    assert results["a"].op_set_at == results["b"].op_set_at  # ONE reseed, read by both
     preserved = store.env_dir("e-bad") / QUARANTINE_FILENAME
     assert preserved.read_text(encoding="utf-8") == "{ not json"

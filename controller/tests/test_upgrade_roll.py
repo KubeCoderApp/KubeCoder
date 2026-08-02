@@ -54,6 +54,7 @@ from .conftest import (
     _api_exception,
     make_context,
     seed_pod,
+    write_corrupt_env,
     write_env,
 )
 
@@ -399,6 +400,36 @@ def test_an_error_env_with_a_live_stale_pod_is_rolled(
     assert _stamp(core, "env-error") == SAMPLE_DEPLOYMENT_ID
     assert metadata_store.read("env-error").issues == []  # start() cleared it
     assert context.store.get("env-error").status is not EnvStatus.error  # converged out of error
+
+
+def test_an_env_whose_record_the_repair_reseeded_is_not_rolled(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Gate 5 (slice 063): a poison metadata.json is repaired at the READ into an env in `error`
+    # whose pod is still alive — precisely the shape gate 2 rolls on purpose, and the boot that
+    # meets the corruption (the baseline walks `list`) is the boot this pass runs on. Rolling it
+    # would delete the operator's running pod and re-drive the env off a record nobody read (`repo`
+    # may be `unknown/unknown`), while start()'s issue clear erased the quarantine error on the way
+    # — the fault going invisible again inside the same boot that found it. It is skipped, loudly.
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-poison", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-poison", deployment_id=OLD)
+    write_corrupt_env(metadata_store, "env-poison")  # the record goes poison under the live pod
+
+    with caplog.at_level(logging.WARNING):
+        context.upgrade_roll.roll()
+
+    assert _pod_deletes(core) == []
+    after = metadata_store.read("env-poison")
+    assert after.quarantined_at is not None  # left exactly as the repair left it
+    assert after.has_error  # the quarantine error was NOT cleared
+    assert context.store.get("env-poison").status is EnvStatus.error
+    assert "env env-poison: NOT rolled" in caplog.text
+    assert "still running a worker from the previous KubeCoder deployment" in caplog.text
 
 
 def test_an_env_with_a_job_in_flight_is_not_rolled(

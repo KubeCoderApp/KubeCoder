@@ -1253,8 +1253,8 @@ def test_the_startup_baseline_emits_error_for_a_record_it_repaired(
 def test_the_repair_emits_once_per_corruption_not_once_per_read(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The record is valid after the repair, so every reader that follows — including the reconcile
-    # the watch drives next — finds nothing to announce.
+    # The repair happens once — the record is valid afterwards — so no number of READERS multiplies
+    # the announcement, however many of them the projection and the dead-weight index build take.
     emitter = CaptureEmitter()
     ctx = make_context(config, settings, metadata_store, emitter=emitter)
     write_corrupt_env(metadata_store, "e-poison")
@@ -1263,3 +1263,32 @@ def test_the_repair_emits_once_per_corruption_not_once_per_read(
     ctx.store.list()
 
     assert [e.type for e in emitter.events] == [EventType.error]
+
+
+def test_a_mid_life_corruption_announces_the_repair_and_the_transition_it_caused(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other half of the picture, and the one the reconciler is still in charge of: a record that
+    # goes poison while the process is up is met by a reconcile, and TWO envelopes leave — the
+    # repair's own (the exception that carries the startup path, where nothing else would) and the
+    # ordinary transition into `error` the reconciler then genuinely observes. Both are
+    # `environment.error` carrying the same Environment, so they land on one card (the bot edits a
+    # tracked message rather than re-notifying). The guarantee is that the fault is never silent —
+    # not that exactly one envelope leaves the controller — and the record is valid afterwards, so
+    # the reconcile after that is quiet again.
+    reconciler, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    metadata_store.on_quarantine = reconciler.emit_error  # the wiring both roots make
+    write_env(metadata_store, "e-1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    reconciler.reconcile("e-1")  # seeds _last with the healthy status
+    seeded = len(emitter.events)
+
+    write_corrupt_env(metadata_store, "e-1")
+    reconciler.reconcile("e-1")
+    quiet_from = len(emitter.events)
+    reconciler.reconcile("e-1")
+
+    assert [e.type for e in emitter.events[seeded:quiet_from]] == [
+        EventType.error,
+        EventType.error,
+    ]
+    assert emitter.events[quiet_from:] == []
