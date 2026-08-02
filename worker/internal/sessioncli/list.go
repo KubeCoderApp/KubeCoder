@@ -118,9 +118,8 @@ func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 		})
 	}
 
-	// Widths are RUNE counts, matching what `%-*s` below pads by (fmt counts runes, not bytes), so a
-	// multi-byte cell does not render narrower than its measured width. Rune count, not display
-	// width: East-Asian wide characters and combining marks are counted as one column each.
+	// Widths are RUNE counts, matching what `%-*s` below pads by (fmt counts runes, not bytes). Rune
+	// count, not display width: East-Asian wide characters and combining marks count as one column.
 	widths := make([]int, len(listHeader)-1) // every column but the trailing free-text title
 	for _, r := range rows {
 		for i := range widths {

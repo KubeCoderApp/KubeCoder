@@ -97,22 +97,22 @@ func TestRunListRendersComponents(t *testing.T) {
 	}
 }
 
-// R2 (slice 098): the name and cwd columns are measured in RUNES, so a component whose key holds
-// multi-byte runes pads to the same column count as an ASCII one and the description column starts at
-// the same offset on every row. Byte measurement is what this falsifies: `café` is 5 bytes for 4
-// rendered columns, so its row's description would shift left.
+// R2 (slice 098): the name and cwd columns are measured in RUNES. `café-backend` is the widest name
+// at 12 columns (13 bytes) and its cwd the widest at 18 (19 bytes), so byte measurement pads both
+// columns wider than anything renders and pushes every description two columns right of the offset
+// asserted here.
 func TestRunListAlignsMultiByteNamesAndCwds(t *testing.T) {
-	d, out, _ := depsNoRunner("projects:\n  café:\n    description: the multi-byte one\n  backend:\n    description: the api\n")
+	d, out, _ := depsNoRunner("projects:\n  café-backend:\n    description: the multi-byte one\n  api:\n    description: the api\n")
 	if code := RunList(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 
-	// The name column pads to `backend` (7) and the cwd column to `/repo/backend` (13), so both
-	// descriptions start at rune offset 7 + 2 + 13 + 2 = 24.
-	const descAt = 24
+	// The name column pads to `café-backend` (12 runes) and the cwd column to `/repo/café-backend`
+	// (18), so both descriptions start at rune offset 12 + 2 + 18 + 2 = 34.
+	const descAt = 34
 	for _, c := range []struct{ line, desc string }{
-		{lineFor(t, out.String(), "café"), "the multi-byte one"},
-		{lineFor(t, out.String(), "backend"), "the api"},
+		{lineFor(t, out.String(), "café-backend"), "the multi-byte one"},
+		{lineFor(t, out.String(), "api"), "the api"},
 	} {
 		row := []rune(c.line)
 		if len(row) < descAt || string(row[descAt:]) != c.desc {

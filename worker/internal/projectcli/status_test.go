@@ -44,7 +44,7 @@ func TestStatusLineRightAligned(t *testing.T) {
 // R2 (slice 098): the prefix is measured in RUNES against the terminal's COLUMN count, so a statement
 // carrying multi-byte runes (a statement comes straight from the user's project.yaml) still lands its
 // tag in the shared column. Byte measurement is what this falsifies: `café` is 5 bytes for 4 columns,
-// so the padding would be one short and the tag would sit one column left of the other rows'.
+// so the hand-rolled padding would be one short and the tag would sit one column left of the others'.
 func TestStatusLineMeasuresRunesNotBytes(t *testing.T) {
 	const width = 20
 	// width(20) - trailing(1) - tag(8) - "a: café"(7 runes) = 4 spaces of padding.
@@ -55,10 +55,6 @@ func TestStatusLineMeasuresRunesNotBytes(t *testing.T) {
 	}
 	if n := utf8.RuneCountInString(got); n != width {
 		t.Errorf("line %q spans %d columns, want the full width %d", got, n, width)
-	}
-	// The ASCII line of the same rendered length pads identically — the two tags share one column.
-	if ascii := statusLine(width, "a", "cafe4", statusOK); utf8.RuneCountInString(ascii) != utf8.RuneCountInString(got) {
-		t.Errorf("multi-byte and ASCII prefixes of equal column count must align: %q vs %q", got, ascii)
 	}
 }
 

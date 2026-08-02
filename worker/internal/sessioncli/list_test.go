@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
@@ -154,15 +153,16 @@ func TestListHumanColumnsAlign(t *testing.T) {
 	}
 }
 
-// R2 (slice 098): cells are measured in RUNES, so a multi-byte cell pads to the same column count as
-// an ASCII one and no later column on its row drifts. Byte measurement is what this falsifies: the
-// name `claude-café` is 12 bytes for 11 rendered columns, so a byte-measured width pads it one column
-// short and shifts every later column on that row left.
+// R2 (slice 098): cells are measured in RUNES. The name below is the list's widest at 21 columns (24
+// bytes) and the cwd the widest at 13 (14 bytes), so byte measurement pads both columns wider than
+// anything renders and pushes every later column right of the fixed offsets asserted here. The
+// offsets are literals rather than header lookups: an offset read back off the render would agree
+// with itself whatever the widths were computed as.
 func TestListHumanColumnsAlignWithMultiByteCells(t *testing.T) {
 	resp := bothKinds()
-	resp.Sessions[0].Name = "claude-café"  // 11 runes, 12 bytes
-	resp.Sessions[0].Cwd = "/work/Küche"   // renders as `Küche`: 5 runes, 6 bytes
-	resp.Sessions[0].Title = "naïve title" // the trailing column: never measured, still verbatim
+	resp.Sessions[0].Name = "claude-crème-brûlée-1" // 21 runes, 24 bytes
+	resp.Sessions[0].Cwd = "/work/Küchenschrank"    // renders as `Küchenschrank`: 13 runes, 14 bytes
+	resp.Sessions[0].Title = "naïve title"          // the trailing column: never measured, still verbatim
 
 	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
 	List(d, false)
@@ -171,22 +171,24 @@ func TestListHumanColumnsAlignWithMultiByteCells(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("want a header + 2 rows, got %d lines:\n%s", len(lines), out.String())
 	}
+	// Rune-measured widths — Session 21, Mode 11, State 7, Directory 13, Last activity 13 — each
+	// followed by the two-space separator.
 	for _, col := range []struct {
-		header string
-		cells  []string // one per data row, in render order
+		at    int
+		cells []string // the header line, then one per data row, in render order
 	}{
-		{"Mode", []string{"interactive", "headless"}}, // drifts if the name is byte-measured
-		{"State", []string{"running", "stopped"}},
-		{"Directory", []string{"Küche", "HelmCharts"}},
-		{"Last activity", []string{"5 minutes ago", "2 hours ago"}}, // drifts if the cwd is byte-measured
-		{"Title", []string{"naïve title", "claude-headless-2"}},
+		{0, []string{"Session", "claude-crème-brûlée-1", "claude-headless-2"}},
+		{23, []string{"Mode", "interactive", "headless"}},
+		{36, []string{"State", "running", "stopped"}},
+		{45, []string{"Directory", "Küchenschrank", "HelmCharts"}},
+		{60, []string{"Last activity", "5 minutes ago", "2 hours ago"}},
+		{75, []string{"Title", "naïve title", "claude-headless-2"}},
 	} {
-		at := runeOffset(t, lines[0], col.header)
 		for i, cell := range col.cells {
-			row := []rune(lines[i+1])
-			if len(row) < at || !strings.HasPrefix(string(row[at:]), cell) {
-				t.Errorf("column %q must start at the header's rune offset %d on every row: row %q does not carry %q there",
-					col.header, at, lines[i+1], cell)
+			row := []rune(lines[i])
+			if len(row) < col.at || !strings.HasPrefix(string(row[col.at:]), cell) {
+				t.Errorf("every line must carry its %s column at rune offset %d: line %q does not carry %q there",
+					col.cells[0], col.at, lines[i], cell)
 			}
 		}
 	}
@@ -316,17 +318,6 @@ func TestListFailurePrintsAndExitsNonZero(t *testing.T) {
 			t.Errorf("List(json=%v) stdout = %q, want nothing on the failure path", jsonOutput, out.String())
 		}
 	}
-}
-
-// runeOffset returns the rune (not byte) index at which sub begins in line, failing when absent — the
-// offset a column's cells must start at once widths are measured in runes.
-func runeOffset(t *testing.T, line, sub string) int {
-	t.Helper()
-	at := strings.Index(line, sub)
-	if at < 0 {
-		t.Fatalf("%q absent from %q", sub, line)
-	}
-	return utf8.RuneCountInString(line[:at])
 }
 
 // rowFor returns the single rendered line naming the given session, failing the test when absent.

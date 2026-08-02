@@ -81,15 +81,14 @@ func TestCatalogHumanRenderNoPorts(t *testing.T) {
 	}
 }
 
-// R2 (slice 098): the name column is measured in RUNES, so an entry whose name holds multi-byte runes
-// pads to the same column count as an ASCII one and every description in the section starts at the
-// same offset. Byte measurement is what this falsifies: `café-db` is 8 bytes for 7 rendered columns,
-// so its description would shift one column left of the others.
+// R2 (slice 098): the name column is measured in RUNES. `café-db` is the section's widest name at 7
+// columns but its widest at 8 bytes, so byte measurement pads the column one wider than any name
+// renders and pushes every description one column right of the offset asserted here.
 func TestCatalogHumanRenderAlignsMultiByteNames(t *testing.T) {
 	v := sampleView()
 	v.Services = []controllerclient.CatalogEntry{
 		{Name: "café-db", Description: "the multi-byte one"},
-		{Name: "postgres", Description: "Postgres 16 relational database."},
+		{Name: "pg", Description: "the ascii one"},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)
@@ -97,11 +96,11 @@ func TestCatalogHumanRenderAlignsMultiByteNames(t *testing.T) {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 
-	// Two leading spaces of indent + the name column padded to `postgres` (8) + two spaces.
-	const descAt = 12
+	// Two leading spaces of indent + the name column padded to `café-db` (7 runes, 8 bytes) + two.
+	const descAt = 11
 	for _, c := range []struct{ name, desc string }{
 		{"café-db", "the multi-byte one"},
-		{"postgres", "Postgres 16 relational database."},
+		{"pg", "the ascii one"},
 	} {
 		line := entryLine(t, out.String(), c.name)
 		row := []rune(line)
