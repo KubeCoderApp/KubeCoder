@@ -1233,18 +1233,42 @@ func TestSessionAttachWiring(t *testing.T) {
 // runDispatch drives the extracted dispatch() with the given argv, capturing the exit code routed
 // through the package-level `exit` seam (the only exit mechanism) and restoring it after. dispatch
 // takes argv explicitly, so no os.Args mutation is needed. The cobra arm writes its help to the
-// process stdout/stderr; runDispatch redirects both to a pipe-backed discard for the call so the
-// help render does not pollute `go test` output (these tests assert the routed seam + exit code +
-// never-serves, not the help-text content — the runCLI harness covers that under the same `kc`
-// tree). The redirect swaps the process-global os.Stdout/os.Stderr, so its callers must NOT be run
-// with t.Parallel() — they share that global within the package's serial run (guaranteed today; the
-// -race build is clean).
+// process stdout/stderr; runDispatch redirects both to /dev/null for the call so the help render does
+// not pollute `go test` output (these tests assert the routed seam + exit code + never-serves, not
+// the help-text content — the runCLI harness covers that under the same `kc` tree). The redirect
+// swaps the process-global os.Stdout/os.Stderr, so its callers must NOT be run with t.Parallel() —
+// they share that global within the package's serial run (guaranteed today; the -race build is
+// clean).
 //
 // dispatch also installs the mode's slog channel (D155), and slog.SetDefault is process-global — so
-// runDispatch restores the whole logging state in the SAME defer that restores the stdio swap.
-// Without that, every dispatch-driven test would leave the package's default channel pointing at the
-// handler dispatch installed — a silentHandler (a `kc` argv) or a TextHandler bound to the devNull
-// file this harness closes moments later (a `worker` argv) — for every later test in the package.
+// dispatchWithSeams (below) restores the whole logging state, which every dispatch-driven test
+// inherits. Without that, each would leave the package's default channel pointing at the handler
+// dispatch installed — a silentHandler (a `kc` argv) or a TextHandler bound to the devNull file this
+// harness closes moments later (a `worker` argv) — for every later test in the package.
+//
+// The installed logger is RETURNED (captured before the restore) so a test can assert on the channel
+// dispatch actually selected.
+func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *slog.Logger) {
+	t.Helper()
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	origStdout, origStderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = devNull, devNull
+	defer func() {
+		os.Stdout, os.Stderr = origStdout, origStderr
+		_ = devNull.Close()
+	}()
+
+	return dispatchWithSeams(t, argv)
+}
+
+// dispatchWithSeams is runDispatch without the stdio discard: it captures the exit code routed
+// through the `exit` seam and restores the process-global logging state, but leaves
+// os.Stdout/os.Stderr exactly as it found them. A caller that must SEE what the selected arm wrote
+// redirects the streams itself (captureProcessStreams) — the completion assertion is the one that
+// does, because candidates on the process stdout ARE what it is testing.
 //
 // Restoring the default LOGGER is not enough, and this is the subtle half: slog.SetDefault ALSO
 // re-points the stdlib `log` package's output at a handlerWriter wrapping the new handler, and zeroes
@@ -1254,29 +1278,26 @@ func TestSessionAttachWiring(t *testing.T) {
 // logger-only restore leaves slog.Default() alive-looking but writing into the handler dispatch
 // installed. So log's writer + flags are restored explicitly, after the SetDefault (which may itself
 // have rewired them).
-//
-// The installed logger is RETURNED (captured before the restore) so a test can assert on the channel
-// dispatch actually selected.
-func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *slog.Logger) {
+func dispatchWithSeams(t *testing.T, argv []string) (code int, exited bool, logger *slog.Logger) {
 	t.Helper()
 	origExit := exit
 	t.Cleanup(func() { exit = origExit })
-	exit = func(c int) { exited = true; code = c }
+	// FIRST exit wins: os.Exit never returns, so an action command that exits from inside RunE leaves
+	// dispatch's trailing exit(0) unreachable in production. The stub does return, so it has to model
+	// that here or the trailing call would overwrite the very code under test.
+	exit = func(c int) {
+		if exited {
+			return
+		}
+		exited, code = true, c
+	}
 
-	origStdout, origStderr := os.Stdout, os.Stderr
 	origLogger := slog.Default()
 	origLogWriter, origLogFlags := log.Writer(), log.Flags()
-	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", os.DevNull, err)
-	}
-	os.Stdout, os.Stderr = devNull, devNull
 	defer func() {
-		os.Stdout, os.Stderr = origStdout, origStderr
 		slog.SetDefault(origLogger)
 		log.SetOutput(origLogWriter)
 		log.SetFlags(origLogFlags)
-		_ = devNull.Close()
 	}()
 
 	dispatch(argv)
@@ -1342,6 +1363,30 @@ func TestDispatchNonWorkerNameRoutesToCLI(t *testing.T) {
 				t.Errorf("dispatch(%q) (bare, no subcommand) exit = %d, want 0 (help render)", argv0, code)
 			}
 		})
+	}
+}
+
+// The cobra arm resolves the command line from the argv dispatch was HANDED — not from the
+// process-global os.Args, which is where cobra reads it from unless it is given args explicitly. In
+// production the two are the same slice (main passes os.Args), so this pins the contract dispatch's
+// own header states rather than any shipped behaviour: without it a test's argv reaches nothing, the
+// arm renders root help and exits 0, and every assertion driven through dispatch passes vacuously.
+func TestDispatchCobraArmHonoursItsArgv(t *testing.T) {
+	origAttach := attachSession
+	t.Cleanup(func() { attachSession = origAttach })
+	var gotArgs []string
+	attachSession = func(_ sessioncli.AttachDeps, args []string) int { gotArgs = args; return 3 }
+
+	argv := []string{"/opt/kubecoder/bin/kc", "session", "attach", "mysess"}
+	code, exited, _ := runDispatch(t, argv)
+	if !exited {
+		t.Fatalf("dispatch(%v) did not call exit", argv)
+	}
+	if !equalSlice(gotArgs, []string{"mysess"}) {
+		t.Errorf("the attach seam received %#v, want [mysess] — cobra resolved the command line from os.Args rather than from the argv dispatch was handed", gotArgs)
+	}
+	if code != 3 {
+		t.Errorf("dispatch(%v) exit = %d, want 3 (the attach seam's code)", argv, code)
 	}
 }
 

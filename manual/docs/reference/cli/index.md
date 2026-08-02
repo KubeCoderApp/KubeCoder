@@ -11,7 +11,8 @@ Each page below is that command's own `--help` output, captured verbatim — the
 <command>` prints in the pod.
 
 `kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework
-rather than from KubeCoder — they behave as they do in any such tool, and have no page here.
+rather than from KubeCoder and have no page here — but `kc`'s completion is not stock: it registers
+candidates of its own.
 
 | Command | What it does |
 | --- | --- |

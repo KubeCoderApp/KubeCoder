@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -680,6 +681,56 @@ func TestStaticCompletionIgnoresTypedWord(t *testing.T) {
 	sync, completeMode := envSyncModeCompletion(t)
 	if got, _ := completeMode(sync, nil, "full"); !equalSlice(got, []string{"safe-sync", "partial-sync", "full-sync"}) {
 		t.Errorf("--mode candidates after `full` = %q, want the whole set", got)
+	}
+}
+
+// --- The feature as a whole: enabling it, and reaching it through the argv0-dispatch binary ---
+
+// R1: `source <(kc completion bash)` is how the operator enables completion, and it works because the
+// generated script registers against the literal name `kc` — exactly the name the on-PATH symlink
+// carries (/opt/kubecoder/bin/kc -> worker, D125). The script asks the program back for candidates as
+// ${words[0]}, the name the user typed, so the request re-enters through that same symlink; nothing in
+// it names the `worker` binary the symlink points at.
+func TestCompletionBashScriptRegistersAgainstKc(t *testing.T) {
+	code, script, stderr := runCLI(t, []string{"completion", "bash"})
+	if code != 0 {
+		t.Fatalf("kc completion bash exit = %d (stderr %q), want 0", code, stderr)
+	}
+	for _, want := range []string{
+		"complete -o default -F __start_kc kc",
+		"${words[0]} " + cobra.ShellCompRequestCmd,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the generated script carries no %q; got:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "__start_worker") {
+		t.Error("the generated script registers against `worker`; it must register against `kc`, the name that is on PATH")
+	}
+}
+
+// R15: a completion request resolves through the argv0-dispatch binary model (D125). It arrives the
+// way the generated script delivers it — a `kc`-basenamed argv[0], the whole line in argv — and the
+// candidates must land on the PROCESS stdout the script reads back, with nothing else on it. Exit 0
+// alone proves nothing here: a root help render exits 0 too. The target is `--mode`, whose candidates
+// are compiled in, so the assertion reaches no daemon and no file.
+func TestCompletionResolvesThroughArgv0Dispatch(t *testing.T) {
+	argv := []string{"/opt/kubecoder/bin/kc", cobra.ShellCompRequestCmd, "env", "sync", "--mode", ""}
+	var (
+		code   int
+		exited bool
+	)
+	stdout, stderr := captureProcessStreams(t, func() { code, exited, _ = dispatchWithSeams(t, argv) })
+
+	if !exited || code != 0 {
+		t.Fatalf("dispatch(%v) exited=%v exit=%d, want a clean exit 0", argv, exited, code)
+	}
+	want := []string{"safe-sync", "partial-sync", "full-sync", fmt.Sprintf(":%d", cobra.ShellCompDirectiveNoFileComp)}
+	if got := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"); !equalSlice(got, want) {
+		t.Errorf("stdout = %q, want exactly %q (the candidates, then cobra's directive line, and nothing else)", got, want)
+	}
+	if strings.Contains(stderr, "Usage:") {
+		t.Errorf("the request was rejected with a usage block rather than resolved:\n%s", stderr)
 	}
 }
 

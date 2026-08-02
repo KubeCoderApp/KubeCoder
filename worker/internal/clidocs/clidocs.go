@@ -42,7 +42,8 @@ const indexIntro = "# The kc CLI\n\n" +
 	"Each page below is that command's own `--help` output, captured verbatim — the same text `kc help\n" +
 	"<command>` prints in the pod.\n\n" +
 	"`kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework\n" +
-	"rather than from KubeCoder — they behave as they do in any such tool, and have no page here.\n\n"
+	"rather than from KubeCoder and have no page here — but `kc`'s completion is not stock: it registers\n" +
+	"candidates of its own.\n\n"
 
 // Page is one rendered page of the reference: the command it documents, the file it lands in, and
 // its Markdown content.

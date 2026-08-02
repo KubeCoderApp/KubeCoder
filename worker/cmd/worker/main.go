@@ -138,7 +138,19 @@ func dispatch(argv []string) {
 	// stderr) while help keeps rendering to stdout. The command-specific 3/125/255/remote codes are
 	// surfaced from RunE before control ever reaches here, so they can never collapse into this
 	// generic usage path.
-	if err := newRootCmd().Execute(); err != nil {
+	//
+	// The command line comes from the argv dispatch was HANDED, pushed in explicitly: cobra resolves
+	// it from the process-global os.Args[1:] whenever it is given none, which would make this arm
+	// ignore its own parameter. The slice is always set and never nil — a nil IS cobra's fall-back
+	// signal — so an empty argv (only reachable from a test) resolves to an empty command line rather
+	// than to whatever the test binary was invoked with.
+	cmdline := []string{}
+	if len(argv) > 0 {
+		cmdline = argv[1:]
+	}
+	root := newRootCmd()
+	root.SetArgs(cmdline)
+	if err := root.Execute(); err != nil {
 		exit(2)
 		return
 	}

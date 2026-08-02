@@ -189,6 +189,23 @@ func TestRenderIndex(t *testing.T) {
 	}
 }
 
+// The index still says `help` and `completion` get no page — that is true — but it must not tell the
+// reader `kc`'s completion is the framework's stock behaviour: slice 091 registers dynamic candidates
+// of its own, which is exactly what a reader would not go looking for after reading that claim.
+func TestIndexDoesNotDisclaimCompletionAsStock(t *testing.T) {
+	pages, err := Render(testTree())
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	index := pageByFile(t, pages, IndexFile)
+	if !strings.Contains(index.Content, "no page here") {
+		t.Errorf("the index no longer says `help` and `completion` have no page of their own; got:\n%s", index.Content)
+	}
+	if strings.Contains(index.Content, "behave as they do in any such tool") {
+		t.Errorf("the index claims `kc`'s completion behaves like any other framework tool's; it registers its own candidates, so that is false:\n%s", index.Content)
+	}
+}
+
 // Generate writes the tree, is idempotent (twice ⇒ byte-identical), and PRUNES a stale page a
 // previous run left behind — a renamed command must show up as a deletion in the drift gate, not as
 // a surviving orphan page.
