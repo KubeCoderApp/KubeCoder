@@ -181,8 +181,9 @@ func TestAcceptedOutputValues(t *testing.T) {
 //
 //   - The EFFECTIVE flag set, not cmd.Flags(). On a never-executed tree cmd.Flags() holds only the
 //     locally declared, non-persistent flags; cobra folds the persistent sets in from
-//     mergePersistentFlags, which runs off ParseFlags / LocalFlags / InheritedFlags and nowhere else
-//     (cobra@v1.9.1 command.go:1893). LocalFlags() covers a local or own-PersistentFlags()
+//     mergePersistentFlags (cobra@v1.9.1 command.go:1893), which a dozen paths call — ParseFlags,
+//     LocalFlags, InheritedFlags and the help/usage renderers among them — but building a tree and
+//     walking it reaches none of them. LocalFlags() covers a local or own-PersistentFlags()
 //     registration and InheritedFlags() a parent's — and calling either forces that merge, so a walk
 //     over a freshly built tree sees the flag however it was registered.
 //   - Runnable only. A non-runnable command is a pure container: it can inherit a persistent
