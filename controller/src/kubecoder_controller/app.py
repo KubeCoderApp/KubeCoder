@@ -273,7 +273,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         dependencies=operator_only,
     )
     async def reset_environment(env_id: str) -> Environment:
-        # Reset always schedules an async bring-up against a wiped work/, so it answers a fixed
+        # Reset always schedules an async bring-up against a wiped env folder, so it answers a fixed
         # 202 (like create/delete). The blocking validation + submit run off the loop.
         return await anyio.to_thread.run_sync(context.env_service.reset, env_id)
 

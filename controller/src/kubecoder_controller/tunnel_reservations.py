@@ -25,8 +25,9 @@ Three reclaim behaviours, one service:
   newcomer — never a running env's. Nothing recyclable → the env still starts, degraded (§10b: a
   ``warning`` issue, never a refusal).
 
-Delete-ordering (B5) is the fourth consumer (:meth:`TunnelReservationService.reclaim_for_delete`,
-called from ``EnvironmentService._teardown_locked`` immediately before the env-folder wipe).
+Wipe-ordering (B5) is the fourth consumer (:meth:`TunnelReservationService.reclaim_before_wipe`,
+called from ``EnvironmentService`` immediately before either path that clears the env folder — a
+delete's teardown and a reset's re-provision).
 
 Reclaim is **best-effort and confirmation-gated**: a persisted ``code_tunnel.json`` is deleted only
 after the sidecar confirms the unregister. Never the other way around — a deleted file with a live
@@ -229,9 +230,9 @@ class TunnelReservationService:
             time=self._clock(),
         )
 
-    # --- B5: the delete-ordering reclaim -----------------------------------------------
+    # --- B5: the wipe-ordering reclaim -------------------------------------------------
 
-    def reclaim_for_delete(self, env_id: str) -> bool:
+    def reclaim_before_wipe(self, env_id: str) -> bool:
         """Force-reclaim ``env_id``'s reservation ahead of the env-folder wipe (B5). Returns
         ``False`` only when a present reservation could not be confirmed unregistered — the one
         reclaim miss no later pass can repair (the identity file is about to be wiped), so the

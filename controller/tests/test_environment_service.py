@@ -2351,9 +2351,71 @@ def test_delete_proceeds_and_logs_loud_when_reclaim_fails(
     assert "could NOT be reclaimed" in caplog.text
 
 
+def test_reset_reclaims_the_reservation_before_the_wipe(tmp_path: Path) -> None:
+    # The identity file sits in the env folder a reset clears, and it is the controller's ledger,
+    # not operator data: wiping it without unregistering leaks the slot on the account forever —
+    # neither the reaper nor the sweep can act on a file that is gone.
+    h, env_id = _stopped_env(tmp_path)
+    path = _reservation_file(h, env_id, b'{"id": "reset"}')
+
+    h.service.reset(env_id)
+
+    assert h.reclaim.calls == [b'{"id": "reset"}']  # the sidecar saw the identity BEFORE the wipe
+    assert not path.exists()  # ...and the wipe took it, so the freed slot is real
+
+
+def test_reset_proceeds_and_logs_loud_when_reclaim_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The delete path's accepted residual, on the other folder-wiping path: an unconfirmed
+    # unregister never blocks the reset the operator asked for — the orphaned slot is named at
+    # ERROR instead, and the reset is not recorded as a failed bring-up over it.
+    h, env_id = _stopped_env(tmp_path, reclaim=RecordingReclaimClient(ok=False))
+    path = _reservation_file(h, env_id)
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        h.service.reset(env_id)
+
+    assert not path.exists()  # the wipe still ran
+    assert _recorded(h, env_id) is None
+    assert "could NOT be reclaimed" in caplog.text
+
+
+def test_reset_at_cap_recycles_because_its_own_identity_is_gone(tmp_path: Path) -> None:
+    # A reset's pod registers a BRAND-NEW tunnel — its identity went with the folder — so it needs
+    # a slot like any start and takes the same R4 funnel: at the cap the oldest shut-down holder is
+    # recycled for it. Skipping the hook was only ever sound while a reset preserved the identity.
+    h, env_id = _stopped_env(tmp_path, overrides=_cap_overrides(1))
+    own = _reservation_file(h, env_id, b'{"id": "mine"}')
+    older = _stopped_holder(
+        h, "pvginkel-older-aaaaaa", datetime.now(UTC) - timedelta(hours=2), b'{"id": "old"}'
+    )
+
+    h.service.reset(env_id)
+
+    assert h.reclaim.calls == [b'{"id": "mine"}', b'{"id": "old"}']  # own first, then the recycle
+    assert not own.exists() and not older.exists()
+
+
+def test_reset_at_cap_with_no_stopped_holder_degrades_with_a_warning(tmp_path: Path) -> None:
+    # §10b on the reset path: nothing recyclable → the reset still completes and the ATTEMPT
+    # records the degrade, so it outlives both the rule-2 clear and the on-success error clear.
+    h, env_id = _stopped_env(tmp_path, overrides=_cap_overrides(1))
+    live_holder = "pvginkel-live-cccccc"
+    h.meta.write(new_metadata(live_holder, REPO, EnvOp.start))
+    held = _reservation_file(h, live_holder)
+
+    h.service.reset(env_id)
+
+    assert h.reclaim.calls == [] and held.exists()  # the live env keeps its reservation
+    warnings = [i for i in h.meta.read(env_id).issues if i.severity is IssueSeverity.warning]
+    assert [w.title for w in warnings] == ["no code-tunnel slot is available"]
+
+
 def test_stop_and_kill_leave_the_reservation_for_the_reaper(tmp_path: Path) -> None:
-    # Only delete force-reclaims inline; stop and kill leave the file (and the slot) to R2's
-    # delayed delete, which is what makes a quick restart reuse the same tunnel id.
+    # Only the two folder-wiping paths (delete, reset) force-reclaim inline; stop and kill leave
+    # the file (and the slot) to R2's delayed delete, which is what makes a quick restart reuse
+    # the same tunnel id.
     h = _harness(tmp_path)
     env_id = h.service.create(REPO).env_id
     path = _reservation_file(h, env_id)

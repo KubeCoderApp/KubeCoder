@@ -67,7 +67,7 @@ CB_START = "start"  # start:<envId> (also "retry" from error)
 CB_DELETE = "del"  # del:<envId> — ask to confirm
 CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
 CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
-CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe /work + rebuild)
+CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe the env's storage + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list (env-id inline: entry point)
 CB_SESSION = "sesd"  # sesd:<envtok>:<index> — one session's detail (render-only, by stash index)
@@ -800,8 +800,9 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
             [_BACK],
         ]
     if env.status == EnvStatus.stopped:
-        # Reset (wipe /work + rebuild, reusing the env-id) is offered only on a stopped env; Reset
-        # now pairs with Rename and the back control takes its own bottom row (one lone row).
+        # Reset (wipe the env's storage + rebuild, reusing the env-id) is offered only on a stopped
+        # env; Reset now pairs with Rename and the back control takes its own bottom row (one lone
+        # row).
         return [
             [button("Start", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [button("Reset", cb(CB_RESET, eid)), rename],

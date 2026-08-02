@@ -14,9 +14,9 @@ drives convergence to ``running`` and the event reconciler emits the terminal ev
   (D045), so a kept (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid.
 - **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
   and derives ``stopped``.
-- **reset** — wipe only ``work/`` then re-run the same bring-up under the same env-id (stopped
-  envs only, reuses ``EnvOp.start``). ``metadata.json``, the service-data subfolders, and the
-  shared ZFS home survive; the wiped checkout is re-cloned (slice 030).
+- **reset** — clear the env folder down to ``metadata.json`` then re-run the same bring-up under
+  the same env-id (stopped envs only, reuses ``EnvOp.start``). Only that identity and the shared
+  ZFS home survive; the wiped checkout is re-cloned and the manifest's folders come back empty.
 - **delete** — tear down pod (waiting for it to be actually gone before touching the folder) →
   Service (releases the LB IP + DNS) → Secret/ConfigMap → the env's ZFS folder, with
   ``metadata.json`` removed **last** so an interrupted teardown stays resumable (D131). The shared
@@ -337,23 +337,23 @@ class EnvironmentService:
                     # aborting at the first safe point anyway.
                     logger.warning("env %s bring-up: the env is gone; aborting", env_id)
                     return
-                if tunnel_warning is not None:
-                    # §10b (slice 105): the cap-exhausted tunnel degrade decided in start().
-                    # Recorded BY THE ATTEMPT — after the rule-2 clear above, like the compose
-                    # degrades below — because an entry appended at the entry point would be
-                    # erased by that clear; and as a warning it survives the on-success error
-                    # clear, so a green env still shows it (the degrade-over-refuse posture).
-                    logger.warning(
-                        "env %s starts without a code-tunnel slot: %s",
-                        env_id,
-                        tunnel_warning.detail,
-                    )
-                    self._meta.append_issue(env_id, tunnel_warning)
+                # §10b (slice 105): the cap-exhausted tunnel degrade decided in start().
+                self._record_tunnel_degrade(env_id, tunnel_warning)
                 if reset:
+                    # The folder carries the env's tunnel identity (code_tunnel.json) — the
+                    # controller's own reservation ledger, not operator data — so it is
+                    # unregistered BEFORE the wipe removes it, exactly as a delete does (B5).
+                    self._reclaim_before_folder_wipe(env_id)
                     # Everything under the env folder but metadata.json — checkout, worker-private
                     # state, home overlays, sidecar data — goes BEFORE the ensure_env calls below
                     # re-provision what the freshly-read manifest asks for.
                     self._storage.reset_env(env_id)
+                    # The identity did not survive that wipe, so the pod this bring-up starts
+                    # registers a NEW tunnel: it takes the same cap check /start applies (R4),
+                    # which reset could skip back when a reset preserved the identity.
+                    self._record_tunnel_degrade(
+                        env_id, self._reservations.recycle_for_start(env_id)
+                    )
                 self._storage.ensure_system_home()
                 # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest
                 # isn't read yet, so home/ + sidecars/ are provisioned post-manifest below. The
@@ -649,18 +649,7 @@ class EnvironmentService:
         self._k8s.delete_front_services(env_id)
         self._k8s.delete_secret(naming.control_secret_name(env_id))
         self._k8s.delete_config_map(naming.env_config_map_name(env_id))
-        # B5 (slice 105) — reclaim the tunnel reservation BEFORE the env-folder wipe: remove_env
-        # deletes the persisted code_tunnel.json, and once it is gone nothing can ever unregister
-        # the reservation (the sweep has no file to act on). A failed reclaim must not block the
-        # delete — but it is the one miss no later pass can repair, so it is logged LOUD. Only
-        # delete force-reclaims inline; stop/kill leave the reservation to the reaper.
-        if not self._reservations.reclaim_for_delete(env_id):
-            logger.error(
-                "env %s: tunnel reservation could NOT be reclaimed at delete; its identity file "
-                "is about to be wiped, so the reservation stays registered on the account until "
-                "removed by hand",
-                env_id,
-            )
+        self._reclaim_before_folder_wipe(env_id)
         # remove_env removes metadata.json LAST (D131), so a crash before it is gone leaves the env
         # resumable; the shared home is untouched (D061).
         self._storage.remove_env(env_id)
@@ -668,6 +657,34 @@ class EnvironmentService:
         logger.info("env %s deleted", env_id)
 
     # --- helpers -----------------------------------------------------------------------
+
+    def _reclaim_before_folder_wipe(self, env_id: str) -> None:
+        """Unregister the env's tunnel reservation ahead of a wipe of its folder (B5, slice 105).
+
+        Both paths that clear the folder — a delete's ``remove_env`` and a reset's ``reset_env`` —
+        remove the persisted ``code_tunnel.json``, and once it is gone nothing can ever unregister
+        that reservation: the reaper and the orphan sweep both act on a file that is present. A
+        failed reclaim must not block the operation, but it is the one miss no later pass can
+        repair, so it is logged LOUD. Only these two force-reclaim inline; stop/kill leave the
+        reservation to the reaper's linger window."""
+        if self._reservations.reclaim_before_wipe(env_id):
+            return
+        logger.error(
+            "env %s: tunnel reservation could NOT be reclaimed before its folder is wiped, so "
+            "the reservation stays registered on the account until removed by hand",
+            env_id,
+        )
+
+    def _record_tunnel_degrade(self, env_id: str, warning: EnvIssue | None) -> None:
+        """Store the §10b cap-exhausted tunnel degrade, when the funnel produced one.
+
+        Recorded BY THE ATTEMPT — after the rule-2 clear, like the compose degrades — because an
+        entry appended at the entry point would be erased by that clear; and as a warning it
+        survives the on-success error clear, so a green env still shows it (degrade over refuse)."""
+        if warning is None:
+            return
+        logger.warning("env %s starts without a code-tunnel slot: %s", env_id, warning.detail)
+        self._meta.append_issue(env_id, warning)
 
     def _service_subfolders(self, manifest: Manifest) -> list[str]:
         """The data subfolder to provision per manifest-declared catalog service.
