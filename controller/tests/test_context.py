@@ -223,6 +223,25 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
     assert _stamp(test_root.env_service._composer) == settings.deployment_id
 
 
+def test_both_composition_roots_wire_the_quarantine_to_the_error_emit(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 063: a poison metadata.json is repaired at the read and the REPAIR is what emits, so a
+    # root that forgot the wiring degrades silently — the store keeps its default no-op listener,
+    # the env still reads back as errored, and the whole suite stays green while the operator is
+    # never told. Both roots must bind it, and the test root must stay equivalent to production.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.events import EventReconciler
+    from kubecoder_controller.k8s import K8sClient
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        assert context.metadata_store.on_quarantine.__func__ is EventReconciler.emit_error
+
+
 def test_lifespan_starts_and_stops_shared_repo_gc(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

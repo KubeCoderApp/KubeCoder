@@ -22,7 +22,7 @@ from kubecoder_controller import status as status_module
 from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
-from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.metadata import QUARANTINE_FILENAME, UNKNOWN_REPO, EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
 from .conftest import (
@@ -32,6 +32,7 @@ from .conftest import (
     SAMPLE_MANIFEST,
     make_store,
     seed_worker_status,
+    write_corrupt_env,
     write_env,
 )
 
@@ -1997,3 +1998,49 @@ def test_a_dropped_service_is_not_projected_as_a_running_one(
     assert [s.name for s in env.services] == ["postgres"]
     # The surviving entry keeps its own projection — the drop is a skip, not a truncation.
     assert env.services[0].state == "ready"
+
+
+# --- one poison record among healthy envs (slice 063) -----------------------------------
+
+
+def test_one_corrupt_record_does_not_break_the_list(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The crash-loop this closes runs through `list`: the app lifespan awaits watch.start, whose
+    # on_synced is the reconciler's baseline, which iterates store.list(). `list` reaches a record
+    # through TWO paths and the dead-weight index build gets there FIRST (over every env id, before
+    # any projection), so a guard at the projection alone would still take the whole list down.
+    write_env(metadata_store, "e-good1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, "e-good2", "pvginkel/B", manifest=SAMPLE_MANIFEST)
+    write_corrupt_env(metadata_store, "e-poison")
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod("e-good1", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    envs = {env.env_id: env for env in store.list()}
+
+    assert sorted(envs) == ["e-good1", "e-good2", "e-poison"]
+    # The healthy envs project exactly as they would with no poison record on the share.
+    assert envs["e-good1"].status == EnvStatus.running
+    assert envs["e-good2"].status == EnvStatus.provisioning
+    assert envs["e-good2"].repo == "pvginkel/B"
+
+
+def test_a_corrupt_record_projects_as_a_loud_error_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The degraded env is a REAL env, not a special case at each reader: it derives `error`, its
+    # issue channel names the file the corrupt bytes were kept in, and that explanation is what
+    # rides the card as the status reason.
+    write_corrupt_env(metadata_store, "e-poison")
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get("e-poison")
+
+    assert env is not None
+    assert env.status == EnvStatus.error
+    assert [i.severity for i in env.issues] == [IssueSeverity.error]
+    assert QUARANTINE_FILENAME in (env.issues[0].detail or "")
+    assert env.status_reason == env.issues[0].detail
+    # No sentinel identity is synthesized: an unsalvageable repo reads as unknown, and the profile
+    # is the composed default every manifest-less env projects.
+    assert env.repo == UNKNOWN_REPO

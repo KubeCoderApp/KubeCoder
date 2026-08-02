@@ -21,6 +21,7 @@ from .conftest import (
     _api_exception,
     make_store,
     seed_pod,
+    write_corrupt_env,
     write_env,
 )
 
@@ -373,3 +374,30 @@ def test_a_failing_pod_spec_read_fails_the_request(
     core.list_namespaced_pod = _boom
     with pytest.raises(ApiException):
         service.capacity()
+
+
+def test_admission_survives_a_corrupt_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Admission counts through the same `store.list()` the baseline walks, so one poison record on
+    # the share used to take the gate — and with it every create/start — down with it. The repaired
+    # env carries no special admission weight: `error` is not in counts_against_admission, so it
+    # releases its slot exactly as any other error env does (D013 unchanged).
+    service = _service(config, settings, metadata_store, running=1)  # cap is 2
+    write_corrupt_env(metadata_store, "e-poison")
+
+    service.check_admission()  # 1 running + 1 errored < 2 → still admits
+
+
+def test_the_capacity_view_shows_a_repaired_env_by_construction(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The quarantine makes the poison record a REAL env, so the read-only capacity view carries it
+    # with no change made for it specifically — it is simply an env with no live pod.
+    service, core, cache = _capacity_service(config, settings, metadata_store)
+    _env_with_pod(metadata_store, cache, core, "e-1", containers=[_container("dev", "8Gi")])
+    write_corrupt_env(metadata_store, "e-poison")
+
+    view = service.capacity()
+
+    assert sorted(e.env_id for e in view.environments) == ["e-1", "e-poison"]

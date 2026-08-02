@@ -19,13 +19,15 @@ from kubecoder_contracts import (
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.events import EventEmitter, EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
-from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    make_context,
     make_store,
     seed_worker_status,
+    write_corrupt_env,
     write_env,
 )
 
@@ -1220,3 +1222,44 @@ def test_deliver_keeps_unset_optional_as_null_key(
     emitter.deliver(envelope)
 
     assert '"pod":null' in bodies[0]
+
+
+# --- the poison-record repair's own emit (slice 063) ------------------------------------
+
+
+def test_the_startup_baseline_emits_error_for_a_record_it_repaired(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE case this exception exists for, driven through the startup path: `baseline` is emit-free
+    # by design and seeds `_last` for every env it walks, so a corruption met there would be
+    # repaired, seeded as `error`, and then never emit — the transition and detail gates are both
+    # false forever after. A test written against a mid-life reconcile passes without the exception
+    # existing at all, which is why this one goes through watch.start() → on_synced → baseline.
+    emitter = CaptureEmitter()
+    ctx = make_context(config, settings, metadata_store, emitter=emitter)
+    write_env(metadata_store, "e-ok", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_corrupt_env(metadata_store, "e-poison")
+
+    # Pre-arm the stop flag: this drives start()'s SYNCHRONOUS half (resync → on_synced), and the
+    # stream threads it spawns after must not race the assertions with replayed reconciles.
+    ctx.watch.stop()
+    ctx.watch.start()
+
+    assert [(e.type, e.env_id) for e in emitter.events] == [(EventType.error, "e-poison")]
+    assert emitter.events[0].data.status == EnvStatus.error
+    assert QUARANTINE_FILENAME in (emitter.events[0].data.issues[0].detail or "")
+
+
+def test_the_repair_emits_once_per_corruption_not_once_per_read(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The record is valid after the repair, so every reader that follows — including the reconcile
+    # the watch drives next — finds nothing to announce.
+    emitter = CaptureEmitter()
+    ctx = make_context(config, settings, metadata_store, emitter=emitter)
+    write_corrupt_env(metadata_store, "e-poison")
+
+    assert ctx.store.get("e-poison") is not None
+    ctx.store.list()
+
+    assert [e.type for e in emitter.events] == [EventType.error]

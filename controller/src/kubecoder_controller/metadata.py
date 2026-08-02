@@ -28,20 +28,26 @@ read-modify-write is serialised **per env** (the recents MRU under its own lock)
 mutators cannot lose an update — see :class:`MetadataStore` for the why, and
 :meth:`MetadataStore.locked` for the seam a new in-lock mutation composes through. Reads are
 deliberately lock-free.
+
+A record that does not validate is **repaired at the read**, not raised
+(:meth:`MetadataStore.read` → :meth:`MetadataStore._quarantine`): the corrupt bytes are preserved
+beside the record and the env is reseeded as errored, so one poison file degrades to one loud
+environment instead of taking out every reader of the share.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import EnvIssue, IssueSeverity
@@ -49,9 +55,26 @@ from kubecoder_contracts import EnvIssue, IssueSeverity
 from . import layout, naming
 from .config import SYSTEM_SUBDIR
 
+logger = logging.getLogger(__name__)
+
 METADATA_FILENAME = "metadata.json"
 RECENTS_FILENAME = "recents.json"
 RECENTS_LIMIT = 10
+# Where a corrupt record's bytes are preserved for inspection — a SIBLING of ``metadata.json``,
+# never a rename of it (:meth:`MetadataStore._quarantine`).
+QUARANTINE_FILENAME = METADATA_FILENAME + ".corrupt"
+# What a reseeded record says a repo it could not read is. It reaches the wire as
+# ``Environment.repo``, so it must read as unknown rather than name a repository nobody read.
+UNKNOWN_REPO = "unknown/unknown"
+
+# The quarantine's operator-facing copy (D165 — producers own their prose). It NAMES the preserved
+# file: that name is the operator's only route to the bytes that broke.
+_QUARANTINE_TITLE = "The environment's record was corrupt"
+_QUARANTINE_DETAIL = (
+    f"KubeCoder could not read this environment's {METADATA_FILENAME}. The corrupt file was kept "
+    f"as {QUARANTINE_FILENAME} in the environment's folder and replaced with a minimal record, so "
+    "the rest of KubeCoder keeps working. Repair it on the share, or delete the environment."
+)
 
 
 class EnvOp(StrEnum):
@@ -209,8 +232,8 @@ class EnvMetadata(BaseModel):
         if not isinstance(legacy, dict):
             # A malformed record (this controller is the only writer, so: hand-edited or
             # truncated). Say so, rather than letting ``legacy.get`` raise an AttributeError from
-            # inside pydantic — ``read`` is lock-free and takes no ValidationError guard, so
-            # whatever comes out of here reaches the caller as-is and had better name the fault.
+            # inside pydantic — this message is what the quarantine log prints when the record is
+            # repaired, and an AttributeError would name nothing.
             raise ValueError(
                 f"metadata.json: 'lastError' must be an object, got {type(legacy).__name__}"
             )
@@ -267,9 +290,11 @@ class MetadataStore:
     **Reads stay lock-free** — and the reason is structural, not just performance. The tmp+rename
     write already guarantees a reader sees a complete file, and ``EventReconciler.reconcile`` calls
     :meth:`read` (via ``_event_for``) *while holding its own lock* (``events.py``), so locking the
-    read path would introduce a reconciler-lock → store-lock ordering edge. No cycle exists today
-    (no store mutator reconciles), so it is latent rather than a live deadlock — do not casually
-    lock reads and close it.
+    read path introduces a reconciler-lock → store-lock ordering edge. The quarantine branch of
+    :meth:`read` takes that edge knowingly and is the ONE read that does; it stays acyclic because
+    the edge runs one way only — no holder of this lock reconciles, and no mutator here calls into
+    the reconciler. The happy path must stay lock-free: closing the edge on every read would put
+    the whole reconcile behind it.
 
     The scope is **in-process**: the controller is a single replica whose other coordination is
     in-memory too (the ``LiveCache``, the ``EnvGate``), so an in-process lock covers every writer.
@@ -287,6 +312,11 @@ class MetadataStore:
         # The recents MRU is a read-modify-write on ONE shared file, so it gets its own single
         # lock — not an env lock (the file belongs to no env).
         self._recents_lock = threading.Lock()
+        # Called with an env-id after a poison record has been repaired (:meth:`_quarantine`).
+        # The composition roots wire it to the reconciler's lock-free error emit; the repair is
+        # what makes the fault loud, because the startup baseline that most often meets one is
+        # emit-free by design. A store built without an event plane leaves the default.
+        self.on_quarantine: Callable[[str], None] = _ignore_quarantine
 
     @property
     def root(self) -> Path:
@@ -356,17 +386,92 @@ class MetadataStore:
         return orphans
 
     def read(self, env_id: str) -> EnvMetadata | None:
-        """Lock-free by design — the tmp+rename write means a reader always sees a complete file,
+        """The env's durable record, or ``None`` when there is none to read.
+
+        Lock-free by design — the tmp+rename write means a reader always sees a complete file,
         and ``EventReconciler.reconcile`` calls this while holding its own lock, so taking the env
-        lock here would create a reconciler-lock → store-lock ordering edge (class docstring)."""
+        lock here would create a reconciler-lock → store-lock ordering edge (class docstring).
+
+        A record whose bytes were read but do not validate is REPAIRED rather than raised
+        (:meth:`_quarantine`) — the one branch that takes the env lock. Every reader of a record
+        resolves through here (the projection, the dead-weight index build ahead of it, the
+        startup baseline, the admission count), which is why the repair lives at this seam and not
+        at any one of them."""
         # A malformed env-id (no ``<slug>-<hash>`` split) can never name a real env, so it is
         # not-found rather than a 500 at the layout derivation (a bogus GET stays a clean 404).
         if not naming.is_valid_env_id(env_id):
             return None
-        path = self.metadata_path(env_id)
-        if not path.is_file():
+        raw = self._read_bytes(env_id)
+        if raw is None:
             return None
-        return EnvMetadata.model_validate_json(path.read_text(encoding="utf-8"))
+        try:
+            return EnvMetadata.model_validate_json(raw)
+        except ValidationError:
+            return self._quarantine(env_id)
+
+    def _read_bytes(self, env_id: str) -> bytes | None:
+        """The record's raw bytes; ``None`` when the file is absent **or** unreadable.
+
+        Absent and unreadable are deliberately ONE answer. An OS-level read failure is not the
+        corruption fault: it is usually transient and self-healing, and its most concrete case is a
+        teardown removing the env folder under a concurrent projection — an existence check would
+        not be atomic with the read, so a deleted env surfaces here as an error just as readily as
+        an absent file. Quarantining or reseeding on it would resurrect that env. It is loud in the
+        log and silent to Telegram; only bytes that were read successfully may quarantine."""
+        path = self.metadata_path(env_id)
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            logger.error(
+                "env %s: %s could not be read; treating it as absent",
+                env_id,
+                METADATA_FILENAME,
+                exc_info=True,
+            )
+            return None
+
+    def _quarantine(self, env_id: str) -> EnvMetadata | None:
+        """Preserve a corrupt record beside itself, reseed the env as errored, announce it.
+
+        Runs under the env lock (re-entrant, so a mutator already holding it writes straight
+        through) and re-reads inside it, so two readers meeting the same poison record quarantine
+        ONCE and the loser simply reads back the reseed.
+
+        ``metadata.json`` is never vacated, not even briefly: the corrupt bytes are copied to a
+        sibling name and the reseed lands as an atomic replace. ``list_env_ids`` and
+        ``orphan_env_dirs`` key on the file existing and take no lock at all, so a window with the
+        path empty would drop the env out of ``list``, the capacity view and the admission count,
+        and offer it to the orphan-folder sweep as a remnant.
+
+        The listener fires OUTSIDE the lock and is what makes the fault loud — the startup baseline
+        seeds ``error`` for the repaired env without emitting, so nothing downstream ever would. It
+        projects, so it can reach a SECOND env's lock (a sibling record that is also poison) while
+        an outer holder still owns this one's. That cannot cycle: the reseed is written before the
+        listener runs, so a thread only ever waits on the lock of a record that is *still* corrupt
+        — and that lock is held by a thread inside its own repair, which is file IO and waits on
+        nothing."""
+        with self.locked(env_id):
+            raw = self._read_bytes(env_id)
+            if raw is None:
+                return None  # torn down while this reader queued for the lock
+            try:
+                return EnvMetadata.model_validate_json(raw)  # another reader repaired it first
+            except ValidationError as exc:
+                logger.error(
+                    "env %s: %s is corrupt (%s); preserving it as %s and reseeding the env as "
+                    "errored",
+                    env_id,
+                    METADATA_FILENAME,
+                    exc,
+                    QUARANTINE_FILENAME,
+                )
+            (self.env_dir(env_id) / QUARANTINE_FILENAME).write_bytes(raw)
+            reseeded = _reseed(env_id, raw)
+            self.write(reseeded)
+        self.on_quarantine(env_id)
+        return reseeded
 
     def write(self, meta: EnvMetadata) -> None:
         """Blind whole-record write (the create path — and every mutator's write half). Takes the
@@ -489,6 +594,70 @@ class MetadataStore:
 def new_metadata(env_id: str, repo: str, op: EnvOp = EnvOp.create) -> EnvMetadata:
     now = datetime.now(UTC)
     return EnvMetadata(env_id=env_id, repo=repo, op=op, created_at=now, op_set_at=now)
+
+
+def _ignore_quarantine(_env_id: str) -> None:
+    """The default :attr:`MetadataStore.on_quarantine`."""
+
+
+def _reseed(env_id: str, corrupt: bytes) -> EnvMetadata:
+    """The minimal record that replaces a corrupt one: this env, errored, explaining itself.
+
+    ``op`` is ALWAYS ``create`` and is never salvaged — ``derive_status`` branches on
+    ``stop``/``delete`` *ahead* of the recorded-error short-circuit (status.py), so a salvaged
+    ``stop`` would derive ``stopping``/``stopped`` and hide the very fault the reseed exists to
+    surface. ``env_id`` comes from the path, which is authoritative.
+
+    Identity is salvaged where the corrupt bytes still carry it — a hand-edited or partially
+    written record usually does — and reads as unknown where they do not."""
+    salvaged = _salvage(corrupt)
+    now = datetime.now(UTC)
+    return EnvMetadata(
+        env_id=env_id,
+        repo=salvaged.get("repo") or UNKNOWN_REPO,
+        op=EnvOp.create,
+        created_at=salvaged.get("created_at") or now,
+        op_set_at=now,
+        issues=[
+            EnvIssue(
+                severity=IssueSeverity.error,
+                title=_QUARANTINE_TITLE,
+                detail=_QUARANTINE_DETAIL,
+                time=now,
+            )
+        ],
+    )
+
+
+def _salvage(corrupt: bytes) -> dict[str, Any]:
+    """What a corrupt record still says about its own identity: ``repo`` and ``created_at``.
+
+    A record that fails validation often still parses as JSON — one hand-edited field, one bad
+    enum, a truncated tail — and where it does, what it says beats what the repair would invent.
+    Bytes that do not parse, or do not carry a field in the shape the model wants, salvage nothing:
+    a plausible-looking wrong value is worse than an admitted-unknown one, and ``repo`` in
+    particular must never name a repository nobody read."""
+    try:
+        data = json.loads(corrupt)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    salvaged: dict[str, Any] = {}
+    repo = data.get("repo")
+    if isinstance(repo, str) and repo:
+        salvaged["repo"] = repo
+    created_at = data.get("createdAt")
+    if isinstance(created_at, str):
+        try:
+            parsed = datetime.fromisoformat(created_at)
+        except ValueError:
+            return salvaged
+        # Every record this store writes is tz-aware, and the projection compares ``created_at``
+        # against the live pod's aware ``started_at`` — a naive salvage would TypeError there.
+        if parsed.tzinfo is not None:
+            salvaged["created_at"] = parsed
+    return salvaged
 
 
 def _atomic_write(path: Path, text: str) -> None:

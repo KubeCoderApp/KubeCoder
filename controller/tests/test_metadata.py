@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -8,12 +9,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
-from kubecoder_contracts import EnvIssue, IssueSeverity
-from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
+from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
+from kubecoder_controller.metadata import (
+    QUARANTINE_FILENAME,
+    UNKNOWN_REPO,
+    EnvMetadata,
+    EnvOp,
+    MetadataStore,
+    new_metadata,
+)
+from kubecoder_controller.status import derive_status
 
-from .conftest import SLOW, SlowReadStore, race
+from .conftest import SLOW, SlowReadStore, race, write_corrupt_env
 
 
 def test_write_read_roundtrip(tmp_path: Path) -> None:
@@ -696,16 +704,19 @@ def test_a_record_carrying_BOTH_keys_keeps_its_issues_and_drops_the_legacy_one(
     assert not meta.has_error  # the legacy error was NOT resurrected as an entry
 
 
-def test_a_malformed_last_error_names_the_fault_instead_of_crashing(tmp_path: Path) -> None:
-    # `read()` is lock-free and takes no ValidationError guard — the reconciler and every mutator
-    # go through it — so whatever this validator raises reaches the caller unchanged. A `lastError`
-    # that is not an object (a hand-edited or truncated record; this controller is the only writer)
-    # must therefore name the fault, not surface as an AttributeError raised from inside pydantic
-    # while reaching for `.get` on a string.
+def test_a_malformed_last_error_names_the_fault_in_the_quarantine_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The successor to "…names the fault instead of crashing": a record that does not validate no
+    # longer reaches the caller as a raise (it is repaired — see the quarantine tests below), so
+    # the validator's message has exactly one place left to land. A `lastError` that is not an
+    # object (a hand-edited or truncated record; this controller is the only writer) must still
+    # name the fault there, not surface as an AttributeError raised from inside pydantic while
+    # reaching for `.get` on a string.
     store = MetadataStore(tmp_path)
-    path = store.metadata_path("e-bad")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    write_corrupt_env(
+        store,
+        "e-bad",
         json.dumps(
             {
                 "envId": "e-bad",
@@ -716,14 +727,14 @@ def test_a_malformed_last_error_names_the_fault_instead_of_crashing(tmp_path: Pa
                 "lastError": "not an object",
             }
         ),
-        encoding="utf-8",
     )
 
-    with pytest.raises(ValidationError) as excinfo:
-        store.read("e-bad")
+    with caplog.at_level(logging.ERROR):
+        meta = store.read("e-bad")
 
-    assert "lastError" in str(excinfo.value)
-    assert "must be an object" in str(excinfo.value)
+    assert meta is not None and meta.has_error
+    assert "lastError" in caplog.text
+    assert "must be an object" in caplog.text
 
 
 def test_a_legacy_record_with_no_last_error_migrates_to_an_empty_list(tmp_path: Path) -> None:
@@ -748,3 +759,174 @@ def test_a_legacy_record_with_no_last_error_migrates_to_an_empty_list(tmp_path: 
     meta = store.read("e-clean")
     assert meta.issues == []
     assert not meta.has_error
+
+
+# --- the poison-record quarantine (slice 063) -------------------------------------------
+
+_SALVAGEABLE = json.dumps(
+    {
+        "envId": "e-bad",
+        "repo": "pvginkel/DesignAssistant",
+        "op": "stop",  # salvaged? never — see the reseed test below
+        "createdAt": "2026-07-01T10:00:00Z",
+        "opSetAt": "not a timestamp",  # THE fault: parses as JSON, fails validation
+    }
+)
+
+
+def test_a_corrupt_record_reads_as_a_reseeded_error_env(tmp_path: Path) -> None:
+    # The whole degrade in one read: a record that cannot be validated does not raise into every
+    # caller — it comes back as a real record marking the env errored, with an issue that names the
+    # file the corrupt bytes were kept in (the operator's only route to them).
+    store = MetadataStore(tmp_path)
+    write_corrupt_env(store, "e-bad")
+
+    meta = store.read("e-bad")
+
+    assert meta is not None
+    assert meta.env_id == "e-bad"
+    assert meta.has_error
+    assert QUARANTINE_FILENAME in (meta.latest_error.detail or "")
+    preserved = store.env_dir("e-bad") / QUARANTINE_FILENAME
+    assert preserved.read_text(encoding="utf-8") == "{ not json"
+
+
+def test_the_quarantine_never_vacates_metadata_json(tmp_path: Path) -> None:
+    # `list_env_ids` and `orphan_env_dirs` key on the file EXISTING and take no lock, so a repair
+    # that renamed the record aside before writing the reseed would drop the env out of `list`, the
+    # capacity view and the admission count — and offer it to the orphan-folder sweep as a remnant.
+    # The corrupt bytes are preserved as a COPY, so the path is occupied throughout.
+    store = MetadataStore(tmp_path / "zfs")
+    write_corrupt_env(store, "slug-abc123")
+
+    assert store.read("slug-abc123") is not None
+
+    assert store.list_env_ids() == ["slug-abc123"]
+    assert store.orphan_env_dirs() == []
+    assert store.metadata_path("slug-abc123").is_file()
+
+
+def test_the_reseed_records_create_so_the_env_derives_error(tmp_path: Path) -> None:
+    # `derive_status` branches on op=stop|delete BEFORE the recorded-error short-circuit
+    # (status.py), so salvaging the op out of the corrupt bytes would hide the very fault the
+    # reseed exists to surface. The op is always `create`, whatever the bytes say.
+    store = MetadataStore(tmp_path)
+    write_corrupt_env(store, "e-bad", _SALVAGEABLE)
+
+    meta = store.read("e-bad")
+
+    assert meta is not None
+    assert meta.op is EnvOp.create
+    assert derive_status(meta.op, None, errored=meta.has_error) is EnvStatus.error
+
+
+def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path: Path) -> None:
+    # A record that parses as JSON but fails validation — the hand-edited or partially written case
+    # — usually still carries its identity. Keeping what it says beats inventing a replacement.
+    store = MetadataStore(tmp_path)
+    write_corrupt_env(store, "e-bad", _SALVAGEABLE)
+
+    meta = store.read("e-bad")
+
+    assert meta is not None
+    assert meta.repo == "pvginkel/DesignAssistant"
+    assert meta.created_at == datetime(2026, 7, 1, 10, 0, tzinfo=UTC)
+
+
+def test_the_reseed_admits_an_unknown_repo_rather_than_inventing_one(tmp_path: Path) -> None:
+    # Nothing is salvageable from bytes that do not even parse. `repo` reaches the wire as
+    # `Environment.repo`, so it must read as unknown — never as a repository nobody read.
+    store = MetadataStore(tmp_path)
+    write_corrupt_env(store, "e-bad", "\x00\x01 truncated")
+
+    meta = store.read("e-bad")
+
+    assert meta is not None
+    assert meta.repo == UNKNOWN_REPO
+
+
+def test_the_quarantine_announces_the_repair_exactly_once(tmp_path: Path) -> None:
+    # The repair is what makes the fault loud — the startup baseline that most often meets one is
+    # emit-free by design (events.py). It announces per CORRUPTION, not per read: the record is
+    # valid afterwards, so re-reading it says nothing.
+    store = MetadataStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    write_corrupt_env(store, "e-bad")
+
+    store.read("e-bad")
+    store.read("e-bad")
+
+    assert announced == ["e-bad"]
+
+
+def test_an_io_failure_never_quarantines_and_never_reseeds(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An OS-level read failure is NOT the corruption fault: it is usually transient, and its most
+    # concrete case is a teardown removing the env folder under a concurrent projection — reseeding
+    # there would resurrect a deleted env. It reads as absent, loud in the log and silent to
+    # Telegram. (A directory where the record should be is a read failure the OS raises for real.)
+    store = MetadataStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    store.metadata_path("e-io").mkdir(parents=True)
+
+    with caplog.at_level(logging.ERROR):
+        assert store.read("e-io") is None
+
+    assert announced == []
+    assert not (store.env_dir("e-io") / QUARANTINE_FILENAME).exists()
+    assert store.metadata_path("e-io").is_dir()  # nothing was written over it
+    assert "could not be read" in caplog.text
+
+
+class _RacingStore(MetadataStore):
+    """A store whose readers all reach the corrupt bytes BEFORE any of them takes the env lock —
+    the interleave the quarantine's in-lock re-read exists for.
+
+    The barrier is one-shot per thread: the re-read the quarantine takes inside the lock must not
+    queue on it, or nothing would ever release it."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self._gate = threading.Barrier(2, timeout=10)
+        self._seen: set[str] = set()
+        self._seen_lock = threading.Lock()
+
+    def _read_bytes(self, env_id: str) -> bytes | None:
+        raw = super()._read_bytes(env_id)
+        with self._seen_lock:
+            first = threading.current_thread().name not in self._seen
+            self._seen.add(threading.current_thread().name)
+        if first:
+            self._gate.wait()
+        return raw
+
+
+def test_two_readers_meeting_one_poison_record_quarantine_it_once(tmp_path: Path) -> None:
+    # Idempotent under concurrency: one quarantine, one announcement, and the loser reads back the
+    # reseed rather than writing a second one. Two reseeds would carry different `created_at`
+    # stamps (nothing is salvageable from these bytes).
+    store = _RacingStore(tmp_path)
+    announced: list[str] = []
+    store.on_quarantine = announced.append
+    write_corrupt_env(store, "e-bad")
+
+    results: dict[str, EnvMetadata | None] = {}
+
+    def read(name: str) -> None:
+        results[name] = store.read("e-bad")
+
+    threads = [threading.Thread(target=read, args=(n,), name=n) for n in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+        assert not t.is_alive(), f"{t.name} did not finish — the quarantine deadlocked"
+
+    assert announced == ["e-bad"]
+    assert results["a"] is not None and results["b"] is not None
+    assert results["a"].created_at == results["b"].created_at  # ONE reseed, read by both
+    preserved = store.env_dir("e-bad") / QUARANTINE_FILENAME
+    assert preserved.read_text(encoding="utf-8") == "{ not json"

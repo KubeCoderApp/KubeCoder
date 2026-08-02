@@ -326,6 +326,25 @@ class EventReconciler:
             )
         )
 
+    def emit_error(self, env_id: str) -> None:
+        """Emit ``environment.error`` for ``env_id`` outside the status-transition machinery.
+
+        The one caller is the metadata store's poison-record repair (``MetadataStore._quarantine``),
+        wired in at the composition roots — a narrow, declared exception to the rule that this class
+        is the only thing deciding when an event fires. The repair has to emit for itself: the path
+        that most often meets a corrupt record is :meth:`baseline`, which is emit-free by design and
+        seeds ``_last`` for every env it walks, so a repair inside it would be silent for the life
+        of the process.
+
+        Holds NO lock, like :meth:`emit_agent_notification` — and here that is load-bearing rather
+        than merely unnecessary: the repair can fire from a read this reconciler itself takes while
+        holding ``_lock`` (``_event_for`` → ``MetadataStore.read``), and ``_lock`` is a plain
+        non-reentrant ``threading.Lock``."""
+        env = self._store.get(env_id)
+        if env is None:
+            return  # torn down between the repair and this projection
+        self._emitter.emit(self._envelope(EventType.error, env))
+
     def emit_agent_notification(self, env_id: str, message: str) -> None:
         """Re-emit a worker ``notification`` forward as the surface-② ``agent.notification``
         event. A notification is *not* a status transition, so this holds no lock and never

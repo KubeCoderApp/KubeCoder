@@ -144,6 +144,11 @@ def build_context(
     # 3c — events: the reconciler turns watch/lifecycle status transitions into emissions.
     emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
     reconciler = EventReconciler(store, metadata_store, emitter)
+    # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what emits: the
+    # startup baseline that most often meets one is emit-free, so nothing else ever would. Wired
+    # after the reconciler exists (the store is composed above it); the testing.py composition
+    # root must stay identical.
+    metadata_store.on_quarantine = reconciler.emit_error
 
     # 3b — the live create/lifecycle flow.
     executor: Executor = ThreadPoolExecutor(

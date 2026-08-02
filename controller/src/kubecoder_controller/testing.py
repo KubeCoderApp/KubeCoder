@@ -223,6 +223,18 @@ def write_env(
         manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
+def write_corrupt_env(store: MetadataStore, env_id: str, raw: str = "{ not json") -> None:
+    """Materialise an env folder whose ``metadata.json`` does not validate — the poison record
+    every reader of the share has to survive (slice 063).
+
+    ``raw`` is written verbatim so a test can pick which half of the fault it drives: bytes that
+    still parse as JSON (the reseed salvages the record's identity from them) or bytes that do not
+    (it admits an unknown repo)."""
+    path = store.metadata_path(env_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw, encoding="utf-8")
+
+
 def seed_pod(
     core: FakeCoreV1,
     env_id: str,
@@ -871,6 +883,8 @@ def make_context(
     # emits through the composed hook.
     emitter = emitter or EventEmitter(settings.callback_urls, settings.callback_secret)
     reconciler = EventReconciler(store, metadata_store, emitter)
+    # 063 — the poison-record repair's own emit, IDENTICAL to the production root (context.py).
+    metadata_store.on_quarantine = reconciler.emit_error
     # Forward the optional test seams to WatchLoop; None falls through to its production
     # defaults (kubernetes.watch.Watch / time.monotonic / os._exit).
     watch_kwargs: dict[str, Any] = {}

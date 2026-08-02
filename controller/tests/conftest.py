@@ -46,6 +46,7 @@ from kubecoder_controller.testing import (
     seed_secret_catalog,
     seed_worker_status,
     storage_aligned_config,
+    write_corrupt_env,
     write_env,
 )
 
@@ -84,6 +85,7 @@ __all__ = [
     "seed_secret_catalog",
     "seed_worker_status",
     "storage_aligned_config",
+    "write_corrupt_env",
     "write_env",
 ]
 
