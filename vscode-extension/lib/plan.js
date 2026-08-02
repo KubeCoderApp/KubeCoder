@@ -218,8 +218,8 @@ function planRestore(sessions, workspaceFolders, openSessionNames) {
 //     never yank focus from whatever the operator is doing; revealing the panel
 //     still makes it appear immediately. No index-0 exception on this path.
 //   - C4: NO workspace-folder scoping (planRestore step 2). Applying it would
-//     silently drop a cross-folder Ctrl+A reconnect, whose cwd may be outside any
-//     window folder; open in the carried cwd regardless.
+//     silently drop a cross-folder open from the picker's Reconnect tab, whose cwd
+//     may be outside any window folder; open in the carried cwd regardless.
 //
 // The window-id check (slice 071, R1) COMPOSES with those, it does not replace
 // them: a malformed signal is still skipped, and a signal this window accepts is

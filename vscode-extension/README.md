@@ -54,10 +54,12 @@ never committed.
 
 ## How it reaches a pod
 
-CI packages this directory into a `.vsix` and the worker's image carries it as a plain file. The
-controller mounts that image into the env pod as a read-only ImageVolume at `/opt/kubecoder`, and
-the worker passes `--install-extension` on every `code tunnel` start — so a reconnecting VS Code
-window already has it.
+CI packages this directory into a `.vsix` that ships as its **own** `scratch` image, carrying that
+one file at its root. The controller mounts it into the env pod as a read-only ImageVolume at
+`/opt/kubecoder/share`, on the dev container alone; the worker's binaries arrive on a separate
+ImageVolume at the sibling `/opt/kubecoder/bin`. The worker passes `--install-extension` on every
+`code tunnel` start — so a reconnecting VS Code window already has it. Hop by hop:
+[`docs/packaging.md`](docs/packaging.md).
 
 ## Documentation
 
