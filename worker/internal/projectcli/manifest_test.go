@@ -23,7 +23,7 @@ func compByName(t *testing.T, m *Manifest, name string) Component {
 			return c
 		}
 	}
-	t.Fatalf("component %q not found; have %v", name, m.names())
+	t.Fatalf("component %q not found; have %v", name, m.Names())
 	return Component{}
 }
 
@@ -80,7 +80,7 @@ projects:
   middle:
     setup: d
 `)
-	got := m.names()
+	got := m.Names()
 	want := []string{"root", "zeta", "alpha", "middle"}
 	if !equal(got, want) {
 		t.Errorf("component order = %v, want %v (file order)", got, want)
@@ -132,7 +132,7 @@ func TestParseEmptyDocument(t *testing.T) {
 			t.Fatalf("parse(%q) errored: %v", data, err)
 		}
 		if len(m.Components) != 0 {
-			t.Errorf("parse(%q) components = %v, want none", data, m.names())
+			t.Errorf("parse(%q) components = %v, want none", data, m.Names())
 		}
 	}
 }

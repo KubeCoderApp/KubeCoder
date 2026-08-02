@@ -230,13 +230,14 @@ func (m *Manifest) selectComponents(selected []string) ([]Component, error) {
 	}
 	if len(unknown) > 0 {
 		return nil, fmt.Errorf("unknown --project component(s): %s (known: %s)",
-			strings.Join(unknown, ", "), strings.Join(m.names(), ", "))
+			strings.Join(unknown, ", "), strings.Join(m.Names(), ", "))
 	}
 	return out, nil
 }
 
-// names lists the component names in file order (for the unknown-component error message).
-func (m *Manifest) names() []string {
+// Names lists the component names in file order — the unknown-component error message's "known:"
+// list, and the candidate list `--project` shell completion offers.
+func (m *Manifest) Names() []string {
 	out := make([]string, len(m.Components))
 	for i, c := range m.Components {
 		out[i] = c.Name

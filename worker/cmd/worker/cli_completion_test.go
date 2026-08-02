@@ -5,13 +5,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 )
 
 // The completion fixture: one running interactive session, one STOPPED interactive session (the
@@ -258,6 +261,262 @@ func TestCompletionAgainstHungDaemonIsBoundedAndSilent(t *testing.T) {
 	}
 	if stdout != "" || stderr != "" {
 		t.Errorf("the completion path wrote stdout=%q stderr=%q; a TAB press must write nothing to either", stdout, stderr)
+	}
+}
+
+// The cexec completion fixture: three tool sidecars, deliberately NOT in sorted order in the file, so
+// the assertion pins the sort rather than the JSON's key order. `postgres` is absent on purpose — a
+// service sidecar has no activation entry and is therefore never offered.
+const cexecActivationFixture = `{"kaniko":{"execSocket":"/run/kaniko.sock","shell":"sh"},` +
+	`"frontend":{"execSocket":"/run/frontend.sock"},"go":{"execSocket":"/run/go.sock"}}`
+
+// stubActivation points cexecDeps at a fixture activation file (ok=false is the absent/unreadable
+// case) and reports how many times the completion path actually read it.
+func stubActivation(t *testing.T, data string, ok bool) *int {
+	t.Helper()
+	orig := cexecDeps
+	t.Cleanup(func() { cexecDeps = orig })
+
+	calls := 0
+	cexecDeps = func() cexec.Deps {
+		return cexec.Deps{Activation: func() ([]byte, bool) { calls++; return []byte(data), ok }}
+	}
+	return &calls
+}
+
+// The project completion fixture: `projects:` file order is root, worker, manual — not alphabetical,
+// so the assertion pins that completion offers file order like every other `kc project` reader.
+const projectManifestFixture = `
+projects:
+  root:
+    test: echo root
+  worker:
+    test: echo worker
+  manual:
+    test: echo manual
+`
+
+// stubProjectManifest points projectDeps at a fixture `.kubecoder/project.yaml` (ok=false is the
+// absent-file case).
+func stubProjectManifest(t *testing.T, data string, ok bool) {
+	t.Helper()
+	orig := projectDeps
+	t.Cleanup(func() { projectDeps = orig })
+
+	projectDeps = func() projectcli.Deps {
+		return projectcli.Deps{Source: func() ([]byte, bool) { return []byte(data), ok }}
+	}
+}
+
+// projectFlagCompletion returns the `--project` completion function registered on the named execution
+// verb, failing the test if the verb carries none.
+func projectFlagCompletion(t *testing.T, verb string) (*cobra.Command, cobra.CompletionFunc) {
+	t.Helper()
+	cmd := findCmd(t, findCmd(t, newRootCmd(), "project"), verb)
+	fn, ok := cmd.GetFlagCompletionFunc("project")
+	if !ok {
+		t.Fatalf("project %s carries no --project completion", verb)
+	}
+	return cmd, fn
+}
+
+// R4/R9: `kc cexec` offers the tool sidecars this pod runs — the activation map's keys, sorted — and
+// suppresses filename completion once it has them.
+func TestCexecCompletionOffersToolSidecars(t *testing.T) {
+	stubActivation(t, cexecActivationFixture, true)
+	cmd := findCmd(t, newRootCmd(), "cexec")
+	if cmd.ValidArgsFunction == nil {
+		t.Fatal("cexec carries no ValidArgsFunction; its <container> positional must complete")
+	}
+
+	got, directive := cmd.ValidArgsFunction(cmd, nil, "")
+	if want := []string{"frontend", "go", "kaniko"}; !equalSlice(got, want) {
+		t.Errorf("cexec candidates = %q, want %q (the activation map's keys, sorted)", got, want)
+	}
+	if directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("directive = %v, want NoFileComp (containers were offered; filenames must not be)", directive)
+	}
+
+	// The grammar takes -t/-T/-s BEFORE the container, and DisableFlagParsing means they arrive here
+	// unstripped: a leading flag must not be mistaken for the container.
+	if got, _ := cmd.ValidArgsFunction(cmd, []string{"-t"}, ""); !equalSlice(got, []string{"frontend", "go", "kaniko"}) {
+		t.Errorf("cexec candidates after a leading flag = %q, want the containers still offered", got)
+	}
+}
+
+// Containers are offered for the FIRST positional only: past it the argv is the remote program, which
+// nothing in this pod can enumerate — and the guard short-circuits before the file is read.
+func TestCexecCompletionOffersFirstPositionalOnly(t *testing.T) {
+	calls := stubActivation(t, cexecActivationFixture, true)
+	cmd := findCmd(t, newRootCmd(), "cexec")
+
+	got, directive := cmd.ValidArgsFunction(cmd, []string{"-t", "frontend"}, "")
+	if len(got) != 0 {
+		t.Errorf("candidates past the container = %q, want none", got)
+	}
+	if directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("directive past the container = %v, want NoFileComp", directive)
+	}
+	if *calls != 0 {
+		t.Errorf("the activation file was read %d times past the container, want 0", *calls)
+	}
+}
+
+// An absent, unreadable or malformed activation file yields no candidates, the DEFAULT directive, and
+// nothing on the streams the shell parses.
+func TestCexecCompletionUnreadableActivationIsSilent(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		data string
+		ok   bool
+	}{
+		"absent":    {"", false},
+		"malformed": {"not json", true},
+		"empty":     {"", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubActivation(t, fixture.data, fixture.ok)
+			cmd := findCmd(t, newRootCmd(), "cexec")
+
+			var (
+				got       []string
+				directive cobra.ShellCompDirective
+			)
+			stdout, stderr := captureProcessStreams(t, func() {
+				got, directive = cmd.ValidArgsFunction(cmd, nil, "")
+			})
+			if len(got) != 0 {
+				t.Errorf("candidates = %q, want none", got)
+			}
+			if directive != cobra.ShellCompDirectiveDefault {
+				t.Errorf("directive = %v, want Default (the shell falls back to filename completion)", directive)
+			}
+			if stdout != "" || stderr != "" {
+				t.Errorf("wrote stdout=%q stderr=%q; a failed completion must write nothing", stdout, stderr)
+			}
+		})
+	}
+}
+
+// Ruling Q3: the candidate list is a HINT, not validation. A service sidecar has no activation entry,
+// so completion never offers it — and `kc cexec` still hands its name to the entrypoint verbatim,
+// exactly as it did before completion existed.
+func TestCexecCompletionIsNotValidation(t *testing.T) {
+	stubActivation(t, cexecActivationFixture, true)
+	cmd := findCmd(t, newRootCmd(), "cexec")
+	if got, _ := cmd.ValidArgsFunction(cmd, nil, ""); slices.Contains(got, "postgres") {
+		t.Fatalf("candidates = %q; the fixture has no postgres entry, so it must not be offered", got)
+	}
+	if len(cmd.ValidArgs) != 0 {
+		t.Errorf("cexec declares ValidArgs %q; completion must never become the accepted-name list", cmd.ValidArgs)
+	}
+
+	origRun := cexecRun
+	t.Cleanup(func() { cexecRun = origRun })
+	var got []string
+	cexecRun = func(_ cexec.Deps, argv []string) int { got = argv; return 0 }
+
+	runCLI(t, []string{"cexec", "postgres", "psql"})
+	if want := []string{"postgres", "psql"}; !equalSlice(got, want) {
+		t.Errorf("cexec entrypoint received %#v, want %#v (an un-offered name still runs)", got, want)
+	}
+}
+
+// R7: all four execution verbs complete `--project` from the local manifest, in file order. One
+// registration on the shared factory covers the four.
+func TestProjectVerbsCompleteComponentNames(t *testing.T) {
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		t.Run(verb, func(t *testing.T) {
+			stubProjectManifest(t, projectManifestFixture, true)
+			cmd, complete := projectFlagCompletion(t, verb)
+
+			got, directive := complete(cmd, nil, "")
+			if want := []string{"root", "worker", "manual"}; !equalSlice(got, want) {
+				t.Errorf("--project candidates = %q, want %q (file order)", got, want)
+			}
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+			for _, c := range got {
+				if strings.Contains(c, "\t") {
+					t.Errorf("candidate %q carries a description; only attach labels its rows", c)
+				}
+			}
+		})
+	}
+}
+
+// The two introspection verbs take no `--project`, so they register no completion for one.
+func TestProjectIntrospectionVerbsHaveNoProjectCompletion(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	for _, verb := range []string{"list", "info"} {
+		if _, ok := findCmd(t, project, verb).GetFlagCompletionFunc("project"); ok {
+			t.Errorf("project %s takes no --project; it must register no completion for one", verb)
+		}
+	}
+}
+
+// `--project` is a StringSlice, so cobra hands over the whole untokenised word and the shell then
+// prefix-matches against it: every candidate must repeat the commas already typed, and a name already
+// in the word is not offered again.
+func TestProjectCompletionCompletesCommaList(t *testing.T) {
+	cases := []struct {
+		toComplete string
+		want       []string
+	}{
+		{"", []string{"root", "worker", "manual"}},
+		{"wor", []string{"root", "worker", "manual"}},
+		{"root,", []string{"root,worker", "root,manual"}},
+		{"root,wor", []string{"root,worker", "root,manual"}},
+		{"root,worker,", []string{"root,worker,manual"}},
+	}
+	for _, c := range cases {
+		t.Run(c.toComplete, func(t *testing.T) {
+			stubProjectManifest(t, projectManifestFixture, true)
+			cmd, complete := projectFlagCompletion(t, "test")
+
+			if got, _ := complete(cmd, nil, c.toComplete); !equalSlice(got, c.want) {
+				t.Errorf("--project %q candidates = %q, want %q", c.toComplete, got, c.want)
+			}
+		})
+	}
+}
+
+// An absent or unparseable manifest yields no candidates, the DEFAULT directive, and nothing on the
+// streams the shell parses.
+func TestProjectCompletionUnreadableManifestIsSilent(t *testing.T) {
+	for name, fixture := range map[string]struct {
+		data string
+		ok   bool
+	}{
+		"absent":    {"", false},
+		"malformed": {"projects: [not, a, map]\n", true},
+		"unknown key": {`
+projects:
+  root:
+    nope: x
+`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubProjectManifest(t, fixture.data, fixture.ok)
+			cmd, complete := projectFlagCompletion(t, "build")
+
+			var (
+				got       []string
+				directive cobra.ShellCompDirective
+			)
+			stdout, stderr := captureProcessStreams(t, func() {
+				got, directive = complete(cmd, nil, "")
+			})
+			if len(got) != 0 {
+				t.Errorf("candidates = %q, want none", got)
+			}
+			if directive != cobra.ShellCompDirectiveDefault {
+				t.Errorf("directive = %v, want Default (the shell falls back to filename completion)", directive)
+			}
+			if stdout != "" || stderr != "" {
+				t.Errorf("wrote stdout=%q stderr=%q; a failed completion must write nothing", stdout, stderr)
+			}
+		})
 	}
 }
 

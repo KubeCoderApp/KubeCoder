@@ -635,6 +635,10 @@ func newCexecCmd() *cobra.Command {
 		Short:              "Exec into a sibling tool container in the same env pod",
 		Long:               cexec.Usage(),
 		DisableFlagParsing: true,
+		// Completion offers the pod's tool sidecars for the container positional. It is the
+		// completion-capable escape for the bare `cexec` entry point, which argv0 dispatch leaves
+		// uncompletable; it offers candidates only, and changes nothing the grammar accepts.
+		ValidArgsFunction: cexecContainerCompletion,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(cexecRun(cexecDeps(), args))
 			return nil
@@ -771,6 +775,10 @@ func newProjectInfoCmd() *cobra.Command {
 // --project x` is an unknown-flag usage error that prints its diagnostic (exit 2). `--project` is a
 // StringSlice, giving WK-06's union of repeatable AND comma-list values for free; the runner owns
 // the unknown-component and manifest-error exit codes via the `exit` seam.
+//
+// `--project`'s completion is registered here for the same reason — once in source, on all four
+// commands. Its error is discarded because the flag it names is registered on the line above, so the
+// lookup cannot fail.
 func newProjectVerbCmd(verb, short string) *cobra.Command {
 	var projects []string
 	var verbose bool
@@ -784,6 +792,7 @@ func newProjectVerbCmd(verb, short string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&projects, "project", nil, "component(s) to run (repeatable and/or comma-separated); default all")
+	_ = cmd.RegisterFlagCompletionFunc("project", projectComponentCompletion)
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "stream raw output for every command (debugging aid; discouraged)")
 	return cmd
 }

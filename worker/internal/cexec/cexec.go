@@ -371,6 +371,31 @@ func resolveActivation(d Deps, container string) (toolActivation, error) {
 	return act, nil
 }
 
+// Containers lists the exec-reachable container names in this pod — the keys of the same
+// controller-projected activation map resolveActivation resolves against — sorted, with ok=false for
+// every way the read can fail (absent, unreadable or malformed file). It exists for shell completion
+// (slice 091), which needs the map's keys rather than one container's entry.
+//
+// It is a HINT, not the reachability contract: the map holds only tool sidecars, so a service
+// sidecar is absent from the list yet still rejected by exactly the same resolveActivation it always
+// was. Nothing about what cexec accepts is derived from this.
+func Containers(d Deps) ([]string, bool) {
+	data, ok := d.Activation()
+	if !ok {
+		return nil, false
+	}
+	m, err := parseActivation(data)
+	if err != nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(m))
+	for name := range m {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, true
+}
+
 // unreachableTarget is the one message every "this container is not an exec target" case shares.
 func unreachableTarget(container string) error {
 	return fmt.Errorf("container %q has no exec socket in this pod (only tool containers are reachable)", container)

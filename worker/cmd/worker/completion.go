@@ -12,12 +12,15 @@ package main
 //     shell's, not an error sink.
 
 import (
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 )
 
 // completionTimeout bounds the loopback session read a TAB press makes. The daemon is same-pod, so a
@@ -100,4 +103,69 @@ func attachPollLabel(v contracts.SessionView) string {
 		return ""
 	}
 	return "stopped - attach waits up to 10s for it to come back"
+}
+
+// cexecContainerCompletion offers `kc cexec`'s container positional: the keys of the
+// controller-projected tool-activation map, which are the tool sidecars this pod actually runs. The
+// list is a HINT, never a contract — a service sidecar has no entry in that map and is therefore not
+// offered, yet typing its name in full still reaches exactly the same resolveActivation it always
+// did. Nothing about what cexec ACCEPTS is derived from this function.
+//
+// `cexec` carries DisableFlagParsing, so cobra still calls this at every positional index but hands
+// over the argv UNSTRIPPED: the positional count is this function's own to keep. Every dash-leading
+// token before the container is one of the grammar's own flags (-t/-T/-s), so the first token
+// without a dash IS the container; past it the argv is the remote program and its arguments, which
+// nothing in this pod can enumerate.
+func cexecContainerCompletion(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+	}
+	containers, ok := cexec.Containers(cexecDeps())
+	if !ok {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	return containers, cobra.ShellCompDirectiveNoFileComp
+}
+
+// projectComponentCompletion offers `--project`'s component names, read from the same local
+// `.kubecoder/project.yaml` the runner itself loads — no network, no daemon. An absent or
+// unparseable manifest yields no candidates and no output.
+//
+// `--project` is a StringSlice, so it accepts the repeatable AND the comma-list form, and cobra
+// hands a flag's completion function the WHOLE untokenised current word: `api,` and `api,we` arrive
+// verbatim, commas and all. The generated shell script then prefix-matches the returned candidates
+// against that same word, so every candidate must repeat the commas already typed — a list of bare
+// names matches nothing after `--project api,`.
+func projectComponentCompletion(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	m, found, err := projectcli.Load(projectDeps())
+	if !found || err != nil {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	prefix, chosen := commaListPrefix(toComplete)
+	names := m.Names()
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if chosen[name] {
+			continue
+		}
+		out = append(out, prefix+name)
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// commaListPrefix splits the comma-list word being completed into the settled part — everything up
+// to and including the last comma, which every candidate must repeat — and the set of names already
+// named in it, which must not be offered again.
+func commaListPrefix(toComplete string) (string, map[string]bool) {
+	cut := strings.LastIndex(toComplete, ",")
+	if cut < 0 {
+		return "", nil
+	}
+	chosen := make(map[string]bool)
+	for _, name := range strings.Split(toComplete[:cut], ",") {
+		chosen[name] = true
+	}
+	return toComplete[:cut+1], chosen
 }
