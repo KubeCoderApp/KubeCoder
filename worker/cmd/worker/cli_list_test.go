@@ -73,8 +73,10 @@ func TestSessionListRoutesSeam(t *testing.T) {
 	}
 }
 
-// `--output=json` threads through as jsonOutput=true; any other value stays human (the
-// `kc project list` / `kc session status` convention: the flag is compared to "json").
+// `--output=json` threads through as jsonOutput=true; `human` and the flag absent render human (the
+// `kc project list` / `kc session status` convention: the flag is compared to "json"). Every OTHER
+// value is rejected before the seam — TestUnrecognisedOutputValueRejected covers that at all five
+// carriers.
 func TestSessionListOutputFlagThreads(t *testing.T) {
 	for _, c := range []struct {
 		argv []string

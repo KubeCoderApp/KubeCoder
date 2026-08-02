@@ -251,6 +251,35 @@ func sessionDeps(cmd *cobra.Command) sessioncli.Deps {
 	return sessioncli.NewConnectDeps(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"), omit)
 }
 
+// checkOutputValue validates one carrier's `--output` value; every command in the tree that carries
+// the flag calls it, so the accepted set cannot drift per verb. That set is exactly `human`, `json`,
+// and the flag absent — an explicitly given `--output=""` included, which is why this is a plain
+// string switch on the value and no carrier probes Flags().Changed("output").
+//
+// An unrecognised value is the COMMAND's own usage rejection (the `env sync --mode` shape): one line
+// on the err writer, exit 2 through the seam, and NO usage block — so a caller that gets false must
+// `return nil` from its RunE rather than an error, or cobra appends usage to it.
+func checkOutputValue(cmd *cobra.Command, output string) bool {
+	switch output {
+	case "", outputHuman, outputJSON:
+		return true
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "invalid --output %q: want one of %s|%s\n", output, outputHuman, outputJSON)
+	exit(2)
+	return false
+}
+
+// The two accepted `--output` values. `human` is also what the flag ABSENT means, so only `json` is
+// ever compared against at a carrier site.
+const (
+	outputHuman = "human"
+	outputJSON  = "json"
+)
+
+// outputFlagUsage is the one help string every `--output` carrier registers, naming the accepted
+// values verbatim: the flag is validated now, so the help must not suggest a value that rejects.
+const outputFlagUsage = "output format: human (default) or json"
+
 // newSessionCmd builds the `session` category: `kc session` itself IS the interactive connect verb
 // (its own RunE, with --new/--ui selecting the mode), while `attach`, `list` and the headless-drive
 // verbs are real subcommands. `Args: cobra.NoArgs` on the parent is load-bearing twice over: with a
@@ -309,7 +338,8 @@ func newSessionCmd() *cobra.Command {
 }
 
 // newSessionListCmd builds `kc session list`: the plain, read-only, CROSS-KIND session list
-// (CT-10/11/12) — human columns by default, a bare JSON array under --output=json (mirroring
+// (CT-10/11/12) — human columns by default, a bare JSON array under --output=json, an unrecognised
+// --output value its own exit-2 rejection via checkOutputValue (mirroring
 // `kc project list` and `kc session status`). It lists BOTH kinds with a `mode` column; the
 // headless-filtering the connect verbs apply is deliberately absent here (CT-11). It is whole-env
 // introspection, so it takes NO positional: `Args: cobra.NoArgs` makes a stray arg AND an unknown
@@ -322,11 +352,14 @@ func newSessionListCmd() *cobra.Command {
 		Short: "List every session, both kinds (name, mode, state, directory, last activity, title); --output=json emits a JSON array",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(listSessions(listDeps(), output == "json"))
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(listSessions(listDeps(), output == outputJSON))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
 	return cmd
 }
 
@@ -434,7 +467,8 @@ func newInterruptCmd() *cobra.Command {
 }
 
 // newStatusCmd builds `kc session status <name>`: render the unified status for either kind (CT-29),
-// human-readable by default, the StatusSnapshot contract shape under --output=json.
+// human-readable by default, the StatusSnapshot contract shape under --output=json, an unrecognised
+// --output value its own exit-2 rejection via checkOutputValue.
 func newStatusCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
@@ -442,11 +476,14 @@ func newStatusCmd() *cobra.Command {
 		Short: "Show a session's status (both kinds); --output=json emits the raw snapshot",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(statusSession(driveDeps(), args[0], output == "json"))
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(statusSession(driveDeps(), args[0], output == outputJSON))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
 	return cmd
 }
 
@@ -495,7 +532,7 @@ func newEnvCmd() *cobra.Command {
 // positional AND an unknown flag are a cobra usage error (exit 2) — and owns its exit code via the
 // `exit` seam (0 on render / 1 on a precondition / transport / auth / unexpected-status failure).
 // `--output=json` swaps the human rundown for kc's own projected describe view (D186); the flag absent
-// ⇒ the human rundown.
+// ⇒ the human rundown; an unrecognised value is its own exit-2 rejection via checkOutputValue.
 func newEnvDescribeCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
@@ -509,11 +546,14 @@ func newEnvDescribeCmd() *cobra.Command {
 			"new wire surface. --output=json emits kc's own projected describe view.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(envDescribe(envDescribeDeps(), output == "json"))
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(envDescribe(envDescribeDeps(), output == outputJSON))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
 	return cmd
 }
 
@@ -593,7 +633,8 @@ func newCexecCmd() *cobra.Command {
 // (services / toolchains / secret names / profiles) an operator uses to author config.yaml. It is a
 // VETTED top-level verb (a whole-system read, neither per-env nor per-session; the binary-modes
 // taxonomy). `--output=json` swaps the human columns for the catalog projection as JSON, mirroring
-// `kc project list`; the flag absent ⇒ human columns. `Args: cobra.NoArgs` makes a stray positional
+// `kc project list`; the flag absent ⇒ human columns; an unrecognised value is its own exit-2
+// rejection via checkOutputValue. `Args: cobra.NoArgs` makes a stray positional
 // AND an unknown flag a cobra usage error (exit 2). It owns its exit code via the `exit` seam (0 on
 // render / 1 on a transport / decode / precondition failure).
 func newCatalogCmd() *cobra.Command {
@@ -607,11 +648,14 @@ func newCatalogCmd() *cobra.Command {
 			"self-action token is unset. --output=json emits the catalog as JSON.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(catalogRun(catalogDeps(), output == "json"))
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(catalogRun(catalogDeps(), output == outputJSON))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
 	return cmd
 }
 
@@ -668,7 +712,8 @@ func newProjectCmd() *cobra.Command {
 
 // newProjectListCmd builds `kc project list`: the component-keyed introspection primitive (name /
 // cwd / description in file order). `--output=json` swaps the human columns for a machine-readable
-// JSON array (mirroring `kc session status --output=json`); the flag absent ⇒ human columns. It is
+// JSON array (mirroring `kc session status --output=json`); the flag absent ⇒ human columns; an
+// unrecognised value is its own exit-2 rejection via checkOutputValue. It is
 // whole-repo introspection, so it takes NO `--project` and NO `-v/--verbose` — `Args: cobra.NoArgs`
 // makes a stray positional AND an unknown flag (`kc project list --project x`) a cobra usage error
 // that PRINTS its error line plus the usage block (exit 2). It owns its exit code via the `exit` seam,
@@ -680,11 +725,14 @@ func newProjectListCmd() *cobra.Command {
 		Short: "List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(projectList(projectDeps(), output == "json"))
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(projectList(projectDeps(), output == outputJSON))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
 	return cmd
 }
 

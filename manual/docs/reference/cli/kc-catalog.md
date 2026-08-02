@@ -11,7 +11,7 @@ Usage:
 
 Flags:
   -h, --help            help for catalog
-      --output string   output format: human-readable (default) or json
+      --output string   output format: human (default) or json
 
 Full manual: https://kubecoder.home/help/
 ```
