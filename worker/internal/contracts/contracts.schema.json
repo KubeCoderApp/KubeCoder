@@ -135,7 +135,7 @@
     },
     "InstructionSection": {
       "additionalProperties": false,
-      "description": "One per-service/per-tool instruction block projected into the env-pod CLAUDE.md (D147).\n\nThe controller emits one entry per in-use service/tool whose resolved `instructions` is\nnon-empty (task 02); the worker renders `name` as a heading and `instructions` as the body\n(task 03). Both fields are required \u2014 an entry with an empty name or body would render an\nempty section, so a section only exists when it has content.",
+      "description": "One per-service/per-tool instruction block the controller projects into the env pod (D147).\n\nThe controller emits one entry per in-use service/tool whose resolved `instructions` is\nnon-empty; the worker surfaces them through `kc env describe`, rendering `name` as a heading\nand `instructions` as the body. Both fields are required \u2014 an entry with an empty name or body\nwould render an empty section, so a section only exists when it has content.",
       "properties": {
         "instructions": {
           "title": "Instructions",

@@ -42,9 +42,9 @@ is a label and not a handle: the `session_id` above is what the other tools take
   not carry the fine enum at all.
 - **`get_session`** reports the **fine** `HeadlessStatus` — `starting | idle | busy | interrupting |
   ended | error` — for a headless session. For an interactive one the snapshot's `status` is `None`,
-  because the fine enum is a headless concept, so the tool reports the coarse `running`: the
-  snapshot exists, therefore the session is live. The raw `None` is never emitted
-  (`_snapshot_status`).
+  because the fine enum is a headless concept, so the tool reports the coarse `running` — which says
+  the session is **tracked**, not that it is live: the worker returns a snapshot for any tracked name
+  and gates on no tmux liveness. The raw `None` is never emitted (`_snapshot_status`).
 
 `project` is **omitted** from every session output. The ① shapes carry `cwd` but no launch-project
 field, and recovering one from a cwd is lossy — a cwd may be a sub-path of a component, or shared by

@@ -1159,8 +1159,9 @@ def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
 def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-01b / CT-13
     # Tapping a row opens that session's detail — name, title, and Stop / Clear / « Back — with NO
     # second controller call: the session is the stashed row itself (surface ①'s per-session GET
-    # returns a StatusSnapshot with no `state` — the field this screen leads with — and re-listing
-    # would re-order under the index), so the screen shows exactly what the operator tapped.
+    # returns a StatusSnapshot with no `state` — the field this screen leads with — and a session
+    # started or ended since the render would shift the rows under the index), so the screen shows
+    # exactly what the operator tapped.
     controller.sessions = [
         make_session("claude", title="Port the resume algorithm"),
         make_session("claude-2", title="Rework the Sessions UX"),
@@ -3363,14 +3364,16 @@ def test_sessions_cross_env_stop_never_acts_on_another_env(controller) -> None: 
 
 
 def test_sessions_stop_resolves_stash_not_a_fresh_reorder(controller) -> None:  # D146 wrong-item
-    # The stash captures the list the operator SAW: if a fresh GET would reorder between render and
-    # confirm, the index still resolves to the originally-tapped session (from the stash), so the
-    # action hits the right item — not whatever now sits at that row.
+    # The stash captures the list the operator SAW: whatever a fresh GET would now put at that row,
+    # the index still resolves to the originally-tapped session, so the action hits the right item.
+    # Live it is a membership change that shifts the rows — the worker sorts the list by name, so
+    # the same membership always comes back in the same order; the swap below stands in for that
+    # shift with the two rows the assertions can name.
     async def body(d) -> None:
         tok = render.envtok("e-1")
         controller.sessions = [make_session("first"), make_session("second")]
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render + stash [first, second]
-        # the server-side list reorders (a fresh GET would now return them swapped)
+        # the server-side list moves under the stash (a fresh GET would now return them swapped)
         controller.sessions = [make_session("second"), make_session("first")]
         await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=80)  # row 0 = "first"
         # resolved off the stash → "first" (the row the operator saw), NOT "second" (now at row 0)

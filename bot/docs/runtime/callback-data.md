@@ -40,7 +40,7 @@ sub-item would overflow 64 bytes at a max-slug env id.
 - **The stash.** When a list renders, the handler stores `(env_id, items)` under that env's token in
   a per-flow `chat_data` dict (`_SESSION_STASH`, `_CWD_CANDIDATES`), bounded LRU by `_stash_put` /
   `_stash_get`. The index therefore resolves against **the list the operator saw**, never against a
-  fresh GET that could have reordered between render and tap.
+  fresh GET whose membership changed and shifted the rows between render and tap.
 - **Resolution and its two degrades.** A token **miss** — stale, LRU-evicted, or the whole `chat_data`
   lost to a bot restart — cannot recover an env id at all, so it degrades to the non-env-specific
   `render.view_expired()` terminal and acts on nothing. A **hit** whose index is out of range means

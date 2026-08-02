@@ -24,7 +24,8 @@ until the first turn); each ``list_sessions`` entry's ``session_id`` is the view
 (``running | stopped`` — the fine enum is not carried on the unified list). ``status`` in
 ``get_session`` is the fine ``HeadlessStatus`` for a **headless** session and — because
 ``StatusSnapshot.status`` is ``None`` for an **interactive** one (the fine enum is a headless
-concept) — the coarse ``running`` liveness for an interactive session (never the raw ``None``).
+concept) — the coarse ``running`` for an interactive session, whether or not it is still live
+(never the raw ``None``).
 
 **The launch project (`project?`).** The 075 ① shapes carry ``cwd`` but **no** launch-project field,
 and reconstructing it from ``cwd`` is lossy (a cwd may be a sub-path of a component, or shared), so
@@ -127,8 +128,9 @@ class SessionLog(BaseModel):
 def _snapshot_status(snapshot: StatusSnapshot) -> str:
     """Derive the operator's ``status`` from a status snapshot. Headless ⇒ the fine
     ``HeadlessStatus`` enum verbatim; interactive ⇒ ``StatusSnapshot.status`` is ``None`` (the fine
-    enum is headless-only), so report the coarse ``running`` liveness (the snapshot exists ⇒ the
-    session is live). Never emit the raw ``None``."""
+    enum is headless-only), so report the coarse ``running``. That is a claim about the session
+    being TRACKED, not about it being live: the worker returns a snapshot for any tracked name and
+    gates on no tmux liveness. Never emit the raw ``None``."""
     if snapshot.status is not None:
         return snapshot.status.value
     return SessionState.running.value

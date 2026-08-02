@@ -95,6 +95,7 @@ rather than blocking a deploy.
 `.kubecoder/config.yaml` can see what a catalog name is for. It is **never projected into the env
 pod** — the composer reads only `.instructions`.
 
-**`instructions`** is the guidance the controller projects into the env pod's CLAUDE.md so *Claude*
-knows what a service or tool does (D147, [env-configmap.md](../kubernetes/env-configmap.md)). It is
-sourced from the shared catalog, so the same text renders in every env that uses the entry.
+**`instructions`** is the guidance the controller projects into the env pod, where `kc env describe`
+surfaces it so *Claude* knows what a service or tool does (D147,
+[env-configmap.md](../kubernetes/env-configmap.md)) — it is **not** written into the pod's CLAUDE.md.
+It is sourced from the shared catalog, so the same text renders in every env that uses the entry.

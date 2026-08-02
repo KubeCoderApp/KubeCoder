@@ -12,8 +12,10 @@ decides what belongs on the wire at all. The base classes themselves are
 - A nested model that should always exist defaults through `default_factory=<Model>` —
   `WorkerEnvConfig.claude_code`, `Manifest.capabilities`, `Manifest.preamble`.
 - A nested model is `X | None = None` only when its absence *means* something: `Environment.pod` is
-  null while the env is stopped or deleting, `WorkerEnvConfig.code_tunnel` is null when the
-  capability is off. Say which, inline at the field.
+  null while the env is stopped or deleting; a `WorkerEnvConfig` with no `code_tunnel` means an env
+  with no tunnel at all, which the worker answers `409 capability-unavailable` — a shape the
+  contract still permits though the controller composes a block on every env (D161). Say which,
+  inline at the field.
 - `bool | None` is a deliberate **tri-state**, used where the third state is load-bearing. The
   manifest's per-cluster write grants (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset
   key resolves to the controller's global default instead of to `False`.

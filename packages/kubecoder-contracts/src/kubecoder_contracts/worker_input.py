@@ -37,21 +37,22 @@ class WorkerClaudeCode(CamelModel):
 
 class WorkerPreamble(CamelModel):
     # Env-level free-text guidance the controller projects from `manifest.preamble.instructions`
-    # (D147); the worker renders it into the container-local CLAUDE.md. Empty ("") is the normal
-    # absent state — it serializes to the Go-zero/omitted shape. Replaces the retired `facts`.
+    # (D147); the worker surfaces it through `kc env describe`, NOT through the rendered CLAUDE.md
+    # (whose template carries no instruction slot). Empty ("") is the normal absent state — it
+    # serializes to the Go-zero/omitted shape. Replaces the retired `facts`.
     instructions: str = ""
 
 
 class InstructionSection(CamelModel):
-    """One per-service/per-tool instruction block projected into the env-pod CLAUDE.md (D147).
+    """One per-service/per-tool instruction block the controller projects into the env pod (D147).
 
     The controller emits one entry per in-use service/tool whose resolved `instructions` is
-    non-empty (task 02); the worker renders `name` as a heading and `instructions` as the body
-    (task 03). Both fields are required — an entry with an empty name or body would render an
-    empty section, so a section only exists when it has content.
+    non-empty; the worker surfaces them through `kc env describe`, rendering `name` as a heading
+    and `instructions` as the body. Both fields are required — an entry with an empty name or body
+    would render an empty section, so a section only exists when it has content.
     """
 
-    name: str  # the CLAUDE.md heading (the service/tool name)
+    name: str  # the section heading (the service/tool name)
     instructions: str  # the section body
 
 
@@ -61,8 +62,9 @@ class WorkerEnvConfig(CamelModel):
     env_id: str
     cwd: str  # relative to /work; Claude launches here (D041)
     github: WorkerGithub
-    # None when the code-tunnel capability is not enabled for this env → the tunnel
-    # endpoints answer 409 capability-unavailable.
+    # Composed on EVERY env since D161 — the controller gates it on no capability list. Optional
+    # on the wire because an env config carrying no block stays a legal shape, one the worker
+    # answers with 409 capability-unavailable on the tunnel endpoints; nothing produces it today.
     code_tunnel: WorkerCodeTunnel | None = None
     # Always present (Claude is never an absent capability) — the block always carries a
     # defined `autoStart`; defaults suppressed (no default `claude` session auto-seeded).
@@ -70,7 +72,7 @@ class WorkerEnvConfig(CamelModel):
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     # Per-service/per-tool instruction blocks the controller projects from the resolved catalog
     # (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a
-    # controller-chosen deterministic order (task 02 populates; task 03 renders). Empty by default
+    # controller-chosen deterministic order `kc env describe` renders in. Empty by default
     # (nothing to render); omitted on the wire when empty. wire: instructionSections
     instruction_sections: list[InstructionSection] = Field(default_factory=list)
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`

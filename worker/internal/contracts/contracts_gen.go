@@ -117,16 +117,16 @@ const HeadlessStatusIdle HeadlessStatus = "idle"
 const HeadlessStatusInterrupting HeadlessStatus = "interrupting"
 const HeadlessStatusStarting HeadlessStatus = "starting"
 
-// One per-service/per-tool instruction block projected into the env-pod CLAUDE.md
-// (D147).
+// One per-service/per-tool instruction block the controller projects into the env
+// pod (D147).
 //
 // The controller emits one entry per in-use service/tool whose resolved
 // `instructions` is
-// non-empty (task 02); the worker renders `name` as a heading and `instructions`
-// as the body
-// (task 03). Both fields are required — an entry with an empty name or body would
-// render an
-// empty section, so a section only exists when it has content.
+// non-empty; the worker surfaces them through `kc env describe`, rendering `name`
+// as a heading
+// and `instructions` as the body. Both fields are required — an entry with an
+// empty name or body
+// would render an empty section, so a section only exists when it has content.
 type InstructionSection struct {
 	// Instructions corresponds to the JSON schema field "instructions".
 	Instructions string `json:"instructions"`

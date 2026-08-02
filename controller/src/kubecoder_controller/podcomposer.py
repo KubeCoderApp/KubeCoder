@@ -965,9 +965,10 @@ class PodComposer:
     def _instruction_sections(self, manifest: Manifest) -> list[InstructionSection]:
         """Project each in-use service/tool's ``instructions`` blurb into the worker env config
         (D147). One :class:`InstructionSection` per in-use service/tool whose *resolved*
-        instructions text is non-empty, in the pinned deterministic order the worker CLAUDE.md
-        goldens depend on: **services in manifest order, then tools in ``manifest.tools``
-        declaration order** (inline tools and toolchain selectors interleaved exactly as authored).
+        instructions text is non-empty, in the pinned deterministic order the worker's
+        ``kc env describe`` renders them in: **services in manifest order, then tools in
+        ``manifest.tools`` declaration order** (inline tools and toolchain selectors interleaved
+        exactly as authored).
 
         Service and toolchain text is sourced from the SHARED catalog (``ServiceConfig`` /
         ``ToolchainConfig``) — the same blurb renders in every env using that catalog entry — while

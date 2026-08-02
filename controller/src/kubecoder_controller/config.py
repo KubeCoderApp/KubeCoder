@@ -1,6 +1,6 @@
-"""Controller-owned configuration: the chart-delivered config file (profiles, service
-catalog, secret catalog, namespace whitelist, env-pod placement, storage roots, images)
-plus the operational settings the controller reads from its pod environment.
+"""Controller-owned configuration: the chart-delivered config file (profiles, service and
+toolchain catalogs, namespace whitelist, env-pod placement, storage roots, images) plus the
+operational settings the controller reads from its pod environment.
 
 Two layers (slices/controller.md "Config model"):
 
@@ -143,10 +143,11 @@ class ServiceConfig(ConfigModel):
     # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod — it describes the
     # service in the catalog only. Empty ("") until the chart populates it.
     description: str = ""
-    # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows
-    # what this service does (D147). Sourced from the SHARED catalog, so the same blurb renders in
-    # every env that uses this service. Static text — no parameterization/templating (ports/commands
-    # are fixed). Empty ("") = no section rendered; single word -> no alias.
+    # Free-text guidance the controller projects into the env pod, where `kc env describe` surfaces
+    # it so the agent knows what this service does (D147) — never the rendered CLAUDE.md. Sourced
+    # from the SHARED catalog, so the same blurb renders in every env that uses this service. Static
+    # text — no parameterization/templating (ports/commands are fixed). Empty ("") = no section
+    # rendered; single word -> no alias.
     instructions: str = ""
 
 
@@ -196,10 +197,11 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod. Empty ("") until
     # the chart populates it.
     description: str = ""
-    # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows what
-    # this toolchain does (D147). Sourced from the SHARED catalog (like ``ServiceConfig``, unlike an
-    # inline ``ManifestTool`` which carries its own), so the same blurb renders in every env that
-    # selects this toolchain. Static text — no parameterization. Empty ("") = no section rendered.
+    # Free-text guidance the controller projects into the env pod, where `kc env describe` surfaces
+    # it so the agent knows what this toolchain does (D147) — never the rendered CLAUDE.md. Sourced
+    # from the SHARED catalog (like ``ServiceConfig``, unlike an inline ``ManifestTool`` which
+    # carries its own), so the same blurb renders in every env that selects this toolchain. Static
+    # text — no parameterization. Empty ("") = no section rendered.
     instructions: str = ""
     home_overlays: list[str] = Field(default_factory=list)  # env-wide persistent overlays (D115)
     ports: list[ServicePort] = Field(default_factory=list)
@@ -486,8 +488,9 @@ class ControllerConfig(ConfigModel):
     samba: SambaConfig | None = None
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
-    # Global write-grant defaults (D085); the chart renders controllerConfig.kubeAccess so this
-    # field is mandatory (extra=forbid would otherwise reject the delivered key).
+    # Global write-grant defaults (D085). The chart always renders controllerConfig.kubeAccess, so
+    # the field has to be DECLARED here or extra=forbid would reject the delivered key; its value
+    # still defaults (both sub-fields are False), so a config omitting the block parses.
     kube_access: KubeAccessConfig = Field(default_factory=KubeAccessConfig)
 
     @field_validator("external_base_url")

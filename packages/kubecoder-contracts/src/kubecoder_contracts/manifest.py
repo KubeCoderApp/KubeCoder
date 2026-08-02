@@ -288,9 +288,10 @@ class ManifestPort(ManifestBase):
 
 
 class Preamble(ManifestBase):
-    # Free-text guidance rendered into the env-pod CLAUDE.md to teach the agent what this
-    # environment can do (D147). Static text — no parameterization/templating. Empty ("") =
-    # nothing rendered. Single-word authoring key -> no alias. Replaces the retired `facts`.
+    # Free-text guidance surfaced in the env pod by `kc env describe` to teach the agent what this
+    # environment can do (D147) — never written into the rendered CLAUDE.md. Static text — no
+    # parameterization/templating. Empty ("") = nothing rendered. Single-word authoring key -> no
+    # alias. Replaces the retired `facts`.
     instructions: str = ""
 
 
@@ -345,10 +346,10 @@ class ManifestTool(ManifestBase):
     # `/dev/shm` (Chromium/Playwright outgrow the 64 MB default). Absent (None) means the
     # platform default (no oversized mount).
     shm_size: str | None = Field(default=None, alias="shmSize")
-    # Free-text guidance rendered into the env-pod CLAUDE.md so the agent knows what this tool
-    # does (D147). A repo-defined tool carries its own instructions (no catalog entry to inherit
-    # from). Static text — no parameterization. Empty ("") = nothing rendered; single word -> no
-    # alias.
+    # Free-text guidance surfaced in the env pod by `kc env describe` so the agent knows what this
+    # tool does (D147) — never written into the rendered CLAUDE.md. A repo-defined tool carries its
+    # own instructions (no catalog entry to inherit from). Static text — no parameterization. Empty
+    # ("") = nothing rendered; single word -> no alias.
     instructions: str = ""
 
     @model_validator(mode="after")

@@ -37,8 +37,9 @@ composition constants.
 
 ## The instruction projection (D147)
 
-Free-text guidance reaches the agent as a single "what this environment can do" region of the env
-pod's CLAUDE.md, fed from two fields:
+Free-text guidance reaches the agent through `kc env describe`, the in-pod rundown of what this
+environment can do — **not** through the pod's CLAUDE.md, whose template carries no instruction slot
+([env-describe.md](../../../worker/docs/env-describe.md)). It is fed from two fields:
 
 - **`preamble.instructions`** — the env-level blurb, verbatim from `manifest.preamble.instructions`.
 - **`instructionSections`** — one `{name, instructions}` block per **in-use** service or tool whose
@@ -46,7 +47,7 @@ pod's CLAUDE.md, fed from two fields:
   catalog (`ServiceConfig.instructions` / `ToolchainConfig.instructions`), so the same blurb renders
   in every env that uses that entry; an inline `ManifestTool` carries its own.
 
-The order is pinned and load-bearing — the worker's CLAUDE.md render and its goldens depend on it:
+The order is pinned and load-bearing — it is the order `kc env describe` prints the sections in:
 **services in manifest order, then tools in `tools` declaration order**, with inline tools and
 toolchain selectors interleaved exactly as authored. A single ordered pass over the composed tool list
 produces it, so a selector naming no catalog toolchain leaves no gap and shifts nothing. Empty (`""`)
@@ -54,7 +55,7 @@ instructions contribute no section at all.
 
 The text is **static** — no parameterization, no templating — and it rides `env.json` on the
 ConfigMap rather than the pod spec, so it participates in no restart-fingerprint member: editing a
-blurb re-renders CLAUDE.md on the next start without re-constituting the pod
+blurb reaches the pod on its next start without re-constituting it
 ([sync.md](../lifecycle/sync.md)). The catalog's sibling `description` field (D183) is
 operator-facing and is **not** projected — the composer reads only `.instructions`
 ([config-model.md](../config/config-model.md)).

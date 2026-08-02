@@ -105,8 +105,8 @@ _RENAME_MSG = "rename_msg"
 # The two-argument ``cb2`` buttons (session stop/clear, launch-cwd pick) carry ``<envtok>:<index>``
 # — the env id is OUT of the ≤64-byte callback_data. Each rendered list stashes its
 # ``(env_id, items)`` under its own ``render.envtok(env_id)`` key here, captured at render so the
-# ``index`` resolves against the list the operator SAW (not a fresh GET, which could reorder
-# sessions between render and confirm, acting on the wrong item). Resolution looks the callback's
+# ``index`` resolves against the list the operator SAW (not a fresh GET, whose membership may have
+# changed and shifted the rows, acting on the wrong item). Resolution looks the callback's
 # token up: a hit yields that env's ``(env_id, items)``; a miss (stale / evicted / post-restart)
 # degrades gracefully and NEVER mis-resolves to another env — the token-keyed dict is exactly what
 # closes the wrong-env hole a single slot would open (env B's list would overwrite the slot and a
@@ -858,7 +858,8 @@ async def _list_and_stash(
     """List the env's sessions and stash ``(env_id, sessions)`` under the env's token (D146). This
     is where a session's ``<envtok>:<index>`` is MINTED — every other screen addressed by that
     index (the detail, both confirms) inherits it from the stash rather than re-listing, so a tap
-    always resolves the session the operator saw and never reorders between render and tap."""
+    always resolves the session the operator saw, never a row a membership change shifted under the
+    index between render and tap."""
     sessions = await _controller(context).list_sessions(env_id)
     _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
     return sessions
@@ -965,9 +966,9 @@ async def _session_detail(
 ) -> None:
     """Tap a Sessions-list row → render that session's detail in place. Render-only: the session
     is the stashed row itself (surface ①'s per-session GET returns a ``StatusSnapshot``, which
-    carries no ``state`` — the field this screen leads with — and re-listing would re-order under
-    the index). Degrades like every other session verb — a token miss recovers, a hit whose session
-    is gone re-renders that env's list."""
+    carries no ``state`` — the field this screen leads with — and a session started or ended since
+    the render would shift the rows under the index). Degrades like every other session verb — a
+    token miss recovers, a hit whose session is gone re-renders that env's list."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
