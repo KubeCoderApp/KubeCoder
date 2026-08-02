@@ -549,19 +549,22 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 #   per cloned line = "• <b>" (5) + path (≤80) + "</b> — " (7) + "cloned" (6)
 #                                                              = 98 chars   (no trailing "\n")
 #   15 cloned lines = 15 × 98                                  = 1470
-#   header          = "<b>Synced</b> " (14) + env_id           = 77
-#                     env_ids are controller-minted Kubernetes resource names, so RFC 1123 bounds
-#                     them at ≤ 63 chars; 14 + 63 = 77.
-#   "Left unapplied — needs restart: " (32) + the restart reason (≤192)      = 224
+#   header          = "<b>Synced</b> " (14) + esc(label)       = 398
+#                     The label is the env's display NAME when it has one (the env id, ≤ 63 by
+#                     RFC 1123, only otherwise), so the ceiling is a name: 64 raw chars
+#                     (rename_service.MAX_NAME_LENGTH) of any printable text, escaped unclamped.
+#                     html.escape's widest substitution is 6 chars (`'` → `&#x27;`), so
+#                     14 + 64 × 6 = 398.
+#   "Left unapplied — needs restart: " (32) + the restart reason (≤234)      = 266
 #                     The reason is the controller's class-level prose over a CLOSED vocabulary —
 #                     one phrase per restart-fingerprint member, never an interpolated manifest
 #                     value — so its maximum is the whole vocabulary joined (every member changed
-#                     at once), 192 chars today. That is what makes this line bounded without a
+#                     at once), 234 chars today. That is what makes this line bounded without a
 #                     clamp; the guard measures it against the controller's own vocabulary rather
 #                     than a copy, so growing the vocabulary moves the number here, not silently.
 #   "\n" joins      = 17 lines − 1                             = 16
-#   total           = 1470 + 77 + 224 + 16 = 1787 < 4096  ✓
-#   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 77 + 15 = 1562.)
+#   total           = 1470 + 398 + 266 + 16 = 2150 < 4096  ✓
+#   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 398 + 15 = 1883.)
 # See test_render.py::test_sync_result_view_worst_case_* for the measured, non-vacuous guards.
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail

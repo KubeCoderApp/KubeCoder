@@ -2625,15 +2625,20 @@ def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 
     # The measured counterpart of render.py's _SYNC_PATH_BUDGET preamble, in the
     # test_env_detail_worst_case_* family's style: the view's largest reachable shape is
     # _SYNC_REPO_CAP repos at the full path budget (no "… and N more" tail — that line is shorter
-    # than the cloned line it replaces), a max-length env id heading it, and the longest reason the
+    # than the cloned line it replaces), the longest label heading it, and the longest reason the
     # controller can produce. The reason comes from the CONTROLLER's own vocabulary rather than a
     # literal copy, so growing that vocabulary moves this number instead of silently eating the
     # headroom the "no clamp needed" argument rests on.
+    #
+    # The label is the DISPLAY NAME when the env has one (handlers passes it), not the env id — so
+    # the ceiling is 64 raw chars (rename_service.MAX_NAME_LENGTH) of the char html.escape expands
+    # widest (`'` → `&#x27;`, 6×), escaped unclamped. An env id (≤ 63 plain chars) is the smaller
+    # case, so measuring one would understate the maximum by ~250 chars.
     reason = longest_restart_reason()
-    assert len(reason) == 192  # the closed vocabulary joined, every member changed at once
+    assert len(reason) == 234  # the closed vocabulary joined, every member changed at once
     msg = render.sync_result_view(
         "e-1",
-        "e" * 63,  # RFC 1123 bounds a controller-minted env id
+        "'" * 64,  # a legal display name at MAX_NAME_LENGTH, every char escaping 6× wide
         make_sync_result(
             mode=SyncMode.partial_sync,
             repos=[synced_repo("p" * 200) for _ in range(render._SYNC_REPO_CAP)],
@@ -2644,7 +2649,7 @@ def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 
     assert reason in msg.text  # the whole reason renders — unclamped, which is the claim
     # Exact, not merely `< 4096`: this IS the maximum, so a regression eating the headroom
     # stays visible rather than silently drawing it down.
-    assert len(msg.text) == 1787
+    assert len(msg.text) == 2150
     assert len(msg.text) < 4096
 
 

@@ -1196,3 +1196,125 @@ def test_safe_sync_unchanged_env_does_not_409(
     assert result.restart_reason is None
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- slice 064: home overlays + kube write grants reach the mode gate (R5/R6) -----------
+#
+# Driven through the sync service (the route body), like the `env` member above: neither new
+# member needs gate logic of its own — both ride the three existing modes — and the full-sync
+# recreate is what actually applies the mount the running pod lacks.
+
+
+def test_safe_sync_home_overlay_edit_is_409_restart_required(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R5 (#85): on-disk adds a `homeOverlays` entry the running pod does not mount → safe-sync
+    # 409 restart-required, zero mutation.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["homeOverlays"] = [".m2"]
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST, git=git
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert exc.value.problem.restartReason == "the home overlays changed"
+    assert git.syncs == []  # detect-before-pull: nothing cloned
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_full_sync_home_overlay_edit_recreates_with_the_overlay_mounted(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # ... and the full-sync stop→start is what applies it: the recreated pod carries the overlay's
+    # hostPath volume AND the dev-container mount over the shared home.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["homeOverlays"] = [".m2"]
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.restart_performed is True
+    assert result.restart_reason == "the home overlays changed"
+    assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
+    recreated = core.pods_named[ENV_ID]
+    assert any(v["name"] == "home-m2" for v in recreated["spec"]["volumes"])
+    assert any(
+        m["name"] == "home-m2" and m["mountPath"].endswith("/.m2")
+        for m in recreated["spec"]["containers"][0]["volumeMounts"]
+    )
+
+
+def test_safe_sync_kube_write_grant_toggle_is_409_restart_required(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R6 (#200): flipping `kubeDevWrite` in the project's .kubecoder/config.yaml → safe-sync 409
+    # restart-required. Before this slice the delta was empty, so the grant silently did not take
+    # effect until something else forced a full-sync.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["capabilities"] = {"github": "rw", "kubeDevWrite": True}
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST, git=git
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert exc.value.problem.restartReason == "the Kubernetes access changed"
+    assert git.syncs == []
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_full_sync_kube_write_grant_recreates_with_both_carriers(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # ... and the recreate applies BOTH carriers of the grant: the write-kubeconfig projection the
+    # member reads, and the worker present-flag in the env.json ConfigMap — which is why that flag
+    # needs no member of its own (D085: one `_effective_grants` resolution feeds both).
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["capabilities"] = {"github": "rw", "kubeDevWrite": True}
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.restart_performed is True
+    assert result.restart_reason == "the Kubernetes access changed"
+    assert ("pod", ENV_ID) in core.deleted
+    recreated = core.pods_named[ENV_ID]
+    assert any(v["name"] == "kubeconfig-dev-write" for v in recreated["spec"]["volumes"])
+    assert any(
+        m["name"] == "kubeconfig-dev-write"
+        for m in recreated["spec"]["containers"][0]["volumeMounts"]
+    )
+    env_json = core.config_maps[naming.env_config_map_name(ENV_ID)]["data"]["env.json"]
+    assert '"kubeDevWrite":true' in env_json
+
+
+def test_safe_sync_unchanged_mount_members_do_not_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The steady state at the gate for both members at once: an env whose overlays and grants are
+    # the same on both sides syncs cleanly — the pair to the fingerprint-level steady-state test.
+    both = copy.deepcopy(SAMPLE_MANIFEST)
+    both["homeOverlays"] = [".m2"]
+    both["capabilities"] = {"github": "rw", "kubeDevWrite": True}
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=both, running_manifest=both
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_reason is None
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted

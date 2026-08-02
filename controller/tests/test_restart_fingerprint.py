@@ -4,13 +4,14 @@ The running side is a hand-built pod/Service dict (the shapes ``PodComposer`` ap
 test can write the running resource strings verbatim, which is what makes the D2
 canonicalisation-equivalence trap expressible). The candidate side is a real
 ``PodComposer.compose`` against a constructed ``Manifest``. The extractor reduces both to the
-same nine-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
-— slice 058, D122 — and ``env`` — slice 102, D167) and ``compute_restart_reason`` names the
-differing members in prose. Every assertion here therefore reads the reason string: the members
-are controller-internal, so the phrase is the only thing an operator (and a test) sees them
-through. The count is load-bearing, not incidental: a controller-internal pod annotation
-the composer adds (the slice-083 deployment stamp) is inert only because the fingerprint reads
-exactly these nine and nothing else, so ``test_fingerprint_has_exactly_nine_members`` pins it.
+same eleven-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
+— slice 058, D122 — ``env`` — slice 102, D167 — and ``home_overlays`` / ``kube_access`` — slice
+064) and ``compute_restart_reason`` names the differing members in prose. Every assertion here
+therefore reads the reason string: the members are controller-internal, so the phrase is the only
+thing an operator (and a test) sees them through. The count is load-bearing, not incidental: a
+controller-internal pod annotation the composer adds (the slice-083 deployment stamp) is inert only
+because the fingerprint reads exactly these eleven and nothing else, so
+``test_fingerprint_has_exactly_eleven_members`` pins it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from kubecoder_controller.restart_fingerprint import (
     RESTART_REASON_PHRASES,
     RestartFingerprint,
     _env,
+    _home_overlays,
+    _kube_access,
     _tool_content,
     compute_restart_reason,
     fingerprint,
@@ -217,8 +220,12 @@ def test_instructions_text_change_reports_no_delta() -> None:
 
 def test_run_kubecoder_mount_reports_no_delta() -> None:
     # Slice 052: the unconditional /run/kubecoder emptyDir volume + dev-container mount are not
-    # fingerprint members (volumes/volumeMounts never participate). Prove neutrality by synthesizing
-    # the with/without-mount pair: take a composed pod, derive a copy with the run-kubecoder mount +
+    # fingerprint members. Slice 064 narrowed the blanket this once stated ("volumes/volumeMounts
+    # never participate") to two named slices of the DEV container's mount set — the direct children
+    # of the home root and the three kubeconfig projection volumes (see
+    # test_only_the_two_named_mount_classes_participate) — so the neutrality this actually protects
+    # is the composer's other mounts, of which /run/kubecoder is one. Prove it by synthesizing the
+    # with/without-mount pair: take a composed pod, derive a copy with the run-kubecoder mount +
     # volume stripped, and confirm the two fingerprints are equal (an empty restart delta).
     composed = _compose()
     assert any(v["name"] == "run-kubecoder" for v in composed.pod["spec"]["volumes"])
@@ -950,10 +957,10 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
     assert _reason(running, candidate) is None
 
 
-def test_fingerprint_has_exactly_nine_members() -> None:
-    # TS-09-05 (CT-06): the stamp added no member — the fingerprint is the eight of D6/D122 plus
-    # slice 102's `env` (D167), so a controller-internal annotation the composer adds stays inert
-    # by construction.
+def test_fingerprint_has_exactly_eleven_members() -> None:
+    # TS-09-05 (CT-06): the stamp added no member — the fingerprint is the eight of D6/D122, plus
+    # slice 102's `env` (D167) and slice 064's two mount-carried members — so a controller-internal
+    # annotation the composer adds stays inert by construction.
     assert [f.name for f in fields(RestartFingerprint)] == [
         "profile",
         "memory",
@@ -964,6 +971,8 @@ def test_fingerprint_has_exactly_nine_members() -> None:
         "tools",
         "shared_repos",
         "env",
+        "home_overlays",
+        "kube_access",
     ]
 
 
@@ -1001,7 +1010,7 @@ def test_longest_reason_is_the_whole_vocabulary_and_stays_short() -> None:
     assert longest.endswith(" changed")
     for phrase in RESTART_REASON_PHRASES.values():
         assert phrase in longest
-    assert len(longest) == 192
+    assert len(longest) == 234
 
 
 # --- slice 102: the merged plain-`env` member (R5, D167) --------------------------------
@@ -1338,3 +1347,161 @@ def test_tool_valuefrom_env_still_fingerprinted_no_valuefrom_filter() -> None:
     env_member = dict(dict(_tool_content(tool_init))["env"])
     # the valueFrom entry is kept (name present), value normalised — it was not filtered out
     assert env_member["FROM_SECRET"] == ""
+
+
+# --- slice 064: the mount-carried members `home_overlays` + `kube_access` (R5/R6) --------
+#
+# Both classes reach the pod as MOUNTS — a hostPath overlay at `$HOME/<dir>`, a read-only
+# per-file kubeconfig under `$HOME/.kube` — and both are read off the DEV container's mount set
+# rather than a composer-stamped annotation (the `shared_repos` seam). The annotation seam needs
+# `empty == empty` to be safe on a pod composed before it existed; the overlay stack is never
+# empty, so it would have reported a spurious delta for every running env until the boot roll
+# recomposed it. Reading the mounts a running pod genuinely carries reports none — pinned by
+# test_mount_members_steady_state_reports_no_delta.
+
+
+def _granted(**caps: Any) -> dict[str, Any]:
+    """SAMPLE_MANIFEST's capabilities block plus the named write grants (the whole block is
+    replaced by an override, and `github` must stay put or the github member moves too)."""
+    return {"capabilities": {"github": "rw", **caps}}
+
+
+def test_manifest_home_overlay_add_and_remove_reports_home_overlays() -> None:
+    # R5: `home_overlays` is a per-env hostPath mounted over the shared home, so an add — or a
+    # remove, which un-mounts it — only takes effect by recreating the pod.
+    running = _compose()
+    candidate = _compose({"homeOverlays": [".m2"]})
+    assert _reason(running, candidate) == "the home overlays changed"
+    assert _reason(candidate, running) == "the home overlays changed"
+
+
+def test_toolchain_home_overlay_change_reports_home_overlays_only() -> None:
+    # The member is the FULL effective set `persistent_overlay_dirs` derives (D096/D115) — the
+    # selected toolchains' overlays too, which no manifest edit can reach. Same manifest on both
+    # sides, the catalog's homeOverlays edited underneath: `tools` is unmoved (a sidecar's
+    # content tuple is image/workingDir/env/resources, never its mounts), so the ONLY delta is
+    # the overlay set.
+    manifest_overrides = {"tools": [{"use": "esp-idf"}]}
+    running = _compose(manifest_overrides)
+    extended = copy.deepcopy(SAMPLE_CONFIG)
+    extended["toolchains"]["esp-idf"]["homeOverlays"] = [".espressif", ".platformio"]
+    raw = copy.deepcopy(SAMPLE_MANIFEST)
+    raw.update(manifest_overrides)
+    candidate = _composer(ControllerConfig.model_validate(extended)).compose(
+        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(raw), "tok", "s", None
+    )
+    assert _reason(running, candidate) == "the home overlays changed"
+
+
+def test_kube_write_grant_toggle_reports_kube_access() -> None:
+    # R6 (#200): the grant lands as an extra write-kubeconfig Secret volume + subPath mount, so a
+    # toggle needs a recreate. Both clusters, each on its own.
+    running = _compose()
+    for capability in ("kubeDevWrite", "kubePrdWrite"):
+        candidate = _compose(_granted(**{capability: True}))
+        assert _reason(running, candidate) == "the Kubernetes access changed", capability
+        assert _reason(candidate, running) == "the Kubernetes access changed", capability
+
+
+def test_kube_access_member_is_the_projected_kubeconfig_set() -> None:
+    # Non-vacuity for the member itself: the base `config` is projected for every env, and each
+    # write file appears only while its grant is effective (D085).
+    assert _candidate_fp(_compose()).kube_access == frozenset({"kubeconfig"})
+    granted = _compose(_granted(kubeDevWrite=True))
+    assert _candidate_fp(granted).kube_access == frozenset(
+        {"kubeconfig", "kubeconfig-dev-write"}
+    )
+
+
+def test_grant_from_the_global_default_equals_the_manifest_grant() -> None:
+    # The two-representations trap (D085's tri-state): a running pod granted by the CONTROLLER
+    # GLOBAL default and a candidate granted by an explicit manifest capability are the same
+    # effective grant, so they must reduce to the same member value. Were the member read from the
+    # authored capability instead of the projection the composer emitted, this env would 409 on
+    # every safe-sync forever.
+    config = _config()
+    config.kube_access.dev_write = True
+    running = _composer(config).compose(
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST)),
+        "tok",
+        "env-abc.self-tok",
+        None,
+    )
+    candidate = _compose(_granted(kubeDevWrite=True))
+    assert _running_fp(running).kube_access == frozenset({"kubeconfig", "kubeconfig-dev-write"})
+    assert _reason(running, candidate) is None
+
+
+def test_mount_members_steady_state_reports_no_delta() -> None:
+    # THE fleet-safety case for both members: a running pod read back off the API server against a
+    # candidate composed from the same manifest → no delta, with BOTH members non-empty (an
+    # empty==empty pass would prove nothing). A pod composed before this slice carries exactly
+    # these mounts — the composer is unchanged here — so no running environment lands in a
+    # permanent restart-required loop on the first sync after the release.
+    both = {"homeOverlays": [".m2"], **_granted(kubeDevWrite=True)}
+    running = _compose(both)
+    candidate = _compose(both)
+    fp = _live_fp(running)
+    assert fp.home_overlays == frozenset(
+        {
+            ".local",
+            ".cache",
+            ".vscode-cli-servers",
+            ".vscode-server",
+            ".vscode-remote-containers",
+            ".vscode-cli-data",
+            ".m2",
+        }
+    )
+    assert fp.kube_access == frozenset({"kubeconfig", "kubeconfig-dev-write"})
+    assert compute_restart_reason(fp, _candidate_fp(candidate)) is None
+
+
+def test_mount_members_read_both_running_shapes() -> None:
+    # The running pod is a plain dict under FakeCoreV1 and a k8s MODEL OBJECT in prod (attribute
+    # access, snake_case `mount_path`). A member reading only the camelCase key passes the whole
+    # suite and then 409s forever in production — the failure mode the fake API server cannot
+    # show — so mirror the dev container's mounts into the model shape and pin both members equal.
+    composed = _compose({"homeOverlays": [".m2"], **_granted(kubeDevWrite=True)})
+    live_container = composed.pod["spec"]["containers"][0]
+    model_container = _to_model({"volumeMounts": live_container["volumeMounts"]})
+    # sanity: the mirror really is the model shape (snake_case, no camelCase attribute at all)
+    assert not hasattr(model_container, "volumeMounts")
+    assert model_container.volume_mounts[0].mount_path
+
+    assert (
+        _home_overlays(model_container)
+        == _home_overlays(live_container)
+        == _candidate_fp(composed).home_overlays
+    )
+    assert (
+        _kube_access(model_container)
+        == _kube_access(live_container)
+        == _candidate_fp(composed).kube_access
+    )
+
+
+def test_only_the_two_named_mount_classes_participate() -> None:
+    # The narrowing, stated where the old blanket was: the fingerprint reads two named slices of
+    # the dev container's mount set — the direct children of the home root, and the three
+    # kubeconfig projection volumes — and nothing else about mounts. Strip a mount from each
+    # class and from neither, and assert exactly that.
+    composed = _compose(_granted(kubeDevWrite=True))
+
+    def _stripped(*names: str) -> ComposedEnv:
+        out = copy.deepcopy(composed)
+        dev = out.pod["spec"]["containers"][0]
+        kept = [m for m in dev["volumeMounts"] if m["name"] not in names]
+        assert len(kept) == len(dev["volumeMounts"]) - len(names)  # each really was mounted
+        dev["volumeMounts"] = kept
+        return out
+
+    # neutral: three composer-owned mounts, none a home child and none a kubeconfig projection
+    assert _reason(composed, _stripped("work", "state", "shared-tmp")) is None
+    # participating: one home overlay (`.cache` → home-cache) and the write kubeconfig
+    assert _reason(composed, _stripped("home-cache")) == "the home overlays changed"
+    assert (
+        _reason(composed, _stripped("kubeconfig-dev-write")) == "the Kubernetes access changed"
+    )

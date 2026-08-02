@@ -7,16 +7,17 @@ per member over the closed :data:`RESTART_REASON_PHRASES` vocabulary — and the
 never leave this module.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
-yielding exactly nine members (the only fields a manifest edit can change that require a pod
+yielding exactly eleven members (the only fields a manifest edit can change that require a pod
 restart) — the original six, a ``tools`` member for manifest tool sidecars (slice 023, D6), a
-``shared_repos`` member for the shared-repo mount set (slice 058, D122), and an ``env`` member for
-the merged profile+manifest plain env set (slice 102, D167). Everything else — repo content,
-``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary* extra-repo list, ``packages`` — is
-**not** read, so a non-composition edit (incl. an ordinary extra add/remove) yields an empty
-delta by construction (CT-05/RE-01).
+``shared_repos`` member for the shared-repo mount set (slice 058, D122), an ``env`` member for
+the merged profile+manifest plain env set (slice 102, D167), and — slice 064 — a ``home_overlays``
+member for the home overlay stack and a ``kube_access`` member for the projected kubeconfig set.
+Everything else — repo content, ``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary*
+extra-repo list, ``packages`` — is **not** read, so a non-composition edit (incl. an ordinary
+extra add/remove) yields an empty delta by construction (CT-05/RE-01).
 
-**Noise discipline (D1):** only the nine explicit scalar/sorted members are compared — never a
-deep pod-dict diff. k8s-applied defaults outside the nine fields are ignored by construction;
+**Noise discipline (D1):** only the eleven explicit scalar/sorted members are compared — never a
+deep pod-dict diff. k8s-applied defaults outside the eleven fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
 
@@ -41,6 +42,20 @@ exclusion rule). No composer annotation is needed: unlike ``tools``/``shared_rep
 are literally present on the running dev container, so one extractor reads both sides. The user's
 entries are told apart from the platform block around them by :func:`_env` — see its rationale.
 
+**Home overlays + kube access (slice 064, R5/R6):** a manifest/toolchain ``home_overlays`` entry
+and an effective ``kubeDevWrite``/``kubePrdWrite`` grant both reach the pod as *mounts* — a
+hostPath overlay at ``$HOME/<dir>`` and a read-only per-file kubeconfig subPath under
+``$HOME/.kube`` — so neither is visible in any member above. They are read here from the dev
+container's mount set, which **narrows** the module's older blanket ("volumes/volumeMounts never
+participate") to exactly two named, closed slices of it: the *direct children* of the home root
+(located via the ``home`` base mount, so the configured home path is never re-spelled here) and
+the three fixed kubeconfig projection volume names. Everything else the composer mounts —
+the unconditional emptyDirs, the ImageVolumes, ``/work``, the shared-repo overmounts (read
+through their annotation instead) — still participates in nothing. A composer-stamped annotation
+(the ``shared_repos`` seam) would have needed the OPPOSITE migration argument: the overlay stack
+is never empty, so a pod predating the annotation would report a spurious delta on its first sync,
+where reading the mounts a running pod genuinely carries reports none.
+
 **Value-based resources (D2):** every resource quantity is normalized before compare — memory
 via :func:`~kubecoder_controller.quantity.parse_quantity` (bytes), cpu via
 :func:`~kubecoder_controller.quantity.parse_cpu` (millicores) — so a canonicalization-
@@ -61,6 +76,10 @@ from kubecoder_contracts import is_platform_env_name
 from .live import _get
 from .podcomposer import (
     CONTROL_PORT,
+    HOME_VOLUME_NAME,
+    KUBECONFIG_BASE_KEY,
+    KUBECONFIG_DEV_WRITE_KEY,
+    KUBECONFIG_PRD_WRITE_KEY,
     SHARED_REPOS_ANNOTATION,
     TOOL_SIDECARS_ANNOTATION,
     ComposedEnv,
@@ -75,6 +94,12 @@ GH_TOKEN_ENV_VAR = "GH_TOKEN"
 # HOME from tripping a spurious ``tools`` delta on the next sync of an otherwise-unchanged env,
 # while author-supplied ``tool.env`` (and any other env) still fingerprints (A1).
 HOME_ENV_VAR = "HOME"
+# The three kubeconfig projection volumes (D085) — the base ``config`` every env gets plus the two
+# write files gated on the effective grants. A CLOSED set of composer-owned names, not a name
+# prefix: classifying by prefix is what the ``sharedrepo-`` naming exists to avoid.
+_KUBECONFIG_VOLUMES = frozenset(
+    {KUBECONFIG_BASE_KEY, KUBECONFIG_DEV_WRITE_KEY, KUBECONFIG_PRD_WRITE_KEY}
+)
 # The fixed infra init container PodComposer always appends; not a catalog service. (The worker is
 # now a read-only ImageVolume, not a staging init container — D121; a legacy pre-slice pod still
 # carrying that retired staging init therefore leaks it into ``services`` on its first sync, a
@@ -93,10 +118,11 @@ _ToolContent = tuple[
 
 @dataclass(frozen=True)
 class RestartFingerprint:
-    """The nine restart-needed members of a pod (+Service), value-normalized + sorted: the
+    """The eleven restart-needed members of a pod (+Service), value-normalized + sorted: the
     original six, ``tools`` for manifest tool sidecars (slice 023, D6), ``shared_repos`` for
-    the shared-repo mount set (slice 058, D122), and ``env`` for the merged profile+manifest
-    plain env set (slice 102, D167)."""
+    the shared-repo mount set (slice 058, D122), ``env`` for the merged profile+manifest
+    plain env set (slice 102, D167), and ``home_overlays`` / ``kube_access`` for the two
+    mount-carried classes (slice 064, R5/R6)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -107,6 +133,8 @@ class RestartFingerprint:
     tools: tuple[tuple[str, _ToolContent], ...]
     shared_repos: frozenset[str]
     env: tuple[tuple[str, str], ...]
+    home_overlays: frozenset[str]
+    kube_access: frozenset[str]
 
 
 def _as_dict(obj: Any) -> Any:
@@ -274,6 +302,71 @@ def _env(container: Any) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(out))
 
 
+def _volume_mounts(container: Any) -> list[Any]:
+    return _get(container, "volumeMounts") or _get(container, "volume_mounts") or []
+
+
+def _mount_path(mount: Any) -> str | None:
+    path = _get(mount, "mountPath")
+    return path if path is not None else _get(mount, "mount_path")
+
+
+def _home_overlays(container: Any) -> frozenset[str]:
+    """The dirs the pod overlays onto the shared home (R5): every dev-container mount landing at a
+    DIRECT child of the home root — the ``.local`` ImageVolume, the controller's system persistent
+    dirs, and each ``home_overlays`` entry a manifest or a selected toolchain contributes
+    (``podcomposer.persistent_overlay_dirs``). An overlay is a hostPath volume mounted over the
+    shared home, so a running pod cannot absorb an add/remove in place — the pod must be recreated.
+
+    The home root is located through the ``home`` base mount rather than read from config, so one
+    configured value (``storage.home_path``) reduces to one member value on both sides: the running
+    pod and the freshly-composed candidate carry the same paths whatever the configured home is,
+    and the member is the *dirnames*, not the absolute paths.
+
+    Direct children only, which is what separates the overlays from the per-file kubeconfig
+    projections one level down at ``$HOME/.kube/…`` (:func:`_kube_access`'s member). Never empty
+    in practice — the system list and ``.local`` are unconditional — and identical on a pod
+    composed before this member existed, since it reads mounts the composer already emitted rather
+    than an annotation only new pods carry."""
+    mounts = _volume_mounts(container)
+    root = None
+    for mount in mounts:
+        if _get(mount, "name") == HOME_VOLUME_NAME:
+            root = _mount_path(mount)
+            break
+    if root is None:
+        return frozenset()
+    prefix = f"{root}/"
+    out: set[str] = set()
+    for mount in mounts:
+        path = _mount_path(mount)
+        if path is None or not path.startswith(prefix):
+            continue
+        relative = path[len(prefix) :]
+        if "/" in relative:
+            continue  # a per-file projection under a subdir, not an overlay dir
+        out.add(relative)
+    return frozenset(out)
+
+
+def _kube_access(container: Any) -> frozenset[str]:
+    """The kubeconfig files the pod projects (R6): the names of the dev-container mounts drawn from
+    :data:`_KUBECONFIG_VOLUMES`. The base ``config`` is unconditional; each write file is mounted
+    only while its grant is effective, so the member is how a ``kubeDevWrite``/``kubePrdWrite``
+    toggle becomes visible — the grant's other carrier, the worker present-flags inside the env.json
+    ConfigMap, rides a configMap volume referenced by stable name and is applied by the very same
+    restart, so it needs no member of its own.
+
+    Read by volume NAME against a closed three-name set (one authored constant per projection),
+    which is stable across both pod shapes and unaffected by the subPath/readOnly keys Kubernetes
+    round-trips differently."""
+    return frozenset(
+        name
+        for mount in _volume_mounts(container)
+        if (name := _get(mount, "name")) in _KUBECONFIG_VOLUMES
+    )
+
+
 def _service_expose_ports(service: Any) -> dict[str, list[int]]:
     """Group a Service's ``{name}-{port}`` ports back by catalog service name."""
     grouped: dict[str, list[int]] = {}
@@ -419,7 +512,7 @@ def fingerprint(
     catalog_secret_name: str,
     dev_container_name: str | None = None,
 ) -> RestartFingerprint:
-    """Reduce a ``(pod, service)`` pair to its nine-member restart fingerprint."""
+    """Reduce a ``(pod, service)`` pair to its eleven-member restart fingerprint."""
     pod = _as_dict(pod)
     service = _as_dict(service)
     container = _dev_container(pod, dev_container_name)
@@ -437,6 +530,8 @@ def fingerprint(
         tools=_tools(pod, tool_names),
         shared_repos=_shared_repos(pod),
         env=_env(container),
+        home_overlays=_home_overlays(container),
+        kube_access=_kube_access(container),
     )
 
 
@@ -467,6 +562,8 @@ RESTART_REASON_PHRASES: dict[str, str] = {
     "tools": "the tool sidecars",
     "shared_repos": "the shared repositories",
     "env": "the environment variables",
+    "home_overlays": "the home overlays",
+    "kube_access": "the Kubernetes access",
 }
 
 

@@ -245,6 +245,11 @@ SYSTEM_PERSISTENT_OVERLAY_DIRS = (
 # The per-env folder level under which each catalog service's persistent data subfolder lives
 # (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
 SIDECARS_SUBDIR = "sidecars"
+# The shared ZFS home volume, mounted at ``storage.home_path`` on the dev container and every
+# tool sidecar. The restart fingerprint locates the pod's home root through THIS name (the only
+# mount whose path is the home root itself), so the overlay stack mounted over it can be read off a
+# running pod without re-spelling the configured home path — hence one constant, not a literal.
+HOME_VOLUME_NAME = "home"
 # ``.local`` is distributed as a k8s ImageVolume (the local-home image's root is its contents),
 # mounted at ``$HOME/.local`` with no subPath — not an emptyDir, and not seeded.
 LOCAL_OVERLAY_DIRNAME = ".local"
@@ -1509,7 +1514,7 @@ class PodComposer:
         tool sidecar mounting this identical stack resolves the same ``HOME`` contents as the dev
         container. None of the overlays take a subPath (only the per-file kubeconfig mounts do)."""
         home = self._config.storage.home_path
-        mounts: list[dict[str, Any]] = [{"name": "home", "mountPath": home}]
+        mounts: list[dict[str, Any]] = [{"name": HOME_VOLUME_NAME, "mountPath": home}]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
         # (see _volumes); ``HOME_OVERLAY_DIRS`` is empty now (D116), so this loop emits just
         # ``.local``. None take a subPath.
@@ -1595,7 +1600,7 @@ class PodComposer:
             {"name": SHARED_TMP_VOLUME, "emptyDir": {}},
             {"name": RUN_USER_VOLUME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
-            _host_path("home", self._config.storage.home_host_path),
+            _host_path(HOME_VOLUME_NAME, self._config.storage.home_host_path),
         ]
         # The Samba /work sidecar's config (D139): one configMap volume serving both subPath mounts
         # (smb.conf + the make-users init script). defaultMode 0o755 makes the init script
@@ -1748,7 +1753,7 @@ class PodComposer:
             # image's ownership (uid 1000), so the main container still owns them.
             "securityContext": {"runAsUser": 0},
             "command": ["sh", "-c", script],
-            "volumeMounts": [{"name": "home", "mountPath": _SHARED_HOME_STAGE}],
+            "volumeMounts": [{"name": HOME_VOLUME_NAME, "mountPath": _SHARED_HOME_STAGE}],
         }
 
     def _service_sidecar(self, name: str) -> dict[str, Any]:
