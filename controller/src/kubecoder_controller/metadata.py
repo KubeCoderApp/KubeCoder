@@ -473,7 +473,17 @@ class MetadataStore:
         baseline — a poison record whose repair raises would crash-loop the controller just as the
         unguarded parse did. The reseed is written straight to the path and NEVER through
         :meth:`write`, whose ``mkdir`` would recreate an env folder a concurrent teardown had just
-        removed; the repair creates no directory, so it can resurrect nothing.
+        removed; the repair creates no directory, so a teardown that has *finished* removing the
+        folder cannot be undone by it.
+
+        That is the whole of the guarantee — it is NOT unconditional. ``Storage.remove_env``
+        unlinks ``metadata.json`` **before** ``rmdir`` on purpose (D131), and in that window the
+        parent still exists, so a reseed landing there writes the record back: the deleted env
+        returns as ``unknown/unknown`` with ``op=create``, the teardown's ``rmdir`` then fails
+        ``ENOTEMPTY``, and neither delete-resume (``op != delete``) nor the orphan sweep
+        (``metadata.json`` present again) reclaims it. Nothing excludes that interleave today —
+        ``remove_env`` takes no env lock — and closing it is a lock-ordering change slice 063 did
+        not make; it is carded for the operator, not fixed here.
 
         The listener is what makes the fault loud — the startup baseline seeds ``error`` for the
         repaired env without emitting, so nothing downstream ever would. It fires after this

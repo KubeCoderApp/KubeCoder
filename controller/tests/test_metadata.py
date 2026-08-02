@@ -986,6 +986,12 @@ def test_a_teardown_between_the_repairs_writes_leaves_the_env_deleted(
     # the env back as `unknown/unknown`, errored, after the operator deleted it. Here the reseed
     # write is genuinely attempted and fails on the vanished folder: the record reads as absent,
     # nothing is announced, and the env stays deleted.
+    #
+    # This drives the interleave in which the teardown has *finished* — the folder is gone. The
+    # narrower window `remove_env` holds open on purpose (metadata.json unlinked, rmdir pending,
+    # D131) is NOT covered here and does NOT hold: with the parent still present the reseed lands
+    # and the env comes back. That gap is carded for the operator, not closed by this slice
+    # (`MetadataStore._quarantine`'s docstring states it).
     store = _TeardownBetweenTheWritesStore(tmp_path)
     announced: list[str] = []
     store.on_quarantine = announced.append
@@ -996,7 +1002,7 @@ def test_a_teardown_between_the_repairs_writes_leaves_the_env_deleted(
 
     assert announced == []
     assert "could not be written" in caplog.text  # the reseed write was reached, and failed
-    assert not store.env_dir("e-bad").exists()  # NOT resurrected
+    assert not store.env_dir("e-bad").exists()  # not resurrected — this interleave only
     assert store.list_env_ids() == []
 
 
