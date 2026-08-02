@@ -139,7 +139,12 @@ func anyConfigWrite(specs []wexec.Spec) bool {
 
 // alreadySet scripts the gitConfigRunner so every read returns the already-current desired value:
 // safe.directory contains `*`, the identity matches the defaults, credential.helper is `store`.
-func alreadySet() *gitConfigRunner {
+// It clears GIT_USER_NAME / GIT_USER_EMAIL first: those override the defaults the reads are scripted
+// with (github.go:envOr), and a dev environment may export them, which would make the scripted
+// identity stale and provoke the very write these tests assert never happens.
+func alreadySet(t *testing.T) *gitConfigRunner {
+	t.Setenv("GIT_USER_NAME", "")
+	t.Setenv("GIT_USER_EMAIL", "")
 	return &gitConfigRunner{readOutputs: map[string]string{
 		"safe.directory":    "*",
 		"user.name":         defaultGitUserName,
@@ -153,7 +158,7 @@ func alreadySet() *gitConfigRunner {
 func TestIdempotentNoWritesWhenAlreadySet(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet()
+	rec := alreadySet(t)
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
@@ -181,7 +186,7 @@ func TestStrandedLockDoesNotBlockWhenAlreadySet(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet()
+	rec := alreadySet(t)
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth with a stranded lock: %v", err)
 	}
@@ -232,7 +237,7 @@ func TestGenuineWritesWhenAbsentOrWrong(t *testing.T) {
 func TestMultiValueSafeDirectoryDetectsWildcard(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet()
+	rec := alreadySet(t)
 	rec.readOutputs["safe.directory"] = "*\n/work\n/foo"
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
@@ -246,7 +251,7 @@ func TestMultiValueSafeDirectoryDetectsWildcard(t *testing.T) {
 func TestMultiValueSafeDirectoryWritesWhenWildcardMissing(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet()
+	rec := alreadySet(t)
 	rec.readOutputs["safe.directory"] = "/work\n/foo"
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
@@ -302,7 +307,7 @@ func TestRwWiresCredentialStore(t *testing.T) {
 func TestRwSkipsCredentialHelperWriteWhenAlreadyStore(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet()
+	rec := alreadySet(t)
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
