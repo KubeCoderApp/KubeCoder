@@ -17,6 +17,38 @@ through the reconciler — a service that builds its own envelope escapes every 
 double-announces or announces nothing. Nothing else in the controller remembers an env's *previous*
 value of anything, so "did it change?" has exactly one answer per process.
 
+## Derive, compare and enqueue are one unit (D130)
+
+All three happen under the reconciler's **single** lock, deliberately including the derive. With the
+derive outside it, two threads reconciling the same env interleave in exactly the wrong order: the
+one holding the *older* snapshot enqueues after the newer one — `provisioning` landing on the card
+after `ready` — and writes that older status/restart/detail state into the remembered maps, so the
+controller then stays quiet about a card it has just made wrong. Holding the lock across the emits
+costs nothing, because an emit is a non-blocking `queue.put` onto an unbounded queue that the
+delivery thread drains, so a slow or failing sink can never hold the lock (the emitter, below).
+
+The lock is one **global** lock, not sharded per env: the env count is capped low in this homelab
+deployment, so its contention is immaterial and the simpler model avoids new lock-ordering surface.
+
+The unit is atomic against the other holders of that lock, **not** against the watch thread, which
+writes the live cache without it — so the projected env and the `LivePod` read beside it can still
+straddle a cache update. That skew is bounded and self-correcting: the pod update that caused it
+fires its own `on_change`, and the next reconcile's detail gate emits the corrected projection.
+
+### Lock ordering — the invariant this rests on
+
+The reconciler's lock sits **above** whatever `EnvironmentStore.get` takes: the live cache's lock,
+and — on the [poison-record repair](../state/metadata-repair.md) branch — the per-env
+`MetadataStore` lock. So the reconciler holds its lock across a metadata *write*. That repair is the
+one exempt write, and `metadata.py` keeps its reads lock-free precisely to keep the edge that narrow.
+
+What makes it acyclic is that the edge runs **one way**: no caller may hold a metadata env lock
+across a call into this class that takes the lock — `reconcile`, `baseline` and `emit_deleted`
+alike, since the cycle closes through any of them. The three holders of `MetadataStore.locked`
+outside the store (the pod-alive observer, the departure detector and the roll's failure recorder)
+each leave their `with` block before reconciling. The one call a lock holder does make into this
+class is the quarantine's `emit_error`, which takes no lock here and reconciles nothing.
+
 ## The three triggers
 
 Each trigger holds its own per-env memory and advances it **only when the trigger resolves** — on an
@@ -102,8 +134,8 @@ every first restart would drop the card's "Restarted" word on the same pass that
 remembered tuple is advanced regardless of the suppression, so the next reconcile stays quiet
 rather than firing the swallowed re-render late.
 
-Every emit happens after the reconciler's lock is released, in the order restart → transition →
-detail.
+The three envelopes are enqueued in the order restart → transition → detail, inside the same lock
+the comparisons ran under.
 
 ## Baselining, first sight, and disappearance
 
@@ -114,13 +146,20 @@ the first cluster observation is that env's baseline — while the status transi
 announces a brand-new env in the first place. When `reconcile` finds the env gone, all three
 memories are dropped.
 
-## Deleted and agent-notification are emitted directly
+## Three envelopes are emitted directly, outside the trigger machinery
 
 `environment.deleted` cannot be re-derived — the env folder and its `metadata.json` are gone by the
 time it fires — so the display name is captured at delete-request time and threaded through
 teardown. `agent.notification` re-emits a worker notification verbatim
 ([notifications.md](notifications.md)); it is not a status transition, so it holds no lock and
 touches no remembered state, and the env still exists, so its name is read from the durable record.
+
+`emit_error` is the third, and the narrowest: it projects the env and emits `environment.error` for
+the [poison-record repair](../state/metadata-repair.md), the one producer that has to announce for
+itself. The repair is most often met by `baseline()`, which is emit-free and seeds the remembered
+state, so the transition that would otherwise carry the fault never fires. It deliberately holds
+**no** lock, which here is load-bearing rather than merely unnecessary: the repair can fire from a
+record read this reconciler itself takes while holding a plain, non-reentrant lock.
 
 ## The envelope carries the whole projection
 

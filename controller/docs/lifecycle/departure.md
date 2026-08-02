@@ -56,7 +56,8 @@ about what the cluster says, is the evidence, and it has four outcomes:
 | the read failed | **do nothing** — never latch on an unknown. The next hook entry retries. |
 
 The hook is not a pod-delete hook: it fires for every pod **and service** event, and from the resync
-replay for every cached env-id on each reconnect. That is a feature — a zero-grace force-delete
+replay for every env the controller knows about on each reconnect
+([watch.md](../state/watch.md)). That is a feature — a zero-grace force-delete
 produces no further pod events at all, so the env's own Service churn or the next replay carries the
 detection instead — and gate 2 plus the error latch bound its read cost.
 

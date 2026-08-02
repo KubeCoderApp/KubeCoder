@@ -93,12 +93,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   the lock against the op instance it was decided from.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
   running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
-  background pass behind the socket bind, the predicate that picks exactly which envs roll, why the
-  roll goes through `stop` → `start`, the missing-id fail-soft, and the two-controllers caveat during
-  a rolling helm upgrade.
+  background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
+  (including the repaired record it declines), why the roll goes through `stop` → `start`, the
+  missing-id fail-soft, and the two-controllers caveat during a rolling helm upgrade.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
   posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
-  write so the env never lands in a silent `stopped`, and the two bounded conditions.
+  write so the env never lands in a silent `stopped`, and the three bounded conditions behind the
+  never-*quietly*-stale invariant.
 - [lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md) — the persisted
   `code_tunnel.json` files **are** the ledger, capped by `maxTunnels` (D188): the reclaim sidecar as
   actuator, the reaper owning all timing (delayed delete, orphan sweep), the on-start recycle and
@@ -110,7 +111,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   four sources an `Environment` is rebuilt from, the samba capability as a deployment-wide mirror
   (D170), catalog-backed manifest names resolved rather than trusted, and `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
-  cache, self-healing, and the crash-only watchdog.
+  cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
+  caches ∪ the durably-known env-ids (D132), and the crash-only watchdog.
 - [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rule
   that a wedged-Pending pod derives `error`, `LivePod.deleting` consumed elsewhere (D154), the
   curated `status_reason` rider (D092), how a Failed-phase pod is explained, and why worker-derived
@@ -123,8 +125,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
   `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the repo MRU.
 - [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
-  how `opSetAt` turns an op into an op *instance*, the atomic write, and per-env serialization of
-  mutations.
+  how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name, and
+  per-env serialization of mutations (D129).
+- [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
+  quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
+  failure, what the reseed salvages and what it refuses to invent, why the repair emits its own
+  `environment.error`, and the `quarantinedAt` marker that keeps the boot roll off it.
 - [state/pod-alive-marker.md](state/pod-alive-marker.md) — `podAliveAt`: what counts as alive, who
   stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
   and nothing else does, and its binding to the op instance — the invariant recovery and departure
@@ -184,11 +190,12 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Surfaces (`surfaces/`)
 
 - [surfaces/events.md](surfaces/events.md) — surface ② lifecycle events: the reconciler as the single
-  emit chokepoint (D024), the **three** triggers (status transition, involuntary restart, and the
-  one detail-re-render comparison over the projected env-detail fields, D166), the
-  `environment.updated` snapshot type, the within-pass suppression rule, baselining and
-  disappearance, and the at-least-once unordered fan-out (D025) with its no-retry drop for a
-  non-retryable `4xx`.
+  emit chokepoint (D024), derive-compare-enqueue as one unit under the single global lock and the
+  one-way lock-ordering invariant it rests on (D130), the **three** triggers (status transition,
+  involuntary restart, and the one detail-re-render comparison over the projected env-detail fields,
+  D166), the `environment.updated` snapshot type, the within-pass suppression rule, baselining and
+  disappearance, the three directly-emitted envelopes, and the at-least-once unordered fan-out
+  (D025) with its no-retry drop for a non-retryable `4xx`.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150) and the project-command proxy (D152), and the error mapping.

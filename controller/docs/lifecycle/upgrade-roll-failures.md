@@ -1,11 +1,13 @@
 # When an env cannot be rolled
 
-The invariant [the upgrade roll](upgrade-roll.md) leaves behind: **no env is left running a pod
-stamped with an older or absent deployment id.** Every such env has either been driven onto a new
-pod or carries a recorded error under a bring-up op, so it derives `error` and the operator was
-told. Worst case is an env that is **down and loudly reported**, never one quietly running a stale
-worker. The roll is tear-down-first — `stop()` has destroyed the pod by the time `start()` runs — so
-a failure between the two steps must leave the env neither of those things.
+The invariant [the upgrade roll](upgrade-roll.md) leaves behind: **no env is left *quietly* running
+a pod stamped with an older or absent deployment id.** Every env the pass rolls has either been
+driven onto a new pod or carries a recorded error under a bring-up op, so it derives `error` and the
+operator was told; the two kinds of env it declines to roll at all are each warned about by name
+([below](#the-bounded-conditions-all-loud-when-they-fail)). Worst case is an env that is **loudly
+reported**, never one silently serving a stale worker. The roll is tear-down-first — `stop()` has
+destroyed the pod by the time `start()` runs — so a failure between the two steps must leave the env
+neither of those things.
 
 ## The escalation, and the two recorded failures
 
@@ -46,19 +48,31 @@ line and capped (`CAUSE_CAP`). No exception can push the instruction out of view
 Recovery and the departure detector stay quiet on all of it: a recorded error latches the detector's
 error gate, and recovery's stuck predicate requires that the env hold no `error`-severity entry.
 
-## The two bounded conditions, both loud when they fail
+## The bounded conditions, all loud when they fail
+
+The first two are gates that decline an env rather than roll it, each leaving a live pod on the
+previous deployment's worker. They are recorded identically: a per-env **warning** naming the env,
+its stamp, this controller's id and the operator's action, plus its own `LEFT STALE` term in the
+summary line, deliberately kept **out** of the skipped total so neither can be absorbed into
+`already current`.
 
 **1 — no env had an async job in flight when the pass ran** (gate 3). Such an env is skipped, and if
-its pod was stale it is still running the previous deployment's worker when the pass returns: the
-invariant's single named exception. It is never silent — a per-env **warning** naming the env, its
-stamp, this controller's id and the operator's action (Stop, then Start, once the job finishes), and
-its own `LEFT STALE` term in the summary, deliberately kept **out** of the skipped total so a stale
-skip can never be absorbed into `already current`. As the pass is wired now this is unreachable on a
-stale env — the only job the pre-roll recovery kick can submit is the delete-resume teardown, whose
-envs are `op=delete` and are excluded by gate 2 — so the condition is stated because gate 3 outlives
-that wiring.
+its pod was stale it is still running the previous deployment's worker when the pass returns. Its
+warning names Stop, then Start, once the job finishes. As the pass is wired now this is unreachable
+on a stale env — the only job the pre-roll recovery kick can submit is the delete-resume teardown,
+whose envs are `op=delete` and are excluded by gate 2 — so the condition is stated because gate 3
+outlives that wiring.
 
-**2 — the metadata store is writable.** The invariant is bought with a *recorded* error, and a store
+**2 — no env's record is the poison-record repair's stand-in** (gate 5,
+[metadata-repair.md](../state/metadata-repair.md)). Such an env reads `error` and its fault was
+announced by the repair, so it satisfies the invariant's letter — recorded error, bring-up op, the
+operator told — but unlike every other recorded failure here its **pod is still up**, and the roll
+must leave it that way: the record names no repository to re-drive from. Its warning says so and
+names the two real remedies, repair the record on the share and Start it, or delete the env. The
+stale-worker warning on the card does not cover this one: that entry is gated on `running` and this
+env derives `error` ([issues-channel.md](../state/issues-channel.md)).
+
+**3 — the metadata store is writable.** The invariant is bought with a *recorded* error, and a store
 that cannot be written records nothing, for this pass or any other. Where such a write fails decides
 what is left, because the per-env lock makes the two writes serialised, not atomic: `set_op` landed
 but `append_issue` did not leaves `op=start` with no new error, which the recovery pass rescues if

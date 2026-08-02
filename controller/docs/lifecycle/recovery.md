@@ -31,10 +31,12 @@ env in `stopping`, which only the operator's zero-grace Kill (D111) clears
 **Which error it records is the marker's call** — present ⇒ the pod was observed alive under this
 very op and is gone now, so the pass records the *departure* error (literally
 `departure.departure_error`, the one definition of that text); absent ⇒ it asserts no cause. The
-rule and its honesty discipline are [departure.md](departure.md). That branch is the **only**
-backstop for two departures the live detector structurally cannot see: a pod that vanished while the
-controller was down (no `DELETED` is ever delivered for it), and a port-less env (no Service, so it
-drops out of `LiveCache.env_ids()` and the resync replay never revisits it).
+rule and its honesty discipline are [departure.md](departure.md). That branch is the **only** backstop
+for the departure the live detector structurally cannot see: a pod that vanished while the controller
+was down. No `DELETED` is ever delivered for it, and the startup warm-up fires no change hook — it
+baselines instead. A departure missed through a *stream gap* is not in that class: the reconnect
+replay drives every durably-known env and not only the cached ones, so a port-less env (no Service,
+absent from `LiveCache.env_ids()`) is revisited there too ([watch.md](../state/watch.md)).
 
 The pass **stamps before it judges** — it is the marker's second observation point and its startup
 backfill ([pod-alive-marker.md](../state/pod-alive-marker.md)) — and that ordering is safe because a

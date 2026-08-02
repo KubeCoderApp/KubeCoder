@@ -57,6 +57,11 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   repo checkout when one is given. This is how an existing env is seeded for read and lifecycle
   tests. It writes **no worker detail** — the projection reads session, tunnel and setup from
   in-memory cache presence, not from disk, so that is a separate seam.
+- **`write_corrupt_env(store, env_id, raw=)`** is its counterpart for the poison record every reader
+  of the share has to survive ([metadata-repair.md](state/metadata-repair.md)): it materialises an
+  env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
+  half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
+  from, or bytes that do not.
 - **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=)`** is
   that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes
   worker-derived detail appear in the projection.

@@ -20,6 +20,7 @@ a file the operator edits.
 | `name` | the optional operator-set display name; `None` falls back to the env-id everywhere |
 | `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
 | `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
+| `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
 
 `op` plus the live pod is the whole input to [status derivation](status-derivation.md); the record
 stores no status of its own.
@@ -55,6 +56,13 @@ a pod the operator has already retried past.
 Every write goes to a temporary file beside the record and is renamed into place, so a concurrent
 reader always sees a complete file — which is what lets reads stay lock-free.
 
+The temp name is a **fixed** `.tmp` sibling rather than a unique one per writer, and that is safe
+because writers of one path are already serialised: the three writes of a record (`write`, the
+mutators' write half, and the [repair's reseed](metadata-repair.md)) all run under that env's lock,
+and `recents.json` — the only other user of the same helper — runs under the recents lock. Two
+in-process writers can never share the temp path, and the store declares cross-process writers out
+of scope.
+
 ## Mutations are serialised per env
 
 Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_name` — is a
@@ -73,16 +81,22 @@ indivisible unit against that record:
   the work — so one env's file IO never serialises another's.
 - **Re-entrant**, because the mutators write through the public `write()`, which takes the same lock:
   a blind create-path write has to serialise against a concurrent mutator too.
-- Held across **the store's own file IO and nothing else** — never a k8s call, a reconcile or an
-  event emit (the lock-ordering rule in [gate.md](../lifecycle/gate.md)). The one thing that may be
-  *read* under it is a leaf in-memory query that takes no further lock and does no IO.
+- Held across **the store's own file IO and nothing else** — never a k8s call and never a reconcile
+  (the lock-ordering rule in [gate.md](../lifecycle/gate.md)). The one thing that may be *read*
+  under it is a leaf in-memory query that takes no further lock and does no IO. The one *emit* that
+  runs under it is the [repair's announcement](metadata-repair.md): every mutator takes its read
+  inside its own hold, so a repair reached from there announces with the env lock still held, which
+  is safe only because that listener reconciles nothing and takes no reconciler lock.
 - The seam a new in-lock mutation composes through: a check that must happen *inside* the
   serialisation writes `with store.locked(env_id): …`, as the pod-alive stamp does.
 
 **Reads stay lock-free**, and the reason is structural rather than performance. `EventReconciler`
-reads the record *while holding its own lock*, so locking the read path would introduce a
-reconciler-lock → store-lock ordering edge. No cycle exists today — no store mutator reconciles — so
-it is latent; do not casually lock reads and close it.
+takes its whole derive *while holding its own lock*, so locking the read path would put every
+reconcile behind this one and turn the reconciler-lock → store-lock ordering edge into the standing
+shape rather than a single branch. The [repair](metadata-repair.md) is the one read that takes that
+edge, knowingly; it stays acyclic because the edge runs one way only — no holder of this lock
+reconciles, and no mutator here calls into the reconciler
+([events.md](../surfaces/events.md)). Keep the happy path lock-free.
 
 The scope is **in-process**, which is the right scope: the controller is a single replica whose other
 coordination (the `LiveCache`, the `EnvGate`) is in-memory too, so an in-process lock covers every

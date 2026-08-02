@@ -10,9 +10,9 @@ process restart, which is why one durable fact is stamped off these same observa
 
 `WatchLoop` (`watch.py`) runs one daemon thread per watched resource — pods and Services — each doing
 `list → watch → relist` and normalising objects into the `LiveCache` (`live.py`). An **initial
-synchronous resync** warms the cache before `/readyz` flips ready; after that the streams keep it
-current, and a one-time `on_synced` baselines statuses without emitting so a restart does not
-re-announce running envs.
+synchronous resync** lists both kinds and warms both halves of the cache before `/readyz` flips ready
+and before either thread starts; after that the streams keep them current, and a one-time `on_synced`
+baselines statuses without emitting so a restart does not re-announce running envs.
 
 After each cache change the loop calls `on_change` with the env-id. Four consumers are composed onto
 it, in this order: the [pod-alive observation](pod-alive-marker.md), the
@@ -22,22 +22,35 @@ reconciler**, so the reconcile that follows derives status from the state *this*
 is what makes a departure go `running → error` in one step, with no `starting` flicker.
 
 Note what the hook is **not**: it is not a pod-delete hook. It fires for every pod **and** Service
-event, and the replay below fires it for every cached env-id on each reconnect — which is exactly why
-a departure whose pod events were lost in a stream gap is still caught.
+event, and the replay below fires it for every env the controller knows about on each reconnect —
+which is exactly why a departure whose pod events were lost in a stream gap is still caught.
 
 ## Self-healing and the crash-only watchdog
 
 A stream that ends — a clean server-timeout reconnect, or a 410/network error — triggers a **relist +
-replay**: the cache is replaced wholesale and `on_change` fires for every cached env-id, so a DELETE
-or a transition missed during the gap is still reconciled. Beyond that the loop carries a resilience
-layer:
+replay**, so a DELETE or a transition missed during the gap is still reconciled. Both halves of it
+are narrower than the warm-up (D132):
+
+- **The relist replaces only the reconnecting kind's cache.** The two streams reconnect
+  independently and a wholesale replace is a *snapshot* overwrite, so a pods reconnect that also
+  replaced the Services cache would roll it back to the moment of that list, discarding whatever the
+  Services stream had already applied past it — and vice versa. Each stream owns its own cache; only
+  the warm-up fills both.
+- **The replay drives the caches ∪ the durably-known env-ids** (`MetadataStore.list_env_ids`, wired
+  in at both composition roots). The caches alone are not that set: a port-less env (no Service)
+  whose pod vanished during the gap holds an entry in neither, so a cache-only replay would skip it
+  and leave it on whatever status it carried before the gap.
+
+Beyond that the loop carries a resilience layer:
 
 - a **client-side read timeout** strictly greater than the server-side watch timeout, so a genuinely
   hung apiserver read raises and reconnects instead of blocking the thread forever;
-- a per-kind **last-activity** clock, updated on every received event and every resync — including
-  events the loop ignores, since the signal wanted is "the stream is delivering". `/readyz` reports a
-  thread unhealthy once its activity is older than the **staleness deadline**, even if the thread is
-  technically alive;
+- a per-kind **last-activity** clock, updated on every received event — including events the loop
+  ignores, since the signal wanted is "the stream is delivering". The warm-up seeds **both** clocks
+  before any thread starts, so the watchdog has no first-window false positive; a reconnect re-seeds
+  **its own kind alone**, because marking both would let a healthy Services stream hide a wedged pods
+  stream indefinitely. `/readyz` reports a thread unhealthy once its activity is older than the
+  **staleness deadline**, even if the thread is technically alive;
 - a **crash-only watchdog** thread that, when a watch kind is dead or stale, exits the process with a
   non-zero code so the kubelet restarts the pod with a fresh watch. It never fires during shutdown.
 

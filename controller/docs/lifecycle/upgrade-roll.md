@@ -41,7 +41,7 @@ restarts.
 
 ## The predicate — exactly which envs are rolled
 
-An env is rolled **iff all four** gates hold (`UpgradeRollService._roll_one`):
+An env is rolled **iff all five** gates hold (`UpgradeRollService._roll_one`):
 
 1. **Its pod is alive** — present, not terminating, not a failed corpse, via the one
    `live.pod_liveness` predicate, read off the warmed cache.
@@ -51,6 +51,8 @@ An env is rolled **iff all four** gates hold (`UpgradeRollService._roll_one`):
 4. **Its pod's stamped id differs from the controller's own.** A **missing** stamp counts as
    **stale**, so an unstamped pod is rolled and the log says `unstamped` rather than printing an
    empty old id.
+5. **Its record is the env's own, not a stand-in** — `quarantinedAt` is unset
+   ([metadata-repair.md](../state/metadata-repair.md)).
 
 What falls out of them:
 
@@ -66,6 +68,11 @@ What falls out of them:
   `/start` against a live same-named pod leaves it in place
   ([imperative-client.md](../kubernetes/imperative-client.md)). `stop()` removes it; `start()`
   clears the recorded error and re-drives.
+- **Except when the error is the poison-record repair's own** (gate 5). The bullet above is exactly
+  what makes such an env reachable, and re-driving it off a reseeded record would tear down a
+  running pod to clone a `repo` nobody read — with `start()`'s error clear taking the quarantine
+  issue away on the same boot the baseline raised it. It is skipped instead, loudly, and only an
+  operator-issued op clears the marker ([metadata-repair.md](../state/metadata-repair.md)).
 - **Gate 3 is the invariant's one exception.** Two things feed it: a teardown the boot recovery kick
   submitted (delete-resume) can still be running when the walk arrives, and — the pass running with
   the socket already open — a mutating surface-① op the operator issues against an env the walk has

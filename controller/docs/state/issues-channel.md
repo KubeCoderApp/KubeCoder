@@ -40,6 +40,7 @@ untouched.
 | the [stuck-bring-up detector](../lifecycle/recovery.md) | `error` |
 | the [departure detector and the failed-pod recorder](../lifecycle/departure.md) | `error` |
 | the [upgrade roll](../lifecycle/upgrade-roll.md) failing to recreate an env | `error` |
+| the [poison-record repair](metadata-repair.md), whose reseeded record *is* one `error` entry | `error` |
 
 ## Live producers
 
@@ -138,7 +139,9 @@ severity `error` carrying its `title`, `detail` and `time`; the legacy `type` ha
 the model is `extra="ignore"` — an `after` validator would run with the key already gone, and the env
 would read back with `issues == []` and quietly derive a non-error status with its explanation lost.
 The record carries no schema marker, so presence of the key is the discriminator, and a `lastError`
-that is not an object raises rather than degrading. Every mutator rewrites the whole record, so the
+that is not an object fails validation rather than degrading — which the read answers by
+[repairing the record](metadata-repair.md), the validator's message being what the quarantine log
+then prints. Every mutator rewrites the whole record, so the
 first write erases the key: a read that tolerates the older shape until it is re-written, not a
 standing dual-shape adapter
 ([change-discipline](../../../docs/conventions/change-discipline.md)).
