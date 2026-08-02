@@ -253,7 +253,7 @@ func (t *CodeTunnel) RetainServer() error {
 		return nil
 	}
 	// Anything else occupying the path (a stale link or a leftover dir) is removed so the link
-	// can be (re)created; the shared target — the real server contents — is never touched.
+	// can be (re)created; the retention target — the real server contents — is never touched.
 	if _, err := os.Lstat(link); err == nil {
 		if err := os.RemoveAll(link); err != nil {
 			return err
