@@ -239,9 +239,9 @@ reading, and a running environment KubeCoder has no reading for looks exactly th
 
 The limit on that line is read from the environment's pod, so it counts the dev container **and**
 the sidecars beside it. An environment with no pod — a stopped one, or one still being set up — has
-no pod to read, so its line falls back to the size its profile would give the dev container alone:
-smaller than the figure the same environment shows once it is up, and, having nothing holding that
-memory yet, no part of Committed.
+no pod to read, so its line falls back to the size its profile would give the dev container alone,
+without whatever sidecars would sit beside it — so an environment that runs any reads larger once it
+is up. Having nothing holding that memory yet, it is no part of Committed either.
 
 Those readings come from the cluster's own metrics API, and the view carries on without them. When
 that API is unreachable, or KubeCoder is not permitted to read it, the usage line reads

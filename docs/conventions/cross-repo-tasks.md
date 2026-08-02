@@ -68,8 +68,10 @@ That load is the real gate: the config models forbid extra keys and `load_config
 guards, so a malformed catalog fails here exactly as it would fail the rollout (the guards:
 [controller/docs/config/config-model.md](../../controller/docs/config/config-model.md#startup-guards)).
 Assert on the loaded objects, never on the YAML text. For a change that should be narrow, diff a
-before/after render — first normalising the `deployment.timestamp` pod annotation, which moves on
-**every** render and otherwise buries the real hunks.
+before/after render — first normalising the `deployment:` pod annotation, which moves on **every**
+render and otherwise buries the real hunks under one per pod template. The key is `deployment:`;
+`deployment.timestamp` is the name of the `charts/shared/_helpers.tpl` template that emits it and
+appears nowhere in the render.
 
 ## DockerImages: static verification; the build is deploy-owed
 

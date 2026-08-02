@@ -58,7 +58,7 @@ The ① start bodies accept only `cwd`, so the start verbs collapse their two op
 | Given | Sent to ① |
 | --- | --- |
 | neither | no `cwd` — the worker launches in the env's configured root |
-| `cwd` only | verbatim; the worker resolves it (D091) |
+| `cwd` only | verbatim; the worker resolves it ([the single rule](../../worker/docs/cwd-resolution.md)) |
 | `project` only | resolved against `list_projects` — exactly one match ⇒ its `cwd` |
 | both | refused: they both designate the launch directory |
 
