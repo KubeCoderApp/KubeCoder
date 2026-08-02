@@ -434,7 +434,7 @@ class FakeCoreV1:
         # The fake holds Services in TWO stores: ``self.services`` (the fixture/watch-seeded list)
         # and ``self.services_named`` (objects created/reconciled through the write path). Every
         # real read here passes a non-empty selector — the watch warm-up + stream pass
-        # MANAGED_SELECTOR, list_front_services passes ``env-id=…,front-service`` — so there is no
+        # MANAGED_SELECTOR, list_front_services passes ``front_service_selector`` — so there is no
         # no-selector read-path to special-case. Union both stores, de-dup by object name (the
         # created store wins), then filter by ``label_selector`` so one method serves every caller.
         union: dict[str, Any] = {}

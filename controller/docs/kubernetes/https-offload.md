@@ -18,11 +18,12 @@ and no explicit DNS hostname (nginx derives it from `server-name`). The host its
 Beyond the two managed labels every per-env object carries, a front Service carries a third **marker
 label**, `kubecoder.local/front-service`, whose value is the port name. The marker is load-bearing in
 three places: the [watch](../state/watch.md) skips marked Services in both resync and event handling,
-so a front Service never lands in — and wipes — the env's main-Service cache slot (it shares the env-id
-label but has no LB IP or DNS) and never fires a spurious reconcile; the set-reconcile below
-enumerates an env's front Services by an env-id-plus-marker selector; and teardown deletes them by the
-same selector, which it must, because their object names are generated. That selector is doubly
-scoped, so it can match neither the main Service (no marker) nor a peer env.
+so a front Service never lands in — and wipes — the env's main-Service cache slot (it shares the
+`homelab.local/env-id` label but has no LB IP or DNS) and never fires a spurious reconcile; the
+set-reconcile below enumerates an env's front Services by an env-id-plus-marker selector; and
+teardown deletes them by the same selector, which it must, because their object names are
+generated. That selector is doubly scoped, so it can match neither the main Service (no marker)
+nor a peer env.
 
 Front Service object names are `<env-id prefix>-<16 hex>`, the hex a hash of the domain-separated
 `env-id/port-name`. A plain `<env-id>-<port-name>` can overflow the 63-character limit, and the

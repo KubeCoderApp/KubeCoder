@@ -54,6 +54,7 @@ Beyond that the loop carries a resilience layer:
 - a **crash-only watchdog** thread that, when a watch kind is dead or stale, exits the process with a
   non-zero code so the kubelet restarts the pod with a fresh watch. It never fires during shutdown.
 
-An env's HTTPS-offload front Service shares the env-id label but is not the env's main Service; the
-watch identifies it by its marker label and skips it in both resync and event handling, before it can
-touch the main-Service cache slot or fire a reconcile — [https-offload.md](../kubernetes/https-offload.md).
+An env's HTTPS-offload front Service shares the `homelab.local/env-id` label but is not the env's
+main Service; the watch identifies it by its marker label and skips it in both resync and event
+handling, before it can touch the main-Service cache slot or fire a reconcile —
+[https-offload.md](../kubernetes/https-offload.md).

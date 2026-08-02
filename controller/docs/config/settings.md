@@ -13,7 +13,7 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | Variable | Carries |
 | --- | --- |
 | `KUBECODER_CONFIG` | Path to the config file. Default `/etc/kubecoder/controller.yaml`. |
-| `KUBECODER_NAMESPACE` | The namespace whose `env-id`-labelled objects the controller reconciles. Default `kubecoder-prd`. |
+| `KUBECODER_NAMESPACE` | The namespace whose `homelab.local/env-id`-labelled objects the controller reconciles. Default `kubecoder-prd`. |
 | `KUBECODER_NODE_NAME` | Downward API `spec.nodeName` — the node whose environment cap applies ([admission.md](../lifecycle/admission.md)). |
 | `KUBECODER_API_TOKEN` | The surface-① operator bearer ([auth.md](../architecture/auth.md)). |
 | `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |

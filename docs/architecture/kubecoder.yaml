@@ -21,7 +21,7 @@ applicationComponents:
     summary: >-
       FastAPI control plane — the brain. Owns all Kubernetes orchestration, ESO
       secret projection, the admission gate and env lifecycle; reconciles env
-      state from cluster objects labelled env-id (no database).
+      state from cluster objects labelled homelab.local/env-id (no database).
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct

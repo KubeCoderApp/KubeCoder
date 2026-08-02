@@ -66,10 +66,10 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes
   worker-derived detail appear in the projection.
 - **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=)`** puts a pod in
-  the fake cluster as the apiserver would hold it — env-id labelled and named after the env — so it
-  is visible to **both** the watch's list and an imperative read. Use it whenever a test needs the
-  pod to be *real* rather than merely cached, since a confirming read against the apiserver is
-  exactly what a cache entry alone must not satisfy.
+  the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after
+  the env — so it is visible to **both** the watch's list and an imperative read. Use it whenever a
+  test needs the pod to be *real* rather than merely cached, since a confirming read against the
+  apiserver is exactly what a cache entry alone must not satisfy.
 - **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
   ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
   be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while
