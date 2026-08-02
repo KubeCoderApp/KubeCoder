@@ -4,6 +4,8 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
+from kubecoder_contracts import EventType
+from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
@@ -13,6 +15,7 @@ from kubecoder_controller.constants import (
 )
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.watch import (
     STALENESS_DEADLINE_SECONDS,
     WATCH_REQUEST_TIMEOUT_SECONDS,
@@ -21,7 +24,14 @@ from kubecoder_controller.watch import (
     env_id_of,
 )
 
-from .conftest import FakeCoreV1
+from .conftest import (
+    SAMPLE_MANIFEST,
+    CaptureEmitter,
+    FakeCoreV1,
+    make_context,
+    seed_pod,
+    write_env,
+)
 
 
 def _pod(env_id: str, *, ready: bool = True, phase: str = "Running") -> dict:
@@ -384,6 +394,96 @@ def test_front_service_event_does_not_fire_on_change() -> None:
 
     loop.on_event("services", {"type": "ADDED", "object": _service("e2")})
     assert changed == ["e2"]  # a real main Service DOES fire _on_change
+
+
+# --- slice 063: per-kind resync + replay over metadata ∪ cache (test 12) -----------------
+
+
+def test_a_services_reconnect_does_not_evict_a_pod_from_the_pod_cache() -> None:
+    # R5 (test 12): the two streams reconnect independently. A services reconnect that relisted
+    # BOTH kinds would replace the pod cache with a snapshot taken at that moment — here an empty
+    # one — throwing away the pod its own stream had already delivered.
+    core = FakeCoreV1(pods=[], services=[_service("e1")])
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
+    loop.on_event("pods", {"type": "ADDED", "object": _pod("e1")})
+
+    loop._resync_and_replay("services")
+
+    assert cache.get_pod("e1") is not None  # the other kind's newer state survives
+    assert cache.get_service("e1") is not None  # its own kind was relisted
+
+
+def test_a_pods_reconnect_does_not_evict_a_service_from_the_service_cache() -> None:
+    # R5 (test 12), the mirror: the clobber runs in both directions, so both are pinned.
+    core = FakeCoreV1(pods=[_pod("e1")], services=[])
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
+    loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
+
+    loop._resync_and_replay("pods")
+
+    assert cache.get_service("e1") is not None
+    assert cache.get_pod("e1") is not None
+
+
+def test_a_reconnect_reseeds_only_its_own_kinds_freshness() -> None:
+    # The per-kind resync must not drag the other kind's freshness clock forward with it: the
+    # watchdog reads them per kind, so a services reconnect that marked "pods" fresh would mask a
+    # wedged pods stream indefinitely.
+    clock = FakeClock()
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock)
+    loop._mark_all_fresh()
+    clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+
+    loop._resync_and_replay("services")
+
+    assert loop._is_fresh("services", clock.now) is True
+    assert loop._is_fresh("pods", clock.now) is False
+
+
+def test_the_reconnect_replay_drives_envs_that_are_in_neither_cache() -> None:
+    # R6: the replay set is the caches ∪ the durably-known env-ids. An env holding no pod and no
+    # Service is invisible to the caches, so cache-only replay would never reconcile it at all.
+    core = FakeCoreV1(pods=[_pod("e1")], services=[])
+    changed: list[str] = []
+    loop = WatchLoop(
+        K8sClient("ns", core, None),
+        LiveCache(),
+        on_change=changed.append,
+        known_env_ids=lambda: ["e1", "e-portless"],
+    )
+
+    loop._resync_and_replay("pods")
+
+    assert set(changed) == {"e1", "e-portless"}
+
+
+def test_a_port_less_env_whose_pod_vanished_in_the_gap_reconciles_to_stopped(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R6 (test 12), end to end through the composed hook: a stopping env that declares no ports has
+    # no Service, so once its pod DELETE is missed during a stream gap it sits in neither cache. The
+    # relist drops the pod; only the metadata half of the union then carries the env into the replay
+    # that derives `stopped` and emits it. Cache-only, the card stays on `stopping` for ever.
+    env_id = "pvginkel-da-abc"
+    emitter = CaptureEmitter()
+    core = FakeCoreV1()
+    ctx = make_context(config, settings, metadata_store, core_v1=core, emitter=emitter)
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    seed_pod(core, env_id)
+
+    # Pre-arm the stop flag so start() runs its synchronous half only (warm both caches + the
+    # emit-free baseline) and the stream threads it spawns cannot race the assertions.
+    ctx.watch.stop()
+    ctx.watch.start()
+    assert emitter.events == []  # baseline seeded `stopping` without emitting
+
+    core.pods = []  # the pod goes away during the gap; no event is delivered
+    ctx.watch._resync_and_replay("pods")
+
+    assert [(e.type, e.env_id) for e in emitter.events] == [(EventType.stopped, env_id)]
 
 
 def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:

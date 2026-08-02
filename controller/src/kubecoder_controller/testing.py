@@ -976,11 +976,13 @@ def make_context(
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
+    # 063 — the reconnect replay's union source, IDENTICAL to the production root (context.py).
     watch = WatchLoop(
         k8s,
         cache,
         on_change=on_change,
         on_synced=reconciler.baseline,
+        known_env_ids=metadata_store.list_env_ids,
         **watch_kwargs,
     )
 

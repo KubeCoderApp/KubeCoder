@@ -260,7 +260,15 @@ def build_context(
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
-    watch = WatchLoop(k8s, cache, on_change=on_change, on_synced=reconciler.baseline)
+    # 063 — the reconnect replay drives the caches ∪ the durably-known env-ids, so a port-less env
+    # whose pod vanished during a stream gap still reconciles (the testing.py root must match).
+    watch = WatchLoop(
+        k8s,
+        cache,
+        on_change=on_change,
+        on_synced=reconciler.baseline,
+        known_env_ids=metadata_store.list_env_ids,
+    )
 
     # 023 — the stuck-env recovery backstop: a startup kick (after the watch warms the cache)
     # plus a periodic daemon, both wired into the app lifespan. It is also 082's marker backfill.

@@ -2,9 +2,9 @@
 
 A daemon thread per watched resource (pods, services) runs ``list`` → ``watch`` → relist,
 feeding normalised snapshots into the :class:`~kubecoder_controller.live.LiveCache`. An
-initial synchronous resync warms the cache before ``/readyz`` flips ready; thereafter the
-streams keep it current. A dropped/expired stream (410 Gone, network blip) is retried with
-a fresh list, so the cache self-heals.
+initial synchronous resync warms both caches before ``/readyz`` flips ready; thereafter the
+streams keep them current. A dropped/expired stream (410 Gone, network blip) is retried with
+a fresh list of **its own kind**, so each cache self-heals without disturbing the other.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .constants import LABEL_ENV_ID, LABEL_FRONT_SERVICE, MANAGED_SELECTOR
@@ -72,6 +72,7 @@ class WatchLoop:
         cache: LiveCache,
         on_change: Callable[[str], None] | None = None,
         on_synced: Callable[[], None] | None = None,
+        known_env_ids: Callable[[], Iterable[str]] | None = None,
         *,
         watch_factory: Callable[[], Any] = _default_watch_factory,
         clock: Callable[[], float] = time.monotonic,
@@ -84,6 +85,10 @@ class WatchLoop:
         # *without* emitting (so a controller restart doesn't re-announce running envs).
         self._on_change = on_change
         self._on_synced = on_synced
+        # The durably-known env-ids (``MetadataStore.list_env_ids``), unioned with the caches to
+        # form the reconnect replay set. Both composition roots wire it; a loop built without one
+        # replays the caches alone.
+        self._known_env_ids = known_env_ids
         # Test seam (slice 007): injectable Watch factory / clock / process-exit, defaulted to
         # production values so the call sites stay unchanged.
         self._watch_factory = watch_factory
@@ -101,13 +106,27 @@ class WatchLoop:
     # --- lifecycle ---------------------------------------------------------------------
 
     def resync(self) -> None:
-        """List pods + services once and replace the cache wholesale (initial warm-up and
-        post-drop reconciliation)."""
-        pods: dict[str, LivePod] = {}
-        for pod in self._client.list_pods():
-            env_id = env_id_of(pod)
-            if env_id:
-                pods[env_id] = live_pod_from_obj(pod)
+        """List both kinds once and replace both caches wholesale — the initial warm-up, which
+        must fill both before ``/readyz`` flips ready and before either thread starts. A
+        *reconnect* relists one kind only (:meth:`_resync_kind`)."""
+        for kind in _WATCH_KINDS:
+            self._resync_kind(kind)
+
+    def _resync_kind(self, kind: str) -> None:
+        """Relist ``kind`` and replace ONLY that kind's cache.
+
+        The two streams reconnect independently and a wholesale replace is a *snapshot*
+        overwrite, so a pods reconnect that also replaced the services cache would roll it back
+        to the moment of that list — discarding whatever the services stream has already applied
+        past it — and vice versa. Each stream owns its own cache."""
+        if kind == "pods":
+            pods: dict[str, LivePod] = {}
+            for pod in self._client.list_pods():
+                env_id = env_id_of(pod)
+                if env_id:
+                    pods[env_id] = live_pod_from_obj(pod)
+            self._cache.replace_pods(pods)
+            return
         services: dict[str, LiveService] = {}
         for svc in self._client.list_services():
             # A front Service shares the env-id but is not the main Service — never let it
@@ -117,7 +136,6 @@ class WatchLoop:
             env_id = env_id_of(svc)
             if env_id:
                 services[env_id] = live_service_from_obj(svc)
-        self._cache.replace_pods(pods)
         self._cache.replace_services(services)
 
     def start(self) -> None:
@@ -206,15 +224,25 @@ class WatchLoop:
         if self._on_change is not None:
             self._on_change(env_id)
 
+    def _replay_env_ids(self) -> set[str]:
+        """Every env the reconnect has to drive: the caches ∪ the durably-known records.
+
+        The caches alone are not that set. A port-less env (no Service) whose pod vanished during
+        the stream gap holds an entry in neither, so a cache-only replay would skip it entirely
+        and leave it on whatever status it carried before the gap, never reaching ``stopped``."""
+        known = set(self._known_env_ids()) if self._known_env_ids is not None else set()
+        return self._cache.env_ids() | known
+
     def _resync_and_replay(self, kind: str) -> None:
-        """Relist + replace the cache wholesale, then replay ``on_change`` for every cached
-        env-id so a DELETE during the stream gap is reconciled away (the relist drops it) and a
-        transition missed during the gap still emits. Re-seeds freshness for the kind on a
-        successful reconnect (CT-05/CT-06)."""
-        self.resync()
+        """Relist + replace this kind's cache, then replay ``on_change`` over
+        :meth:`_replay_env_ids` so a DELETE during the stream gap is reconciled away (the relist
+        drops it) and a transition missed during the gap still emits. Re-seeds freshness for this
+        kind alone on a successful reconnect (CT-05/CT-06) — the watchdog reads the clocks per
+        kind, so marking both would hide the other stream's wedge."""
+        self._resync_kind(kind)
         self._mark_fresh(kind)
         if self._on_change is not None:
-            for env_id in self._cache.env_ids():
+            for env_id in self._replay_env_ids():
                 self._on_change(env_id)
 
     def _run(self, kind: str) -> None:

@@ -242,6 +242,24 @@ def test_both_composition_roots_wire_the_quarantine_to_the_error_emit(
         assert context.metadata_store.on_quarantine.__func__ is EventReconciler.emit_error
 
 
+def test_both_composition_roots_wire_the_replay_union_to_the_metadata_store(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 063: the reconnect replay drives the caches ∪ the durably-known env-ids. A root that
+    # forgot the union source degrades silently — the replay still runs, still reconciles every
+    # cached env, and only the envs in NEITHER cache (a port-less env whose pod vanished during a
+    # stream gap) are quietly left un-reconciled. Both roots must bind it to the store they own.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        assert context.watch._known_env_ids == context.metadata_store.list_env_ids
+
+
 def test_lifespan_starts_and_stops_shared_repo_gc(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
