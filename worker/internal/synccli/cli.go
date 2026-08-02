@@ -9,7 +9,6 @@ package synccli
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -60,9 +59,11 @@ func Sync(d Deps, mode string) int {
 		printSummary(d.Out, res.Result)
 		return 0
 	case controllerclient.StatusConflict:
-		if len(res.RestartNeeded) > 0 {
-			// The safe-sync restart-required refusal: surface the deltas + the re-run hint.
-			fmt.Fprintf(d.Err, "sync refused: a restart is required for: %s\n", strings.Join(res.RestartNeeded, ", "))
+		if res.RestartReason != "" {
+			// The safe-sync restart-required refusal, told from the env-not-running 409 by the
+			// reason's presence alone (both are 409s). The reason is a clause, spliced into this
+			// sentence; the re-run hint rides with it.
+			fmt.Fprintf(d.Err, "sync refused: a restart is required because %s\n", res.RestartReason)
 			fmt.Fprintf(d.Err, "re-run with --mode %s (reconcile without restart) or --mode %s (reconcile and restart)\n", ModePartial, ModeFull)
 		} else {
 			fmt.Fprintln(d.Err, "sync refused: the environment is not running")
@@ -81,7 +82,7 @@ func Sync(d Deps, mode string) int {
 }
 
 // printSummary writes the concise human-readable success summary: the mode, any cloned repos, the
-// restart-needed classes, and restartPerformed.
+// controller's restart reason, and restartPerformed.
 func printSummary(out io.Writer, r controllerclient.SyncResult) {
 	fmt.Fprintf(out, "sync (%s): ok\n", r.Mode)
 
@@ -94,10 +95,10 @@ func printSummary(out io.Writer, r controllerclient.SyncResult) {
 		}
 	}
 
-	if len(r.RestartNeeded) == 0 {
+	if r.RestartReason == "" {
 		fmt.Fprintln(out, "  restart needed: none")
 	} else {
-		fmt.Fprintf(out, "  restart needed: %s\n", strings.Join(r.RestartNeeded, ", "))
+		fmt.Fprintf(out, "  restart needed: %s\n", r.RestartReason)
 	}
 	fmt.Fprintf(out, "  restart performed: %t\n", r.RestartPerformed)
 }

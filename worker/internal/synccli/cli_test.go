@@ -37,15 +37,15 @@ func newDeps(c controllerclient.Client) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	return Deps{EnvId: "env-abc", Client: c, Out: &out, Err: &errb}, &out, &errb
 }
 
-// TS-02-01: an OK result returns 0 with a human-readable summary on Out (mode, cloned repo,
-// restart-needed classes, restartPerformed); nothing on Err.
+// TS-02-01: an OK result returns 0 with a human-readable summary on Out (mode, cloned repo, the
+// controller's restart reason, restartPerformed); nothing on Err.
 func TestSyncOKSummary(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.SyncResponse{
 		Status: controllerclient.StatusOK,
 		Result: controllerclient.SyncResult{
 			Mode:             "full-sync",
 			Repos:            []controllerclient.RepoSyncResult{{Path: "Lib", Outcome: "cloned"}},
-			RestartNeeded:    []string{"ports"},
+			RestartReason:    "the exposed ports and the secret mappings changed",
 			RestartPerformed: true,
 		},
 	}}
@@ -58,7 +58,9 @@ func TestSyncOKSummary(t *testing.T) {
 		t.Errorf("client called %d times with (%q,%q), want 1 with (env-abc,full-sync)", fc.calls, fc.gotEnvId, fc.gotMode)
 	}
 	s := out.String()
-	for _, want := range []string{"full-sync", "Lib", "ports", "restart performed: true"} {
+	// The reason line is asserted WHOLE: the CLI prints the controller's sentence verbatim, and a
+	// substring check would pass a worker-side rewording of the closed vocabulary.
+	for _, want := range []string{"full-sync", "Lib", "  restart needed: the exposed ports and the secret mappings changed\n", "restart performed: true"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("summary missing %q; got:\n%s", want, s)
 		}
@@ -90,12 +92,12 @@ func TestSyncOKNoDelta(t *testing.T) {
 	}
 }
 
-// TS-02-03: a Conflict restart-required result returns 3, printing the restartNeeded classes plus
-// the re-run hint to Err (nothing on Out).
+// TS-02-03: a Conflict carrying a restart reason is the restart-required refusal — exit 3, the
+// controller's sentence spliced into the message plus the re-run hint on Err (nothing on Out).
 func TestSyncConflictRestartRequired(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.SyncResponse{
 		Status:        controllerclient.StatusConflict,
-		RestartNeeded: []string{"ports", "services"},
+		RestartReason: "the exposed ports and the secret mappings changed",
 	}}
 	d, out, errb := newDeps(fc)
 
@@ -103,7 +105,10 @@ func TestSyncConflictRestartRequired(t *testing.T) {
 		t.Fatalf("exit = %d, want 3", code)
 	}
 	s := errb.String()
-	for _, want := range []string{"ports", "services", "--mode " + ModePartial, "--mode " + ModeFull} {
+	for _, want := range []string{
+		"sync refused: a restart is required because the exposed ports and the secret mappings changed\n",
+		"--mode " + ModePartial, "--mode " + ModeFull,
+	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("restart-required message missing %q; got:\n%s", want, s)
 		}
@@ -113,7 +118,8 @@ func TestSyncConflictRestartRequired(t *testing.T) {
 	}
 }
 
-// TS-02-04: a Conflict env-not-running result returns 3 with a clear one-line message on Err.
+// TS-02-04: a Conflict carrying NO restart reason is the env-not-running refusal — exit 3 with a
+// clear one-line message on Err. The two 409 flavours differ here only by the reason's presence.
 func TestSyncConflictEnvNotRunning(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.SyncResponse{Status: controllerclient.StatusConflict}}
 	d, out, errb := newDeps(fc)
@@ -124,7 +130,10 @@ func TestSyncConflictEnvNotRunning(t *testing.T) {
 	if !strings.Contains(errb.String(), "not running") {
 		t.Errorf("env-not-running message missing; got:\n%s", errb.String())
 	}
-	// No spurious re-run hint when there is no restart-needed delta.
+	if strings.Contains(errb.String(), "restart is required") {
+		t.Errorf("env-not-running must NOT be reported as restart-required; got:\n%s", errb.String())
+	}
+	// No spurious re-run hint when there is no restart reason.
 	if strings.Contains(errb.String(), "--mode") {
 		t.Errorf("env-not-running must NOT print a re-run hint; got:\n%s", errb.String())
 	}

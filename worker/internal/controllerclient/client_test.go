@@ -40,7 +40,7 @@ func TestSyncOKRequestShapingAndDecode(t *testing.T) {
 			t.Errorf("body mode = %q, want full-sync", req.Mode)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"mode":"full-sync","repos":[{"path":"Lib","outcome":"cloned"}],"restartNeeded":["ports","services"],"restartPerformed":true}`))
+		_, _ = w.Write([]byte(`{"mode":"full-sync","repos":[{"path":"Lib","outcome":"cloned"}],"restartReason":"the exposed ports and the secret mappings changed","restartPerformed":true}`))
 	}))
 	defer srv.Close()
 
@@ -56,21 +56,39 @@ func TestSyncOKRequestShapingAndDecode(t *testing.T) {
 	if len(res.Result.Repos) != 1 || res.Result.Repos[0].Path != "Lib" || res.Result.Repos[0].Outcome != "cloned" {
 		t.Errorf("repos = %+v, want one cloned Lib", res.Result.Repos)
 	}
-	if len(res.Result.RestartNeeded) != 2 || res.Result.RestartNeeded[0] != "ports" || res.Result.RestartNeeded[1] != "services" {
-		t.Errorf("restartNeeded = %v, want [ports services]", res.Result.RestartNeeded)
+	if want := "the exposed ports and the secret mappings changed"; res.Result.RestartReason != want {
+		t.Errorf("restartReason = %q, want %q", res.Result.RestartReason, want)
 	}
 	if !res.Result.RestartPerformed {
 		t.Error("restartPerformed = false, want true")
 	}
 }
 
-// TS-01-02: a 409 with a restart-required problem body (restartNeeded set) classifies as
-// StatusConflict and exposes the deltas to the caller.
-func TestSyncConflictRestartRequiredSurfacesDeltas(t *testing.T) {
+// TS-01-01b: the wire's restartReason is string|null — a null (nothing detected) decodes to the
+// empty string WITHOUT failing the 200 decode, so the summary's no-restart branch is reached.
+func TestSyncOKNullRestartReasonDecodesEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mode":"safe-sync","repos":[],"restartReason":null,"restartPerformed":false}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, testToken).Sync(testEnvID, "safe-sync")
+	if res.Status != controllerclient.StatusOK {
+		t.Fatalf("status = %v (err %v), want StatusOK", res.Status, res.Err)
+	}
+	if res.Result.RestartReason != "" {
+		t.Errorf("restartReason = %q, want empty for a null", res.Result.RestartReason)
+	}
+}
+
+// TS-01-02: a 409 with a restart-required problem body (restartReason set) classifies as
+// StatusConflict and exposes the prose reason to the caller.
+func TestSyncConflictRestartRequiredSurfacesReason(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"type":"restart-required","status":409,"title":"restart required","restartNeeded":["ports","services"]}`))
+		_, _ = w.Write([]byte(`{"type":"restart-required","status":409,"title":"restart required","restartReason":"the exposed ports and the secret mappings changed"}`))
 	}))
 	defer srv.Close()
 
@@ -78,14 +96,14 @@ func TestSyncConflictRestartRequiredSurfacesDeltas(t *testing.T) {
 	if res.Status != controllerclient.StatusConflict {
 		t.Fatalf("status = %v, want StatusConflict", res.Status)
 	}
-	if len(res.RestartNeeded) != 2 || res.RestartNeeded[0] != "ports" || res.RestartNeeded[1] != "services" {
-		t.Errorf("restartNeeded = %v, want [ports services]", res.RestartNeeded)
+	if want := "the exposed ports and the secret mappings changed"; res.RestartReason != want {
+		t.Errorf("restartReason = %q, want %q", res.RestartReason, want)
 	}
 }
 
-// TS-01-03: a 409 env-not-running conflict (no restartNeeded) classifies as StatusConflict with an
-// empty RestartNeeded.
-func TestSyncConflictEnvNotRunningHasNoDeltas(t *testing.T) {
+// TS-01-03: a 409 env-not-running conflict (no restartReason) classifies as StatusConflict with an
+// empty RestartReason — the presence discriminator the two 409 flavours are told apart by.
+func TestSyncConflictEnvNotRunningHasNoReason(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusConflict)
@@ -97,8 +115,8 @@ func TestSyncConflictEnvNotRunningHasNoDeltas(t *testing.T) {
 	if res.Status != controllerclient.StatusConflict {
 		t.Fatalf("status = %v, want StatusConflict", res.Status)
 	}
-	if len(res.RestartNeeded) != 0 {
-		t.Errorf("restartNeeded = %v, want empty for env-not-running", res.RestartNeeded)
+	if res.RestartReason != "" {
+		t.Errorf("restartReason = %q, want empty for env-not-running", res.RestartReason)
 	}
 }
 

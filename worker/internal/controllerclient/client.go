@@ -30,8 +30,8 @@ const (
 	// StatusOK is a 200: Result carries the decoded SyncResult.
 	StatusOK SyncStatus = iota
 	// StatusConflict is a 409 (BOTH the env-not-running `conflict` slug and the safe-sync
-	// `restart-required` slug — treated identically for the exit code). RestartNeeded carries the
-	// deltas the restart-required problem body lists (empty for env-not-running).
+	// `restart-required` slug — treated identically for the exit code). RestartReason carries the
+	// prose reason the restart-required problem body states (empty for env-not-running).
 	StatusConflict
 	// StatusForbidden is a 403 (cross-env / non-whitelisted self-action).
 	StatusForbidden
@@ -85,10 +85,14 @@ type RepoSyncResult struct {
 
 // SyncResult mirrors the controller's SyncResult wire shape (worker-local, NOT a contract type).
 type SyncResult struct {
-	Mode             string           `json:"mode"`
-	Repos            []RepoSyncResult `json:"repos"`
-	RestartNeeded    []string         `json:"restartNeeded"`
-	RestartPerformed bool             `json:"restartPerformed"`
+	Mode  string           `json:"mode"`
+	Repos []RepoSyncResult `json:"repos"`
+	// RestartReason is why a restart is needed, as the controller's own class-level prose (a
+	// lowercase clause ending in "changed"); the wire type is string|null and a null decodes to "",
+	// which is also what "nothing detected" means. It means DETECTED, not left-unapplied — a
+	// full-sync returns it beside RestartPerformed.
+	RestartReason    string `json:"restartReason"`
+	RestartPerformed bool   `json:"restartPerformed"`
 }
 
 // SyncResponse is the single typed classification the client returns: the caller switches on Status
@@ -97,9 +101,11 @@ type SyncResponse struct {
 	Status SyncStatus
 	// Result is the decoded SyncResult, populated for StatusOK.
 	Result SyncResult
-	// RestartNeeded is the delta list a 409 restart-required problem body carries (empty for the
-	// env-not-running conflict). Populated for StatusConflict.
-	RestartNeeded []string
+	// RestartReason is the prose reason a 409 restart-required problem body carries (empty for the
+	// env-not-running conflict). Populated for StatusConflict, where its NON-EMPTINESS is what tells
+	// the two 409 flavours apart — the controller sets the extension on the restart-required refusal
+	// only, and both flavours share the same status code.
+	RestartReason string
 	// HTTPStatus is the raw status code, populated for StatusOther (for the caller's message).
 	HTTPStatus int
 	// Err is the transport error, populated for StatusTransport.
@@ -324,10 +330,10 @@ type renameResult struct {
 	Name *string `json:"name"`
 }
 
-// problemBody is the tolerant decode target for a 409 problem document — only restartNeeded is
+// problemBody is the tolerant decode target for a 409 problem document — only restartReason is
 // read (absent => empty, the env-not-running flavour).
 type problemBody struct {
-	RestartNeeded []string `json:"restartNeeded"`
+	RestartReason string `json:"restartReason"`
 }
 
 func (c *HTTPClient) Sync(envId, mode string) SyncResponse {
@@ -362,11 +368,11 @@ func (c *HTTPClient) Sync(envId, mode string) SyncResponse {
 		return SyncResponse{Status: StatusOK, Result: out}
 	case http.StatusConflict:
 		var p problemBody
-		// Decode tolerantly: the env-not-running conflict body may omit restartNeeded (absent =>
-		// empty), and a decode failure simply leaves RestartNeeded nil. Either way the status is
+		// Decode tolerantly: the env-not-running conflict body omits restartReason (absent =>
+		// empty), and a decode failure simply leaves RestartReason empty. Either way the status is
 		// Conflict and the exit code is 3.
 		_ = json.NewDecoder(resp.Body).Decode(&p)
-		return SyncResponse{Status: StatusConflict, RestartNeeded: p.RestartNeeded}
+		return SyncResponse{Status: StatusConflict, RestartReason: p.RestartReason}
 	case http.StatusForbidden:
 		return SyncResponse{Status: StatusForbidden}
 	default:
