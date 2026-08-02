@@ -72,7 +72,9 @@ makes it the one place you see everything `status`, `send` and `end` can act on.
 
 With no sessions at all it prints `no sessions` — and `--output=json` prints `[]` — exiting **0**
 either way, because an empty environment is not an error. In a script, prefer `--output=json`: it
-emits the list as a JSON array, so nothing has to parse the columns.
+emits the list as a JSON array, so nothing has to parse the columns. `--output` takes `json` or
+`human` (what you get with the flag left off) and nothing else — `--output=yaml` is a usage error,
+one line on stderr and exit **2**, rather than the columns you did not ask for.
 
 [`kc session status <name>`](../reference/cli/kc-session-status.md) is the same facts for **one**
 session, a line each: its name, mode, **State**, directory, last activity and **Title** — for either

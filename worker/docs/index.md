@@ -17,6 +17,8 @@ the root [`docs/`](../../docs/index.md).
   the controller** while the daemon dials nothing.
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
   why none is silent, and the per-command code map.
+- [cli-output.md](cli-output.md) — the two tree-wide output conventions: `--output`'s five carriers,
+  its accepted set and its exit-2 rejection (D194), and the rune-counted hand-rolled column widths.
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
   pod-env overlay, why required-ness is a per-command precondition, and the two path seams.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call

@@ -198,6 +198,12 @@ every row carrying its mode and its title — and changes nothing. `--output=jso
 (`[]` when there are none, never `null`), which is what a script should branch on rather than the
 columns; `title` is a field on it, so a script can read it without parsing the `Title` column.
 
+Everywhere `--output` appears — on `session list`, `session status`, `env describe`, `catalog` and
+`project list` — it takes exactly two values: **`json`**, or **`human`**, which is also what you get
+with the flag left off. Anything else (`--output=yaml`, a typo) is a **usage error**: one line on
+stderr naming the two values, exit `2`, and nothing done. A script never gets human columns because
+it asked for a format that does not exist.
+
 [`interrupt`](../reference/cli/kc-session-interrupt.md) stops the in-flight turn (headless only);
 [`end`](../reference/cli/kc-session-end.md) tears the session down and is idempotent — ending a
 name that is already gone succeeds.
@@ -210,7 +216,7 @@ A script's branches hang off these, so they are pinned:
 | --- | --- |
 | `0` | success |
 | `1` | a runtime failure — daemon unreachable, a transport error, a prompt-read failure, a persistent response-stream failure, or a `send` whose turn resolved as error/interrupted |
-| `2` | a usage error — a wrong argument count or a bad flag, including a malformed `-e NAME=VALUE` |
+| `2` | a usage error — a wrong argument count, a bad flag, or a bad flag *value*: a malformed `-e NAME=VALUE`, an `--output` that is neither `human` nor `json` |
 | `3` | (`send` only) the session is **busy** with an in-flight turn — retry later |
 | `4` | the named session cannot serve this operation: unknown (for `send` / `interrupt` / `status`), or interactive where headless is required (`send` / `interrupt`) |
 | `130` | (`send` only) killed by SIGINT/SIGTERM — the interrupt was fired before exiting |

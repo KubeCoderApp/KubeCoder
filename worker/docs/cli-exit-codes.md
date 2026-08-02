@@ -15,8 +15,8 @@ has no way to correct itself, so the diagnostic is the contract.
 Cobra has two rejection shapes and both are in use:
 
 - a **resolved command** (`kc session status` with no name, `kc project list --project x`, a stray
-  `kc session bogus`) prints the `Error: …` line **plus the full usage block** — self-correcting,
-  because the flags and arguments it does accept are right there;
+  `kc session bogus` or `kc env bogus`) prints the `Error: …` line **plus the full usage block** —
+  self-correcting, because the flags and arguments it does accept are right there;
 - a **root-level unknown command** (`kc bogus`) prints the `Error: …` line plus a
   `Run 'kc --help' for usage.` pointer and no usage block. Cobra rejects it during resolution, before
   execution — a different branch, deliberately not aligned to the other shape.
@@ -27,8 +27,11 @@ production must never `SetOut` the root — the same field carries every **help*
 keep going to stdout.
 
 A handful of exit-2 rejections are raised by the command itself rather than cobra: `env sync`'s
-invalid `--mode`, `create-headless`'s malformed `-e/--env` token, `kc project`'s unknown `--project`
-component, and `session attach`'s wrong positional count. Those print their own one-line message and
+invalid `--mode`, an unrecognised `--output` **value** at any of its five carriers
+([cli-output.md](cli-output.md)), `create-headless`'s malformed `-e/--env` token, `kc project`'s
+unknown `--project` component, and `session attach`'s wrong positional count. A bad flag *value* is
+a rejection exactly as a bad flag *name* is; only who raises it differs. Those print their own
+one-line message and
 **no** usage block, because their `RunE` exits through the seam and returns nil. `session attach`
 manages it by carrying **no cobra `Args` validator at all**, so the check is its own.
 
@@ -64,7 +67,7 @@ Local commands:
   a stray arg, or an unknown `--project` component, all raised before any statement runs.
   `kc project info` is the exception that reports an **absent** manifest as exit 0.
 - **`kc session list`** — 0 the list rendered, an empty list included / 1 the call failed / 2 a stray
-  positional or bad flag.
+  positional, a bad flag, or an unrecognised `--output` value.
 - **`session attach`** — 0 / 2 wrong positional count / 3 the session is not live / 1 attach failure.
 - **The headless drive verbs** (`create-headless`/`send`/`interrupt`/`status`/`end`) share one map —
   0 / 1 / 2 / **3** (`send` only) the session is busy with an in-flight turn, "retry later" / **4** the

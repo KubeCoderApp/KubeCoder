@@ -42,9 +42,18 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass |
 | `kc cexec <container> [-s \| <cmd>…]` | exec into a sibling container ([cexec.md](cexec.md)) |
 
-`env` and `project` are plain category parents with no `RunE` and no `Args`, so a bare category — and a
-category with an unknown subcommand — renders help and exits 0. Cobra's own `help` and `completion`
-are materialised on execute and appear in the root listing.
+`env` and `project` are **runnable** category parents: each carries `Args: cobra.NoArgs` **and** a
+`RunE` that renders its own help. The pair is load-bearing together, not separately — cobra's
+`execute()` returns `flag.ErrHelp` at its `!Runnable()` check *before* it reaches `ValidateArgs`, so
+a validator on a parent carrying no `Run`/`RunE` is never consulted. So bare `kc env` and bare
+`kc project` print that category's help on **stdout** and exit **0**, while a typo'd
+`kc env <unknown>` is a usage rejection like `kc session <unknown>`
+([cli-exit-codes.md](cli-exit-codes.md)) — no category parent reports a command that did nothing as
+success. Cobra's own `help` and `completion` are materialised on execute and appear in the root
+listing.
+
+The five `[--output=json]` rows above share one accepted value set and one rejection, and the human
+renders share one column-width convention — [cli-output.md](cli-output.md).
 
 ## Which commands leave the pod
 
