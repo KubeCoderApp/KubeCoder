@@ -106,7 +106,7 @@ The three mounts above that are not `/work` or `/busybox` share an operator-chos
 prefix, so this minimal container's paths cannot collide with anything a build wants to write. They
 are **siblings** under it — `bin` (the ship image), `var` (the socket) and `tools` (`build.sh`) —
 never nested inside one another, because a mount nests inside an ImageVolume only where the
-mountpoint already exists in the image root, and the ship image's root carries only the binaries
+mountpoint already exists in the image root, and the ship image's root holds no directories at all
 ([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)). Narrowing the ship mount is no
 option either: this cluster silently ignores `subPath` on an ImageVolume. Neither is needed — the
 ship image's root **is** its `bin` directory, so mounting it whole at `/kubecoderenvtools/bin` puts

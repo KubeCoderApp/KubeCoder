@@ -13,8 +13,8 @@ Two windows exist while it closes, and neither one buys a shim.
   new controller ([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md)). The walk is
   what closes it, and an env it could not roll is reported rather than tolerated.
 - **Controller↔bot and controller↔MCP**: those are their own Deployments and roll independently of
-  the controller's, so for the length of a rollout a newer half really does talk to a surviving
-  older one.
+  the controller's, so for the length of a rollout the two halves of the contract are not the same
+  build.
 
 Both are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
 contract is sequenced, never softened into optional-with-default (D170); what bounds the window and

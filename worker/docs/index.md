@@ -78,7 +78,7 @@ the root [`docs/`](../../docs/index.md).
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
   and its report, the resume→survival→fresh dance, and the optimistic create path (D157).
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
-  its five rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
+  its six rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
   merge-preserving `~/.claude.json` writes that interoperate with Claude Code's directory lock (D138).
 

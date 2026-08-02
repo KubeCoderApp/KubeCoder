@@ -112,7 +112,8 @@ Code and product conventions:
 ## Operations (`operations/`)
 
 - [operations/deploy-operations.md](operations/deploy-operations.md) — the three paths that move
-  KubeCoder onto the cluster, the devlock coordination on dev, and the operator gate on prd.
+  KubeCoder onto the cluster, the devlock coordination on dev, the operator gate on prd, and why the
+  control plane replaces its pods rather than overlapping them (D141).
 - [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: what the derived
   release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds

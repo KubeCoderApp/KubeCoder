@@ -42,3 +42,8 @@ dev is running a newer build that has not been promoted yet.
 
 Redeploying an instance restarts the environments running on it (their `/work` on disk survives) — see
 [stopping, resetting, deleting](../behavior/lifecycle.md) for what a restart keeps and what it takes.
+
+The instance itself is also briefly away while it redeploys: its old pods are shut down before the new
+ones start, so for a moment its bot stops answering and its pages stop loading. That is deliberate —
+running two of each at once would have them tread on each other — and it needs nothing from you. Wait
+and retry; anything you sent in that gap simply did not arrive.

@@ -12,7 +12,7 @@ composer declares it as a Kubernetes **ImageVolume** whose `reference` is `image
 there at runtime: there is **no worker-staging init container**.
 
 **The image root *is* the binaries directory**, so mounting the image is mounting `bin`. It carries
-four entries and nothing else:
+five entries and nothing else:
 
 - **`worker`** — the single static Go binary. The dev container's `args` invoke it by absolute path
   with no subcommand; the binary dispatches on `basename(argv[0])`, so the invocation name *is* the
@@ -22,6 +22,11 @@ four entries and nothing else:
 - **`cexecd`** — the same trick for the exec daemon every tool sidecar runs as its container
   command.
 - **`kc`** — the same relative symlink trick for the in-pod user CLI.
+- **`track_build.py`** — the Jenkins build-tracking tool, the one entry that is not the Go binary or
+  a link to it. It is copied in at build time from `tools/ai_workflow/` (the Dockerfile's context is
+  the workspace root), so there is exactly one copy in git and nothing is vendored. The image ships
+  no interpreter and is never executed, so its `#!/usr/bin/env python3` shebang resolves against
+  whatever container runs it — a sidecar without `python3` gets the file and cannot run it.
 
 It lands at two paths, and the layout is what lets one image serve both: `/opt/kubecoder/bin` on the
 dev container and every parity tool sidecar, and `/kubecoderenvtools/bin` on an isolated build tool
@@ -31,9 +36,9 @@ ImageVolume ([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)).
 
 `WORKER_MOUNT_ROOT` (`/opt/kubecoder`) is the single constant both dev-container mount paths, the
 `args[0]` path and the `PATH` lead derive from — the dev container's `PATH` starts with
-`/opt/kubecoder/bin` so `worker`, `cexec` and `kc` all resolve ([pod-env.md](pod-env.md)). It is
-itself **not a mount**: it is an ordinary directory of the dev container's own image, holding two
-sibling ImageVolume mounts.
+`/opt/kubecoder/bin`, so every entry in the image root resolves by bare name there
+([pod-env.md](pod-env.md)). It is itself **not a mount**: it is an ordinary directory of the dev
+container's own image, holding two sibling ImageVolume mounts.
 
 ## The VS Code extension is a second ImageVolume, dev-container-only
 

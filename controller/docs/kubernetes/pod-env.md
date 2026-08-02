@@ -10,8 +10,9 @@ see without asking the control plane. The naming rule every KubeCoder-owned vari
 `_dev_env` is the **single site** that builds the dev container's list, and every platform name in it
 is a literal there. It emits, in order:
 
-- `HOME`, the projected `TZ`, and a `PATH` that leads with `/opt/kubecoder/bin` so `worker`, `cexec`
-  and `kc` resolve from the worker ImageVolume ([worker-delivery.md](worker-delivery.md));
+- `HOME`, the projected `TZ`, and a `PATH` that leads with `/opt/kubecoder/bin` so everything the
+  worker ImageVolume carries — `worker`, `cexec`, `kc`, `track_build.py` — resolves by bare name
+  ([worker-delivery.md](worker-delivery.md));
 - `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`,
   `KUBECODER_CONTROLLER_URL`, and the two path pointers `KUBECODER_ENV_JSON` /
   `KUBECODER_TOOL_ACTIVATION_JSON` into the mounted ConfigMap ([env-configmap.md](env-configmap.md));

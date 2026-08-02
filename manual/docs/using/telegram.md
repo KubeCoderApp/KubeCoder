@@ -67,6 +67,11 @@ If the node is full, the create is refused with a message telling you so — *No
 (running/cap). Stop or delete an env, then try again.* You stay in the flow, with the confirm still
 above it: free a slot and tap **Yes, create** again, or **« Back** to pick a different repository.
 
+A create is refused the same way when the node has no environment limit configured at all. Freeing a
+slot will not clear that one: the message names the node and the
+[`nodes` entry](../reference/controller-yaml.md#nodes) that has to be added, and the fix is a
+deployment change rather than anything you can do from the chat.
+
 ## The environment list and the card
 
 **Envs** lists every environment as a button — status icon, name, status — plus a **Create**

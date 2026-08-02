@@ -124,9 +124,10 @@ left stale, and one **summary** naming the deployment id and the counts by reaso
 even when nothing rolled, because "the pass rolled nothing" must be distinguishable from "the pass
 never ran".
 
-## One caveat: a rolling helm upgrade can briefly leave two controllers alive
+## Exactly one controller runs the pass
 
-The chart sets no `strategy: Recreate` on the controller Deployment, so a helm upgrade can run the
-old controller pod alongside the new one for a moment. The old process only **observes** the roll —
-it re-drives nothing, its own boot pass having run long ago — and duplicate lifecycle events are
-tolerated by contract (D025, at-least-once). The window is noisy at worst, never incorrect.
+The Deployment rolls under `strategy: Recreate` (D141,
+[deploy-operations.md](../../../docs/operations/deploy-operations.md)), so the outgoing controller
+is terminated before the incoming one starts and a deploy cannot put two boot passes against the
+same fleet. That is what lets the pass run straight off the socket bind with no leader election in
+front of it — the controller has none.

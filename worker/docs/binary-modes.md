@@ -92,6 +92,12 @@ is a mount of `bin`. Its whole layout:
 | `cexec` | a **relative** symlink to `worker`, baked at build time |
 | `cexecd` | a **relative** symlink to `worker`, baked at build time |
 | `kc` | a **relative** symlink to `worker`, baked at build time |
+| `track_build.py` | the Jenkins build-tracking tool, copied from `tools/ai_workflow/` at build time |
+
+`track_build.py` is the one entry that is neither the binary nor a link to it. It rides here purely
+to reach the env pod's `PATH`, and it is copied straight out of the repo rather than vendored,
+because the Dockerfile's build context is the workspace root. Its `COPY` is staged **after** the
+symlink step, so editing the script rebuilds that layer alone and never the Go build.
 
 The controller mounts that image into the env pod as a read-only Kubernetes **ImageVolume** (D121) at
 two paths: `/opt/kubecoder/bin` on the dev container and on every parity tool sidecar, and

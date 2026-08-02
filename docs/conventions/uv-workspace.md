@@ -44,7 +44,10 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 - **`tools/`** — repo-root tooling (the contracts codegen, the `track_build.py` CI-wait tool). Not
   a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path`
   and `testpaths` names the `tools/` suites, so one `uv run pytest` covers them alongside
-  `packages`, `controller`, `bot` and `mcp-server`.
+  `packages`, `controller`, `bot` and `mcp-server`. One path here is load-bearing outside Python:
+  `worker/Dockerfile` copies `tools/ai_workflow/track_build.py` into the worker image out of the
+  workspace-root build context, so moving that file breaks the image build
+  ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)).
 
 ## Shared config is set once, at the root
 

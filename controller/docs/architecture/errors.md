@@ -34,7 +34,7 @@ The fourteen slugs the controller raises, with the status each is raised at:
 | `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
 | `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component |
 | `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — or a repo cleanup that could not remove every copy |
-| `admission-blocked` | 409 | the target node already holds `maxEnvironments`; carries `node`, `runningEnvironments` and `maxEnvironments` extensions |
+| `admission-blocked` | 409 | the target node already holds `maxEnvironments` — carrying `node`, `runningEnvironments` and `maxEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
 | `restart-required` | 409 | a safe-sync whose manifest deltas need a pod restart; carries a `restartNeeded` extension |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |

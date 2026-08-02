@@ -673,8 +673,11 @@ nodes:
   pods book a zero memory request, so the Kubernetes scheduler does not bound them.
 - Creating or starting an environment on a node already at its cap is refused, reporting the node,
   the number running and the limit.
-- A node with **no entry here is uncapped** — the controller logs a warning and admits the
-  environment. So add an entry for every node you run environments on.
+- A node with **no entry here refuses everything** — creating, starting or resetting an environment
+  there is turned away with a message naming the node and the `nodes.<node>.maxEnvironments` entry
+  to add. The gate fails closed on purpose: it is the only capacity governor, so admitting on a
+  missing entry would silently switch it off. Add an entry for every node you run environments on,
+  and mind that the key is the node's name — a typo or a node rename reads as "no entry".
 
 ### `defaultManifest`
 

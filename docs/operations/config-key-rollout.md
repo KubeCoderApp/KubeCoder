@@ -20,10 +20,11 @@ each ordering closes. Why the coupling is strict and how it fails is
 - **prd's two halves have two triggers.** prd's ConfigMap moves only through a chart push; prd's
   image moves only through the operator-gated `KubeCoder/Deploy-PRD` promotion. A key and the field
   that consumes it therefore **cannot** land on prd in one action.
-- **A half-landed pair fails silently.** `helm upgrade` runs without `--wait` and `wait_for_rollouts`
-  swallows failures with `check=False`, so the visible result is a green Jenkins build and a
-  crashlooping ReplicaSet behind a still-serving old pod. Every step below is verified by looking,
-  never by the build going green.
+- **A half-landed pair takes the stage's controller down, and the build still goes green.**
+  `helm upgrade` runs without `--wait` and `wait_for_rollouts` swallows failures with `check=False`,
+  and the Deployment rolls under `Recreate`, so the old pod is already gone when the new one fails
+  to boot ([deploy-hazards.md](deploy-hazards.md)). Every step below is verified by looking, never
+  by the build going green.
 - **Which file the value goes in is part of the ordering.** `controllerConfig` is declared per stage
   — the shared chart default `charts/kubecoder/values.yaml` and the two overlays under
   `configs/prd/kubecoder/{dev,prd}/` ([stages.md](stages.md)) — and it renders verbatim from the
@@ -62,7 +63,7 @@ consulted.
 ### What the ordering closes, and what it does not
 
 It closes the **refuse-to-start** window: no crashlooping new ReplicaSet, no pod that never goes
-Ready, nothing left behind a still-serving old pod waiting for the other repo.
+Ready, no stage left without a controller while it waits for the other repo.
 
 It does **not** make the pair atomic. On add, prd runs the new image on the key's *model default*
 between steps 3 and 4; on remove, prd runs without whatever the key fed between steps 1 and 3. Both
@@ -76,7 +77,7 @@ triggered, so one of the two intermediate states is always a controller that ref
 Splitting the work *relocates* the window to promotion time; it does not remove it.
 
 **Least bad is the chart push first, then `Deploy-PRD`.** Both orderings crashloop the new
-ReplicaSet while the old pod keeps serving, but promotion additionally moves all seven `prd-latest`
+ReplicaSet with no old pod left behind it, but promotion additionally moves all seven `prd-latest`
 tags — including the worker, which env pods bind at pull time from that mutable tag
 ([deploy-operations.md](deploy-operations.md)). Promoting into a prd whose controller cannot boot
 therefore means any env pod recreated in the window pulls the **new** worker against the **old**
@@ -84,8 +85,8 @@ controller, with no upgrade roll to correct it: that pass runs only when a new c
 ([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md)). Chart-first keeps the broken
 half confined to the ConfigMap.
 
-Run the two back to back, expect a transient crashlooping new ReplicaSet behind the still-serving old
-pod as the normal shape of the window, and **verify the heal explicitly** afterwards — the new
+Run the two back to back, expect a transient crashlooping new ReplicaSet and a prd with no controller
+as the normal shape of the window, and **verify the heal explicitly** afterwards — the new
 controller ReplicaSet pod `1/1 Running` and the live ConfigMap carrying the change
 ([deploy-hazards.md](deploy-hazards.md)). `externalBaseUrl` and `internalBaseUrl` are this case as it
 stands: required, no default, and chart-delivered.

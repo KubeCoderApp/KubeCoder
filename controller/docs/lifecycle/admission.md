@@ -16,7 +16,7 @@ the admission-counting environments already on it, and refuses once that count h
 Admission-counting is a property of the status itself (`EnvStatus.counts_against_admission`:
 `provisioning | starting | running`), so the gate never re-derives it. An env with a pod is
 attributed by that pod's `nodeName`; one still provisioning has no pod yet and is attributed to the
-target node it is heading for. A node carrying no configured cap admits, with a warning logged.
+target node it is heading for.
 
 - **start** excludes the env's own slot, so an env that already counts cannot block its own resume.
 - **reset** applies the gate, because it ends in a running pod. A `stopped` env does not count, so
@@ -31,12 +31,31 @@ each container; the count is what bounds the node. srvk8s4 is a plain fixed-size
 allocatable is entirely reliable — the count cap is a policy choice, not a workaround for a node that
 lies about its memory.
 
+## The gate fails closed on an uncapped node (D140)
+
+The `nodes` map is keyed by a **hand-typed node name**, while the target node is resolved
+dynamically off node metadata — so the two can disagree. A node-key typo, a node rename, or a second
+node picking up the placement labels all produce a lookup miss. That miss is **refused**, with the
+same `409 admission-blocked` the at-cap path raises: the title names the uncapped node, and the
+detail names the `controllerConfig.nodes.<node>.maxEnvironments` entry to add and says to redeploy.
+The refusal carries the `node` extension **alone** — there is no cap to report — so a consumer that
+wants to name the numbers has nothing to read and falls back to the title and detail, which is why
+the detail is written to carry the whole meaning.
+
+Failing closed follows from the count being the only governor: admitting on a miss would disable it
+silently while still reading as protection. It surfaces the misconfiguration
+at the first create — the operator adds the entry — rather than admitting unbounded environments,
+which carry no memory request to stop them either. This is the fail-loud posture the config already
+takes for a missing `resources.limits.memory` (`assert_memory_limits` refuses startup); the gate
+does it at the decision point rather than at startup, so it needs no cluster query to validate the
+map against the live nodes. A node that *is* in the map is unaffected.
+
 ## A refusal is a synchronous 409 (D023)
 
 The gate runs on the API thread, ahead of any metadata write and any scheduled work, so a refusal is
-a `409 admission-blocked` on the request itself and never an async `environment.error`. The problem
-carries `node` / `runningEnvironments` / `maxEnvironments` extensions, which is what lets the bot
-render a capacity refusal naming the numbers rather than a bare conflict. The slug catalog is
+a `409 admission-blocked` on the request itself and never an async `environment.error`. An **at-cap**
+refusal carries `node` / `runningEnvironments` / `maxEnvironments` extensions, which is what lets the
+bot render a capacity refusal naming the numbers rather than a bare conflict. The slug catalog is
 [architecture/errors.md](../architecture/errors.md).
 
 Resolving the target node is a live node list, and it has one hard failure: when **no** node matches

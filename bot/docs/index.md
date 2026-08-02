@@ -26,8 +26,8 @@ controller.
   three sources of a `ControllerError` including a synthesised `controller-unreachable`, and the two
   deliberate status special cases.
 - [runtime/http-service.md](runtime/http-service.md) — the FastAPI app: the startup sequence and what
-  the startup controller call does *not* rebuild, what a restart actually costs, the health probes, and
-  the four-step `/callbacks` sink.
+  the startup controller call does *not* rebuild, what a restart actually costs, the in-cluster-only
+  Service the surface fits, the health probes, and the four-step `/callbacks` sink.
 - [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
   broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
   (D107), the two untracked standalone broadcasts, and the event-driven header word — including what

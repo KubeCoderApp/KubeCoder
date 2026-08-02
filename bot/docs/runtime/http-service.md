@@ -4,6 +4,10 @@
 surface is the surface-② sink plus two health probes; Telegram is reached **outbound**, by
 long-polling driven from this lifespan.
 
+That shape is what the chart's Service declares: a `ClusterIP`, set explicitly rather than left to
+the API server's default, because the only caller is the controller POSTing callbacks from the same
+namespace. The bot is never externally exposed and carries no nginx front.
+
 ## Startup
 
 With no bot token the lifespan logs a warning and does nothing else — the offline boot described in

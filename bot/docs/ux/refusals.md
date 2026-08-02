@@ -26,7 +26,9 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
 
 - **`admission-blocked`** appends a concrete `Node X is at capacity (running/cap).` line when the
   problem carries all three extension fields, and always appends `Stop or delete an env, then try
-  again.`
+  again.` The gate's other refusal — a target node with no cap entry at all — carries `node` alone
+  ([admission.md](../../../controller/docs/lifecycle/admission.md)), so it degrades to title plus
+  detail, and the detail is what has to carry the meaning.
 - **`name-conflict`** appends `That name is already used by another environment — try a different
   one.` Because it is a try-again situation, the rename flow **stays in its capture state**: the
   prompt is left live and the operator's next typed name is a retry, with no need to re-tap Rename.

@@ -37,7 +37,8 @@ doc — read the entry for the area you are changing.
 - [configuration.md](configuration.md) — the five environment variables, their defaults, and the
   two that behave unusually.
 - [deployment.md](deployment.md) — the image (built from the workspace root), the ClusterIP Service,
-  and why the pod's probes are TCP rather than HTTP.
+  why it keeps RollingUpdate where the control plane does not, and why the pod's probes are TCP
+  rather than HTTP.
 
 ## Testing
 

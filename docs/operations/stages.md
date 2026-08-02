@@ -52,7 +52,9 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
 ## What the two stages share
 
 - **The node.** Both run on srvk8s4 against the one `zpool5`; the per-stage `maxEnvironments` caps
-  are what split its capacity between them (D124).
+  are what split its capacity between them (D066). Each stage's entry is required, not advisory: a
+  stage whose overlay left the node uncapped would refuse every create and start
+  ([admission.md](../../controller/docs/lifecycle/admission.md)).
 - **Every image the DockerImages pipeline builds** — the dev/env image
   `registry:5000/kube-coder-dev:latest`, all six toolchain images, the local-home ImageVolume, the
   samba image, and the controller pod's `kube-coder-tunnel-reclaim` sidecar. None of them is

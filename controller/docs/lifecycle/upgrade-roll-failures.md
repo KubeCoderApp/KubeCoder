@@ -21,7 +21,9 @@ exactly as the plain stop is ([departure.md](departure.md)).
 
 A cap lowered below the running count therefore produces `running − limit` envs in `error`, chosen
 by iteration order. That is the accepted outcome — down and loud beats stale and silent — and the
-admission 409 carries the node and the counts, so the log says exactly why.
+admission 409 names the node and, at the cap, the counts, so the log says exactly why. A deploy that
+*drops* the node's cap entry rather than lowering it refuses the same way (D140) — and, since the
+gate then answers the same for every env, refuses each one the pass tries to restart.
 
 ## "Record the failure" means a bring-up op *plus* the error
 

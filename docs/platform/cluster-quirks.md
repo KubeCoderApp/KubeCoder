@@ -20,10 +20,9 @@ here; only the narrowing is broken in the CRI image-volume path.
 The consequence: **KubeCoder never puts a `subPath` on an ImageVolume.** It composes three images
 this way, and each mount lands the whole image root —
 
-- the **worker ship image**, whose root is the binaries directory (`worker` plus the `cexec` /
-  `cexecd` / `kc` symlinks), at `/opt/kubecoder/bin` on the dev container and every parity tool
-  sidecar (D121) and at `/kubecoderenvtools/bin` on an isolated build tool
-  ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md));
+- the **worker ship image**, whose root is the binaries directory, at `/opt/kubecoder/bin` on the
+  dev container and every parity tool sidecar (D121) and at `/kubecoderenvtools/bin` on an isolated
+  build tool ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md));
 - the **vsix ship image**, whose root holds `extension.vsix` alone, at `/opt/kubecoder/share` on the
   dev container (D095);
 - the **local-home image** at `$HOME/.local` (D075), where `.local/bin/claude` lives
@@ -52,8 +51,9 @@ over an existing directory, both mount fine. The same ConfigMap as a `subPath` *
 does not exist fails with the identical error.
 
 This is what forces the isolated build tool's three `/kubecoderenvtools` mounts to be **siblings**
-rather than nested under the ship-image mount: that image is `scratch` and its root carries only the
-worker binaries ([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). The
+rather than nested under the ship-image mount: that image is `scratch` and its root is flat — every
+entry is a file or a symlink, so there is no directory for a nested mount to land in
+([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). The
 same rule is why `/opt/kubecoder` on the dev container is an ordinary directory of the dev image
 holding two sibling ImageVolume mounts, rather than a mount with volumes nested inside it.
 

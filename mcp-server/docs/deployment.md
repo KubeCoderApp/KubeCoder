@@ -27,10 +27,13 @@ CI builds the image in its own stage and the prd pipeline retags it, alongside t
 The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, `mcp-service.yaml`).
 Its adapter-specific shape:
 
-- **A Deployment plus a ClusterIP Service.** Unlike the bot, which is outbound-only, the adapter
-  *serves*, so it needs a Service. The Service is in-cluster only — no nginx front door, no external
-  ingress — because the client is another pod in the namespace. External exposure is not the
-  boundary; the [inbound bearer](authorization.md) is.
+- **A Deployment plus a ClusterIP Service.** The Service is in-cluster only — no nginx front door,
+  no external ingress — because the client is another pod in the namespace. External exposure is not
+  the boundary; the [inbound bearer](authorization.md) is.
+- **RollingUpdate, unlike the controller and the bot.** Those two roll under `Recreate` because they
+  are single writers (D141, [deploy-operations.md](../../docs/operations/deploy-operations.md)); the
+  adapter serves inbound only and holds no exclusive lock, so a momentary second replica races
+  nothing and it keeps the default.
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
 - **TCP-socket probes, not HTTP.** The adapter serves only `/mcp`, and the bearer gate covers every

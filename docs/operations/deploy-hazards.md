@@ -49,23 +49,26 @@ be running ([deploy-operations.md](deploy-operations.md)).
 
 ## A required contract field between two Deployments has a rollout skew window
 
-The controller, the bot and the MCP adapter are separate Deployments that roll independently, so for
-the length of a handover a newer half really does talk to a surviving older one
+The controller, the bot and the MCP adapter are separate Deployments that roll on independent
+timelines, so for the length of a handover the two halves of a contract are not the same build
 ([change-discipline.md](../conventions/change-discipline.md)). **Adding a required field to the
 controller↔bot event contract — or removing one — is therefore a sequencing hazard in both
 directions**: the payload one side sends is a shape the other rejects. It is an observed failure
-shape, not a theoretical one — a required-field add has produced a bot-startup reconcile that failed
-to validate the surviving old controller's payload, followed by a burst of
-`POST /callbacks → 400 malformed event` while that replica kept emitting the old shape.
+shape, not a theoretical one — a required-field add has produced a bot-startup reconcile that could
+not validate the controller payload it was handed, followed by a burst of
+`POST /callbacks → 400 malformed event` for as long as the two halves were out of step.
 
 The contract is **not** relaxed to close it: no optional-with-default on a wire field, D170 stands.
 Two things make the window survivable instead.
 
-- **It is bounded by the controller handover.** `controller.replicas: 1` with no `strategy:` block
-  resolves to `maxUnavailable: 0` / `maxSurge: 1`, so the old pod serves until the new one goes
-  Ready. The corollary is the real hazard: a controller that **cannot** boot never goes Ready, the
-  old one serves indefinitely, and the window stays open for as long as that lasts. The controller
-  container's `startupProbe` budget exists so a slow boot does not become that case
+- **Neither side outlives its own handover.** The controller and the bot both roll under `Recreate`,
+  and both pod templates re-stamp the `deployment` annotation on every render, so a deploy
+  terminates each old pod before its replacement starts
+  ([deploy-operations.md](deploy-operations.md)). The window is therefore how long the two
+  replacements take to both be up — not how long an old pod is willing to keep serving the old
+  shape. A boot that fails does not hold it open either: it takes that half down entirely, which is
+  the next section rather than this one. The controller container's `startupProbe` budget bounds
+  how long a merely slow boot keeps the pod out of the Service
   ([controller-pod-containers.md](../platform/controller-pod-containers.md)).
 - **Delivery stops paying the retry ladder for it.** A `4xx` other than `408`/`429` drops the
   envelope on the first response instead of burning five attempts and ~7.5 s of backoff per envelope
@@ -73,19 +76,20 @@ Two things make the window survivable instead.
   reconciles only at startup, so an envelope lost in the window leaves a stale card until that env's
   next event.
 
-## The two repos deploy independently — a half-deploy crashloops, quietly
+## The two repos deploy independently — a half-deploy takes the stage down
 
 App code lives in `/work/KubeCoder`, the chart in `/work/HelmCharts`, and they have separate deploy
 triggers. When a change spans both, whichever lands first carries only one half of a coupled pair
 and the new controller pod crashloops until the second half arrives.
 
-**This is not an outage, and that is the problem.** The controller runs `replicas: 1` under the
-default RollingUpdate, so the old pod keeps serving until a new pod goes Ready — and a crashlooping
-pod never does. Nor does CI notice: the pipeline's `deploy wait` step is
+**That is an outage, and CI still reports success.** The controller runs `replicas: 1` under
+`Recreate` ([deploy-operations.md](deploy-operations.md)), so the old pod is gone before the
+replacement is tried — a crashlooping new pod leaves the stage with no controller at all, and the
+bot and the adapter with nothing to call. The pipeline does not notice: its `deploy wait` step is
 `kubectl rollout status` per workload with failures deliberately swallowed
 (`helmops.wait_for_rollouts` runs each with `check=False`), and `helm upgrade --install` is issued
-without `--wait`. **A half-deploy leaves a green Jenkins build and a crashlooping ReplicaSet behind a
-still-serving old pod.** Nothing tells you; you have to look.
+without `--wait`. **A half-deploy leaves a green Jenkins build over a crashlooping ReplicaSet and
+nothing serving.**
 
 **Playbook, and it is direction-dependent.** *Adding* a key: push **KubeCoder first** — it builds the
 new image and moves `dev-latest` — then push **HelmCharts**, whose deploy resolves the *new* digest

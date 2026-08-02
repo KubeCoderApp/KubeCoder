@@ -53,11 +53,14 @@ git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-tok
 Then track the build — never hand-poll Jenkins:
 
 ```bash
-python3 tools/ai_workflow/track_build.py KubeCoder/Build-Main --hash "$(git rev-parse HEAD)"
+track_build.py KubeCoder/Build-Main --hash "$(git rev-parse HEAD)"
 ```
 
 It needs `$JENKINS_TOKEN`, follows the downstream deploy pipeline the build triggers, and takes
-`--diagnose` for the failure tail on a red build.
+`--diagnose` for the failure tail on a red build. The bare name resolves because it ships in the
+worker binaries image, which mounts at the head of every env pod's `PATH`
+([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)); the single tracked copy
+stays at `tools/ai_workflow/track_build.py`.
 
 ## Path 2 — `Deploy-PRD` promotes a dev build to prd
 
@@ -118,6 +121,28 @@ to `--stage=dev`.
 `KUBE_CONFIG_PATH` — it *fails* rather than exporting a partial environment if a leaf is missing or
 the kubeconfig does not prove it addresses the requested cluster. The TF phases fast-fail if the
 state backend is not listening. Hand back the full deploy output.
+
+## The control plane replaces its pods, never overlaps them (D141)
+
+Every path above ends in a `helm upgrade`, and both the controller and the bot Deployments carry
+`strategy: Recreate`: the outgoing pod is terminated in full before its replacement starts. Each
+runs `replicas: 1`, so every deploy costs a brief **no-pod window** on each of them. That is the
+deliberate trade — both are single writers, and two alive at once is worse than neither:
+
+- **The controller** reconciles the cluster. A second one would watch the same pods, emit its own
+  lifecycle callbacks and run its own stuck-env recovery, so two writers would race the same delete
+  and recreate. Nothing is given up for it either: the pod mounts the stage's RWO ZFS PVC, whose
+  local-PV node affinity pins it to one node, so a surge replica could not schedule beside it.
+- **The bot** long-polls Telegram, which grants one `getUpdates` lock per token. An overlapping
+  replacement starts polling while the outgoing pod still holds the lock, and both take
+  `telegram.error.Conflict` until the old one dies.
+
+The **MCP adapter** keeps the default RollingUpdate. It serves inbound only and holds no exclusive
+lock, so a momentary second replica races nothing
+([deployment.md](../../mcp-server/docs/deployment.md)).
+
+Recreate is also why a controller that cannot boot is an outage rather than a quiet no-op — there is
+no old pod left behind it ([deploy-hazards.md](deploy-hazards.md)).
 
 ## Every deploy restarts every running env in the stage it rolls
 

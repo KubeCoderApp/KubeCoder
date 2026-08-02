@@ -71,8 +71,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
   single job slot, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
-  the successor to summed memory D013), refusals as a synchronous 409 (D023), `/capacity` as a
-  measured-usage + committed-limits view (D190), and the placement failure that surfaces as a 500.
+  the successor to summed memory D013), the fail-closed refusal on a node with no cap entry (D140),
+  refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
+  (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, catalog-backed names that degrade
   rather than refuse, why a decision sits ahead of the dereference it governs, why an unknown
@@ -95,7 +96,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
   background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
   (including the repaired record it declines), why the roll goes through `stop` → `start`, the
-  missing-id fail-soft, and the two-controllers caveat during a rolling helm upgrade.
+  missing-id fail-soft, and why `Recreate` leaves exactly one controller running the pass.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
   posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
   write so the env never lands in a silent `stopped`, and the three bounded conditions behind the

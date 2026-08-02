@@ -34,6 +34,7 @@ see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` ow
 | `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push is allowed and **every other value** takes the else branch: no credentials, network git will fail |
 | `## Kubernetes access` | names `KUBECODER_ENVIRONMENT_ID` and the default read-only `~/.kube/config`; adds `~/.kube/config-dev-write` under `KubeDevWrite` and `~/.kube/config-prd-write` under `KubePrdWrite`, each explicitly **not** merged into `KUBECONFIG` |
 | `## Commits & notifications` | nothing — fixed text |
+| `## Sub-agents` | nothing — fixed text |
 | `## Tooling` | nothing — fixed text |
 
 ## What earns an eager slot
@@ -49,16 +50,23 @@ Agent Skill in the shared home (D162), which loads only when its description tri
 over every context in the capability matrix. The goldens cannot express the intent — `-update` would
 silently bless a return.
 
-Two fixed sections survive that rule because both are unprompted behaviour, which must not depend on a
-skill's description happening to trigger:
+Three fixed sections survive that rule because all three are unprompted behaviour, which must not
+depend on a skill's description happening to trigger:
 
 - **`## Commits & notifications`** — the commit strategy, plus how and when to reach the operator. The
   mechanism is the worker-hosted **`notification` MCP tool** (see [../api/mcp-server.md](../api/mcp-server.md)),
   never the host-only `send_message` script, which does not exist in a pod. Mechanism and trigger rule
   are stated together: an agent that knows *how* to notify but not *when* either never notifies or spams.
+- **`## Sub-agents`** — delegation as a **standing instruction**, worded to override the stock refusal
+  to spawn an agent unasked, plus the one agent that needs a prompt shape (`kubecoder:file-editor`) and
+  the review-the-diff pass that closes it. It reaches every session in every repo from here, which no
+  per-repo or per-role file does.
 - **`## Tooling`** (D187) — a few fixed lines naming the commands that wrap the environment (`kc`,
   `kc project`, `kc env describe`, `cexec`) and pointing at the lazily-loaded `/kubecoder:kubecoder-env`
-  skill for everything past them.
+  skill for everything past them. It also names `track_build.py`, which ships in the worker binaries
+  image and so resolves on `PATH` ([binary-modes.md](../binary-modes.md)) — the preamble is the only
+  thing that tells an agent the tool is there at all, and it earns its slot on that rather than under
+  D187's pointer carve-out.
 
 The `## Tooling` block is the deliberate carve-out to the omission policy. A pointer earns the eager
 cost the bulk material does not: it is short, and its whole job is to send the agent to the detail the
