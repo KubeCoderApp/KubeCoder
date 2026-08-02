@@ -43,9 +43,8 @@ if TYPE_CHECKING:
 # reads it verbatim). Distinct from the control token's ``controlToken`` key.
 SELF_ACTION_TOKEN_KEY = "selfActionToken"
 
-# The Secret key holding the per-env control token (locked contract name). This slice introduces
-# the shared control-token reader below and uses it in bring-up (token reuse); slice 064 converges
-# the four duplicated ``_control_token`` call sites (sessions/tunnel/rename/notifications) onto it.
+# The Secret key holding the per-env control token (locked contract name). Every per-env
+# control-token read in the controller goes through ``read_control_token`` below.
 CONTROL_TOKEN_KEY = "controlToken"
 
 # The self-actions surface ① ships. Express the whitelist as data so each new self-action is a
@@ -103,8 +102,7 @@ def is_env_id_shaped(prefix: str) -> bool:
 def read_self_action_token(k8s: K8sClient, env_id: str) -> str | None:
     """The env's stored self-action token from its ``{env_id}-control`` Secret, or ``None`` when the
     Secret/key is absent **or any read-back fails** (fail-closed: a couldn't-resolve is an
-    unrecognized principal → 401, never a surfaced 500). Mirrors ``sessions._control_token`` but
-    never raises."""
+    unrecognized principal → 401, never a surfaced 500)."""
     try:
         secret = k8s.get_secret(naming.control_secret_name(env_id))
     except Exception:  # noqa: BLE001 — any read-back failure fails closed (unrecognized → 401)
@@ -121,9 +119,10 @@ def read_self_action_token(k8s: K8sClient, env_id: str) -> str | None:
 def read_control_token(k8s: K8sClient, env_id: str) -> str | None:
     """The env's stored control token from its ``{env_id}-control`` Secret, or ``None`` when the
     Secret/key is absent **or any read-back fails** (fail-closed, mirroring
-    :func:`read_self_action_token`). Introduced here (slice 062) and used by bring-up's
-    token-stable re-drive; slice 064 converges the four duplicated ``_control_token`` call sites
-    onto this single reader."""
+    :func:`read_self_action_token`). The single reader behind every per-env control-token read:
+    bring-up's token-stable re-drive, the tunnel/session/project proxies (where ``None`` is their
+    ``502 worker-unreachable`` — an unreadable token is a worker the controller cannot reach) and
+    the best-effort rename/notification pushes (where ``None`` skips the push)."""
     try:
         secret = k8s.get_secret(naming.control_secret_name(env_id))
     except Exception:  # noqa: BLE001 — any read-back failure fails closed (unresolvable → None)

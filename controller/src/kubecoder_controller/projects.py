@@ -20,7 +20,6 @@ a normal ``200`` result (``ok=false``, nonzero ``exitCode``) — the worker alre
 
 from __future__ import annotations
 
-import base64
 import logging
 from collections.abc import Callable, Coroutine
 from typing import TypeVar
@@ -35,7 +34,7 @@ from kubecoder_contracts import (
     ProjectListResponse,
 )
 
-from . import naming
+from .auth import read_control_token
 from .errors import ProblemException
 from .k8s import K8sClient
 from .live import LiveCache
@@ -43,8 +42,6 @@ from .store import EnvironmentStore
 from .worker_client import WorkerClient, WorkerUnreachable
 
 logger = logging.getLogger(__name__)
-
-CONTROL_TOKEN_KEY = "controlToken"
 
 T = TypeVar("T")
 
@@ -106,16 +103,12 @@ class ProjectService:
             raise ProblemException(
                 502, ProblemType.worker_unreachable, "environment pod has no IP yet"
             )
-        return pod.pod_ip, self._control_token(env_id)
-
-    def _control_token(self, env_id: str) -> str:
-        secret = self._k8s.get_secret(naming.control_secret_name(env_id))
-        raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
-        if not raw:
+        token = read_control_token(self._k8s, env_id)
+        if token is None:
             raise ProblemException(
                 502, ProblemType.worker_unreachable, "control token is unavailable"
             )
-        return base64.b64decode(raw).decode("utf-8")
+        return pod.pod_ip, token
 
     @staticmethod
     def _unreachable(env_id: str, exc: Exception) -> ProblemException:

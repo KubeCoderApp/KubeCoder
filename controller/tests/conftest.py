@@ -73,6 +73,7 @@ __all__ = [
     "RecordingGit",
     "RecordingReclaimClient",
     "SlowReadStore",
+    "UnreadableSecretCoreV1",
     "_api_exception",
     "build_controller_app",
     "fake_secret_catalog",
@@ -199,6 +200,21 @@ class CountingCoreV1(FakeCoreV1):
     def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.pod_reads += 1
         return super().read_namespaced_pod(name, _ns, **_kw)
+
+
+class UnreadableSecretCoreV1(FakeCoreV1):
+    """A fake apiserver whose Secret reads fail with a NON-404 (what a real one returns under an
+    outage, an RBAC loss or a timeout — a 404 is merely *absent*). ONE copy, shared by every caller
+    of ``auth.read_control_token``: the reader is fail-closed, so each of the five control-token
+    call sites has to answer for an unreadable Secret, not just a missing one."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.secret_reads: list[str] = []
+
+    def read_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.secret_reads.append(name)
+        raise _api_exception(503, body=f'Secret "{name}" is unreadable')
 
 
 # The optional Samba /work sidecar config block (slice 069, D139). Kept OUT of SAMPLE_CONFIG on

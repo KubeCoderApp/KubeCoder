@@ -43,7 +43,7 @@ from kubecoder_controller.notifications import (
 )
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, make_context, write_env
+from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_context, write_env
 
 
 def _worker_status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
@@ -872,10 +872,11 @@ def _manager_for_refresh(
     metadata_store: MetadataStore,
     *,
     worker_client: Any,
+    core_v1: FakeCoreV1 | None = None,
 ) -> tuple[NotificationSubscriptionManager, RecordingReconcile]:
     """A manager wired for direct `_refresh` testing: the real resolve/cache plumbing from
     make_context, but with an injected worker_client double and a recording reconcile."""
-    ctx = make_context(config, settings, metadata_store)
+    ctx = make_context(config, settings, metadata_store, core_v1=core_v1)
     manager = ctx.notifications
     reconcile = RecordingReconcile()
     manager._worker_client = worker_client
@@ -1035,6 +1036,31 @@ def test_resolve_none_evicts_without_pull(
 
         await manager._refresh("e-1")  # must not raise
 
+        assert worker_client.calls == []  # no pull attempted
+        assert manager._worker_status_cache.get("e-1") is None  # evicted
+        assert reconcile.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_unreadable_control_secret_evicts_without_pull(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-04 (CT-03): a control-Secret read that FAILS (non-404) resolves to None like any other
+    # not-yet-resolvable env — evict, no pull, no raise. _refresh documents "never raises" yet
+    # resolves OUTSIDE its own try, so only the reader being fail-closed holds that up.
+    async def scenario() -> None:
+        core = UnreadableSecretCoreV1()
+        worker_client = FakeWorkerClient(status=_worker_status("e-1"))
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client, core_v1=core
+        )
+        _seed_running(metadata_store, manager, "e-1")  # running pod + Secret, but the read fails
+        manager._worker_status_cache.set("e-1", _worker_status("e-1"))  # a stale entry to evict
+
+        await manager._refresh("e-1")  # must not raise
+
+        assert core.secret_reads == ["e-1-control"]  # the read WAS attempted, then failed closed
         assert worker_client.calls == []  # no pull attempted
         assert manager._worker_status_cache.get("e-1") is None  # evicted
         assert reconcile.calls == []

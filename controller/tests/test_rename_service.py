@@ -29,7 +29,7 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.rename_service import RenameService
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, make_store, write_env
+from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_store, write_env
 
 ENV_ID = "pvginkel-da-abc123"
 OTHER_ENV_ID = "netide-thing-def456"
@@ -321,4 +321,25 @@ def test_push_failure_swallowed(
     asyncio.run(svc.push(ENV_ID, env.name))  # must NOT raise
 
     assert worker.calls == [("10.0.0.5", CONTROL_TOKEN, "named")]  # the push WAS attempted
+    assert metadata_store.read(ENV_ID).name == "named"  # rename held
+
+
+def test_push_skipped_when_control_secret_unreadable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """A control-Secret read that FAILS (non-404) is token-less, not fatal: the push is skipped
+    and the rename still holds. ``push`` resolves OUTSIDE its swallow-everything try, so only the
+    reader being fail-closed keeps a k8s outage from failing the rename route (CT-07)."""
+    core = UnreadableSecretCoreV1()
+    cache = LiveCache()
+    _running(cache)
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker=worker, core=core, cache=cache)
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+
+    env = svc.validate_and_persist(ENV_ID, "named")
+    asyncio.run(svc.push(ENV_ID, env.name))  # must NOT raise
+
+    assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted, then failed closed
+    assert worker.calls == []  # no token → no push
     assert metadata_store.read(ENV_ID).name == "named"  # rename held

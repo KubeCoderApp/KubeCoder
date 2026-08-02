@@ -29,7 +29,7 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.sessions import ResponseStreamSource, SessionService, open_response_stream
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, make_store, write_env
+from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_store, write_env
 
 ENV_ID = "pvginkel-da-abc123"
 TOKEN = "control-token-xyz"
@@ -167,9 +167,10 @@ def _service(
     with_secret: bool = True,
     pod_ip: str | None = "10.0.0.7",
     response_stream: ResponseStreamSource | None = None,
+    core: FakeCoreV1 | None = None,
 ) -> SessionService:
     cache = LiveCache()
-    core = FakeCoreV1()
+    core = core or FakeCoreV1()
     write_env(meta, ENV_ID, "pvginkel/DA", op=EnvOp.create)
     if running:
         cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip))
@@ -781,3 +782,41 @@ def test_response_stream_failure_logs_the_worker_problem_body(
     assert exc.value.problem.detail is None  # nothing leaked to the operator...
     assert "claude binary missing" in caplog.text  # ...and the cause is in the log
     assert f"env={ENV_ID}" in caplog.text
+
+
+# --- the control token comes from the one fail-closed reader (slice 064) -----------------
+
+
+def test_sessions_502_when_control_token_absent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """A running env whose control Secret carries no token: 502 ``worker-unreachable``, and the
+    worker is never dialled (there is no token to present)."""
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker, with_secret=False)
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list(ENV_ID))
+
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"
+    assert worker.calls == []
+
+
+def test_sessions_502_when_control_secret_unreadable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """The Secret READ failing (non-404) is the same refusal, not a 500 —
+    ``auth.read_control_token`` is fail-closed and an unreadable control token is exactly what
+    502 ``worker-unreachable`` covers."""
+    core = UnreadableSecretCoreV1()
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker, core=core)
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list(ENV_ID))
+
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"
+    assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted, then failed closed
+    assert worker.calls == []

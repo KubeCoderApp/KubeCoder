@@ -19,17 +19,15 @@ at call time (no DB), distinct from the self-action token (the per-hop-token inv
 
 from __future__ import annotations
 
-import base64
 import logging
 
 from kubecoder_contracts import Environment, EnvStatus, ProblemType
 
-from . import naming
+from .auth import read_control_token
 from .errors import ProblemException
 from .k8s import K8sClient
 from .live import LiveCache
 from .metadata import MetadataStore
-from .sessions import CONTROL_TOKEN_KEY
 from .store import EnvironmentStore
 from .worker_client import WorkerClient
 
@@ -153,21 +151,16 @@ class RenameService:
         """(pod IP, control token) for a RUNNING env, or ``None`` when the push must be skipped.
 
         Unlike ``sessions._resolve`` this NEVER raises — a not-running / IP-less / token-less env is
-        simply ``None`` (skip the push, CT-07)."""
+        simply ``None`` (skip the push, CT-07). An UNREADABLE token is token-less too:
+        ``read_control_token`` is fail-closed, so a Secret-read failure skips the push rather than
+        failing the rename route, which resolves outside :meth:`push`'s swallow-everything try."""
         env = self._store.get(env_id)
         if env is None or env.status != EnvStatus.running:
             return None
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
             return None
-        token = self._control_token(env_id)
+        token = read_control_token(self._k8s, env_id)
         if token is None:
             return None
         return pod.pod_ip, token
-
-    def _control_token(self, env_id: str) -> str | None:
-        secret = self._k8s.get_secret(naming.control_secret_name(env_id))
-        raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
-        if not raw:
-            return None
-        return base64.b64decode(raw).decode("utf-8")

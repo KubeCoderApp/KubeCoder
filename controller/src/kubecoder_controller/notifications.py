@@ -36,7 +36,6 @@ Two collaborators:
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -51,7 +50,7 @@ from kubecoder_contracts import (
     NotificationKind,
 )
 
-from . import naming
+from .auth import read_control_token
 from .errors import ProblemException
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
@@ -59,8 +58,6 @@ from .store import EnvironmentStore
 from .worker_client import CONTROL_PORT, WorkerClient, WorkerUnreachable
 
 logger = logging.getLogger(__name__)
-
-CONTROL_TOKEN_KEY = "controlToken"
 
 # A dedicated streaming-client timeout: a finite read timeout (~3× the worker's 20s keepalive)
 # so a stalled/half-open stream — a missed keepalive — trips ``httpx.ReadTimeout`` and triggers
@@ -455,6 +452,9 @@ class NotificationSubscriptionManager:
 
         Unlike :meth:`SessionService._resolve`, this never raises a ``ProblemException`` — the
         subscriber treats "not yet resolvable" as a retry-on-next-dial, not an error to surface.
+        A failed Secret read is one of those: ``read_control_token`` is fail-closed, so an
+        unreadable token skips the dial instead of escaping :meth:`_refresh`, which documents
+        "never raises" yet calls this outside its own try.
         """
         env = self._store.get(env_id)
         if env is None or env.status != EnvStatus.running:
@@ -462,14 +462,7 @@ class NotificationSubscriptionManager:
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
             return None
-        token = self._control_token(env_id)
+        token = read_control_token(self._k8s, env_id)
         if token is None:
             return None
         return pod.pod_ip, token
-
-    def _control_token(self, env_id: str) -> str | None:
-        secret = self._k8s.get_secret(naming.control_secret_name(env_id))
-        raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
-        if not raw:
-            return None
-        return base64.b64decode(raw).decode("utf-8")
