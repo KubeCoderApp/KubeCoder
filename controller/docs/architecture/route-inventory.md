@@ -33,7 +33,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/start` | bring the pod back up under the existing folder | operator | `200` if already running, else `202` |
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
-| `POST /environments/{envId}/reset` | wipe `work/` and rebuild it under the same env-id; `stopped` only | operator | `202` |
+| `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only | operator | `202` |
 | `POST /environments/{envId}/sync` | fast-forward the repos and apply manifest deltas | operator · env `sync` | `200` `SyncResult` |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |

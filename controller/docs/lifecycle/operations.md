@@ -29,9 +29,14 @@ serialization between the two halves is [gate.md](gate.md).
 - **reset** — permitted **only** on a `stopped` env; every other status, `error` and `running`
   included, is refused `409`. That single strict guard is the whole gate: it deliberately does not
   copy start's idempotent early returns, which would weaken the refusal. It re-checks admission,
-  clears the issues, reuses `op=start`, and schedules the bring-up with `reset=True` so it wipes
-  `work/` and the worker's private `state/` first. `metadata.json`, the service-data subfolders and
-  the shared home survive; the wiped checkout is re-cloned.
+  clears the issues, reuses `op=start`, and schedules the bring-up with `reset=True`, whose branch
+  reclaims the env's tunnel reservation, clears the env folder down to `metadata.json`
+  ([storage-and-metadata.md](../state/storage-and-metadata.md)) and then runs the same on-start
+  tunnel recycle a start does — the wiped identity means this pod registers a *new* reservation, so
+  it takes the cap check like any other newcomer
+  ([tunnel-reservations.md](tunnel-reservations.md)). Only `metadata.json` and the shared home
+  survive; the wiped checkout is re-cloned and the manifest's home overlays and sidecar folders come
+  back empty.
 - **delete** — set `op=delete` and schedule the teardown, answering `202`. A `404` (already gone) is
   treated as success by the bot.
 

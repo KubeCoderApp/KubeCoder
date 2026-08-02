@@ -160,6 +160,12 @@ window and it comes back on the **same tunnel**: your local VS Code reconnects t
 already knew, without the cascade of error popups a brand-new tunnel used to trigger on every restart.
 If the environment is still stopped ten minutes on, the reservation is released.
 
+**A Reset is different here.** The tunnel's identity is one of the environment's own persistent home
+directories, and [Reset](lifecycle.md#reset) wipes those — so a reset environment cannot come back
+on the tunnel it had. KubeCoder releases that reservation before the wipe rather than leaving it
+stranded on the account, and the environment registers a fresh one as it comes back up, which puts
+it under the limit below exactly as a Start is.
+
 **A Kill is no different here.** [Kill](lifecycle.md#kill) removes the pod with zero grace, but it
 still records the same *stopped* intent, so its tunnel reservation lingers and is released on the same
 ten-minute schedule as a graceful Stop — a Kill leaves no tunnel registration orphaned behind it.

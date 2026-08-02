@@ -14,6 +14,12 @@ pod, and how the catalog behind it is read.
   `read_self_action_token` readers, and mints only when the Secret is absent, so a re-drive re-applies
   the same values (D128, [provisioning.md](../lifecycle/provisioning.md)). Both readers fail closed:
   an unreadable or undecodable value resolves to "no token" rather than raising.
+- **`read_control_token` is the only control-token read there is.** The tunnel, session and project
+  proxies and the best-effort rename and notification pushes all go through it, so the fail-closed
+  posture is uniform: a `None` is the proxies' `502 worker-unreachable` — an unreadable token is a
+  worker the controller cannot reach — and the two pushes simply skip, which is what their
+  best-effort contract already promised. No caller reconstructs a raise around it, so a Kubernetes
+  read failure never surfaces as a `500`.
 - **`GH_TOKEN`** (by the manifest's github level, catalog key `github-rw`) and the manifest's **named
   secrets** are projected as env vars by `secretKeyRef` from the **ESO catalog Secret** named by
   `catalog_secret_name`. To add a secret, add it to the catalog and name it in the manifest.
@@ -45,3 +51,10 @@ to `false`. That single resolution drives **both** which write file is projected
 present-flags handed to the worker in `env.json`, so the worker can never list a kubeconfig the pod
 did not mount. The volume list and the mount list iterate the same projection set, so a volume always
 has its matching subPath mount and the reverse.
+
+Because the grant lands as a mount, **the projected set is a restart-fingerprint member**
+(`kube_access`, [sync.md](../lifecycle/sync.md)): flipping `kubeDevWrite`/`kubePrdWrite` makes the
+next sync report that a restart is needed, and the restart applies the projection and the `env.json`
+present-flags together. The member reads the three projection volume **names**, and it compares the
+already-resolved effective grant — a grant inherited from the controller default and one forced on
+by the manifest reduce to the same value.

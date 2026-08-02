@@ -135,8 +135,9 @@ What Stop, Start, Kill, Reset and Delete actually do — what each destroys and 
 Anything destructive on the card raises a confirm dialog: **Yes, delete**, **Yes, reset**,
 **Yes, stop**, **Yes, kill** — always paired with **« Back**, which cancels. The dialog's text
 names precisely what the tap will do — Delete's enumerates what is removed and that the shared home
-is kept, Reset's warns that `/work` is wiped and uncommitted changes are lost — so the moment before
-an irreversible action is exactly the moment you are told what it means.
+is kept, Reset's warns that the environment's storage is wiped (`/work`, the persistent home folders
+and the services' data) and that uncommitted changes are lost — so the moment before an irreversible
+action is exactly the moment you are told what it means.
 
 ### Sync — three buttons, three modes
 

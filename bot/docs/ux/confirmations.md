@@ -33,9 +33,10 @@ the operator is never surprised:
 
 - `delete_confirm` enumerates what is removed (the pod, the env storage, the LB IP, the `.home` DNS)
   and states that **the shared home is kept**.
-- `reset_confirm` names both consequences — it wipes `/work` and rebuilds it from the manifest, then
-  brings the env back up — and **deliberately omits** the shared-home line, because reset never
-  touches the shared home and mentioning it would only add noise.
+- `reset_confirm` names the whole blast radius and the outcome — it wipes the env's storage
+  (`/work`, the persistent home folders, the services' data), rebuilds from the manifest and brings
+  the env back up — and **deliberately omits** the shared-home line, because reset never touches the
+  shared home and mentioning it would only add noise.
 - `stop_confirm` gates the *graceful* stop: it tears the pod down, and the env can be started again.
 - `kill_confirm` gates the *force*-kill; its copy is stronger and distinct, naming that the pod is
   **force-removed** to recover a stuck env. It stays generic across both of its callers
@@ -80,9 +81,11 @@ nothing to gate. Where the refreshed card lands, and what happens to the prompt 
 ### The needs-restart sync dialog
 
 `sync_restart_dialog` is the one dialog with **three** choices rather than two. It states that a
-restart is needed and what is changing (the humanized `restartNeeded` field classes), then offers
-`Sync + restart`, `Sync only (no restart)`, and `« Back` to abort. It is three single-button rows and
-is the deliberate exemption from the single-row-limit rule in [button-rows.md](button-rows.md).
+restart is needed and what is changing — the controller's own `restartReason`, a class-level prose
+clause spliced into the dialog's sentence and otherwise printed as it arrives, since the bot holds
+no restart vocabulary of its own — then offers `Sync + restart`, `Sync only (no restart)`, and
+`« Back` to abort. It is three single-button rows and is the deliberate exemption from the
+single-row-limit rule in [button-rows.md](button-rows.md).
 
 It is reached only by branching on the **problem type slug** `restart-required`, never on the 409
 status — every other 409 from a sync is an ordinary refusal ([refusals.md](refusals.md)).

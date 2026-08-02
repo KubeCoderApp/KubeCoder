@@ -36,11 +36,13 @@ restarts the pod. The operation that *is not* safe for it is [Reset](lifecycle.m
 A repository marked `shared: true` is not a checkout of its own — it is one clone, shared by every
 environment of the project, **mounted** into the pod at the path you gave it. Sync will clone it (it
 lives outside `/work`, in a pool the environments share), and it will report it as `cloned` under
-that path — but the **mount** only appears when the pod is recreated. That is exactly why
-`shared-repos` is one of the [nine restart-forcing changes](#the-nine-changes-that-force-a-restart).
+that path — but the **mount** only appears when the pod is recreated. That is exactly why the shared
+repositories are one of the
+[eleven restart-forcing changes](#the-eleven-changes-that-force-a-restart).
 
 So a `partial-sync` that adds a shared repo tells you two true things at once: `<path> — cloned`,
-*and* a **left unapplied** line naming *shared repos*. Look in the pod and there is nothing at
+*and* a **left unapplied** line saying *the shared repositories changed*. Look in the pod and there
+is nothing at
 `/work/<path>` — not an empty directory, nothing at all: that path *is* the mount, and the mount
 arrives with the new pod. The clone is done and waiting on the restart to be put in front of you. A
 `full-sync` does both in one go.
@@ -110,22 +112,27 @@ the indicator — *KubeCoder: syncing* while it runs, then, if the sync succeede
 read that follows it. A sync that failed leaves the entries as they were and is reported with its
 cause.
 
-## The nine changes that force a restart
+## The eleven changes that force a restart
 
 KubeCoder compares the running pod against a fresh composition of your current configuration, and
-reduces both to **nine** things. A difference in any of them needs the pod recreated:
+reduces both to **eleven** things. A difference in any of them needs the pod recreated.
 
-| What changed | Meaning |
+You are told which ones in one plain sentence — *the exposed ports and the secret mappings changed*
+— naming the **kinds** of thing that moved, never the values. These are the names it uses:
+
+| It says | What that covers |
 | --- | --- |
-| `profile` | the environment profile — the dev container's image, and its CPU/other resource limits |
-| `memory` | the dev container's memory limit |
-| `ports` | the set of ports the environment exposes (a port added, removed, renamed or renumbered) |
-| `services` | the catalog services running alongside you, and which of their ports are exposed |
-| `tools` | the tool sidecars — one added or removed, or an edit to one's image, command, args, tty, workingDir, env or resources |
-| `secrets` | which catalog secrets are projected into the environment |
-| `github` | the GitHub access level |
-| `shared-repos` | the set of extra repos marked `shared: true` — adding one, removing one, or flipping the flag on an existing one (a shared repo is mounted into the pod, so the pod's mounts change) |
-| `env` | the plain environment variables the dev container is built with — one added, one removed, or a value edited. Both levels count: your own [`env:`](../reference/config-yaml.md#env) block and the profile's setup-wide one are merged, and the merged set is baked into the pod's spec |
+| *the profile* | the environment profile — the dev container's image, and its CPU/other resource limits |
+| *the memory limit* | the dev container's memory limit |
+| *the service sidecars* | the catalog services running alongside you, and which of their ports are exposed |
+| *the exposed ports* | the set of ports the environment exposes (a port added, removed, renamed or renumbered) |
+| *the secret mappings* | which catalog secrets are projected into the environment |
+| *the GitHub access* | the GitHub access level |
+| *the tool sidecars* | the tool sidecars — one added or removed, or an edit to one's image, command, args, tty, workingDir, env or resources |
+| *the shared repositories* | the set of extra repos marked `shared: true` — adding one, removing one, or flipping the flag on an existing one (a shared repo is mounted into the pod, so the pod's mounts change) |
+| *the environment variables* | the plain environment variables the dev container is built with — one added, one removed, or a value edited. Both levels count: your own [`env:`](../reference/config-yaml.md#env) block and the profile's setup-wide one are merged, and the merged set is baked into the pod's spec |
+| *the home overlays* | the per-environment home directories mounted over the shared home — a [`homeOverlays`](../reference/config-yaml.md#homeoverlays) entry added or removed, yours or one a selected toolchain brings. They are mounts, so a running pod cannot pick one up |
+| *the Kubernetes access* | which kubeconfigs are projected into the environment — the write grants [`capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`](../reference/config-yaml.md#capabilitieskubedevwrite-capabilitieskubeprdwrite) turned on or off |
 
 Everything else is **not** compared at all, so it can never force a restart:
 

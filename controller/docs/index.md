@@ -83,7 +83,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
   rule (D135), and compose-and-apply order with token-stable re-drive (D128).
 - [lifecycle/sync.md](lifecycle/sync.md) — light-touch sync that never pulls and never deletes
-  (D090), the nine restart-fingerprint members, and the safe / partial / full mode gate.
+  (D090), the eleven restart-fingerprint members, the prose restart reason they are reported as,
+  and the safe / partial / full mode gate.
 - [lifecycle/recovery.md](lifecycle/recovery.md) — a bring-up whose process died: no pod long past
   grace is detected and **recorded**, never auto-re-driven (D2); why a slow bring-up is not fought
   and an error never goes sticky; interrupted deletes resumed, durable teardown and the
@@ -104,7 +105,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md) — the persisted
   `code_tunnel.json` files **are** the ledger, capped by `maxTunnels` (D188): the reclaim sidecar as
   actuator, the reaper owning all timing (delayed delete, orphan sweep), the on-start recycle and
-  its degrade-over-refuse warning, and delete-before-wipe ordering.
+  its degrade-over-refuse warning, and the reclaim both folder wipes (delete and reset) run first.
 
 ## State — the no-DB reconcile family (`state/`)
 

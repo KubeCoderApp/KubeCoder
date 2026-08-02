@@ -60,14 +60,15 @@ environment](../behavior/sync.md).
 
 ### 2. It forces a pod restart, and sync tells you so
 
-`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `tools`, `env`, and any change to
-the set of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the
-pod has to be recreated.
+`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `capabilities.kubeDevWrite`,
+`capabilities.kubePrdWrite`, `tools`, `env`, `homeOverlays`, and any change to the set of `repos:`
+entries marked `shared: true`. These change the *composition* of the pod, so the pod has to be
+recreated.
 
 A `safe-sync` **refuses** and names what is waiting; `partial-sync` applies the rest and reports
 these as *left unapplied*; `full-sync` applies them and restarts the pod. Your working tree survives
-the restart. The full rules: [the nine changes that force a
-restart](../behavior/sync.md#the-nine-changes-that-force-a-restart).
+the restart. The full rules: [the eleven changes that force a
+restart](../behavior/sync.md#the-eleven-changes-that-force-a-restart).
 
 Two of those entries are **not wholesale** — the restart check looks at less of them than you might
 expect, and the keys it does not look at fall into class 3 below:
@@ -79,9 +80,9 @@ expect, and the keys it does not look at fall into class 3 below:
 
 ### 3. It is read when the pod is **built** — and no sync will tell you
 
-`setup`, `packages`, `preamble`, `cwd`, `homeOverlays`, `codeTunnel.autoStart`,
-`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite` — plus, on an **existing** tool, `shmSize`,
-`activationWrapper`, `instructions` and a selector's `expose`; and, on an **existing** port, `type`.
+`setup`, `packages`, `preamble`, `cwd`, `codeTunnel.autoStart` — plus, on an **existing** tool,
+`shmSize`, `activationWrapper`, `instructions` and a selector's `expose`; and, on an **existing**
+port, `type`.
 
 These are not part of the comparison that decides whether a restart is needed, so **a `safe-sync`
 after editing one of them reports a clean, successful sync and changes nothing.** It is not lying —
@@ -305,8 +306,9 @@ Write access to the dev / prd Kubernetes cluster, as a **three-state** switch:
 - `false` — force it off, even if the deployment defaults it on.
 
 An environment always gets a **read** kubeconfig; a granted cluster additionally gets a
-write-capable one. **Read when the pod is built** — a sync neither applies this nor warns about it,
-so rebuild the pod after changing it.
+write-capable one. **Forces a restart** — the grant reaches the environment as a file mounted into
+the pod, so a running pod cannot take it on: a `safe-sync` refuses and says *the Kubernetes access
+changed*, and a `full-sync` applies it.
 
 ### `services`
 
@@ -712,7 +714,10 @@ know which directory that is; see
 [`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
 set: naming a toolchain's directory verbatim is harmless, naming it differently dotted is not.
 
-**Read when the pod is built** — no sync applies it, and no sync warns about it. Rebuild the pod.
+**Forces a restart.** Each overlay is a directory mounted over the shared home, and a running pod
+cannot pick one up — so adding or removing an entry (yours, or one a selected toolchain brings) is a
+change a `safe-sync` refuses on, saying *the home overlays changed*. A `full-sync`, or a Stop then
+Start, applies it.
 
 ## Names that come from the catalog
 

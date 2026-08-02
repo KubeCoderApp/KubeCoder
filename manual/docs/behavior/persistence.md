@@ -9,7 +9,7 @@ There are **four lifetimes**, and every path in a running environment has exactl
 | Lifetime | What it means | Examples |
 | --- | --- | --- |
 | **Shared** | one copy for the whole KubeCoder deployment, seen by *every* environment | your Claude login, `~/.claude`, git identity, shell history |
-| **Per environment** | this environment's own storage — survives restarts, dies with the environment | `/work`, the home caches, each service's data folder |
+| **Per environment** | this environment's own storage — survives restarts, emptied by a [Reset](lifecycle.md#reset), dies with the environment | `/work`, the home caches, each service's data folder |
 | **Per project** | one copy shared by every environment of the same repository | the shared-repository clones |
 | **Per pod** | gone the moment the pod is replaced — every Stop, Start, restart or `full-sync` | `/tmp`, `~/.local`, whatever you `apt install` by hand |
 
@@ -50,7 +50,8 @@ Two kinds of directory are carved out of that shared home and given a different 
 ### Per-environment: the persistent overlays
 
 These are this environment's own directories, mounted over the shared home. Each one **starts
-empty**, survives a pod restart and a Stop → Start, and goes away when the environment is deleted.
+empty**, survives a pod restart and a Stop → Start, is emptied by a [Reset](lifecycle.md#reset), and
+goes away when the environment is deleted.
 
 KubeCoder builds in five, and every environment gets all of them:
 
@@ -60,7 +61,7 @@ KubeCoder builds in five, and every environment gets all of them:
 | `.vscode-server` | the VS Code Remote server (the big download), so reconnecting does not re-fetch it |
 | `.vscode-cli-servers` | the servers the VS Code CLI installs |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
-| `.vscode-cli-data` | the tunnel's own identity, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) |
+| `.vscode-cli-data` | the tunnel's own identity, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
 
 Two other sources add to that list, and all three are merged and de-duplicated:
 
@@ -126,8 +127,8 @@ Per-pod, with no exceptions, and therefore gone on every restart:
 | --- | --- | --- | --- |
 | The shared home (Claude login, git identity, transcripts) | kept | kept | **kept** |
 | `/work` — checkouts and uncommitted work | kept | **wiped** | **gone** |
-| The per-environment home overlays (caches, VS Code server) | kept | kept | **gone** |
-| Catalog service data folders | kept | kept | **gone** |
+| The per-environment home overlays (caches, VS Code server) | kept | **wiped** | **gone** |
+| Catalog service data folders | kept | **wiped** | **gone** |
 | Shared-repository clones | kept | kept | kept (they belong to the project) |
 | Interactive session records | kept — the sessions come back | **wiped** | **gone** |
 | Headless sessions | **lost** (the conversation survives) | lost | gone |

@@ -101,8 +101,14 @@ The branch maxima are **3087** (error) and **3613** (running), reachable with a 
 alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
 one is passed.
 
-The remaining sections are bounded by construction and need no arithmetic — the sync report's own
-worst case (15 clamped paths, the header and the "left unapplied" line) sums to under 1700 characters.
+The sync result view carries arithmetic of its own, guarded the same way: 15 clamped repo paths
+(1470) + the header, whose label is a display name of up to 64 raw characters escaped at `esc()`'s
+widest 6× expansion (398) + the *left unapplied* line carrying the longest restart reason the
+controller can send (266) + the joins (16) = **2150**, and
+`test_sync_result_view_worst_case_stays_under_budget` pins that rendered length. The reason's bound
+is not a copied literal: the guard imports `longest_restart_reason()` from the controller's closed
+vocabulary ([sync.md](../../../controller/docs/lifecycle/sync.md)), so a vocabulary that grows moves
+this number instead of silently eating the headroom.
 
 The session detail screen is not part of this sweep — it is not the env card. Of its three lines
 (name + state, the title, cwd + age) only the title is clamped, and it tops out at 360 rendered

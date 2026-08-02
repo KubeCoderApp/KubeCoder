@@ -130,16 +130,19 @@ again** once your operation has finished.
 Two things around this are easy to get wrong:
 
 - **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares
-  a running pod against a freshly composed candidate, over nine things: the dev container's
+  a running pod against a freshly composed candidate, over eleven things: the dev container's
   **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
   the **GitHub grant**, which catalog **services** are selected and which of their ports are
   exposed, each **tool sidecar's own content** (image, working directory, environment, resources),
   the merged plain **environment variables** the dev container is built
-  with — a profile's `env` and the repository's own, minus the ones the platform sets itself — and
-  the set of **shared repositories**.
+  with — a profile's `env` and the repository's own, minus the ones the platform sets itself — the
+  set of **shared repositories**, the **home overlay directories** mounted over the shared home, and
+  which **kubeconfigs** the environment has projected into it.
 
-    Some of that is authored here: a profile's `mainContainer` image, resources and memory limit,
-    a profile's `env`, and every toolchain's `container`. Some of it is not — a **service's**
+    Some of that is authored here: a profile's `mainContainer` image, resources and memory limit, a
+    profile's `env`, every toolchain's `container` and its [`homeOverlays`](#toolchains), and the
+    [`kubeAccess`](#kubeaccess) write defaults an environment does not override itself. Some of it
+    is not — a **service's**
     `container` is never compared, only which services the environment selects and which of their
     ports it exposes, so a service's image or memory limit can change without any sync noticing.
     `imagePullPolicy` and `instructions` are in none of it.

@@ -26,7 +26,15 @@ operator authored ([config-model.md](../config/config-model.md)) — and fills i
   manifest app port. That port is deliberately high and reserved: every container shares the pod's
   network namespace, so it must not collide with a catalog service's port or an app port.
 - **`readinessProbe`** — `GET /readyz` on the control port, 5 s delay, 5 s period,
-  `failureThreshold: 60`, so a slow first setup does not flap the pod.
+  `failureThreshold: 60`. What lets a slow first setup finish is that the composer adds **no**
+  liveness and **no** startup probe: a readiness probe never restarts a container, and the pod
+  simply stays not-`Ready` until `/readyz` first answers, however long that takes. The threshold ×
+  period is *post*-ready tolerance — five minutes of failing probes before an env that went sick is
+  taken out of its Service. Both halves are pinned by a pod-composition test, whole-`readinessProbe`
+  equality included, along with the tie between the probed port, the `KUBECODER_CONTROL_PORT` the
+  worker is handed, the declared `control` containerPort and `worker_client.CONTROL_PORT`. The
+  dev container starts as a verbatim copy of the profile's `mainContainer` (D030), so a
+  chart-supplied liveness probe would ride through untouched; the deployed chart declares none.
 
 The profile's own `name` names the container; the composer never sets one, and a name-less profile
 contributes no name to the reserved-name check ([sidecars.md](sidecars.md)).

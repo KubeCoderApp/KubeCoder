@@ -31,8 +31,10 @@ semantics: [storage-and-metadata.md](../../controller/docs/state/storage-and-met
 
 This is how you confirm an overlay was created or deduped, a sidecar subfolder was made, or a
 lifecycle op wrote what it should have. Two facts make it the check for lifecycle work: **`reset`
-wipes only `work/` and `state/`**, and **`delete` removes only `envs/<hex>/`** — a shared clone under
-`repos/` survives both, and deleting a project's last env leaves an empty slug directory behind.
+clears every child of `envs/<hex>/` but `metadata.json`** — so the overlays and sidecar folders you
+see afterwards are the ones the re-read manifest asked for, freshly empty — and **`delete` removes
+only `envs/<hex>/`**. A shared clone under `repos/` survives both, and deleting a project's last env
+leaves an empty slug directory behind.
 
 ## `/readyz` proves the k8s client; `GET /environments` does not
 

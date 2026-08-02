@@ -8,8 +8,9 @@ the restart it triggers is the ordinary stop→start of [operations.md](operatio
 
 The order is fixed: resolve the running env (`404` unknown, `409` not-running) → re-read the on-disk
 manifest and default `cwd` exactly as `_bring_up` does → compose a candidate → read the running pod
-and Service → detect deltas → mode-gate → clone what is missing → restart if asked. The whole body
-is blocking (git, disk, k8s), so the route runs it off the event loop.
+and Service → compare the two fingerprints into a restart reason → mode-gate → clone what is missing
+→ restart if asked. The whole body is blocking (git, disk, k8s), so the route runs it off the event
+loop.
 
 ## Light touch (D090)
 
@@ -26,14 +27,18 @@ Because cloning is the only mutation, the result reports **only the repos it clo
 like a non-shared extra — and an `outcome` that is always `cloned`, the sole `RepoSyncOutcome` value
 the contract defines. There is no skip reason, because a skipped repo is not reported.
 
-## The nine fingerprint members
+## The eleven fingerprint members
 
 Some manifest edits can only take effect by recreating the pod. One extractor runs identically over
 each side's `(pod, service)` pair — the running objects and the freshly composed candidate — and
-reduces each to nine value-normalized, sorted members; the deltas are the members that differ:
+reduces each to eleven value-normalized, sorted members; the members that differ are what the
+restart is needed for:
 
 `profile` (the dev container's image plus its non-memory resources) · `memory` · `services` · `ports`
-· `secrets` · `github` · `tools` · `shared-repos` · `env`.
+· `secrets` · `github` · `tools` · `shared_repos` · `env` · `home_overlays` · `kube_access`.
+
+The member names are **controller-internal**: what crosses the wire is prose built from them
+([below](#the-reason-that-crosses-the-wire)), never the member list itself.
 
 The dev container is matched by the profile's `mainContainer.name`, falling back to the container
 carrying the control port. That control port and the control-token env var are excluded from `ports`
@@ -42,7 +47,7 @@ and `secrets`, which are otherwise the dev container's port list and its catalog
 when the github level is none. `services` joins the pod's init containers with the Service's
 `{name}-{port}` ports, minus the fixed `home-seed` init and minus anything the pod names as a tool.
 
-**Noise discipline.** Only these nine members are compared, never a deep pod diff, so Kubernetes'
+**Noise discipline.** Only these eleven members are compared, never a deep pod diff, so Kubernetes'
 own defaulting outside them is ignored by construction. Within a member, scalars are compared and
 every list is sorted: port *numbers*, memory in parsed bytes, cpu in millicores, so `4Gi` vs
 `4096Mi` and `1` vs `1000m` are equal.
@@ -62,6 +67,39 @@ A shared repo belongs in the fingerprint because it adds a hostPath overmount at
 an add, remove or toggle changes the pod's mount set (D122); an ordinary extra never touches the
 annotation, and an absent annotation reads empty on both sides, so neither produces a spurious
 restart.
+
+**Two members read the dev container's mount set directly.** A manifest or toolchain `homeOverlays`
+entry and an effective `kubeDevWrite`/`kubePrdWrite` grant both reach the pod as *mounts*, and no
+other member sees them: an overlay is a hostPath mounted over the shared home
+([home-and-overlays.md](../kubernetes/home-and-overlays.md)) and a grant is a read-only per-file
+kubeconfig subPath under `$HOME/.kube` (D085,
+[secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). So `home_overlays` is the set
+of dirnames of the mounts landing on a **direct child** of the home root — located through the
+`home` base mount, so the configured home path is never re-spelled here — and `kube_access` is which
+of the three fixed projection volume names are mounted, read by name against that closed set rather
+than by a `kubeconfig-` prefix (the `sharedrepo-` lesson).
+
+That **narrows** the module's older blanket — "volumes and volumeMounts never participate" — to
+exactly those two named slices. Everything else the composer mounts still participates in nothing:
+the unconditional emptyDirs, the ImageVolumes, `/work`, the shared-repo overmounts (read through
+their annotation instead). The direct-child rule is also what keeps the two members apart — the
+kubeconfig files sit a level down at `$HOME/.kube/…`, so they are `kube_access`'s and never
+`home_overlays`'. A test strips each class of mount in turn and pins which report one member and
+which report none.
+
+**Neither takes the annotation seam**, and the migration argument runs the opposite way from
+`shared_repos`: an annotation is safe only where both sides read empty on a pod composed before it
+existed, and the overlay stack is **never** empty (the system list and `.local` are unconditional).
+Reading the mounts a running pod genuinely carries reports no delta on such a pod, where an
+annotation would 409 every running env until the boot roll recomposed it.
+
+The grant's *other* carrier gets no member of its own. The worker present-flags inside the env.json
+ConfigMap ([env-configmap.md](../kubernetes/env-configmap.md)) resolve from the same
+`_effective_grants` call as the projection and are applied by the very same restart; they ride a
+`configMap` volume referenced by stable name, and no pod annotation carries a content checksum. The
+tri-state is reduced before it is compared, so a grant inherited from the controller default and one
+forced on by the manifest give the same member value — otherwise that env would 409 on every
+safe-sync forever.
 
 **`tools` compares a sidecar's whole content** — image, `workingDir`, env and resources — with two
 deliberate omissions. The parity `HOME` the controller injects onto every tool sidecar (D117,
@@ -97,13 +135,37 @@ a catalog toolchain sidecar may carry a raw `valueFrom` entry the member is mean
 
 ## The mode gate
 
-- **safe-sync** with deltas → `409 restart-required`, the deltas riding the problem body; no mutation
-  at all, so nothing is cloned either.
-- **safe-sync** with no delta, or **partial-sync** → clone missing repos and converge the
+- **safe-sync** with a reason → `409 restart-required`, the reason riding the problem body's
+  `restartReason` extension; no mutation at all, so nothing is cloned either.
+- **safe-sync** with no reason, or **partial-sync** → clone missing repos and converge the
   HTTPS-offload front Services from the already-composed candidate; never restart. Partial-sync
-  returns the detected-but-unapplied deltas.
+  returns the detected-but-unapplied reason.
 - **full-sync** → clone missing repos, then trigger the existing stop→start restart, which converges
   the front Services through bring-up rather than here; returns `restartPerformed = true`. The
   restart is *initiated*, not awaited.
 
 Only full-sync deletes the pod.
+
+## The reason that crosses the wire
+
+`SyncResult.restartReason` is a **nullable string**, and the 409's one extension is the same value.
+`RESTART_REASON_PHRASES` holds one phrase per fingerprint member — `ports` → "the exposed ports",
+`kube_access` → "the Kubernetes access" — keyed by the member's attribute name and in the
+dataclass's declaration order; the differing members' phrases join into `"A, B and C changed"`, and
+agreement is `None`. A test pins the phrase table equal to `dataclasses.fields(RestartFingerprint)`,
+so a member added without a phrase fails there rather than becoming silently unreportable.
+
+The vocabulary is **closed and class-level**: a phrase names the *class* of thing that changed and
+never interpolates a manifest value — no port number, no overlay path, no service or secret name.
+That is what bounds the rendered line, and `longest_restart_reason()` (every member changed at once)
+is public API for it: the bot's Telegram budget imports the bound from here instead of copying a
+literal ([length-budgets.md](../../../bot/docs/ux/length-budgets.md)), so the vocabulary and the
+budget cannot drift apart. Every consumer splices the value into a sentence of its own — the bot's
+dialog, the VS Code extension's second dialog, `kc env sync` — so each phrase is written as a
+lowercase clause ending in `changed`, never a standalone sentence; the contract states that form.
+
+The reason means **detected**, not left-unapplied: a full-sync returns it beside
+`restartPerformed = true`, and reading it as "unapplied" is the caller's routing. On the 409 its
+**presence** is the documented discriminator between the restart-required refusal and the
+env-not-running `conflict` — both are 409s, and `kc env sync` tells them apart by the field rather
+than by the problem slug, so the not-running refusal must carry no `restartReason` at all.

@@ -25,7 +25,7 @@ member; a new one is a contract change ([changing-a-model.md](../../../packages/
 
 ## The catalog
 
-The fourteen slugs the controller raises, with the status each is raised at:
+All fifteen slugs the controller raises, with the status each is raised at:
 
 | Slug | Status | Raised when |
 | --- | --- | --- |
@@ -36,23 +36,29 @@ The fourteen slugs the controller raises, with the status each is raised at:
 | `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — or a repo cleanup that could not remove every copy |
 | `admission-blocked` | 409 | the target node already holds `maxEnvironments` — carrying `node`, `runningEnvironments` and `maxEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
-| `restart-required` | 409 | a safe-sync whose manifest deltas need a pod restart; carries a `restartNeeded` extension |
+| `restart-required` | 409 | a safe-sync whose manifest changes need a pod restart; carries a `restartReason` extension — the prose reason, whose **presence** is what tells this 409 from the env-not-running `conflict` |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
+| `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the env's manifest leaves the capability off, and the worker's own slug is kept |
 | `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; an invalid `.kubecoder/config.yaml` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env that vanished after its own write — or a worker-origin status with no mapping |
-| `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable, or the worker call failed at the transport level |
+| `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the shared reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
 | `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable or is missing a key the sync needs |
 
 `name-conflict` is a canonical member of the shared enum like any other, raised by the rename path.
 It is deliberately **distinct** from `conflict` so a consumer can tell "that name is taken" — which
 the operator fixes by choosing another — from "the environment is busy", which it cannot.
-`capability-unavailable` is the one enum member the controller never raises — the shared enum spans
-every surface, and that slug is the worker's, answered on surface ③.
+`capability-unavailable` originates on surface ③ — it is what the worker answers a tunnel route on
+an env with no tunnel capability — and the tunnel proxy keeps that slug rather than inventing one,
+so the same meaning reads the same on both surfaces.
 
-Two mappings are worth knowing because they are not one-to-one. A worker `409` on a headless send
+Three mappings are worth knowing because they are not one-to-one. A worker `409` on a headless send
 becomes `session-busy`, not the controller's own env-not-running `conflict`, so a driver can tell
-"busy, re-poll" from an internal failure. And an unreadable catalog Secret is `503`, not `422`: it
+"busy, re-poll" from an internal failure. A worker `409` on a **tunnel** op becomes
+`capability-unavailable` — a third meaning for the same status, and the reason the three proxies map
+worker-origin errors separately rather than behind one shared helper: the gate's own not-running
+refusal is a 409 too, so only the slug tells an ① driver "this env has no tunnel to start" from
+"start the env first". And an unreadable catalog Secret is `503`, not `422`: it
 is an upstream dependency failure — ESO has not materialised it, or the read failed — so a `422`
 would keep pointing at a request that is fine. It is fleet-wide by construction, hitting every
 running env's next sync, which is why it names the catalog rather than riding the manifest mapping.

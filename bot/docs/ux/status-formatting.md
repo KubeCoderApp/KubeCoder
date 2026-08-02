@@ -106,14 +106,15 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   (`Ki` / `Mi` / `Gi` / a bare byte count, binary or decimal suffix), and the bot normalises them in
   the render layer rather than showing the operator mixed units. Multi-char binary suffixes are
   matched before the single-char decimal ones so `Mi` wins over `M`. An unparseable quantity is
-  returned **verbatim** rather than raising — the same degrade posture as the two status maps and the
-  restart-delta labels.
+  returned **verbatim** rather than raising — the same degrade posture as the two status maps.
 - **Capacity ratios.** The header's usage percentage and the committed line's overcommit factor are
   not wire fields: `_ratio_tail` computes each from the two parsed quantities, at one decimal. It
   returns an empty tail — leaving the line its figures alone — when either quantity is unparseable or
   the allocatable total is zero, so no ratio is guessed and nothing divides by zero. The factor is
   not clamped: committed above the total renders above `1.0×`, which is the point of showing it.
-- **Restart-delta labels.** `_humanize_delta` maps a `RestartDeltaField` slug to a short phrase
-  (`services` → "services / sidecars", `shared-repos` → "shared repos", …). It is keyed by the slug's
-  string value, so it resolves both an enum member and the raw `str` read off a 409 problem body's
-  `restartNeeded` extension, and an unknown or future slug renders as itself.
+- **The restart reason is not formatted at all.** The controller sends one prose clause
+  (`restartReason`, on a `SyncResult` and on the `restart-required` problem body), and both sites
+  that show it — the needs-restart dialog and the sync result view's *left unapplied* line — escape
+  it and print it verbatim. The bot keeps no slug→label map: a wording change belongs to the
+  controller's closed vocabulary, which is also what bounds the line
+  ([length-budgets.md](length-budgets.md)).

@@ -68,9 +68,10 @@ not whether one is pending at all, not that syncing will fix anything.
 "Sync & Restart" goes straight out and reaches no second dialog. A `safe-sync` refused because a
 restart-forcing change is pending opens the second one, discriminated by the problem's `type` slug
 (`restart-required`) **and** by the mode that was sent — never by the status code, which the sync
-route also answers on another slug. That dialog lists the refusal's own `restartNeeded` slugs
-verbatim when it carries any — the humanised labels live in the bot's renderer and are not
-duplicated here — and offers:
+route also answers on another slug. That dialog states the refusal's own `restartReason` when it
+carries one — the controller's class-level prose, spliced into a sentence of the dialog's own
+("The restart is needed because …") and otherwise rendered verbatim, since no consumer holds a
+restart vocabulary of its own — and offers:
 
 | Button | Mode sent |
 | --- | --- |

@@ -88,8 +88,10 @@ sees it as the tool's own rejection and can react to it.
 | `cleanup_repo` | delete every leftover repository copy an environment reports — there is no per-copy selector |
 
 `sync_environment` in `safe-sync` behaves exactly as the bot's Sync button: a change that needs a
-restart is refused with a `restart-required` error naming the pending change classes — re-run with
-`full-sync` to apply it, or `partial-sync` to apply everything else.
+restart is refused with a `restart-required` error — re-run with `full-sync` to apply it, or
+`partial-sync` to apply everything else. The refusal says only *that* a restart is needed; a sync
+that goes through says **why** in its `restartReason` field, in the same plain wording the bot and
+`kc env sync` use (`null` when nothing needs one).
 
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 

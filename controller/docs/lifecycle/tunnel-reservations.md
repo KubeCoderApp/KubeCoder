@@ -83,14 +83,19 @@ the starting env is never its own candidate (only `op == stop` envs are):
 The degrade returns a `warning` issue rather than raising, and the bring-up records it **after** its
 own issue-list clear — appended at the entry point it would be erased before anyone saw it. As a
 warning it survives the on-success error clear, so a green env still shows it
-([issues-channel.md](../state/issues-channel.md)). `create` and `reset` do not run the hook; it is
-the start funnel's.
+([issues-channel.md](../state/issues-channel.md)). `create` does not run the hook — it is the start
+funnel's, and a **reset** runs it too: the wipe below takes the env's identity file with everything
+else, so the pod a reset brings up registers a brand-new tunnel and must clear the cap like any
+newcomer. Its recycle runs *after* the wipe, when the env no longer holds a reservation of its own,
+so rule 1 above cannot exempt it.
 
-## Delete before wipe
+## Reclaim before either folder wipe
 
-`_teardown_locked` reclaims the env's reservation **immediately before** `remove_env` wipes the env
-folder: once the folder is gone there is no file left to unregister with, and the sweep has nothing
-to act on. A delete-time reclaim failure is therefore the one miss no later pass can repair — it is
-logged at ERROR (the reservation stays registered on the account until removed by hand) and the
-delete proceeds anyway, a rare accepted residual. `stop` and `kill` never reclaim inline; they only
-record `op = stop` and delete the pod, leaving the reservation to the reaper's linger window.
+Both paths that clear the env folder — a delete's `remove_env` and a reset's `reset_env` — reclaim
+the env's reservation **immediately before** the wipe, through one shared
+`EnvironmentService._reclaim_before_folder_wipe`: once the identity file is gone there is nothing
+left to unregister with, and neither the reaper nor the orphan sweep can act on a file that is not
+there. A failure there is therefore the one miss no later pass can repair — it is logged at ERROR
+(the reservation stays registered on the account until removed by hand) and the operation proceeds
+anyway, a rare accepted residual. `stop` and `kill` never reclaim inline; they only record
+`op = stop` and delete the pod, leaving the reservation to the reaper's linger window.

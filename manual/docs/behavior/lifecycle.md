@@ -8,7 +8,7 @@ one destroys the environment. They are easy to mix up, so start here:
 | **Stop** | the pod | everything on disk: your checkouts, your uncommitted work, the environment's address, its identity |
 | **Start** | nothing | everything |
 | **Kill** | the pod — **ungracefully** | everything on disk (Kill is Stop without the manners) |
-| **Reset** | **your working tree** — every checkout under `/work` and every uncommitted change in it | the environment itself: same id, same name, same address; its caches; the shared repositories |
+| **Reset** | **everything the environment has stored** — every checkout under `/work` and every uncommitted change in it, its home caches, its services' data | the environment itself: same id, same name, same address; the shared repositories |
 | **Delete** | **the whole environment** — pod, working tree, address, secrets, identity | nothing *of the environment* |
 
 Only **Reset** and **Delete** take work away from you, and neither is reversible. Everything else can
@@ -50,19 +50,28 @@ as a create is. Starting an environment that is already running does nothing.
 
 ## Reset
 
-**Reset wipes your working tree.** It deletes everything under the environment's `/work` — every
-checkout, and with them every uncommitted change, every untracked file, every build artifact — and
-then rebuilds the environment from scratch under the same identity: fresh clones from GitHub, setup
-hooks, the lot.
+**Reset empties the environment's storage.** It deletes everything the environment holds on disk
+bar its identity — every checkout under `/work`, and with it every uncommitted change, every
+untracked file, every build artifact; its
+[per-environment home directories](persistence.md#per-environment-the-persistent-overlays) (the
+package and editor-server caches KubeCoder keeps across restarts); each catalog service's data
+folder; and the worker's private state — and then rebuilds the environment from scratch under the
+same identity: fresh clones from GitHub, setup hooks, the lot. A reset is a clean re-provision:
+what comes back is what your configuration asks for *now*, empty.
 
-It also clears the worker's private state, so the environment comes back with **no sessions** (the
-interactive registry is part of what is wiped).
+Two consequences follow from that, and neither is obvious:
 
-What Reset keeps: the environment's id and display name, its address, its secrets, its
-per-environment home caches (the package and editor-server caches KubeCoder keeps across restarts),
-the service data folders, and the shared repository clones (they live outside `/work`). The shared
-home is untouched, so your Claude login and its conversation transcripts survive a Reset as they
-survive everything else.
+- the environment comes back with **no sessions** — the interactive registry is part of the private
+  state that is wiped;
+- it comes back on a **new tunnel**. The identity that lets a restart return on the same tunnel is
+  one of those per-environment directories, so a Reset takes it, and the environment registers a
+  fresh reservation on the way back up — which means it is subject to the reservation limit exactly
+  as a Start is ([the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)).
+
+What Reset keeps: the environment's id and display name, its address, its secrets, and the shared
+repository clones — those belong to the project rather than to this environment, and live outside
+its storage. The shared home is untouched, so your Claude login and its conversation transcripts
+survive a Reset as they survive everything else.
 
 **Reset is only permitted on a stopped environment.** A running one is refused — as is an
 `error`ed one, and one in any transitional state. That is deliberate: the one destructive operation

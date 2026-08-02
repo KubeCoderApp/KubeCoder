@@ -25,6 +25,11 @@ would be rendered by its handler and do exactly that. So `tunnel/open` catches `
 *specifically* — a genuine bug still surfaces as a 500 — and both routes log their miss at `debug`,
 because a public route collects scanner traffic and an `info` line per hit is noise.
 
+That catch is why the tunnel proxy maps **every** worker-origin non-2xx into a problem of its own
+([worker-client.md](../surfaces/worker-client.md)): an unmapped one escapes the catch as a raw 500,
+which distinguishes "this env exists and its worker refused" from the 404 an unknown env gets — the
+oracle the collapse exists to deny.
+
 ## `tunnel/open` — the tappable https link (D089)
 
 The route resolves the env's live tunnel status and 307s to the raw `vscode://` deep link the worker

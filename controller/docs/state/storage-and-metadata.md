@@ -33,7 +33,7 @@ hostPaths, the read model's `storage.envFolder` — so the dirs the controller p
 the pod mounts cannot drift.
 
 The nesting is what puts a project resource out of reach of a per-env operation **by construction**: a
-**reset** wipes only `envs/<hash>/work/` and `state/`, and a **delete** removes only `envs/<hash>/` —
+**reset** clears only the children of `envs/<hash>/`, and a **delete** removes only `envs/<hash>/` —
 never the `<slug>/` parent, its `repos/`, or a sibling env — so a shared clone survives both without a
 guard being written. A delete that empties the last env of a project leaves the empty `<slug>/` shell
 in place. Everything deployment-wide lives under `<zfs>/system/` (D061).
@@ -51,9 +51,15 @@ Three children back a distinct durable tier, and one is not the controller's to 
 - **`state/`** — the worker daemon's **private** dir (D099). The controller provisions, chowns and
   lifecycle-manages it but never reads or writes its contents; the worker is the sole reader/writer.
 
-A **restart** preserves `state/` so the worker can restore its sessions (D069); a **reset** wipes it
-along with `work/`, since a fresh start has no sessions to restore, and leaves `metadata.json`,
-`home/` and `sidecars/` intact (D090/D096). A **delete** removes the env folder, taking
+A **restart** preserves `state/` so the worker can restore its sessions (D069). A **reset** is a
+clean re-provision: `StorageManager.reset_env` clears **every** child of the env folder but
+`metadata.json` — `work/`, `state/`, `home/` and `sidecars/` alike — and recreates nothing, so the
+bring-up's `ensure_env` re-provisions exactly what the freshly-read manifest asks for and a
+subfolder the manifest no longer declares does not come back. It names no child of the folder, so a
+future tier is discarded without an edit there, and a child that cannot be removed **raises** rather
+than being swallowed: the reset runs inside `_bring_up`'s error-protected region, where the failure
+is recorded as a failed bring-up instead of the env coming back up over content the operator asked
+to have discarded. A **delete** removes the env folder through the same iteration, then takes
 `metadata.json` last so an interrupted removal leaves either a resumable record or a metadata-less
 remnant for the orphan sweep (D131, [recovery.md](../lifecycle/recovery.md)).
 
@@ -68,7 +74,8 @@ per service — and never touches an existing checkout. Ownership is where the t
   restart and a persistent overlay's contents persist.
 - `state/` is **reconciled on every bring-up**, recursively, because the dir can appear root-owned
   behind the controller's back: its hostPath mount is `DirectoryOrCreate`, so the kubelet creates it
-  as root when the pod wins the race, and a reset recreates it as the root-running controller. A
+  as root when the pod wins the race, and after a reset removed it this same call recreates it as
+  the root-running controller. A
   root-owned `state/` makes the worker's registry write fail `EACCES` and every session create 500,
   with neither Start nor Reset healing it — which is what a create-once chown cannot repair. Only the
   ownership is reconciled, so a restart still preserves the worker's sessions.
