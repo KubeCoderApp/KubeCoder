@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
@@ -153,6 +154,44 @@ func TestListHumanColumnsAlign(t *testing.T) {
 	}
 }
 
+// R2 (slice 098): cells are measured in RUNES, so a multi-byte cell pads to the same column count as
+// an ASCII one and no later column on its row drifts. Byte measurement is what this falsifies: the
+// name `claude-café` is 12 bytes for 11 rendered columns, so a byte-measured width pads it one column
+// short and shifts every later column on that row left.
+func TestListHumanColumnsAlignWithMultiByteCells(t *testing.T) {
+	resp := bothKinds()
+	resp.Sessions[0].Name = "claude-café"  // 11 runes, 12 bytes
+	resp.Sessions[0].Cwd = "/work/Küche"   // renders as `Küche`: 5 runes, 6 bytes
+	resp.Sessions[0].Title = "naïve title" // the trailing column: never measured, still verbatim
+
+	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
+	List(d, false)
+
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want a header + 2 rows, got %d lines:\n%s", len(lines), out.String())
+	}
+	for _, col := range []struct {
+		header string
+		cells  []string // one per data row, in render order
+	}{
+		{"Mode", []string{"interactive", "headless"}}, // drifts if the name is byte-measured
+		{"State", []string{"running", "stopped"}},
+		{"Directory", []string{"Küche", "HelmCharts"}},
+		{"Last activity", []string{"5 minutes ago", "2 hours ago"}}, // drifts if the cwd is byte-measured
+		{"Title", []string{"naïve title", "claude-headless-2"}},
+	} {
+		at := runeOffset(t, lines[0], col.header)
+		for i, cell := range col.cells {
+			row := []rune(lines[i+1])
+			if len(row) < at || !strings.HasPrefix(string(row[at:]), cell) {
+				t.Errorf("column %q must start at the header's rune offset %d on every row: row %q does not carry %q there",
+					col.header, at, lines[i+1], cell)
+			}
+		}
+	}
+}
+
 // The title is the LAST column and trails UNPADDED: it begins at the header's own offset on every
 // row, a title far wider than the header widens nothing (no other column drifts, no padding is
 // emitted after it), and it renders verbatim. There is no absent case — the wire field is required
@@ -277,6 +316,17 @@ func TestListFailurePrintsAndExitsNonZero(t *testing.T) {
 			t.Errorf("List(json=%v) stdout = %q, want nothing on the failure path", jsonOutput, out.String())
 		}
 	}
+}
+
+// runeOffset returns the rune (not byte) index at which sub begins in line, failing when absent — the
+// offset a column's cells must start at once widths are measured in runes.
+func runeOffset(t *testing.T, line, sub string) int {
+	t.Helper()
+	at := strings.Index(line, sub)
+	if at < 0 {
+		t.Fatalf("%q absent from %q", sub, line)
+	}
+	return utf8.RuneCountInString(line[:at])
 }
 
 // rowFor returns the single rendered line naming the given session, failing the test when absent.

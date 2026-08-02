@@ -3,6 +3,7 @@ package projectcli
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // sp is a run of n spaces — the expected padding, written as an explicit count so an expectation is
@@ -37,6 +38,27 @@ func TestStatusLineRightAligned(t *testing.T) {
 		if got[width-2] != ']' || got[width-1] != ' ' {
 			t.Errorf("line %q must end with the closing ] one column short of the right edge", got)
 		}
+	}
+}
+
+// R2 (slice 098): the prefix is measured in RUNES against the terminal's COLUMN count, so a statement
+// carrying multi-byte runes (a statement comes straight from the user's project.yaml) still lands its
+// tag in the shared column. Byte measurement is what this falsifies: `café` is 5 bytes for 4 columns,
+// so the padding would be one short and the tag would sit one column left of the other rows'.
+func TestStatusLineMeasuresRunesNotBytes(t *testing.T) {
+	const width = 20
+	// width(20) - trailing(1) - tag(8) - "a: café"(7 runes) = 4 spaces of padding.
+	want := "a: café" + sp(4) + statusOK + " "
+	got := statusLine(width, "a", "café", statusOK)
+	if got != want {
+		t.Fatalf("statusLine(%d, %q, %q) = %q, want %q", width, "a", "café", got, want)
+	}
+	if n := utf8.RuneCountInString(got); n != width {
+		t.Errorf("line %q spans %d columns, want the full width %d", got, n, width)
+	}
+	// The ASCII line of the same rendered length pads identically — the two tags share one column.
+	if ascii := statusLine(width, "a", "cafe4", statusOK); utf8.RuneCountInString(ascii) != utf8.RuneCountInString(got) {
+		t.Errorf("multi-byte and ASCII prefixes of equal column count must align: %q vs %q", got, ascii)
 	}
 }
 

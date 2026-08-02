@@ -97,6 +97,31 @@ func TestRunListRendersComponents(t *testing.T) {
 	}
 }
 
+// R2 (slice 098): the name and cwd columns are measured in RUNES, so a component whose key holds
+// multi-byte runes pads to the same column count as an ASCII one and the description column starts at
+// the same offset on every row. Byte measurement is what this falsifies: `café` is 5 bytes for 4
+// rendered columns, so its row's description would shift left.
+func TestRunListAlignsMultiByteNamesAndCwds(t *testing.T) {
+	d, out, _ := depsNoRunner("projects:\n  café:\n    description: the multi-byte one\n  backend:\n    description: the api\n")
+	if code := RunList(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	// The name column pads to `backend` (7) and the cwd column to `/repo/backend` (13), so both
+	// descriptions start at rune offset 7 + 2 + 13 + 2 = 24.
+	const descAt = 24
+	for _, c := range []struct{ line, desc string }{
+		{lineFor(t, out.String(), "café"), "the multi-byte one"},
+		{lineFor(t, out.String(), "backend"), "the api"},
+	} {
+		row := []rune(c.line)
+		if len(row) < descAt || string(row[descAt:]) != c.desc {
+			t.Errorf("description must start at rune offset %d on every row; row %q carries %q there",
+				descAt, c.line, string(row[min(descAt, len(row)):]))
+		}
+	}
+}
+
 // WK-14: an absent manifest makes `list` fail loudly and non-zero (exitError), NOT info's exit-0
 // case; the message is clear and points at `kc project info`.
 func TestRunListAbsentFile(t *testing.T) {

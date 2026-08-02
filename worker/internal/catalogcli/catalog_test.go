@@ -81,6 +81,48 @@ func TestCatalogHumanRenderNoPorts(t *testing.T) {
 	}
 }
 
+// R2 (slice 098): the name column is measured in RUNES, so an entry whose name holds multi-byte runes
+// pads to the same column count as an ASCII one and every description in the section starts at the
+// same offset. Byte measurement is what this falsifies: `café-db` is 8 bytes for 7 rendered columns,
+// so its description would shift one column left of the others.
+func TestCatalogHumanRenderAlignsMultiByteNames(t *testing.T) {
+	v := sampleView()
+	v.Services = []controllerclient.CatalogEntry{
+		{Name: "café-db", Description: "the multi-byte one"},
+		{Name: "postgres", Description: "Postgres 16 relational database."},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	// Two leading spaces of indent + the name column padded to `postgres` (8) + two spaces.
+	const descAt = 12
+	for _, c := range []struct{ name, desc string }{
+		{"café-db", "the multi-byte one"},
+		{"postgres", "Postgres 16 relational database."},
+	} {
+		line := entryLine(t, out.String(), c.name)
+		row := []rune(line)
+		if len(row) < descAt || string(row[descAt:]) != c.desc {
+			t.Errorf("description must start at rune offset %d on every entry row; row %q", descAt, line)
+		}
+	}
+}
+
+// entryLine returns the single rendered line for the named catalog entry, failing when absent.
+func entryLine(t *testing.T, rendered, name string) string {
+	t.Helper()
+	for _, ln := range strings.Split(rendered, "\n") {
+		if strings.HasPrefix(ln, "  "+name) {
+			return ln
+		}
+	}
+	t.Fatalf("no line for entry %q in:\n%s", name, rendered)
+	return ""
+}
+
 // An empty section renders `(none)` rather than a blank line.
 func TestCatalogHumanRenderEmptySections(t *testing.T) {
 	empty := controllerclient.CatalogView{

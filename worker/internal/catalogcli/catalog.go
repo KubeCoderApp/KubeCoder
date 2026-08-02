@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -90,8 +91,8 @@ func renderEntries(out io.Writer, heading string, entries []controllerclient.Cat
 	}
 	nameW := 0
 	for _, e := range entries {
-		if len(e.Name) > nameW {
-			nameW = len(e.Name)
+		if n := utf8.RuneCountInString(e.Name); n > nameW {
+			nameW = n
 		}
 	}
 	for _, e := range entries {

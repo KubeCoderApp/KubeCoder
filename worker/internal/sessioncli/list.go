@@ -17,6 +17,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -117,10 +118,13 @@ func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 		})
 	}
 
+	// Widths are RUNE counts, matching what `%-*s` below pads by (fmt counts runes, not bytes), so a
+	// multi-byte cell does not render narrower than its measured width. Rune count, not display
+	// width: East-Asian wide characters and combining marks are counted as one column each.
 	widths := make([]int, len(listHeader)-1) // every column but the trailing free-text title
 	for _, r := range rows {
 		for i := range widths {
-			if n := len(r[i]); n > widths[i] {
+			if n := utf8.RuneCountInString(r[i]); n > widths[i] {
 				widths[i] = n
 			}
 		}

@@ -18,6 +18,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
@@ -274,9 +275,13 @@ func writeStatus(w io.Writer, width int, name, stmt, status string) {
 // verbatim: the statement is never truncated and the padding is never negative; the marker simply
 // runs past the right edge and the terminal wraps it. It is pure over its arguments — the width
 // arrives from Deps, resolved by the constructor, never read from a terminal here.
+//
+// width is a terminal COLUMN count, so the prefix and the tag are measured in runes — a statement
+// straight from the user's project.yaml may hold multi-byte runes. Rune count, not display width:
+// East-Asian wide characters and combining marks count as one column each.
 func statusLine(width int, name, stmt, status string) string {
 	prefix := name + ": " + stmt
-	pad := width - statusTrailing - len(status) - len(prefix)
+	pad := width - statusTrailing - utf8.RuneCountInString(status) - utf8.RuneCountInString(prefix)
 	if pad < statusMinGap {
 		return prefix + statusGap + status
 	}

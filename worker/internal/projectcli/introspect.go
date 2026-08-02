@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // infoVerbs pins the verb order of the `info` capability map (setup → build → test → lint), matching
@@ -77,11 +78,11 @@ func RunList(d Deps, jsonOutput bool) int {
 	nameW, cwdW := 0, 0
 	for i, c := range m.Components {
 		cwds[i] = ResolveCwd(d.Pwd, c)
-		if len(c.Name) > nameW {
-			nameW = len(c.Name)
+		if n := utf8.RuneCountInString(c.Name); n > nameW {
+			nameW = n
 		}
-		if len(cwds[i]) > cwdW {
-			cwdW = len(cwds[i])
+		if n := utf8.RuneCountInString(cwds[i]); n > cwdW {
+			cwdW = n
 		}
 	}
 	for i, c := range m.Components {
@@ -115,7 +116,7 @@ func RunInfo(d Deps) int {
 
 	labelW := 0
 	for _, v := range infoVerbs {
-		if n := len(v) + 1; n > labelW { // +1 for the trailing ':'
+		if n := utf8.RuneCountInString(v) + 1; n > labelW { // +1 for the trailing ':'
 			labelW = n
 		}
 	}
