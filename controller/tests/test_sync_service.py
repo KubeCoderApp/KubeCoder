@@ -1096,7 +1096,7 @@ def test_safe_sync_over_a_pod_from_the_previous_deployment_does_not_409(
 
 # --- slice 102: an `env` delta reaches the mode gate (R5, D167) -------------------------
 #
-# Driven through the sync service (the route body), not `compute_restart_deltas` — the point is
+# Driven through the sync service (the route body), not `compute_restart_reason` — the point is
 # that the new member needs no gate logic of its own: it rides the three existing modes for free.
 # Both sides compose from the same config here, so these exercise the MANIFEST half of the merge;
 # the profile half is covered in test_restart_fingerprint.py.
