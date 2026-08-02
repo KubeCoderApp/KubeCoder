@@ -190,7 +190,7 @@ profiles:
       imagePullPolicy: Always
       resources:
         limits:
-          memory: 4Gi                 # REQUIRED — the admission gate reads this
+          memory: 4Gi                 # REQUIRED — omitting it refuses startup
     env:                              # setup-wide plain env vars for every env on this profile;
       - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
     codeTunnel:
@@ -391,9 +391,16 @@ build an environment anyway.
 | `claudeCode.autoStart` | whether the environment auto-starts a default Claude session. Default `false` |
 
 **`mainContainer`** is passed to the pod largely as written; the controller fills in the volume
-mounts and environment it needs when it composes the pod. Its memory limit is not just a Kubernetes
-limit — it is the figure the [admission gate](#nodes) treats as this environment's size, which is
-why a missing one is fatal rather than defaulted.
+mounts and environment it needs when it composes the pod. Its memory limit is the dev container's
+own Kubernetes limit, and it has no default: a profile that omits it refuses controller startup.
+
+That figure does **not** decide whether an environment is admitted — the [admission gate](#nodes)
+counts environments per node and reads no memory figure at all. Where it surfaces is the
+[capacity view](../using/telegram.md#the-capacity-view), and there it stands in for an environment
+that has **no pod**: a stopped one, or one still being set up. A *running* environment's line is
+measured from its live pod instead, summing the dev container and every service and tool sidecar
+beside it — so it reads larger than the figure written here, by however much those sidecars hold.
+That is what a healthy environment looks like, not a sign that something ignored this limit.
 
 **`env`** is the deployment-wide default set of plain, non-secret environment variables — the values
 that are true for every environment on this profile, such as the Keycloak realm most projects should

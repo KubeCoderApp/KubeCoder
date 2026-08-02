@@ -404,6 +404,46 @@ instead: `full-sync` (*Sync + restart*), or Stop then Start.
 (Adding a *new* tool that declares them is fine: the tool itself forces the restart, and the rebuild
 brings all of its keys with it.)
 
+#### The variables every tool sidecar carries
+
+KubeCoder sets a small block of its own environment variables on each tool sidecar — a catalog
+`use:` and an inline tool alike. Kubernetes sets them when the pod is composed, so a process in the
+tool holds them however it was started: through `kc cexec`, through a `kubectl exec`, or from the
+container's own entrypoint.
+
+| Variable | What it holds |
+| --- | --- |
+| `KUBECODER_TOOL_NAME` | **this sidecar's own name** — the one you pass to `kc cexec`. The dev container has no counterpart to it |
+| `HOME` | the environment's home directory, the same one the dev container uses |
+| `KUBECODER_ENVIRONMENT_ID` | the environment's id |
+| `KUBECODER_WORK_ROOT` | where the checkouts are: `/work` |
+| `KUBECODER_CONTROLLER_URL` | the in-cluster address of the KubeCoder controller |
+| `KUBECODER_CONTROL_PORT` | the port KubeCoder's in-pod agent listens on |
+| `KUBECODER_CONTROL_TOKEN`, `KUBECODER_ENV_TOKEN` | the platform's own credentials for that agent, delivered as Kubernetes secret references — no value is written into your repository or into the pod's spec |
+
+`KUBECODER_TOOL_NAME` is the one to reach for. A shell you open with `kc cexec -t frontend bash`
+otherwise looks just like a shell in the dev container; putting the name in the prompt, from the tool
+image's own login profile, is what tells the two apart:
+
+```sh
+PS1='[$KUBECODER_TOOL_NAME] \w\$ '
+```
+
+Two things follow from the block being the platform's:
+
+- **It wins over your own `env:`.** A tool's `env:` does not reject a `KUBECODER_` name the way the
+  dev container's [`env`](#env) does — the entry is accepted and then dropped when the pod is
+  composed, so the platform's value is what the tool sees. Do not name one.
+- **An isolated build toolchain has none of it.** A deployment's catalog can declare a toolchain as
+  a stripped, `/work`-only build tool — an image builder is the usual case (see
+  [`toolchains`](controller-yaml.md#toolchains)) — and that shape deliberately carries neither
+  `HOME` nor the `KUBECODER_*` block.
+
+These are set on the container itself, not carried in by `kc cexec`. What `cexec` mirrors is the
+*dev container's* environment, layered on top and minus the `KUBECODER_*` names — the full rule is
+on [its own page](cli/kc-cexec.md), and the trap in it is [the caveat
+below](#the-cexec-name-caveat-some-names-never-reach-a-tool).
+
 ### `env`
 
 Plain, non-secret environment variables for the dev container — the setup-specific configuration a
