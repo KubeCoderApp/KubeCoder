@@ -69,10 +69,12 @@ the worker does no special host-token handling on Start.
 ## Server retention (D088)
 
 The `retain-vscode-server` setup step (`RetainServer`) redirects the per-pod CLI data dir's
-version-keyed `servers` subdir onto a dedicated persistent shared-home dir via a symlink, so the
-multi-hundred-MB VS Code Remote server **survives pod restarts**. Only the read-mostly, version-keyed
-`servers` tree moves to the shared home (safe to share read-mostly across envs); the mutable per-tunnel
-state stays on the per-pod overlay. It is idempotent and never wipes an existing persisted server. It
+version-keyed `servers` subdir onto a dedicated persistent dir (`~/.vscode-cli-servers`) via a
+symlink, so the multi-hundred-MB VS Code Remote server **survives pod restarts**. That dir joins
+onto the home path but is **not** shared across envs — the controller mounts it as a per-env
+persistent overlay, so each env keeps its own server tree and one env's servers are never another's
+blast radius. Only the version-keyed `servers` tree moves there; the mutable per-tunnel state stays
+on the per-pod overlay. It is idempotent and never wipes an existing persisted server. It
 always runs when the tunnel capability is present, before the tunnel starts (see
 [../setup/state-machine.md](../setup/state-machine.md)), because an API-triggered start later must
 still find the redirect in place.

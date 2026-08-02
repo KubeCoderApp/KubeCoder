@@ -322,8 +322,10 @@ const (
 //
 // Solving it exactly needs a fixed point (assume both indicators, re-expand once the window proves
 // one unneeded, re-check) to win one row on terminals under nine rows tall. Not worth the
-// circularity: what the requirement asks for — the frame fits the viewport and the footer stays
-// visible on ANY height — holds either way, and tabWindow()'s tests pin these edges.
+// circularity. The requirement asks for three things: the frame fits the viewport, the footer stays
+// visible on ANY height, and no view degenerates. The first two hold either way; the zero-row
+// heights above ARE a degenerate view, and that deviation is considered and accepted rather than
+// elided — the operator ruled on it directly. tabWindow()'s tests pin these edges.
 const tabFrameFixedRows = 7
 
 // tabWindow returns the [top, bottom) row slice the frame shows for n rows at the given cursor and

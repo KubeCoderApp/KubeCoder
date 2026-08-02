@@ -63,8 +63,8 @@ the root [`docs/`](../../docs/index.md).
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
   report route, and the open-session push channel with its window-id routing (D071/D082/D103/D143).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, and the `status-changed` poke fired from inside the four `/status` producers'
-  state-writers, plus the contributors that have no writer to fire from (D074/D126).
+  best-effort hub, and where the `status-changed` poke fires from — including the `/status`
+  contributors that have no writer to fire it (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
   forward-only tools, the calling-session header, and honest delivery reporting.
 

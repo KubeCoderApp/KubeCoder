@@ -34,9 +34,9 @@ func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {
 	// retain-vscode-server + start-tunnel: present only when the tunnel capability is enabled.
 	// retain-vscode-server runs BEFORE the tunnel and is ALWAYS enabled when the capability is
 	// present (independent of autoStart), since an API-triggered start later must still find the
-	// server redirect in place; it redirects the version-keyed server tree onto the persistent
-	// shared home so it survives pod restarts (D088 / #62). start-tunnel runs during setup only
-	// if autoStart, otherwise it is reported skipped (started later via the API). A
+	// server redirect in place; it redirects the version-keyed server tree onto the env's own
+	// persistent server dir so it survives pod restarts (D088 / #62). start-tunnel runs during
+	// setup only if autoStart, otherwise it is reported skipped (started later via the API). A
 	// login_required outcome is not a failure.
 	if cfg.TunnelEnabled() {
 		steps = append(steps, setupstate.Step{

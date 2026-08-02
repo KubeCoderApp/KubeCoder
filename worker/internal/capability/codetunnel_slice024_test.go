@@ -15,7 +15,9 @@ import (
 
 // newTunnelWithDirs builds a tunnel whose per-pod data dir and shared home live under root, and
 // returns (tunnel, dataDir, sharedServerDir). The server-retention target is the dedicated
-// shared-home dir config.VscodeServerDir() — NOT ~/.vscode-server or ~/.vscode-cli-shared.
+// persistent dir config.VscodeServerDir() — NOT ~/.vscode-server or ~/.vscode-cli-shared, and in
+// production not shared with any other env (a per-env overlay); `shared` here is fixture naming for
+// the home root the temp dirs hang off.
 func newTunnelWithDirs(t *testing.T) (*CodeTunnel, string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -25,7 +27,7 @@ func newTunnelWithDirs(t *testing.T) (*CodeTunnel, string, string) {
 	return NewCodeTunnel(cfg), data, cfg.VscodeServerDir()
 }
 
-// WK-02: only the version-keyed `servers` location is redirected onto the shared home; the rest
+// WK-02: only the version-keyed `servers` location is redirected onto the retention dir; the rest
 // of the CLI data dir is not. The dedicated target cannot collide with ~/.vscode-server or
 // ~/.vscode-cli-shared.
 func TestRetainServerRedirectsOnlyServersSubdir(t *testing.T) {
@@ -42,13 +44,14 @@ func TestRetainServerRedirectsOnlyServersSubdir(t *testing.T) {
 	link := filepath.Join(data, "servers")
 	dest, err := os.Readlink(link)
 	if err != nil {
-		t.Fatalf("servers should be a symlink onto the shared home: %v", err)
+		t.Fatalf("servers should be a symlink onto the retention target: %v", err)
 	}
 	if dest != serverTarget {
 		t.Errorf("servers -> %q, want %q", dest, serverTarget)
 	}
 
-	// A file written through the redirect lands on the shared home, not the per-pod overlay path.
+	// A file written through the redirect lands on the retention target, not the per-pod overlay
+	// path.
 	build := filepath.Join(link, "Stable-deadbeef")
 	if err := os.MkdirAll(build, 0o755); err != nil {
 		t.Fatal(err)
@@ -57,10 +60,10 @@ func TestRetainServerRedirectsOnlyServersSubdir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(serverTarget, "Stable-deadbeef", "server.bin")); err != nil {
-		t.Errorf("server payload should resolve onto the shared-home target: %v", err)
+		t.Errorf("server payload should resolve onto the retention target: %v", err)
 	}
 
-	// The server-retention step moves ONLY the `servers` tree onto the shared home: the tunnel
+	// The server-retention step moves ONLY the `servers` tree onto the retention target: the tunnel
 	// identity, lock, and host-token stay per-pod, and the login is shared separately by reference
 	// (the token.json symlink, D110) — none of these data-dir-root files land on the server target.
 	for _, f := range []string{"code_tunnel.json", "tunnel-stable.lock", "token.json", "agent-host-token"} {
@@ -114,7 +117,7 @@ func TestRetainServerIdempotentKeepsExistingServer(t *testing.T) {
 }
 
 // WK-04: the retention step touches ONLY the server location — no per-tunnel file (the tunnel id,
-// the lock) is placed on the shared home.
+// the lock) is placed on the retention target.
 func TestRetainServerLeavesNoPerTunnelStateOnSharedHome(t *testing.T) {
 	tunnel, _, serverTarget := newTunnelWithDirs(t)
 
@@ -122,10 +125,10 @@ func TestRetainServerLeavesNoPerTunnelStateOnSharedHome(t *testing.T) {
 		t.Fatalf("RetainServer: %v", err)
 	}
 
-	// The only thing on the shared-home target is the (empty) server tree — nothing else.
+	// The only thing on the retention target is the (empty) server tree — nothing else.
 	for _, f := range []string{"code_tunnel.json", "tunnel-stable.lock", "token.json", "agent-host-token"} {
 		if _, err := os.Lstat(filepath.Join(serverTarget, f)); err == nil {
-			t.Errorf("retention step placed %s on the shared home", f)
+			t.Errorf("retention step placed %s on the retention target", f)
 		}
 	}
 	entries, err := os.ReadDir(serverTarget)
@@ -133,7 +136,7 @@ func TestRetainServerLeavesNoPerTunnelStateOnSharedHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {
-		t.Errorf("retention step pre-populated the shared-home target with %d entries, want 0", len(entries))
+		t.Errorf("retention step pre-populated the retention target with %d entries, want 0", len(entries))
 	}
 }
 

@@ -9,8 +9,8 @@
 // (127.0.0.1:44556) plus the loopback MCP server, and holds the pod open until SIGTERM/SIGINT. Both
 // the surface-③ and the localhost sub-path expose the launch-cwd candidate list (the folders
 // carrying a tracked CLAUDE.md across the configured repo dirs plus every other git repo one level
-// under the work root) from a shared HEAD-keyed discoverer (D104). The `worker` invocation name is the ONLY one that serves — it does not parse subcommands
-// and it never prints help.
+// under the work root) from a shared HEAD-keyed discoverer (D104). The `worker` invocation name is
+// the ONLY one that serves — it does not parse subcommands and it never prints help.
 //
 // The `kc` commands are short-lived foreground CLIs that exit their own code: the `session`
 // category (`kc session` connects — reusing a session in the calling folder through the two-tab
@@ -216,10 +216,11 @@ func run() error {
 	}
 	headlessEngine := headless.NewEngine(cfg, nameAuthority)
 	hub := notify.New()
-	// The shared, payload-less status-changed freshness closure (D126, completing D097): forwarded on
-	// the SINGLE notification hub and injected into all three /status producers below (session manager,
-	// code tunnel, setup-status holder) so every change to the /status document pokes the controller to
-	// re-read it. It is DISTINCT from the open-session hub — that stays a separate typed channel (WK-05).
+	// The shared, payload-less status-changed freshness closure (D126, completing D097): forwarded
+	// on the SINGLE notification hub and injected into all four /status producers — the session
+	// manager, the code tunnel and the setup-status holder below, plus the gating state machine
+	// further down — so every change to the /status document pokes the controller to re-read it. It
+	// is DISTINCT from the open-session hub — that stays a separate typed channel (WK-05).
 	sig := statusSignal(hub, cfg.Env.EnvId)
 	// The SECOND hub: the open-session push channel (D103), DISTINCT from the controller's
 	// /notifications hub (WK-05). server.NewLocal's SSE route + open-existing route reach it via

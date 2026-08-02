@@ -655,7 +655,7 @@ func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
 
 // --- TS-07: env rename command wiring ---
 
-// TS-07-01: `worker env rename foo` calls the envRename seam once with the arg "foo" and surfaces
+// TS-07-01: `kc env rename foo` calls the envRename seam once with the arg "foo" and surfaces
 // its returned code verbatim through exit.
 func TestEnvRenameWiring(t *testing.T) {
 	origEnvRename := envRename
@@ -677,7 +677,7 @@ func TestEnvRenameWiring(t *testing.T) {
 	}
 }
 
-// TS-07-02: `worker env rename` (zero args) is an ExactArgs usage error → exit 2, printed to stderr,
+// TS-07-02: `kc env rename` (zero args) is an ExactArgs usage error → exit 2, printed to stderr,
 // and the seam is NOT called.
 func TestEnvRenameZeroArgsExitsTwo(t *testing.T) {
 	origEnvRename := envRename
@@ -695,7 +695,7 @@ func TestEnvRenameZeroArgsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-07-03: `worker env rename a b` (extra args) is an ExactArgs usage error → exit 2, and the seam
+// TS-07-03: `kc env rename a b` (extra args) is an ExactArgs usage error → exit 2, and the seam
 // is NOT called.
 func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
 	origEnvRename := envRename
@@ -713,7 +713,7 @@ func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-07-04: `worker env --help` lists sync, rename, AND describe and exits 0.
+// TS-07-04: `kc env --help` lists sync, rename, AND describe and exits 0.
 func TestEnvHelpListsSyncAndRename(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"env", "--help"})
 	if code != 0 {

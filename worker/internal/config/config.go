@@ -27,10 +27,11 @@ const (
 	DefaultControlPort = 44555
 	// VscodeSharedDirname is the tunnel's durable login dir inside the shared home (D061).
 	VscodeSharedDirname = ".vscode-cli-shared"
-	// VscodeServerDirname is the dedicated persistent shared-home dir onto which the per-pod
-	// CLI data dir's version-keyed `servers` subdir is redirected, so the multi-hundred-MB
-	// VS Code Remote server survives pod restarts (D088, refines D061). The name is chosen so it
-	// cannot collide with the Remote server's own `~/.vscode-server` data dir nor with the
+	// VscodeServerDirname is the dedicated persistent dir onto which the per-pod CLI data dir's
+	// version-keyed `servers` subdir is redirected, so the multi-hundred-MB VS Code Remote server
+	// survives pod restarts (D088, refines D061). It joins onto the home path but is NOT shared
+	// across envs — the controller mounts it as a per-env persistent overlay. The name is chosen so
+	// it cannot collide with the Remote server's own `~/.vscode-server` data dir nor with the
 	// tunnel's `~/.vscode-cli-shared` auth dir.
 	VscodeServerDirname = ".vscode-cli-servers"
 	// DefaultHome is the fallback home when HOME is unset.
@@ -68,7 +69,7 @@ type Config struct {
 	EnvName string
 	// EnvNamePath is the per-pod runtime env-name file path. It is a plain field defaulted in Load
 	// to envname.DefaultPath (the const is the single literal source); the startup establish, the
-	// surface-③ POST /env-name route, and the `worker env rename` poll all read THIS field so they
+	// surface-③ POST /env-name route, and the `kc env rename` poll all read THIS field so they
 	// agree byte-for-byte. Tests override it to a t.TempDir() path.
 	EnvNamePath string
 	// ManagedClaudeMdDir is the container-local directory the per-env CLAUDE.md renders into
@@ -78,13 +79,14 @@ type Config struct {
 	ManagedClaudeMdDir string
 }
 
-// ResolveLaunchCwd is the SINGLE cwd-normalization rule applied at BOTH resolution seams
-// (Config.LaunchCwd and session.Manager.resolveCwd), per D091. ONE rule, no third interpretation:
-// an absolute cwd is returned verbatim (no /work/work double-join — the explicit IsAbs check is why
-// filepath.Join cannot drop the leading slash), and any other cwd (relative, including the empty
-// string) is joined onto workRoot exactly once. An empty cwd is NOT absolute, so it falls into the
-// Join branch and yields workRoot cleaned — there is deliberately no special-case empty guard here;
-// each seam decides what it FEEDS this helper.
+// ResolveLaunchCwd is the SINGLE cwd-normalization rule every resolution seam applies, per D091 —
+// the launch-cwd seams and the repo-root resolutions alike (../../docs/cwd-resolution.md enumerates
+// the call sites). ONE rule, no third interpretation: an absolute cwd is returned verbatim (no
+// /work/work double-join — the explicit IsAbs check is why filepath.Join cannot drop the leading
+// slash), and any other cwd (relative, including the empty string) is joined onto workRoot exactly
+// once. An empty cwd is NOT absolute, so it falls into the Join branch and yields workRoot
+// cleaned — there is deliberately no special-case empty guard here; each seam decides what it FEEDS
+// this helper.
 func ResolveLaunchCwd(workRoot, cwd string) string {
 	if filepath.IsAbs(cwd) {
 		return cwd
@@ -106,7 +108,7 @@ func (c *Config) VscodeSharedDir() string {
 	return filepath.Join(c.Home, VscodeSharedDirname)
 }
 
-// VscodeServerDir is the dedicated persistent shared-home target the per-pod CLI data dir's
+// VscodeServerDir is the dedicated per-env persistent target the per-pod CLI data dir's
 // version-keyed `servers` subdir is redirected onto so the downloaded server survives pod
 // restarts (D088, refines D061). Empty when the per-pod CLI data dir is unset.
 func (c *Config) VscodeServerDir() string {

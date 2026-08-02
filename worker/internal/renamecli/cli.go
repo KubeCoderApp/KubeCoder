@@ -1,4 +1,4 @@
-// Package renamecli is the testable decision/output/exit-mapping logic for the in-pod `worker env
+// Package renamecli is the testable decision/output/exit-mapping logic for the in-pod `kc env
 // rename` command — the operator-invoked CLI that renames the pod's OWN env by calling surface ①
 // with the per-env self-action token (D101), then waits for the new name to land in the per-pod
 // /run/kubecoder/env-name file. It is a short-lived foreground CLI process, entirely off the worker

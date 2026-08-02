@@ -83,7 +83,7 @@ func TestEnvNameRequiresControlToken(t *testing.T) {
 		t.Errorf("env-name file written despite a 401 (stat err = %v)", err)
 	}
 
-	// The per-env SELF-ACTION token (the OTHER per-hop bearer — the one the in-pod `worker env
+	// The per-env SELF-ACTION token (the OTHER per-hop bearer — the one the in-pod `kc env
 	// rename` CLI presents to surface ①) is also rejected here: this route is gated on the CONTROL
 	// token ONLY, so presenting the self-action token must 401 and write nothing. This pins the
 	// two-token invariant — the brief's "never crossed" property — explicitly, not just "any wrong

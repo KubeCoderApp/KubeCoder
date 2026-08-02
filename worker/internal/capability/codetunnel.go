@@ -32,9 +32,9 @@ var (
 // authTokenFile is the account login credential — the ONLY file shared across envs (D110): the
 // per-pod data dir's token.json is an absolute symlink into the shared home, so only the login is
 // shared; the tunnel identity, lock, and host-token stay per-pod. serversSubdir is the version-keyed
-// server tree under the per-pod data-dir root that the retention step redirects onto the shared home
-// (D088). The CLI's tunnel-state file (code_tunnel.json) and its tunnel lock stay per-pod and are
-// never shared (D088 / #65), so the worker never names them here.
+// server tree under the per-pod data-dir root that the retention step redirects onto the env's own
+// persistent server dir (D088). The CLI's tunnel-state file (code_tunnel.json) and its tunnel lock
+// stay per-pod and are never shared (D088 / #65), so the worker never names them here.
 const (
 	authTokenFile = "token.json"
 	serversSubdir = "servers"
@@ -226,14 +226,15 @@ func (t *CodeTunnel) linkSharedAuth() error {
 }
 
 // RetainServer redirects the per-pod CLI data dir's version-keyed `servers` subdir onto the
-// dedicated persistent shared-home dir (config.VscodeServerDirname) via a symlink, so the
-// downloaded VS Code Remote server survives pod restarts (D088 / #62, refines D061). It runs
-// during bring-up before the tunnel starts. Only the `servers` tree moves to the shared home;
-// the mutable per-pod tunnel state (code_tunnel.json, the lock, token.json, agent-host-token —
-// all data-dir-root files) stays on the per-pod overlay. The shared target is version-keyed by
-// the CLI itself (Stable-<commit> subdirs), so read-mostly cross-env sharing is safe. Idempotent
-// and tolerant of an already-present persisted server: it creates the shared target if missing
-// (never wiping it) and points the per-pod `servers` link at it, leaving existing contents intact.
+// dedicated persistent dir (config.VscodeServerDirname) via a symlink, so the downloaded VS Code
+// Remote server survives pod restarts (D088 / #62, refines D061). It runs during bring-up before
+// the tunnel starts. Only the `servers` tree moves to the retention dir; the mutable per-pod
+// tunnel state (code_tunnel.json, the lock, token.json, agent-host-token — all data-dir-root
+// files) stays on the per-pod overlay. The retention dir joins onto the home path but is NOT
+// shared with any other env: the controller mounts it as a per-env persistent overlay, so this
+// env's server tree is nobody else's blast radius. Idempotent and tolerant of an already-present
+// persisted server: it creates the target if missing (never wiping it) and points the per-pod
+// `servers` link at it, leaving existing contents intact.
 func (t *CodeTunnel) RetainServer() error {
 	data, target := t.cfg.VscodeDataDir, t.cfg.VscodeServerDir()
 	if data == "" || target == "" {
@@ -261,7 +262,7 @@ func (t *CodeTunnel) RetainServer() error {
 	if err := os.Symlink(target, link); err != nil {
 		return err
 	}
-	slog.Info("redirected VS Code server to shared home", "target", target)
+	slog.Info("redirected VS Code server to the persistent server dir", "target", target)
 	return nil
 }
 

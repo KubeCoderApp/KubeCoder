@@ -207,7 +207,7 @@ func TestVscodeServerDirDerivation(t *testing.T) {
 	if got := (&Config{Home: "/zfs/env/claude"}).VscodeServerDir(); got != "" {
 		t.Errorf("vscode server dir = %q, want empty when VscodeDataDir unset", got)
 	}
-	// Dedicated shared-home dir that cannot collide with ~/.vscode-server or ~/.vscode-cli-shared.
+	// Dedicated persistent dir that cannot collide with ~/.vscode-server or ~/.vscode-cli-shared.
 	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/data"}
 	if got, want := cfg.VscodeServerDir(), "/zfs/env/claude/.vscode-cli-servers"; got != want {
 		t.Errorf("vscode server dir = %q, want %q", got, want)

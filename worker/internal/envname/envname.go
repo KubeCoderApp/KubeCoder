@@ -1,6 +1,6 @@
 // Package envname is the shared helper for the per-pod runtime env-name file
 // (/run/kubecoder/env-name): the worker's startup establish, the surface-③ POST /env-name route,
-// and the in-pod `worker env rename` propagation-wait poll all go through it so the three sites
+// and the in-pod `kc env rename` propagation-wait poll all go through it so the three sites
 // agree byte-for-byte on the path, the format (the name plus a trailing newline), and the
 // present/absent semantics.
 //

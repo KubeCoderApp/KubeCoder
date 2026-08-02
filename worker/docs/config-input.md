@@ -69,5 +69,7 @@ that the controller provisions and mounts ([sessions/registry-and-tmux.md](sessi
 `Config` exposes the derived locations the rest of the worker uses, so the join rules live in one
 place: `LaunchCwd()` (the default launch directory, see [cwd-resolution.md](cwd-resolution.md)),
 `VscodeSharedDir()` and `VscodeServerDir()` (the tunnel's persisted auth and server dirs, see
-[capabilities/code-tunnel.md](capabilities/code-tunnel.md)), and `TunnelEnabled()`. The shared home
-those sit under is the system-level [shared ZFS home](../../docs/platform/shared-home.md).
+[capabilities/code-tunnel.md](capabilities/code-tunnel.md)), and `TunnelEnabled()`. Both join onto
+the home path — the system-level [shared ZFS home](../../docs/platform/shared-home.md) — but only
+the auth dir is actually shared: the controller mounts the server dir as a per-env persistent
+overlay.
