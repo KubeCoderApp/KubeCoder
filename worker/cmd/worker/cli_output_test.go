@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
@@ -175,37 +176,124 @@ func TestAcceptedOutputValues(t *testing.T) {
 	}
 }
 
+// carriesOutput reports whether cmd can be handed an `--output` VALUE to act on — the guard's
+// definition of a carrier. Two halves, both load-bearing:
+//
+//   - The EFFECTIVE flag set, not cmd.Flags(). On a never-executed tree cmd.Flags() holds only the
+//     locally declared, non-persistent flags; cobra folds the persistent sets in from
+//     mergePersistentFlags, which runs off ParseFlags / LocalFlags / InheritedFlags and nowhere else
+//     (cobra@v1.9.1 command.go:1893). LocalFlags() covers a local or own-PersistentFlags()
+//     registration and InheritedFlags() a parent's — and calling either forces that merge, so a walk
+//     over a freshly built tree sees the flag however it was registered.
+//   - Runnable only. A non-runnable command is a pure container: it can inherit a persistent
+//     `--output` but has no RunE to thread a value through, so it is not a carrier and owes the table
+//     nothing — its runnable children are the carriers. A runnable command IS one even when its RunE
+//     only renders help, because it still accepts the value.
+func carriesOutput(cmd *cobra.Command) bool {
+	if !cmd.Runnable() {
+		return false
+	}
+	return cmd.LocalFlags().Lookup("output") != nil || cmd.InheritedFlags().Lookup("output") != nil
+}
+
+// outputCarrierPaths sweeps a command tree and returns every carrier's full command path.
+func outputCarrierPaths(root *cobra.Command) map[string]bool {
+	found := map[string]bool{}
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if carriesOutput(cmd) {
+			found[cmd.CommandPath()] = true
+		}
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk(root)
+	return found
+}
+
 // TestEveryOutputCarrierIsTabled: the table above IS the tree's set of `--output` carriers. Walking
 // the built tree is what makes R3 a convention rather than five edits — a new carrier that skips
 // checkOutputValue cannot pass unnoticed, because it must first appear here.
 func TestEveryOutputCarrierIsTabled(t *testing.T) {
 	tabled := map[string]bool{}
 	for _, c := range outputCarriers() {
-		tabled[c.path] = true
+		tabled["kc "+c.path] = true
 	}
 
-	registered := map[string]bool{}
-	var walk func(cmd *cobra.Command)
-	walk = func(cmd *cobra.Command) {
-		if cmd.Flags().Lookup("output") != nil {
-			registered[strings.TrimPrefix(cmd.CommandPath(), "kc ")] = true
-		}
-		for _, sub := range cmd.Commands() {
-			walk(sub)
-		}
-	}
-	walk(newRootCmd())
+	registered := outputCarrierPaths(newRootCmd())
 
 	for path := range registered {
 		if !tabled[path] {
-			t.Errorf("`kc %s` carries --output but is not in outputCarriers() — every carrier shares one accepted value set", path)
+			t.Errorf("`%s` carries --output but is not in outputCarriers() — every carrier shares one accepted value set", path)
 		}
 	}
 	for path := range tabled {
 		if !registered[path] {
-			t.Errorf("outputCarriers() lists `kc %s`, which no longer carries --output", path)
+			t.Errorf("outputCarriers() lists `%s`, which no longer carries --output", path)
 		}
 	}
+}
+
+// TestOutputCarrierSweepSeesEveryRegistration pins the reach of the sweep above against synthetic
+// trees, because the guard is only as good as its detection: every shipped carrier registers
+// `--output` locally, so the tree itself cannot show whether a persistently-registered one would be
+// seen. It would not have been before this test — cmd.Flags() is not the effective set on an
+// unexecuted tree — and such a carrier would have rendered human columns for `--output=yaml` with the
+// guard green.
+func TestOutputCarrierSweepSeesEveryRegistration(t *testing.T) {
+	runnable := func(*cobra.Command, []string) error { return nil }
+
+	// One root persistent registration, inherited by the whole tree.
+	inherited := &cobra.Command{Use: "inherited"}
+	inherited.PersistentFlags().String("output", "", "inherited by every command below")
+	container := &cobra.Command{Use: "container"} // no RunE: inherits the flag, cannot act on a value
+	container.AddCommand(&cobra.Command{Use: "leaf", RunE: runnable})
+	inherited.AddCommand(&cobra.Command{Use: "verb", RunE: runnable}, container)
+
+	// The two per-command registration forms, with no inherited flag in play.
+	declared := &cobra.Command{Use: "declared"}
+	local := &cobra.Command{Use: "local", RunE: runnable}
+	local.Flags().String("output", "", "declared locally")
+	own := &cobra.Command{Use: "own-persistent", RunE: runnable}
+	own.PersistentFlags().String("output", "", "declared on its own persistent set")
+	declared.AddCommand(local, own, &cobra.Command{Use: "unrelated", RunE: runnable})
+
+	for _, tc := range []struct {
+		name string
+		root *cobra.Command
+		want []string
+	}{
+		{"a parent's persistent set", inherited, []string{"inherited verb", "inherited container leaf"}},
+		{"a command's own local or persistent set", declared, []string{"declared local", "declared own-persistent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := outputCarrierPaths(tc.root)
+			want := map[string]bool{}
+			for _, p := range tc.want {
+				want[p] = true
+			}
+			for path := range got {
+				if !want[path] {
+					t.Errorf("sweep counted `%s` as an --output carrier; want only %v", path, tc.want)
+				}
+			}
+			for path := range want {
+				if !got[path] {
+					t.Errorf("sweep missed --output carrier `%s`; found %v", path, sortedKeys(got))
+				}
+			}
+		})
+	}
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // TestOutputFlagHelpNamesTheAcceptedValues: the flag's help must not offer a value the validator
