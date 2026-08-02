@@ -15,6 +15,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // The completion fixture: one running interactive session, one STOPPED interactive session (the
@@ -517,6 +518,168 @@ projects:
 				t.Errorf("wrote stdout=%q stderr=%q; a failed completion must write nothing", stdout, stderr)
 			}
 		})
+	}
+}
+
+// outputCarrierCommands sweeps a built tree for every command that can be handed an `--output` value,
+// by the same definition the accepted-value guard uses (cli_output_test.go). Completion follows
+// validation here: a sixth carrier owes both.
+func outputCarrierCommands(root *cobra.Command) []*cobra.Command {
+	var found []*cobra.Command
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if carriesOutput(cmd) {
+			found = append(found, cmd)
+		}
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk(root)
+	return found
+}
+
+// envSyncModeCompletion returns `kc env sync`'s `--mode` completion function.
+func envSyncModeCompletion(t *testing.T) (*cobra.Command, cobra.CompletionFunc) {
+	t.Helper()
+	cmd := findCmd(t, findCmd(t, newRootCmd(), "env"), "sync")
+	fn, ok := cmd.GetFlagCompletionFunc("mode")
+	if !ok {
+		t.Fatal("env sync carries no --mode completion")
+	}
+	return cmd, fn
+}
+
+// R7: EVERY command carrying `--output` completes it, and they all offer the same closed pair. The
+// sweep is what makes that a convention rather than five edits — a carrier that registers the flag
+// without the completion cannot pass unnoticed.
+func TestEveryOutputCarrierCompletesItsValues(t *testing.T) {
+	carriers := outputCarrierCommands(newRootCmd())
+	if len(carriers) != len(outputCarriers()) {
+		t.Fatalf("the sweep found %d --output carriers, the accepted-value table lists %d", len(carriers), len(outputCarriers()))
+	}
+	for _, cmd := range carriers {
+		complete, ok := cmd.GetFlagCompletionFunc("output")
+		if !ok {
+			t.Errorf("`%s` carries --output but completes no value for it", cmd.CommandPath())
+			continue
+		}
+		got, directive := complete(cmd, nil, "")
+		if want := []string{"human", "json"}; !equalSlice(got, want) {
+			t.Errorf("`%s` --output candidates = %q, want %q", cmd.CommandPath(), got, want)
+		}
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("`%s` --output directive = %v, want NoFileComp (a filename is never an output format)", cmd.CommandPath(), directive)
+		}
+		for _, c := range got {
+			if strings.Contains(c, "\t") {
+				t.Errorf("`%s` candidate %q carries a description; only attach labels its rows", cmd.CommandPath(), c)
+			}
+		}
+	}
+}
+
+// What is offered is what the flag ACCEPTS: every candidate runs green through the real
+// checkOutputValue at every carrier. Offer and validation read one source, so this is the assertion
+// that they cannot drift — a candidate the flag would reject with exit 2 is the failure it catches.
+func TestOutputCandidatesAreAcceptedValues(t *testing.T) {
+	list := findCmd(t, findCmd(t, newRootCmd(), "session"), "list")
+	complete, ok := list.GetFlagCompletionFunc("output")
+	if !ok {
+		t.Fatal("session list carries no --output completion")
+	}
+	candidates, _ := complete(list, nil, "")
+	if len(candidates) == 0 {
+		t.Fatal("no --output candidates offered; there is nothing to check against the validator")
+	}
+
+	for _, c := range outputCarriers() {
+		for _, value := range candidates {
+			t.Run(c.path+" "+value, func(t *testing.T) {
+				rec := c.stub(t)
+
+				argv := append(append([]string{}, c.argv...), "--output="+value)
+				code, stdout, stderr := runCLI(t, argv)
+
+				if code != 0 {
+					t.Fatalf("%v exit = %d, want 0 — completion must never offer a value the flag rejects", argv, code)
+				}
+				if rec.calls != 1 {
+					t.Errorf("%v ran its action seam %d times, want 1", argv, rec.calls)
+				}
+				if stdout != "" || stderr != "" {
+					t.Errorf("%v printed on an offered value (out=%q err=%q)", argv, stdout, stderr)
+				}
+			})
+		}
+	}
+}
+
+// R7: `kc env sync --mode` offers ALL THREE modes — not the default alone, not a subset — bare, with
+// filenames suppressed.
+func TestEnvSyncCompletesEveryMode(t *testing.T) {
+	cmd, complete := envSyncModeCompletion(t)
+
+	got, directive := complete(cmd, nil, "")
+	if want := []string{"safe-sync", "partial-sync", "full-sync"}; !equalSlice(got, want) {
+		t.Errorf("--mode candidates = %q, want %q (all three, in synccli's order)", got, want)
+	}
+	if directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("--mode directive = %v, want NoFileComp (a filename is never a sync mode)", directive)
+	}
+	for _, c := range got {
+		if strings.Contains(c, "\t") {
+			t.Errorf("candidate %q carries a description; only attach labels its rows", c)
+		}
+	}
+}
+
+// Every offered mode is one `env sync` accepts: it reaches the seam verbatim rather than the inline
+// switch's exit-2 rejection.
+func TestModeCandidatesAreAcceptedValues(t *testing.T) {
+	cmd, complete := envSyncModeCompletion(t)
+	candidates, _ := complete(cmd, nil, "")
+	if len(candidates) == 0 {
+		t.Fatal("no --mode candidates offered; there is nothing to check against the validator")
+	}
+
+	for _, value := range candidates {
+		t.Run(value, func(t *testing.T) {
+			orig := envSync
+			t.Cleanup(func() { envSync = orig })
+			calls, gotMode := 0, ""
+			envSync = func(_ synccli.Deps, mode string) int { calls++; gotMode = mode; return 0 }
+
+			code, stdout, stderr := runCLI(t, []string{"env", "sync", "--mode=" + value})
+			if code != 0 {
+				t.Fatalf("env sync --mode=%s exit = %d, want 0 — completion must never offer a value the flag rejects", value, code)
+			}
+			if calls != 1 || gotMode != value {
+				t.Errorf("env sync --mode=%s reached the seam %d times with %q, want once with the value verbatim", value, calls, gotMode)
+			}
+			if stdout != "" || stderr != "" {
+				t.Errorf("env sync --mode=%s printed (out=%q err=%q)", value, stdout, stderr)
+			}
+		})
+	}
+}
+
+// A closed value set is handed back whole, unfiltered by the word already typed — cobra passes the
+// list straight through and the generated shell script is what matches it, exactly as at the three
+// dynamic targets.
+func TestStaticCompletionIgnoresTypedWord(t *testing.T) {
+	list := findCmd(t, findCmd(t, newRootCmd(), "session"), "list")
+	completeOutput, ok := list.GetFlagCompletionFunc("output")
+	if !ok {
+		t.Fatal("session list carries no --output completion")
+	}
+	if got, _ := completeOutput(list, nil, "j"); !equalSlice(got, []string{"human", "json"}) {
+		t.Errorf("--output candidates after `j` = %q, want the whole set", got)
+	}
+
+	sync, completeMode := envSyncModeCompletion(t)
+	if got, _ := completeMode(sync, nil, "full"); !equalSlice(got, []string{"safe-sync", "partial-sync", "full-sync"}) {
+		t.Errorf("--mode candidates after `full` = %q, want the whole set", got)
 	}
 }
 

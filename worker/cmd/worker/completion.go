@@ -21,6 +21,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // completionTimeout bounds the loopback session read a TAB press makes. The daemon is same-pod, so a
@@ -154,6 +155,28 @@ func projectComponentCompletion(_ *cobra.Command, _ []string, toComplete string)
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
+
+// staticValueCompletion builds a flag-completion function over a CLOSED value set. It reads nothing —
+// no file, no daemon, no network — so it has no failure path and no silent-empty case at all: the
+// candidates are compiled in. NoFileComp because a filename is never a valid value for such a flag.
+// Its error return at a registration site is discarded: the flag it names is registered on the line
+// above, so the lookup cannot fail.
+func staticValueCompletion(values ...string) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+	return func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		return values, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+// outputValueCompletion offers `--output`'s accepted values at each of the five commands carrying the
+// flag. The candidates are the SAME constants checkOutputValue accepts, so what is offered cannot
+// drift from what validates. The third accepted form — the flag absent, which means human — is no
+// candidate: there is nothing to type for it.
+var outputValueCompletion = staticValueCompletion(outputHuman, outputJSON)
+
+// syncModeCompletion offers `kc env sync --mode`'s values, read from synccli's own constants — ALL
+// three, not the default alone and not a subset: each is a mode an operator has reason to ask for,
+// and each is one env sync's inline switch accepts.
+var syncModeCompletion = staticValueCompletion(synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull)
 
 // commaListPrefix splits the comma-list word being completed into the settled part — everything up
 // to and including the last comma, which every candidate must repeat — and the set of names already

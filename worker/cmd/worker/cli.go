@@ -365,6 +365,7 @@ func newSessionListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
 	return cmd
 }
 
@@ -495,6 +496,7 @@ func newStatusCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
 	return cmd
 }
 
@@ -567,6 +569,7 @@ func newEnvDescribeCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
 	return cmd
 }
 
@@ -616,6 +619,7 @@ func newEnvSyncCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&mode, "mode", synccli.ModeSafe, "sync mode: safe-sync | partial-sync | full-sync")
+	_ = cmd.RegisterFlagCompletionFunc("mode", syncModeCompletion)
 	return cmd
 }
 
@@ -673,6 +677,7 @@ func newCatalogCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
 	return cmd
 }
 
@@ -750,6 +755,7 @@ func newProjectListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
 	return cmd
 }
 
