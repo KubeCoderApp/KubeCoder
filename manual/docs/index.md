@@ -45,7 +45,7 @@ organised as:
   resetting and deleting, [what survives a restart and what does not](behavior/persistence.md), how
   sessions live and die, how the tunnel comes and goes.
 - **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,
-  and automation.
+  completing `kc` in a pod shell, and automation.
 
 ## For agents
 

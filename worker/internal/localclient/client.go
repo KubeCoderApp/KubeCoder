@@ -1,8 +1,7 @@
 // Package localclient is the in-pod HTTP client for the worker's localhost sub-path
-// (server.NewLocal on 127.0.0.1:44556). The two worker-binary modes (sessioncli) reach the
-// localhost surface through it; it is the only caller — there is no worker->controller surface
-// (BND-01/D002). It is stdlib-only (net/http + encoding/json) and decodes the generated
-// contract types verbatim.
+// (server.NewLocal on 127.0.0.1:44556). The binary's CLI modes reach the localhost surface through
+// it; it is the only caller — there is no worker->controller surface (BND-01/D002). It is
+// stdlib-only (net/http + encoding/json) and decodes the generated contract types verbatim.
 package localclient
 
 import (

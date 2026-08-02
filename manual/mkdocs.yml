@@ -115,5 +115,6 @@ nav:
   - Using KubeCoder:
       - Driving environments from Telegram: using/telegram.md
       - Reaching an environment's files: using/files.md
+      - Tab completion for kc: using/shell-completion.md
       - Automation — MCP and headless sessions: using/automation.md
       - The dev and production instances: using/instances.md

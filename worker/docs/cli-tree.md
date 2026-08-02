@@ -75,8 +75,9 @@ The rule is about the server surface, not the binary: there is no worker→contr
 while the binary's CLI modes may self-serve over surface ① (D101/D102). See
 [wire-surfaces.md](../../docs/architecture/wire-surfaces.md).
 
-`kc cexec` dials the Kubernetes API server, and the session verbs dial the worker's own localhost
-sub-path ([api/localhost-subpath.md](api/localhost-subpath.md)).
+`kc cexec` dials the target sidecar's in-pod exec socket ([cexec.md](cexec.md)), and the session
+verbs dial the worker's own localhost sub-path
+([api/localhost-subpath.md](api/localhost-subpath.md)).
 
 ## Help
 
@@ -95,3 +96,58 @@ It has **two renderers**, because the CLI has two help engines:
   (`DisableFlagParsing`), so the grammar's help path appends the same footer itself. It is appended,
   never baked into the usage text: cobra renders that text as the command's `Long`, so a footer inside
   it would print twice under `kc help cexec`.
+
+## Shell completion (D195)
+
+Cobra writes the script — `kc completion bash|zsh|fish|powershell` — and the operator sources it from
+their shell rc, `source <(kc completion bash)`. Nothing else is wired: the generated bash script
+registers with `complete -o default -F __start_kc kc`, naming the literal `kc`, which is both the
+root's hardcoded `Use` and the symlink name on PATH. A TAB press re-invokes the name the operator
+typed, so the request arrives through that symlink and lands on the cobra arm like any other `kc`
+invocation ([binary-modes.md](binary-modes.md)). The bare `cexec` symlink short-circuits before cobra
+and so completes nothing at all; `kc cexec` is the completing route to the same grammar.
+
+Past the command and flag **names** cobra completes from the tree itself, five targets register
+candidates of their own (`cmd/worker/completion.go`):
+
+| Target | Candidates | Read from |
+| --- | --- | --- |
+| the name positional at `session attach`/`send`/`interrupt`/`status`/`end` | the sessions that verb can act on | the daemon's loopback session list ([api/localhost-subpath.md](api/localhost-subpath.md)) |
+| `kc cexec`'s first positional | this pod's tool sidecars | the activation map ([cexec-tool-activation.md](cexec-tool-activation.md)) |
+| `--project` at `setup`/`build`/`test`/`lint` | the manifest's component names | `.kubecoder/project.yaml` ([project.md](project.md)) |
+| `--output` at its five carriers | `human`, `json` | the constants the validator accepts ([cli-output.md](cli-output.md)) |
+| `kc env sync --mode` | `safe-sync`, `partial-sync`, `full-sync` | `internal/synccli`'s mode constants |
+
+**Nothing off-pod is dialled, under any deadline.** A TAB press sits on the operator's keystroke path,
+so `internal/controllerclient` appears on no completion path, however cheap a given endpoint looks.
+The one target that touches the network at all reads the **same pod's** loopback surface — a
+compile-time address, unauthenticated, needing neither a config load nor the self-action token — and
+it declines the shared client's 10 s total for its own **300 ms** bound: the daemon is same-pod, so a
+slow answer is itself a failure rather than something to wait out, and the alternative is a hung
+shell. The other four read a local file or nothing at all.
+
+**A failed lookup is silent.** An unreachable daemon, a timeout, a non-200, a missing activation file,
+an unparseable manifest — each yields no candidates, nothing on any stream, and the `Default`
+directive, so the shell keeps its own filename completion. There is nowhere on a completion stream to
+report an error *to*; a diagnostic would be pasted into the operator's command line. A **successful**
+read returns `NoFileComp` even when the filtered list comes back empty, a filename being no answer
+there either. Nothing is cached between presses.
+
+Three shapes are each target's own:
+
+- **Session candidates filter on `Mode`, never `State`.** `attach` offers interactive sessions only —
+  its liveness check is tmux-only, so a headless name could never attach — `send` and `interrupt`
+  headless only, mirroring their own rejection of an interactive target, and `status` and `end` both
+  kinds. A **non-running** interactive session is still offered at `attach`, whose poll exists
+  precisely for a session that is coming back ([sessions/attach.md](sessions/attach.md)); it is the
+  tree's **only** labelled candidate, carrying `stopped - attach waits up to 10s for it to come back`
+  in cobra's `name\tdescription` form so the poll cost is visible before the name is chosen.
+- **`kc cexec`'s list is a hint, not the reachability contract.** It offers the activation map's keys,
+  and that map is where reachability is decided ([cexec.md](cexec.md)) — but completion never becomes
+  validation: `cexec` declares no `ValidArgs`, and a name it did not offer reaches the grammar exactly
+  as it did before. The function also counts its own positionals, `DisableFlagParsing` leaving the
+  argv unstripped, and offers containers for the first one only.
+- **`--project` completes the comma-list form as well as the single value.** Cobra hands a flag's
+  function the whole untokenised word and the generated script then prefix-matches the returned
+  candidates against that same word — so each candidate repeats the commas already typed, and a name
+  already in the word is not offered again.

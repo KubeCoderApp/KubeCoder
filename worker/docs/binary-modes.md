@@ -27,6 +27,12 @@ Bare `kc` prints help; it does **not** serve. There is no `serve` subcommand —
 only through the `worker` invocation name. Conversely the daemon parses no subcommands and prints no
 help: trailing args are ignored.
 
+The argv `dispatch` is handed is authoritative for the command line too, not just for the mode: the
+CLI arm pushes `argv[1:]` into cobra explicitly, because cobra falls back to the process-global
+`os.Args[1:]` for any root it is given none — and the slice pushed is always set and never `nil`,
+`nil` being precisely that fall-back signal. Production is unaffected, `main` passing `os.Args`; what
+it buys is that a test can drive any arm, cobra's included, from an argv it composed.
+
 ## Why argv[0] selects the mode (D125)
 
 One image file has to be four things, and each role wants its own name: the controller launches

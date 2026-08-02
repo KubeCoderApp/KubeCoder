@@ -66,8 +66,9 @@ and 10 s is **under** the worker's 20 s keepalive — structurally defeating the
 `StreamResponse` uses a **dedicated** `http.Client` with **no total `Timeout`** (`Timeout: 0`) plus a
 context-refreshed **idle deadline** (`streamIdleTimeout`, 30 s > the 20 s heartbeat): every frame — a
 data frame **or** a `: keepalive` comment — resets the deadline, so a quiet-but-alive stream survives
-indefinitely and only a genuinely stalled connection (no bytes past the deadline) fails. The buffered
-verbs keep the shared 10 s client. This mirrors the controller's dedicated-streaming rule (Task 05).
+indefinitely and only a genuinely stalled connection (no bytes past the deadline) fails. The headless
+drive verbs keep the shared 10 s client. This mirrors the controller's dedicated-streaming rule
+(Task 05).
 
 The invariant is regression-pinned two ways: a **positive** test drives the real consumer against a
 server that trickles heartbeats and delivers the result **past 10 s wall-clock** (a buggy shared client
