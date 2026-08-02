@@ -77,12 +77,39 @@ def test_admission_excludes_own_slot(
     service.check_admission(exclude_env_id="e-run0")
 
 
-def test_admission_no_limit_configured_admits(
+def test_admission_refuses_an_uncapped_node(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # D140 — the gate fails closed: no `maxEnvironments` entry for the resolved node is a
+    # misconfiguration, not a licence to admit. It refuses even with nothing running, and the
+    # problem names the node and points at the entry to add; it carries NO cap numbers, so the
+    # bot's "at capacity (n/m)" line degrades to title + detail (render.py's three-key guard).
     config = config.model_copy(update={"nodes": {}})  # no cap for the node
-    service = _service(config, settings, metadata_store, running=5)
-    service.check_admission()  # nothing configured → admit (warns)
+    service = _service(config, settings, metadata_store, running=0)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    problem = exc.value.problem
+    assert problem.status == 409
+    assert problem.type == "admission-blocked"
+    assert "srvk8s4" in problem.title
+    assert problem.detail is not None
+    assert "maxEnvironments" in problem.detail
+    extra = problem.model_dump(by_alias=True)
+    assert extra["node"] == "srvk8s4"
+    assert "runningEnvironments" not in extra
+    assert "maxEnvironments" not in extra
+
+
+def test_admission_refuses_an_uncapped_node_even_when_excluding_own_slot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # /start and /reset pass their own env id; the uncapped refusal is about the config, not the
+    # count, so the exclusion cannot buy a way past it.
+    config = config.model_copy(update={"nodes": {}})
+    service = _service(config, settings, metadata_store, running=1)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission(exclude_env_id="e-run0")
+    assert exc.value.problem.status == 409
 
 
 def test_target_node_unmatched_raises(

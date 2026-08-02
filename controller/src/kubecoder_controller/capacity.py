@@ -9,6 +9,12 @@ satisfy the configured env placement). On create/start the gate blocks when the 
 runs ``maxEnvironments`` (counting ``provisioning|starting|running`` —
 ``EnvStatus.counts_against_admission``), returning ``409 admission-blocked``.
 
+The gate **fails closed** (D140): a target node carrying no ``maxEnvironments`` entry at all — a
+node-key typo, a node rename, a second labelled node — is refused with that same
+``409 admission-blocked``, naming the uncapped node so the operator adds its entry. Admitting there
+would leave the only capacity governor silently disabled, which reads as protection while providing
+none.
+
 ``/capacity`` reports **measured** memory beside the gate (D190): the node's allocatable and its
 whole-node usage (``NodeMetrics``), each env pod's usage (``PodMetrics``), and the committed
 figures — the sum of every container's memory limit in each env's live pod spec, dev container plus
@@ -20,7 +26,6 @@ usage fields degrade to ``null`` and the rest of the view still answers; the cor
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from kubecoder_contracts import CapacityEnvironment, CapacityView, ProblemType
@@ -32,8 +37,6 @@ from .live import _get
 from .naming import pod_name
 from .quantity import format_quantity, parse_quantity
 from .store import EnvironmentStore
-
-logger = logging.getLogger(__name__)
 
 
 def _pod_committed_bytes(pod: Any) -> int:
@@ -109,13 +112,27 @@ class CapacityService:
 
     def check_admission(self, *, exclude_env_id: str | None = None) -> None:
         """Raise ``409 admission-blocked`` if the target node is already at its configured
-        environment cap. ``exclude_env_id`` excludes an env's own slot (so ``/start`` of an
-        already-counted env doesn't double-count)."""
+        environment cap, or carries no cap at all (D140 — the gate fails closed).
+        ``exclude_env_id`` excludes an env's own slot (so ``/start`` of an already-counted env
+        doesn't double-count)."""
         node = self.target_node()
         limit = self._config.nodes.get(node)
         if limit is None:
-            logger.warning("no maxEnvironments configured for node %s; admitting", node)
-            return
+            raise ProblemException(
+                409,
+                ProblemType.admission_blocked,
+                f"node {node} has no environment limit configured",
+                detail=(
+                    f"The controller config's nodes map carries no maxEnvironments entry for "
+                    f"{node}, so the admission gate cannot bound it and refuses rather than "
+                    f"admitting unbounded environments. Add "
+                    f"controllerConfig.nodes.{node}.maxEnvironments to the chart values and "
+                    f"redeploy."
+                ),
+                # No cap numbers to carry — the detail is what carries the meaning here, and the
+                # bot's "Node X is at capacity (n/m)" line needs all three keys to render.
+                extensions={"node": node},
+            )
         running = self._running_count_on(node, exclude_env_id=exclude_env_id)
         if running >= limit.max_environments:
             raise ProblemException(
