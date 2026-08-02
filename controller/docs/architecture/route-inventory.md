@@ -34,7 +34,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `POST /environments/{envId}/start` | bring the pod back up under the existing folder | operator | `200` if already running, else `202` |
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
 | `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only | operator | `202` |
-| `POST /environments/{envId}/sync` | fast-forward the repos and apply manifest deltas | operator · env `sync` | `200` `SyncResult` |
+| `POST /environments/{envId}/sync` | clone what the manifest declares and is missing, and report (or apply) what needs a pod restart | operator · env `sync` | `200` `SyncResult` |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
 
