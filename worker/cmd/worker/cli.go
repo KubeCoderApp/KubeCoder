@@ -365,7 +365,7 @@ func newSessionListCmd() *cobra.Command {
 
 // newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
 // and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
-// into the request (the worker's ResolveLaunchCwd validates --cwd, not the CLI). The repeatable
+// into the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable
 // -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token is a
 // usage error (exit 2) raised in the CLI layer BEFORE any request/network (the env-sync usage-2
 // precedent). It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
@@ -388,7 +388,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("cwd", "", "launch directory (no CLI validation; the worker resolves it by D091's rule, with no launch-time fallback — a missing directory fails the spawn)")
+	cmd.Flags().String("cwd", "", "launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)")
 	cmd.Flags().String("resume", "", "resume a prior session by its sessionId")
 	cmd.Flags().String("agent", "", "the agent to drive")
 	cmd.Flags().String("model", "", "the model to drive")

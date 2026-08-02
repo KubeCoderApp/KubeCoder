@@ -16,7 +16,7 @@ synchronous path.
 - **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]…`**
   — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
   the create request and set **only when changed** (an unset flag stays nil → the worker's env default);
-  `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it (D091). `--agent`/`--model` are
+  `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it. `--agent`/`--model` are
   load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is here for parity.
   `-e`/`--env` is a **repeatable** `StringArray` (never comma-split — a VALUE may contain `,` or `=`)
   passing env vars through to the spawned `claude`. It is **unrestricted** (no NAME allow/denylist); a
