@@ -14,8 +14,9 @@ scope.
 ## Where it runs
 
 Interactively by default — the operator settles step 3's judgment calls in-session. It also runs
-wholesale in a dispatched sub-agent (the survey fan-out below nests fine) — `/dev:run-slice`'s
-close-out uses this. Without an operator present, step 3's non-obvious calls are not yours to
+wholesale in a dispatched sub-agent (the survey fan-out below nests fine). Nothing in the slice
+workflow dispatches it: a slice's own docs are the run loop's doc phase, and this is the bulk
+sweep alongside it. Without an operator present, step 3's non-obvious calls are not yours to
 settle: leave those docs untouched and return the open questions in your hand-back.
 
 ## Read first

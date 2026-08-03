@@ -75,14 +75,13 @@ sessions, so re-read it immediately before editing. Ids are never renumbered and
 
 ## Maintenance — it follows authorship
 
-Whoever authors or changes a decision or a design convention owns reflecting it into the docs. In
-practice:
+A slice's docs are written from what it shipped, not from what it intended. In practice:
 
-- **`/plan-slice`** is the primary keeper. The planning session already records the decisions a
-  slice makes; recording one includes putting its rationale in the right topic doc and adding (or
-  updating) its row in the decision index. Same act, one more output.
-- **`/run-slice`** verifies at close-out that the docs match what was actually built, and reconciles
-  if the implementation diverged from the authored decision.
+- **The run loop's doc phase** is the primary keeper — one writer, after the test phase, working
+  from the whole slice's diff ([slice-doc-plan.md](operations/slice-doc-plan.md)). It updates every
+  affected topic doc and lands a decision the slice established in its owning doc, with the row in
+  the decision index. Neither `/plan-slice` nor `/run-slice`'s close-out does doc work: the plan
+  carries no doc content by rule, and the session escalates rather than absorbing.
 - **`/update-docs`** seeds a scope from nothing and reconciles drift in bulk — on demand, or with a
   hint to focus. It is how a scope is swept for staleness.
 
