@@ -62,7 +62,7 @@ error the orchestrator diagnoses).
 | `gate_red` | – | the gate stayed red through the executor fix cap, or at merge |
 | `consult_bail` | – | any consult chose `bail` |
 | `devlock_timeout` | – | the dev occupancy lease stayed held past the wait cap |
-| `timeout` | – | the gate or an agent session exceeded its limit |
+| `timeout` | – | the gate exceeded its limit, or an agent session did with no usable verdict on disk |
 | `protocol_failure` | – | a git command failed, an agent left uncommitted changes, a consult chose an unoffered action, the worktree was dirty at merge, an agent committed the driver's run record onto the phase branch, or a `CLAUDE.md` procedure-doc pointer is missing |
 
 Exit codes: **0** slice complete · **3** error bail · **4** operator question · **2** usage or
@@ -85,6 +85,13 @@ instead of a fresh dispatch. A reattached round keeps the round number its inter
 ran under, so caps do not re-fire and counters do not double-advance.
 
 Two things are deliberately never reattached: **consults**, which are cheap and whose action
-vocabulary may have changed, and **timed-out sessions**, whose `in_flight` record is cleared
-before the bail — a stuck agent is a problem to surface, not to continue. The devlock is
-in-process (`flock`), so a crash releases it by construction.
+vocabulary may have changed, and **timed-out sessions**, whose `in_flight` record is cleared as
+soon as the timeout fires — a stuck agent is a problem to surface, not to continue.
+
+A timeout reads the verdict file before it bails, though. Every dispatch unlinks that file first,
+so one present when the timeout fires was written by this round: the agent finished its work,
+committed it, and the turn wedged afterwards. The driver takes that verdict and counts the round
+normally rather than discarding work already on disk — and because the verdict is the last step of
+every role's protocol, a salvaged round is a complete one. The bail fires only when the verdict is
+missing or unparseable. The devlock is in-process (`flock`), so a crash releases it by
+construction.

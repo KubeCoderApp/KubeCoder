@@ -214,6 +214,9 @@ class SpawningLoop(ScriptedLoop):
             on_session(result.session_id)
         if payload is TIMED_OUT:
             raise subprocess.TimeoutExpired("kc", timeout)
+        if isinstance(payload, tuple) and payload[0] is TIMED_OUT:
+            verdict_path.write_text(json.dumps(payload[1]))
+            raise subprocess.TimeoutExpired("kc", timeout)
         if isinstance(payload, str):
             result.result_text = payload
             return 1, result
@@ -227,6 +230,12 @@ class SpawningLoop(ScriptedLoop):
 SESSION_LIMIT_TEXT = ("You've hit your session limit · resets 10:10pm "
                       "(Europe/Amsterdam)")
 TIMED_OUT = object()   # a script step whose session never returns
+
+
+def timed_out_after(verdict):
+    """A script step whose session wrote its verdict and *then* wedged: the
+    turn never returns, but the work and the verdict are already on disk."""
+    return (TIMED_OUT, verdict)
 
 
 def phase_section(pid, title, target=PROJECT, done=False, body=""):
@@ -1410,6 +1419,34 @@ def test_timed_out_session_bails_without_reattach():
         assert bail["reason"] == "timeout"
         state = load_state(slice_dir)
         assert state["in_flight"] is None, "a stuck session never reattaches"
+
+
+def test_timed_out_session_keeps_a_verdict_it_had_already_written():
+    """The turn wedged after the agent finished: the verdict on disk is this
+    round's (every dispatch unlinks it first), so the round counts rather
+    than throwing away work that is already committed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            ("code-writer", timed_out_after({"outcome": "done",
+                                             "summary": "built, then wedged"})),
+            ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
+            ("consult", {"outcome": "complete", "summary": "done"}),
+            ("test-agent", {"outcome": "clean", "summary": "ok"}),
+            ("doc-writer", {"outcome": "done", "summary": "ok"}),
+        ]
+        r = SpawningLoop(slice_dir, script, repo_root=repo)
+        nudges = []
+        r._nudge = lambda prompt, cwd, sid, label: nudges.append(prompt)
+        with patched(run_loop, run_kc_session=r.run_kc_session):
+            assert run_to_exit(r) == 0
+        assert not r.script, "the salvaged round was re-dispatched"
+        assert not nudges, "a complete verdict needs no nudge"
+        assert not (slice_dir / "bailout.json").exists()
+        state = load_state(slice_dir)
+        assert state["in_flight"] is None, "a stuck session never reattaches"
+        assert ("code-writer", "done") in [
+            (h["role"], h["outcome"]) for h in state["history"]]
 
 
 # -- resume / reattach --------------------------------------------------------

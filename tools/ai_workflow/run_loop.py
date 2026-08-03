@@ -1430,10 +1430,22 @@ class RunLoop:
                 # A timed-out session is stuck, not crashed — never reattach.
                 self.state["in_flight"] = None
                 self._save_state()
-                raise Bailout(
-                    "timeout", phase=phase_id,
-                    details=f"{role} exceeded {TIMEOUTS[role]}s",
-                ) from None
+                # The verdict file is unlinked at every dispatch, so one
+                # present now was written by this round — the agent finished
+                # its work and the turn wedged after. Salvage it; the round
+                # is only lost when the verdict is missing or unparseable.
+                verdict = _read_json(verdict_path)
+                if not _valid(verdict):
+                    raise Bailout(
+                        "timeout", phase=phase_id,
+                        details=f"{role} exceeded {TIMEOUTS[role]}s",
+                    ) from None
+                self.log(f"{label} timed out after {TIMEOUTS[role]}s, but had "
+                         f"already written {verdict_path.name} — salvaged")
+                duration_s = TIMEOUTS[role]
+                session_id = resume_session
+                returncode = 0
+                break
             duration_s = int(time.monotonic() - t0)
 
             session_id = result.session_id
