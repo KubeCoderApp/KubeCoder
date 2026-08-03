@@ -11,6 +11,12 @@
     },
     {
       "path": "../KubeCoderConfig"
+    },
+    {
+      "path": "../DockerImages"
+    },
+    {
+      "path": "../AIWorkflow"
     }
   ]
 }
