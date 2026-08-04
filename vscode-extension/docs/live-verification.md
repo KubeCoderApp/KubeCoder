@@ -4,7 +4,7 @@ Some of this extension's behaviour lives inside the VS Code host and **cannot** 
 `node --test`. It is live-verification only and needs the operator's live-cluster check. Do not
 claim any of it as sandbox-verified.
 
-The general boundary (LV-03): real `createTerminal`, the sparkle icon, focus over the tunnel, the
+The general boundary: real `createTerminal`, the sparkle icon, focus over the tunnel, the
 `shellPath` launch actually starting `kc session attach`, real palette entries appearing under `F1`,
 real notifications and their buttons, and the serialization plus per-create re-read behaving under a
 live reload. Below are the residuals specific enough to be worth naming, each with the check that
@@ -63,6 +63,10 @@ The routing, the guard set, the reports and the starter manifest's text are all 
 - that the entries **appear** under `F1` as `KubeCoder: …` and reach their handlers — a contributed
   id binds to a registered one only in a running host, and a mismatch shows up as an entry that does
   nothing, not as an error;
+- that the command line **reaches the shell intact**. These verbs are the one surface that still
+  types into a panel rather than launching it (`runShellCommand`), so `sendText` hands the line to a
+  shell VS Code has only just started and the host queues it until that shell is ready. Whether the
+  queue holds across a remote tunnel is the host's, and no fake `Terminal` reaches it;
 - that the absent-manifest **notification** renders with its `Create project.yaml` button, and that
   the host hands the press back as that button's own label;
 - that accepting really **lands the file** at `<primary repo>/.kubecoder/project.yaml` and
@@ -74,7 +78,8 @@ The routing, the guard set, the reports and the starter manifest's text are all 
 Project** — the notification must name that repo's path; dismiss it and confirm no file appeared;
 re-run and press the button, and the created file must open in the editor at that path. Then run
 **KubeCoder: Project Info**, which is ungated, and confirm it reports the primary repo rather than
-some other directory.
+some other directory — and that its line sits in the panel's scrollback exactly once, whole and
+executed, which is where a dropped or mangled `sendText` would show.
 
 ## The window title
 
@@ -93,7 +98,7 @@ three things sit entirely inside the host:
 table in [window-title.md](window-title.md), then `kc env rename` the live env and watch the title
 change without touching the window.
 
-## Window-id routing (LV-01)
+## Window-id routing
 
 The unit tests cover the predicate, the frame projection and the declaration, but **not** the
 premises underneath them: that each window runs its own extension host, and that the

@@ -58,8 +58,9 @@ one line per doc — read the entry for the area you are changing.
   header, the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
 - [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns
   (pure-module, localhost-http, real-directory) with what each suite actually pins.
-- [live-verification.md](live-verification.md) — the five residuals only a live env can prove, and
-  the operator check that settles each.
+- [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
+  identity and launch, the `kc project` entries, the window title, window-id routing, the warning
+  surface), each with the operator check that settles it.
 
 ## Maintaining this index
 

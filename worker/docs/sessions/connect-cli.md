@@ -131,7 +131,7 @@ Every external effect is an injectable seam (`Deps`) — the localhost client, t
 writers, the tmux-attach exec, the TTY detector, and the attached-session query — so the
 routing/keymap/empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or
 network. Alt-screen entry itself is a program option rather than model state, so it is signed off on
-a real terminal (LV-01), never asserted in the sandbox.
+a real terminal, never asserted in the sandbox.
 
 ### The Reconnect tab
 
