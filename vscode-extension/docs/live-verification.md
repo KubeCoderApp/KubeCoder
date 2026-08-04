@@ -50,8 +50,8 @@ Everything downstream of `createTerminal` belongs to the host. Five things are o
 - that the two command-panel launch models behave as they are meant to, since neither is pinnable
   under `node --test` — both are properties of what VS Code does with a terminal:
     - **Start Claude Session dies with its session.** Leave the session, or cancel out of the
-      picker, and the tab must close rather than drop you at a prompt. This is the operator ruling
-      that replaced the shell slice 107 shipped, and the reason the entry exists at all.
+      picker, and the tab must close rather than drop you at a prompt in a panel you did not ask
+      for — the whole reason the entry launches its command instead of typing it.
     - **A `kc project` panel outlives its command.** Run a failing **KubeCoder: Build Project** and
       the panel must still be there with the output in it.
 
