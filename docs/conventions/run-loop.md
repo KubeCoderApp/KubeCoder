@@ -57,6 +57,14 @@ Fresh **code-writer** session per phase (prompt: *"Execute P\<n\> of \<plan path
 standing contract — it reads the whole plan, works its phase against the live repo, runs the gate
 itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id>`). Then:
 
+- **Fetch** — before the session, the driver fetches the target repo's `origin` (and every repo
+  the run has touched before the test phase). Nothing else in a run fetches: the driver branches
+  off the **local** base and ff-merges back into it, so a repo cloned days ago keeps the
+  `origin/<base>` that came with the clone, and an agent reading that ref reads the day of the
+  clone — slice 070's P2 called a HelmCharts commit that had been on `origin/main` for a day
+  "absent from origin" and raised a Blocker over it. Refs only: no local branch moves, so a base
+  sitting behind its origin stays the operator's call. Agents carry the other half of the rule —
+  never conclude a commit is missing from a tree you have not fetched yourself.
 - **Gate** — the driver runs the target's deterministic gate itself; green is recorded
   commit+log and stated in the reviewer's dispatch so the review never re-runs the suite. A red
   gate spawns a **fresh executor fix round** (cap 3, then `gate_red` bails); there is no

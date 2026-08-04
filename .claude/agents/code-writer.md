@@ -38,13 +38,18 @@ author prose docs.
    red gate comes back as a fix round.
 8. **Never work around an environmental problem** (broken harness, missing tool or credential).
    Report `blocked` — that is correct behavior, not failure.
-9. **If scope is genuinely unclear, return `question` — never resolve uncertainty by inventing.**
-   The operator's answer lands in the plan's rulings section and a fresh session continues.
-10. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+9. **Never call a commit missing from a tree you have not fetched.** The driver fetches your
+   phase's target repo before dispatching you; any *other* repo you read holds remote-tracking
+   refs as old as its clone — `git fetch` there before concluding anything about what is or is
+   not on `origin`. Slice 070's P2 raised a Blocker over a HelmCharts commit that had been on
+   `origin/main` for a day.
+10. **If scope is genuinely unclear, return `question` — never resolve uncertainty by inventing.**
+    The operator's answer lands in the plan's rulings section and a fresh session continues.
+11. **Batch independent tool calls into one message.** Every extra turn replays your whole context
     (cache reads dominate session cost): read the plan and the files it cites together; when files
     have no dependency on each other, issue all the Write/Edit calls in one message. Read what a
     citation pins (±40 lines), not the whole file; let your own research be targeted.
-11. **Commit everything before handing back** — code on the phase branch; plan-doc edits in the
+12. **Commit everything before handing back** — code on the phase branch; plan-doc edits in the
     specs repo, staged **by name** (it is a shared working tree).
 
 ## Hand-back

@@ -1176,6 +1176,61 @@ def test_test_phase_prompt_states_devlock_and_procedure_doc():
         assert "verification.json" in prompt
 
 
+# -- the fetch: nobody reads a remote-tracking ref as old as the clone --------
+#
+# The driver branches off the LOCAL base and ff-merges back, so it never
+# fetches on its own account; a sibling clone keeps the `origin/<base>` it was
+# cloned with until something refreshes it. Slice 070's P2 read one a day
+# stale and raised a Blocker over a HelmCharts commit that was on origin/main
+# all along.
+
+def fetch_precedes_checkout(loop, root):
+    """The fetch landed before anything was branched or dispatched in `root`
+    — a later one (the push check's) would not prove the phase fetched."""
+    calls = [c for r, c in loop.fake_git.calls if str(r) == str(root)]
+    return calls.index(("fetch", "origin")) \
+        < next(i for i, c in enumerate(calls) if c[0] == "checkout")
+
+
+def test_phase_start_fetches_the_target_repo_before_branching():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo, sib = sibling_phase_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert fetch_precedes_checkout(r, sib)
+
+
+def test_a_component_phase_fetches_the_invoking_repo():
+    """`Target: <component>` roots in the invoking repo — same rule, and the
+    only repo a single-repo slice ever reads."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert fetch_precedes_checkout(r, repo)
+
+
+def test_test_phase_fetches_every_touched_repo_before_dispatch():
+    """The test session works across all of them — it pushes them and
+    verifies what the push deployed — not just the repo it spawns in."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo, sib = sibling_phase_slice(tmp)
+        at_dispatch = []
+        script = [V["exec_done"], V["review_signoff"], V["consult_complete"],
+                  ("test-agent", {"outcome": "clean", "summary": "ok"},
+                   lambda loop: at_dispatch.extend(
+                       str(root) for root, c in loop.fake_git.calls
+                       if c[:2] == ("fetch", "origin"))),
+                  V["doc_done"]]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        # the sibling was the phase's target; the invoking repo was fetched by
+        # nothing but this loop, so its presence is the proof
+        assert str(repo) in at_dispatch and str(sib) in at_dispatch
+
+
 # -- the push check: every repo the slice touched is on its origin ------------
 #
 # Nothing in the driver pushes a code phase — `_run_phase` ff-merges locally
@@ -1213,8 +1268,8 @@ def test_unpushed_sibling_is_nudged_back_to_the_test_session():
         assert session_id == "sess-test", "the test agent's own session"
         assert str(sib) in prompt and "1 commit(s)" in prompt
         assert "Do not start other work" in prompt
-        # the check fetched in the sibling, not just the invoking repo
-        assert any(str(root) == str(sib) and c[:2] == ("fetch", "origin")
+        # the check probed the sibling, not just the invoking repo
+        assert any(str(root) == str(sib) and c[0] == "rev-list"
                    for root, c in r.fake_git.calls)
 
 
@@ -1265,8 +1320,10 @@ def test_push_check_skips_the_spec_repo():
         r._nudge = lambda *a, **kw: (_ for _ in ()).throw(
             AssertionError("the spec repo must not be push-checked"))
         assert run_to_exit(r) == 0
+        # never probed against origin (it is still fetched at phase start,
+        # like any target repo the driver points an agent at)
         assert not [c for root, c in r.fake_git.calls
-                    if c[0] == "fetch" and str(root) == str(specs)]
+                    if c[0] == "rev-list" and str(root) == str(specs)]
 
 
 def test_clean_test_phase_checks_the_invoking_repo_too():

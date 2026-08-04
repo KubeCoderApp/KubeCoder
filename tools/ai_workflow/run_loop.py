@@ -6,11 +6,14 @@ docs/conventions/run-loop.md — the canonical contract). The plan
 (<slice>/plan.md) holds phases as `### P<id> — <title>` headings, each opening
 with a `Target:` line naming a `kc project list` component or a sibling repo.
 Document order is authoritative; ids are labels. Per unfinished phase, in
-order: branch → executor session (fresh code-writer) → deterministic gate
-(red spawns a fresh executor fix round, capped) → code-reviewer loop (round
-1's fix is automatic; from round 2 a consult funds each further round against
-a bar that rises per round; backstop cap) → gate-checked ff-merge → the
-driver stamps `✅ DONE <date>` on the phase heading. Only the driver stamps.
+order: fetch the target repo (nothing else in a run refreshes a
+remote-tracking ref, so an unfetched clone dates an agent's read of
+`origin/<base>` to the day it was cloned) → branch → executor session (fresh
+code-writer) → deterministic gate (red spawns a fresh executor fix round,
+capped) → code-reviewer loop (round 1's fix is automatic; from round 2 a
+consult funds each further round against a bar that rises per round; backstop
+cap) → gate-checked ff-merge → the driver stamps `✅ DONE <date>` on the phase
+heading. Only the driver stamps.
 
 After the last phase: a completion consult (may append phases — the loop
 picks them up), then the test phase ("read the slice-testing-strategy doc and
@@ -1223,6 +1226,33 @@ class RunLoop:
                           "resume.",
             )
 
+    def _fetch_origin(self, root: Path) -> None:
+        """Refresh a repo's remote-tracking refs — run before an agent is
+        pointed at that repo, and before the driver reads `origin/<base>`
+        itself.
+
+        Nothing else in a run fetches: the driver branches off the LOCAL base
+        branch and ff-merges back into it, so a repo cloned days ago keeps
+        whatever `origin/<base>` came with the clone, and an agent reading
+        that ref reads the day of the clone. Slice 070's P2 called a
+        HelmCharts commit that had been on `origin/main` for a day "absent
+        from origin" and raised a Blocker over it. Refs only — no local branch
+        moves, so a base sitting behind its origin stays the operator's
+        call."""
+        self.git("fetch", "origin", root=root)
+
+    def _touched_roots(self) -> list[tuple[Path, str]]:
+        """Every repo this slice has touched, with the base branch it was
+        recorded at. `state["bases"]` is the run's own record of what the
+        slice touched — better input than a re-parse of the plan's `Target:`
+        lines. The spec repo is left out: its commits are the slice's own
+        record, they land at close-out, and nothing deploys from them."""
+        spec_root = spec_root_for(self.slice_dir)
+        spec_root = spec_root.resolve() if spec_root else None
+        return [(Path(key), base)
+                for key, base in sorted(self.state["bases"].items())
+                if spec_root is None or Path(key).resolve() != spec_root]
+
     def _base_branch(self, root: Path) -> str:
         """The base branch of a target repo, recorded the first time the loop
         touches that repo (the invoking repo is recorded at init)."""
@@ -1719,6 +1749,7 @@ class RunLoop:
 
         self.log(f"[P{phase_id}] start (target={target.name}, "
                  f"branch={branch}, root={root})")
+        self._fetch_origin(root)
 
         # Branch setup (fresh or resume).
         existing = self.git("branch", "--list", branch, root=root)
@@ -2106,6 +2137,11 @@ class RunLoop:
                 details=f"CLAUDE.md has no `{TEST_PLAN_LABEL}:` pointer — "
                         "the test phase has no procedure doc to execute")
         base = self._base_branch(self.repo_root)
+        # The test session works across every repo the slice touched — it
+        # pushes them and verifies what the push deployed — so all of them
+        # are refreshed, not just the one it spawns in.
+        for root, _ in self._touched_roots():
+            self._fetch_origin(root)
         verdict_path = self.slice_dir / f"test_phase_result_r{r}.json"
         verdict, session = self._spawn(
             "test-agent",
@@ -2137,24 +2173,13 @@ class RunLoop:
     def _unpushed_roots(self) -> list[str]:
         """Every repo this slice touched whose base branch holds commits
         `origin` does not, one description each — the driver's check that the
-        test phase pushed what the slice committed.
-
-        `state["bases"]` maps every touched repo to its base branch, so the
-        sibling repos come out of the run's own record rather than a re-parse
-        of the plan's `Target:` lines. The spec repo is not one of them: its
-        commits are the slice's own record and land at close-out, and nothing
-        deploys from them."""
-        spec_root = spec_root_for(self.slice_dir)
-        spec_root = spec_root.resolve() if spec_root else None
+        test phase pushed what the slice committed."""
         unpushed = []
-        for key, base in sorted(self.state["bases"].items()):
-            root = Path(key)
-            if spec_root is not None and root.resolve() == spec_root:
-                continue
-            # The fetch is checked: a stale remote-tracking ref would report
-            # pushed work as missing, and the doc landing's own fetch would
-            # fail moments later anyway.
-            self.git("fetch", "origin", base, root=root)
+        for root, base in self._touched_roots():
+            # Re-fetched here rather than trusted from the test phase's
+            # dispatch: that session has been pushing since. A stale ref
+            # would report pushed work as missing.
+            self._fetch_origin(root)
             if not self.git("rev-parse", "--verify", "--quiet",
                             f"origin/{base}", root=root, check=False):
                 unpushed.append(f"{root}: no origin/{base} at all")
