@@ -84,6 +84,15 @@ itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id
   inode; it releases on crash); under that hold pushing and rolling dev for verification is
   pre-authorized — the lock *is* the coordination. prd stays operator-gated. Blocking findings
   come back as appended phases; sub-bar findings as cards; `verification.json` is checked off.
+- **The push check** — nothing in the driver pushes a code phase (`_run_phase` ff-merges into the
+  base branch locally, primary repo and siblings alike), so pushing what the slice committed is
+  the test phase's job. Before the doc phase the driver verifies it happened: for every repo in
+  `state.json`'s `bases` — the run's own record of what the slice touched, the spec repo excluded
+  — it fetches and compares `origin/<base>..<base>`. A repo left behind nudges the test agent's
+  session (cap 2), then bails `unpushed`. The driver **checks rather than pushes**: a multi-repo
+  slice may need an order only the agent running the verification knows. A reviewed-but-unpushed
+  sibling commit otherwise never reaches the deploy it was meant for — slice 125's HelmCharts
+  commit crash-looped the dev controller exactly that way.
 - **Doc phase** — after test-complete: one `doc-writer` session told to read the slice-doc-plan
   doc (`CLAUDE.md`'s `Slice doc plan:` pointer) and execute it — diff-based over the whole
   slice, single pass, manual + dev docs together, on its own branch, **never pushing**. The

@@ -63,6 +63,7 @@ error the orchestrator diagnoses).
 | `consult_bail` | – | any consult chose `bail` |
 | `devlock_timeout` | – | the dev occupancy lease stayed held past the wait cap |
 | `timeout` | – | the gate exceeded its limit, or an agent session did with no usable verdict on disk |
+| `unpushed` | – | a repo the slice touched was still behind `origin/<base>` after the test phase and its push nudges |
 | `protocol_failure` | – | a git command failed, an agent left uncommitted changes, a consult chose an unoffered action, the worktree was dirty at merge, an agent committed the driver's run record onto the phase branch, or a `CLAUDE.md` procedure-doc pointer is missing |
 
 Exit codes: **0** slice complete · **3** error bail · **4** operator question · **2** usage or

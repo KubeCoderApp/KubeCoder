@@ -52,6 +52,8 @@ class FakeGit:
         self.dirty = ""          # what `status --porcelain` reports
         self.dirty_roots = {}    # str(root) → porcelain, overriding `dirty`
         self.branch_files = ""   # what `log --name-only` reports
+        self.unpushed = {}       # str(root) → `rev-list --count` answer
+        self.no_origin = set()   # roots where `origin/<base>` does not exist
 
     def __call__(self, *args, root=None, check=True):
         self.calls.append((root, args))
@@ -59,6 +61,10 @@ class FakeGit:
             return "main"
         if args[0] == "diff" and "--name-only" in args:
             return self.diff_files
+        if args[0] == "rev-list":
+            return self.unpushed.get(str(root), "0")
+        if args[:2] == ("rev-parse", "--verify"):
+            return "" if str(root) in self.no_origin else self.head
         if args[0] == "rev-parse":
             return self.head
         if args[0] == "merge-base":
@@ -1168,6 +1174,111 @@ def test_test_phase_prompt_states_devlock_and_procedure_doc():
         assert "devlock" in prompt and "pre-authorized" in prompt
         assert "prd stays operator-gated" in prompt
         assert "verification.json" in prompt
+
+
+# -- the push check: every repo the slice touched is on its origin ------------
+#
+# Nothing in the driver pushes a code phase — `_run_phase` ff-merges locally
+# in whichever repo the phase targeted — so the push is the test phase's, per
+# its procedure doc. A reviewed-but-unpushed sibling commit never reaches the
+# deploy it was meant for (slice 125's HelmCharts commit crash-looped the dev
+# controller that way), so the driver checks before the doc phase.
+
+def sibling_phase_slice(tmp):
+    """A slice whose one phase targets a sibling repo, so `state["bases"]`
+    carries two roots for the push check to walk."""
+    sib = make_sibling(tmp)
+    slice_dir, repo = make_slice(tmp)
+    (slice_dir / "plan.md").write_text(
+        "# plan\n\n" + phase_section("1", "Chart change", "../Sibling"))
+    return slice_dir, repo, sib
+
+
+def test_unpushed_sibling_is_nudged_back_to_the_test_session():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo, sib = sibling_phase_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r.fake_git.unpushed[str(sib)] = "1"
+        nudges = []
+
+        def fake_nudge(prompt, cwd, session_id, label):
+            nudges.append((session_id, prompt))
+            r.fake_git.unpushed.clear()   # the nudged session pushes
+
+        r._nudge = fake_nudge
+        assert run_to_exit(r) == 0
+        assert len(nudges) == 1
+        session_id, prompt = nudges[0]
+        assert session_id == "sess-test", "the test agent's own session"
+        assert str(sib) in prompt and "1 commit(s)" in prompt
+        assert "Do not start other work" in prompt
+        # the check fetched in the sibling, not just the invoking repo
+        assert any(str(root) == str(sib) and c[:2] == ("fetch", "origin")
+                   for root, c in r.fake_git.calls)
+
+
+def test_still_unpushed_past_the_cap_bails_before_the_doc_phase():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo, sib = sibling_phase_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r.fake_git.unpushed[str(sib)] = "3"
+        nudges = []
+        r._nudge = lambda *a, **kw: nudges.append(a)
+        assert run_to_exit(r) == 3
+        assert len(nudges) == run_loop.PUSH_NUDGE_CAP
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "unpushed" and bail["question"] is False
+        assert str(sib) in bail["details"] and "3 commit(s)" in bail["details"]
+        assert not any(role == "doc-writer" for role, *_ in r.spawned)
+        assert not r.fake_git.mutations("push")
+
+
+def test_a_repo_with_no_origin_branch_at_all_counts_as_unpushed():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo, sib = sibling_phase_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r.fake_git.no_origin.add(str(sib))
+        prompts = []
+
+        def fake_nudge(prompt, cwd, session_id, label):
+            prompts.append(prompt)
+            r.fake_git.no_origin.clear()
+
+        r._nudge = fake_nudge
+        assert run_to_exit(r) == 0
+        assert len(prompts) == 1 and "no origin/main at all" in prompts[0]
+
+
+def test_push_check_skips_the_spec_repo():
+    """The spec repo's commits are the slice's own record — they land at
+    close-out and nothing deploys from them."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir,
+                         [V["exec_done"], V["review_signoff"], *TAIL],
+                         repo_root=repo)
+        specs = specs_phase(slice_dir, tmp)
+        r.fake_git.unpushed[str(specs)] = "4"
+        r._nudge = lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("the spec repo must not be push-checked"))
+        assert run_to_exit(r) == 0
+        assert not [c for root, c in r.fake_git.calls
+                    if c[0] == "fetch" and str(root) == str(specs)]
+
+
+def test_clean_test_phase_checks_the_invoking_repo_too():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], *TAIL]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        r.fake_git.unpushed[str(repo)] = "2"
+        r._nudge = lambda *a, **kw: None
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "unpushed" and str(repo) in bail["details"]
 
 
 def test_doc_phase_prompt_states_diff_range_and_doc():

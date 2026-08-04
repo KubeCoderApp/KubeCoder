@@ -15,11 +15,13 @@ driver stamps `✅ DONE <date>` on the phase heading. Only the driver stamps.
 After the last phase: a completion consult (may append phases — the loop
 picks them up), then the test phase ("read the slice-testing-strategy doc and
 execute" — the driver holds the devlock; under that hold pushing and rolling
-dev for verification is pre-authorized), then the doc phase ("read the
-slice-doc-plan doc and execute", diff-based, single writer). Phases appended
-by the consult or the test phase re-enter the loop through a generation bar:
-the first generation absorbs small in-scope touch-ups, the second appends
-blocking work only, a third pending generation bails to the operator.
+dev for verification is pre-authorized, and a clean pass that left any repo
+the slice touched behind its origin is nudged, capped, then bails), then the
+doc phase ("read the slice-doc-plan doc and execute", diff-based, single
+writer). Phases appended by the consult or the test phase re-enter the loop
+through a generation bar: the first generation absorbs small in-scope
+touch-ups, the second appends blocking work only, a third pending generation
+bails to the operator.
 
 The plan doc is writable by every agent in the loop — deliberately. The
 driver's job is keeping the shared doc parseable: a parse error, a vanished
@@ -108,6 +110,10 @@ GATE_TIMEOUT = 3600
 NUDGE_TIMEOUT = 900
 
 GATE_FIX_CAP = 3       # executor fix rounds against a red gate, per phase
+# Nudges at the test session over a repo it committed to but never pushed.
+# The driver checks rather than pushes: a slice touching several repos may
+# need an order only the agent running the verification knows.
+PUSH_NUDGE_CAP = 2
 # The review loop's runaway backstop, not its working budget. Round 1's fix
 # is automatic; from round 2 on a funding consult judges every `issues`
 # verdict against a bar that rises each round (_review_bar) BEFORE an
@@ -955,6 +961,19 @@ fail-fast, so the log ends at the FIRST failing statement — there may be
 more behind it. Fix what broke on branch {branch} without weakening any
 gate — mechanical suite breakage may go to the `test-fixer` sub-agent —
 commit, and do not push. Do not start other work.
+"""
+
+PUSH_NUDGE_PROMPT = """\
+The test phase is not done: work this slice committed is not on origin
+(nudge {round} of {cap}) —
+
+{repos}
+
+A reviewed-but-unpushed commit never reaches the deploy it was meant for
+(slice 125's HelmCharts commit crash-looped the dev controller exactly that
+way). Push what is owed, in whatever order these repos need, per your
+procedure doc's push step — wait for the CI build it names, and redo any live
+check the push invalidates. Do not start other work.
 """
 
 CONSULT_PROMPT = """\
@@ -2088,7 +2107,7 @@ class RunLoop:
                         "the test phase has no procedure doc to execute")
         base = self._base_branch(self.repo_root)
         verdict_path = self.slice_dir / f"test_phase_result_r{r}.json"
-        verdict, _ = self._spawn(
+        verdict, session = self._spawn(
             "test-agent",
             TEST_PHASE_PROMPT.format(
                 slice_name=self.slice_name, base_branch=base,
@@ -2103,15 +2122,81 @@ class RunLoop:
         if verdict["outcome"] == "blocked":
             raise Bailout("blocked", details=verdict.get("summary", ""))
         if verdict["outcome"] == "clean":
+            self._assert_pushed(session)
             return False
         # findings → blocking phases were appended
         self._after_session_plan_check()
         if not self._has_unfinished_phase():
             self.log("test phase reported `findings` but appended no phase "
                      "— its cards carry the findings; treating as clean")
+            self._assert_pushed(session)
             return False
         self._spend_generation("the test phase")
         return True
+
+    def _unpushed_roots(self) -> list[str]:
+        """Every repo this slice touched whose base branch holds commits
+        `origin` does not, one description each — the driver's check that the
+        test phase pushed what the slice committed.
+
+        `state["bases"]` maps every touched repo to its base branch, so the
+        sibling repos come out of the run's own record rather than a re-parse
+        of the plan's `Target:` lines. The spec repo is not one of them: its
+        commits are the slice's own record and land at close-out, and nothing
+        deploys from them."""
+        spec_root = spec_root_for(self.slice_dir)
+        spec_root = spec_root.resolve() if spec_root else None
+        unpushed = []
+        for key, base in sorted(self.state["bases"].items()):
+            root = Path(key)
+            if spec_root is not None and root.resolve() == spec_root:
+                continue
+            # The fetch is checked: a stale remote-tracking ref would report
+            # pushed work as missing, and the doc landing's own fetch would
+            # fail moments later anyway.
+            self.git("fetch", "origin", base, root=root)
+            if not self.git("rev-parse", "--verify", "--quiet",
+                            f"origin/{base}", root=root, check=False):
+                unpushed.append(f"{root}: no origin/{base} at all")
+                continue
+            count = self.git("rev-list", "--count", f"origin/{base}..{base}",
+                             root=root)
+            if count not in ("", "0"):
+                unpushed.append(
+                    f"{root}: {count} commit(s) on {base} that "
+                    f"origin/{base} does not have")
+        return unpushed
+
+    def _assert_pushed(self, session: str | None) -> None:
+        """Before the doc phase: every repo the slice touched is on its
+        origin. Nothing in the driver pushes a code phase — `_run_phase`
+        ff-merges locally, primary repo and siblings alike — so the push is
+        the test phase's, per its procedure doc; this is the check that it
+        happened. An unpushed repo nudges that session, capped, then bails
+        (the same shape as the doc gate): the driver never pushes another
+        repo's work itself, because a multi-repo slice may need an order only
+        the agent running the verification knows."""
+        nudges = 0
+        while True:
+            unpushed = self._unpushed_roots()
+            if not unpushed:
+                return
+            self.log("[test-phase] unpushed work: " + "; ".join(unpushed))
+            if nudges >= PUSH_NUDGE_CAP or not session:
+                raise Bailout(
+                    "unpushed",
+                    details="the test phase left this slice's work unpushed"
+                            + (f" after {nudges} nudge(s)" if nudges
+                               else "; no session to nudge")
+                            + " — " + "; ".join(unpushed)
+                            + ". Push it (or resolve why it cannot be "
+                              "pushed), then resume.")
+            nudges += 1
+            self._nudge(
+                PUSH_NUDGE_PROMPT.format(
+                    repos="\n".join(f"- {u}" for u in unpushed),
+                    round=nudges, cap=PUSH_NUDGE_CAP),
+                self.repo_root, session, "[test-phase]")
 
     def _doc_phase(self) -> None:
         """The doc phase, after test-complete: one writer, diff-based over

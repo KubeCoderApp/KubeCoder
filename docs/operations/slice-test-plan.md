@@ -51,6 +51,12 @@ and standalone `terraform`/`ansible-playbook` runs — operator territory, per
    never reaches the deploy it was meant for — slice 125's HelmCharts commit crash-looped the
    dev controller exactly this way.
 
+   **The driver checks this before the doc phase**, over every repo the run recorded as touched
+   (`origin/<base>..<base>`, spec repo excluded): a repo left behind comes back to your session
+   as a nudge — push what is owed, in whatever order the repos need — and past the second nudge
+   the run bails `unpushed` ([run-loop.md](../conventions/run-loop.md)). The order is yours to
+   choose; the driver never pushes for you.
+
 5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
    [deploy-operations.md](deploy-operations.md). The green build rolls `kubecoder@dev`. A red
    build routes per §4 before any live check.
