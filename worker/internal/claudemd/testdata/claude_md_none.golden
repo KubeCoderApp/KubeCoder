@@ -78,8 +78,10 @@ These commands wrap this environment:
   `cexec frontend sh -c 'cd web && npm run build'`.
 
 **`track_build.py`** is on PATH: it waits for a pushed Jenkins build, and the pipeline
-that build triggers, to finish — `track_build.py Org/Repo --hash <sha>`, needs
-`$JENKINS_TOKEN`.
+that build triggers, to finish — `track_build.py <job> --hash <sha>`, needs
+`$JENKINS_TOKEN`. `<job>` is the Jenkins job path (slash-separated per folder), which is
+project-defined and does not follow from the repo name: some jobs are top-level
+(`DockerImages`), others are grouped (`KubeCoder/Build-Main`, `IaC/HelmCharts`).
 
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
 sync and lifecycle — **load the `/kubecoder:kubecoder-env` skill** rather than working
