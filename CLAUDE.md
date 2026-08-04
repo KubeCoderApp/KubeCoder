@@ -36,10 +36,10 @@ lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sess
 right before appending. A parallel session's commit that sweeps up your specs files is an
 accident of the shared tree, not another agent working your change.
 
-**Pushing `main` rolls `kubecoder@dev`; the devlock is the coordination.** Take the spec repo's
-devlock before any push-and-validate cycle (the run loop holds it itself across its test and doc
-phases); under that hold, pushing and rolling dev needs no operator ask. **Deploying to prd
-always requires the operator's explicit green light** — that gate lives in
+**Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
+takes the spec repo's devlock across its test and doc phases and pushes under that hold, so
+nothing outside a run has to arrange it. **Deploying to prd always requires the operator's
+explicit green light** — that gate lives in
 [`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md), with the
 mechanics and hazards.
 
