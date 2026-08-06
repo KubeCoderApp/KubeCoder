@@ -194,11 +194,20 @@ func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	}
 }
 
-// callerStdio points THIS process's stdin, stdout and stderr at pipes and restores them when the
-// test ends. attachExec reads those three globals directly — handing the CALLER's own descriptors to
-// the remote child is the behaviour under test, and the plan.Stdin decision picks between the
-// caller's stdin and /dev/null — so a test caller has to own them. No test in this package runs in
-// parallel, so nothing else is reading them meanwhile.
+// swapStdio points THIS process's stdin, stdout and stderr at the given files for the rest of the
+// test. The production seams read those three globals directly — which descriptors reach the child,
+// and which terminal raw mode and the resize land on, are the behaviour under test — so a test caller
+// has to own them. No test in this package runs in parallel, so nothing else is reading them
+// meanwhile.
+func swapStdio(t *testing.T, in, out, errf *os.File) {
+	t.Helper()
+	old := [3]*os.File{os.Stdin, os.Stdout, os.Stderr}
+	t.Cleanup(func() { os.Stdin, os.Stdout, os.Stderr = old[0], old[1], old[2] })
+	os.Stdin, os.Stdout, os.Stderr = in, out, errf
+}
+
+// callerStdio is that swap onto pipes: the read end the non-terminal seam may hand the child, and the
+// two output streams it must keep separate.
 type callerStdio struct {
 	// in is the read end the child inherits when the plan attaches stdin; the test reads it back
 	// afterwards to see whether the bytes were consumed.
@@ -233,10 +242,8 @@ func redirectStdio(t *testing.T, stdin string) *callerStdio {
 		_ = inW.Close()
 	}()
 
-	oldIn, oldOut, oldErr := os.Stdin, os.Stdout, os.Stderr
-	os.Stdin, os.Stdout, os.Stderr = inR, outW, errW
+	swapStdio(t, inR, outW, errW)
 	t.Cleanup(func() {
-		os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr
 		c.finish()
 		_ = outR.Close()
 		_ = errR.Close()

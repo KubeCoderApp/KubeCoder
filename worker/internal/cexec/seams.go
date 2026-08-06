@@ -189,10 +189,22 @@ func attachTerminal(plan ExecPlan) (execsock.Status, error) {
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
 	defer signal.Stop(winch)
+	// The resize loop touches the pty master on every signal, so it must be OVER before the deferred
+	// session close takes that master away — a loop still running then would be sizing a descriptor the
+	// session has closed, and whatever has since been opened onto its number. This defer is registered
+	// after the one that closes the session, so it runs first.
+	stopResize, resized := make(chan struct{}), make(chan struct{})
+	defer func() { close(stopResize); <-resized }()
 	go func() {
-		for range winch {
-			if r, c := terminalSize(); r > 0 {
-				_ = unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: r, Col: c})
+		defer close(resized)
+		for {
+			select {
+			case <-winch:
+				if r, c := terminalSize(); r > 0 {
+					_ = unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: r, Col: c})
+				}
+			case <-stopResize:
+				return
 			}
 		}
 	}()
