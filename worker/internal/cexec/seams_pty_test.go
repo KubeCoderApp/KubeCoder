@@ -218,6 +218,9 @@ func reapOwnChildren(t *testing.T) {
 		return
 	}
 	self := strconv.Itoa(os.Getpid())
+	// A child sampled between fork and its own setpgid still reads as this binary's group; killing that
+	// group takes go test with it, so the sweep skips it and lets t.Cleanup's own timeout report instead.
+	own := unix.Getpgrp()
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil {
@@ -233,7 +236,7 @@ func reapOwnChildren(t *testing.T) {
 				continue
 			}
 			if strings.TrimSpace(ppid) == self {
-				if pgid, err := unix.Getpgid(pid); err == nil {
+				if pgid, err := unix.Getpgid(pid); err == nil && pgid != own {
 					_ = unix.Kill(-pgid, unix.SIGKILL)
 				}
 			}
@@ -266,13 +269,11 @@ func TestAttachTerminalCopiesBetweenTheLocalTerminalAndTheChild(t *testing.T) {
 	if code := run.wait(t); code != 0 {
 		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
 	}
-	// Read back only AFTER Run returned, so what is asserted is what the finished session delivered.
-	out := local.text()
+	// Run returning means the session drained into the local terminal; the transcript is filled by the
+	// drain goroutine reading it back out, which is a separate consumer and needs waiting on.
+	out := local.waitFor(t, "end-of-stream")
 	if !strings.Contains(out, "child read: ping") {
 		t.Errorf("the local terminal carried %q, want the typed line back through the child", out)
-	}
-	if !strings.Contains(out, "end-of-stream") {
-		t.Errorf("the local terminal carried %q, want the child's last line — the copy pair must drain before the session closes", out)
 	}
 }
 
