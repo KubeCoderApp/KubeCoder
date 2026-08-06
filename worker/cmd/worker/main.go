@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -312,18 +313,21 @@ func run() error {
 	}
 	srv := &http.Server{Addr: fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort), Handler: server.New(rt)}
 	localSrv := &http.Server{Addr: localclient.LocalAddr, Handler: server.NewLocal(rt)}
-	mcpSrv := &http.Server{Addr: mcp.MCPAddr, Handler: mcpHandler}
+	mcpSrv, stopMCPStreams := newMCPServer(mcpHandler)
+	defer stopMCPStreams()
 
 	slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
 	slog.Info("localhost serving", "addr", localclient.LocalAddr)
 	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
-	// drain broadcasts shutdown on both SSE hubs BEFORE the graceful Shutdowns, so the two long-lived
-	// stream handlers (/notifications, /local/sessions/events) end promptly — http.Server.Shutdown
-	// does not cancel their in-flight request contexts, so without this each Shutdown would burn the
-	// full timeout waiting on a parked handler.
+	// drain ends every long-lived stream BEFORE the graceful Shutdowns — http.Server.Shutdown does
+	// not cancel in-flight request contexts, so without this each Shutdown would burn the full
+	// timeout waiting on a parked handler. The two SSE handlers (/notifications,
+	// /local/sessions/events) end on their hubs' broadcast; the MCP listener's standing GET ends on
+	// its own base context (newMCPServer).
 	drain := func() {
 		hub.Shutdown()
 		openHub.Shutdown()
+		stopMCPStreams()
 	}
 	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, drain)
 }
@@ -360,6 +364,23 @@ func establishMachineSettings(cfg *config.Config) {
 	}
 }
 
+// newMCPServer builds the loopback MCP listener on a cancellable base context and returns the
+// cancel that ends every request context on it. The go-sdk's Streamable HTTP handler parks a
+// client's standing GET until THAT request context is cancelled (its hangResponse returns on
+// ctx-cancel, stream completion or session close alone), none of which http.Server.Shutdown does —
+// so without this cancel the MCP Shutdown burns its whole deadline whenever Claude holds the GET
+// open. The cancellation is scoped to this listener: the other two end their streams through their
+// SSE hubs, and a base context shared with them would also cancel in-flight NON-streaming requests,
+// which is what their graceful Shutdown exists to let finish.
+func newMCPServer(h http.Handler) (*http.Server, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &http.Server{
+		Addr:        mcp.MCPAddr,
+		Handler:     h,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}, cancel
+}
+
 // httpServer is the slice of *http.Server serveLoop drives — extracted so the two-server start
 // + graceful-shutdown join + the localhost listener-failure propagation are unit-testable
 // without a real bind (TS-09).
@@ -373,8 +394,8 @@ type httpServer interface {
 // listener is fatal — it is returned (the process exits non-zero), symmetric across all three,
 // so a 127.0.0.1:44556 (localhost) or 127.0.0.1:44557 (MCP) bind/serve failure is OBSERVED at
 // startup rather than silently swallowed until SIGTERM (REQ-28 / slice 004 BND-01). On SIGTERM
-// the registry is flipped+persisted, then drain() broadcasts shutdown on the SSE hubs so the two
-// long-lived stream handlers end promptly, then EACH of the three servers is Shutdown with its OWN
+// the registry is flipped+persisted, then drain() ends the long-lived streams on all three listeners
+// so their handlers return promptly, then EACH of the three servers is Shutdown with its OWN
 // context.WithTimeout(shutdownTimeout) deadline, then it returns cleanly. A fatal-listener path
 // returns BEFORE any of this, so neither the flip nor the drain runs there.
 func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, drain func()) error {
@@ -412,10 +433,10 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	// + the shutdown framing), so it is NOT logged again here; shutdown continues best-effort.
 	_ = flip()
 
-	// Broadcast shutdown on the SSE hubs so the two long-lived stream handlers return + unsubscribe
-	// BEFORE the graceful Shutdowns — otherwise the first Shutdown would block on a parked handler for
-	// the full deadline. Each server then gets its OWN fresh deadline (WK-02): the localhost and MCP
-	// listeners no longer inherit an already-expired context from the control listener's Shutdown.
+	// End the long-lived streams BEFORE the graceful Shutdowns — otherwise a Shutdown would block on
+	// a parked handler for the full deadline. Each server then gets its OWN fresh deadline (WK-02):
+	// the localhost and MCP listeners no longer inherit an already-expired context from the control
+	// listener's Shutdown.
 	drain()
 	gracefulShutdown(srv, "graceful shutdown error")
 	gracefulShutdown(localSrv, "localhost graceful shutdown error")
