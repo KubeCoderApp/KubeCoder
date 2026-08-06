@@ -112,7 +112,8 @@ def test_profile_image_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the profile changed"
 
@@ -131,7 +132,8 @@ def test_memory_value_change_reports_memory() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the memory limit changed"
 
@@ -370,7 +372,8 @@ def test_canonicalisation_equivalent_resources_report_no_delta() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
 
     # the running pod the cluster actually canonicalised to (author-written verbatim)
@@ -399,7 +402,8 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     config2 = _config()
     config2.profiles["claude-dev"].main_container["resources"] = {
@@ -412,7 +416,8 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the profile changed"
 
@@ -978,7 +983,8 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
             Manifest.model_validate(raw),
             "tok",
             "env-abc.self-tok",
-            None, catalog_names=_CATALOG_NAMES,
+            None,
+            catalog_names=_CATALOG_NAMES,
         )
 
     manifest_overrides = {"tools": [{"use": "esp-idf"}]}
@@ -1099,7 +1105,8 @@ def _compose_env(
         Manifest.model_validate(raw),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
 
 
@@ -1473,7 +1480,8 @@ def test_grant_from_the_global_default_equals_the_manifest_grant() -> None:
         Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST)),
         "tok",
         "env-abc.self-tok",
-        None, catalog_names=_CATALOG_NAMES,
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     candidate = _compose(_granted(kubeDevWrite=True))
     assert _running_fp(running).kube_access == frozenset({"kubeconfig", "kubeconfig-dev-write"})

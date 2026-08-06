@@ -207,7 +207,8 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
             Manifest.model_validate(SAMPLE_MANIFEST),
             "tok",
             f"{ENV_ID}.self-tok",
-            None, catalog_names=composer.catalog_names(),
+            None,
+            catalog_names=composer.catalog_names(),
         )
         return composed.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION]
 

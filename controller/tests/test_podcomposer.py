@@ -3823,7 +3823,8 @@ def _compose_kaniko_undeclared(manifest_dict=None):
         ),
         "control-tok",
         f"{ENV_ID}.self-tok",
-        None, catalog_names=composer.catalog_names(),
+        None,
+        catalog_names=composer.catalog_names(),
     )
 
 
