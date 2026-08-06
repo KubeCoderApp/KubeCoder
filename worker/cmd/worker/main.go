@@ -205,6 +205,14 @@ func run() error {
 	// when a name is set and removed when unset, feeding the in-pod shell prompt.
 	establishEnvName(cfg)
 
+	// Point the VS Code Remote server's Machine settings at the fleet-shared file (every startup,
+	// every env pod, NON-fatal and not a gating BuildSteps step, like the env-name file above):
+	// ~/.vscode-server is a per-env overlay, so the link is per-pod state, and it must not hang off
+	// the code-tunnel capability — an env without a tunnel opens with the same shared settings.
+	if err := setup.LinkSharedMachineSettings(cfg); err != nil {
+		slog.Warn("failed to link the shared VS Code Machine settings", "error", err)
+	}
+
 	runner := wexec.OSRunner{}
 	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
 	// started-session report to the localhost surface, the manager folds it into the registry, and

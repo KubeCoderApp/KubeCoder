@@ -34,6 +34,17 @@ const (
 	// it cannot collide with the Remote server's own `~/.vscode-server` data dir nor with the
 	// tunnel's `~/.vscode-cli-shared` auth dir.
 	VscodeServerDirname = ".vscode-cli-servers"
+	// VscodeRemoteDirname is the VS Code Remote server's OWN data dir (~/.vscode-server) — distinct
+	// from both the tunnel CLI's data dir (.vscode-cli-data) and its shared login dir
+	// (.vscode-cli-shared). The controller mounts it as a per-env persistent overlay, so everything
+	// under it is per-env state.
+	VscodeRemoteDirname = ".vscode-server"
+	// MachineSettingsSharedDirname / MachineSettingsSharedFile name the ONE fleet-shared VS Code
+	// Machine-settings file. It sits in the shared ZFS home exactly as the tunnel's shared login
+	// does, so it must NEVER become a controller overlay dir — an overlay would make it per-env and
+	// defeat the sharing.
+	MachineSettingsSharedDirname = ".vscode-server-shared"
+	MachineSettingsSharedFile    = "Machine-settings.json"
 	// DefaultHome is the fallback home when HOME is unset.
 	DefaultHome = "/root"
 	// DefaultManagedClaudeMdDir is Claude Code's Linux Managed-memory directory: the per-env
@@ -116,6 +127,19 @@ func (c *Config) VscodeServerDir() string {
 		return ""
 	}
 	return filepath.Join(c.Home, VscodeServerDirname)
+}
+
+// MachineSettingsLink is the per-pod path the VS Code Remote server reads and writes its
+// Machine-level settings at, inside its per-env data dir. Bring-up makes it an absolute symlink onto
+// MachineSettingsShared.
+func (c *Config) MachineSettingsLink() string {
+	return filepath.Join(c.Home, VscodeRemoteDirname, "data", "Machine", "settings.json")
+}
+
+// MachineSettingsShared is the fleet-shared Machine-settings file in the shared ZFS home — the ONE
+// file every env's Machine settings link resolves to.
+func (c *Config) MachineSettingsShared() string {
+	return filepath.Join(c.Home, MachineSettingsSharedDirname, MachineSettingsSharedFile)
 }
 
 // TunnelEnabled reports whether the env carries a code-tunnel capability.
