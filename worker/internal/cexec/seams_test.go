@@ -1,22 +1,29 @@
 package cexec
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 )
 
 // The transport is ours end to end now — an in-process daemon over a unix socket, no cluster and no
 // API server — so it is covered for REAL rather than faked (the module's faking policy: fake only
-// what we do not control). These tests drive Run with the PRODUCTION transport underneath: the only
-// thing swapped for attachExec is which descriptors the caller passes, so the socket, the descriptor
-// passing, the native cwd/environment and the status round-trip are all the real thing.
+// what we do not control). These tests drive Run with the PRODUCTION transport underneath: the
+// socket, the descriptor passing, the native cwd/environment and the status round-trip are all the
+// real thing. Most of them substitute pipedTransport for attachExec, which changes only which
+// descriptors the caller passes; the stdin-decision tests below drive attachExec ITSELF, since the
+// descriptors it picks are what they exist to prove.
 
 // daemonOn starts a real exec daemon on a socket in the test's own temp dir and returns the path.
 func daemonOn(t *testing.T) string {
@@ -89,7 +96,7 @@ func (p *pipedTransport) exec(t *testing.T) func(ExecPlan) (execsock.Status, err
 // than an assumed-to-exist absolute path, so a caller that forgets to override them still gets a
 // directory the exec daemon can actually chdir into; callers that need a specific (or deliberately
 // missing) directory still set d.Pwd/d.Home themselves afterward.
-func realDeps(t *testing.T, socket string, tr *pipedTransport) (Deps, *strings.Builder) {
+func realDeps(t *testing.T, socket string, exec func(ExecPlan) (execsock.Status, error)) (Deps, *strings.Builder) {
 	t.Helper()
 	var errb strings.Builder
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -106,7 +113,7 @@ func realDeps(t *testing.T, socket string, tr *pipedTransport) (Deps, *strings.B
 		Home:       dir,
 		Activation: activation(map[string]activationEntry{"tool": {ExecSocket: socket, Shell: "sh", SkipParityChecks: true}}),
 		Probe:      probeExec,
-		Exec:       tr.exec(t),
+		Exec:       exec,
 	}, &errb
 }
 
@@ -120,7 +127,7 @@ func TestRunOverARealDaemon(t *testing.T) {
 	}
 
 	tr := &pipedTransport{}
-	d, errb := realDeps(t, daemonOn(t), tr)
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
 	d.Pwd, d.Home = dir, dir
 	d.Env = map[string]string{"CEXEC_MIRRORED": "crossed", "PATH": "/denied"}
 
@@ -140,7 +147,7 @@ func TestRunOverARealDaemon(t *testing.T) {
 // only once every copy of the write end is gone.
 func TestRunPipesStdinToTheRemoteCommand(t *testing.T) {
 	tr := &pipedTransport{stdin: "piped in\n"}
-	d, errb := realDeps(t, daemonOn(t), tr)
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
 
 	if code := Run(d, []string{"tool", "cat"}); code != 0 {
 		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
@@ -155,7 +162,7 @@ func TestRunPipesStdinToTheRemoteCommand(t *testing.T) {
 // setup family. The isolated build tool reaches this case, having no home stack to fall back to.
 func TestRunMissingWorkingDirectoryIsNotASetupError(t *testing.T) {
 	tr := &pipedTransport{}
-	d, errb := realDeps(t, daemonOn(t), tr)
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
 	d.Pwd = filepath.Join(t.TempDir(), "not-there")
 	d.Home = d.Pwd
 
@@ -177,7 +184,7 @@ func TestRunMissingWorkingDirectoryIsNotASetupError(t *testing.T) {
 // from a remote command that happened to exit 125.
 func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	tr := &pipedTransport{}
-	d, errb := realDeps(t, filepath.Join(t.TempDir(), "nobody-home.sock"), tr)
+	d, errb := realDeps(t, filepath.Join(t.TempDir(), "nobody-home.sock"), tr.exec(t))
 
 	if code := Run(d, []string{"tool", "true"}); code != exitTransport {
 		t.Fatalf("Run = %d, want %d", code, exitTransport)
@@ -187,16 +194,127 @@ func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	}
 }
 
+// callerStdio points THIS process's stdin, stdout and stderr at pipes and restores them when the
+// test ends. attachExec reads those three globals directly — handing the CALLER's own descriptors to
+// the remote child is the behaviour under test, and the plan.Stdin decision picks between the
+// caller's stdin and /dev/null — so a test caller has to own them. No test in this package runs in
+// parallel, so nothing else is reading them meanwhile.
+type callerStdio struct {
+	// in is the read end the child inherits when the plan attaches stdin; the test reads it back
+	// afterwards to see whether the bytes were consumed.
+	in             *os.File
+	outW, errW     *os.File
+	stdout, stderr strings.Builder
+	drained        sync.WaitGroup
+	once           sync.Once
+}
+
+func redirectStdio(t *testing.T, stdin string) *callerStdio {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+
+	c := &callerStdio{in: inR, outW: outW, errW: errW}
+	c.drained.Add(2)
+	go func() { defer c.drained.Done(); _, _ = io.Copy(&c.stdout, outR) }()
+	go func() { defer c.drained.Done(); _, _ = io.Copy(&c.stderr, errR) }()
+	go func() {
+		_, _ = io.WriteString(inW, stdin)
+		_ = inW.Close()
+	}()
+
+	oldIn, oldOut, oldErr := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = inR, outW, errW
+	t.Cleanup(func() {
+		os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr
+		c.finish()
+		_ = outR.Close()
+		_ = errR.Close()
+		_ = inR.Close()
+	})
+	return c
+}
+
+// finish closes this process's copies of the write ends and waits for both copies, so the buffers
+// hold everything the child wrote before the assertions read them.
+func (c *callerStdio) finish() {
+	c.once.Do(func() {
+		_ = c.outW.Close()
+		_ = c.errW.Close()
+		c.drained.Wait()
+	})
+}
+
+// The PRODUCTION Exec seam (NewDeps wires exactly this one), end to end over a real daemon: the
+// caller's OWN stdin, stdout and stderr descriptors reach the child, which is what keeps the two
+// output streams separate and what makes `cexec tool cat < file` read the file.
+func TestAttachExecHandsTheCallersOwnDescriptorsToTheChild(t *testing.T) {
+	stdio := redirectStdio(t, "piped in\n")
+	d, errb := realDeps(t, daemonOn(t), attachExec)
+
+	code := Run(d, []string{"tool", "sh", "-c", `cat; echo to-stderr 1>&2`})
+	stdio.finish()
+
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if stdio.stdout.String() != "piped in\n" {
+		t.Errorf("stdout = %q, want the caller's own stdin back through the child", stdio.stdout.String())
+	}
+	if stdio.stderr.String() != "to-stderr\n" {
+		t.Errorf("stderr = %q, want the remote stderr on the caller's OWN stderr", stdio.stderr.String())
+	}
+}
+
+// The other half of the same decision, and the direction an inversion breaks silently: the -s form
+// has already consumed the caller's stdin into the script body, so the child gets /dev/null — not
+// the descriptor the caller is still holding. `readlink` names the child's fd 0 outright, so this
+// asserts what stdin IS rather than only that nothing arrived on it.
+func TestAttachExecGivesAScriptInvocationDevNull(t *testing.T) {
+	const held = "must not reach the child\n"
+	stdio := redirectStdio(t, held)
+	d, errb := realDeps(t, daemonOn(t), attachExec)
+	d.Stdin = strings.NewReader("cat; readlink /proc/self/fd/0")
+
+	code := Run(d, []string{"tool", "-s"})
+	stdio.finish()
+
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if stdio.stdout.String() != "/dev/null\n" {
+		t.Errorf("stdout = %q, want %q — the script's own stdin is /dev/null, so `cat` reads nothing",
+			stdio.stdout.String(), "/dev/null\n")
+	}
+	// And the caller's stdin still holds every byte it was given: the child never had it to read.
+	left, err := io.ReadAll(stdio.in)
+	if err != nil {
+		t.Fatalf("reading back the caller's stdin: %v", err)
+	}
+	if string(left) != held {
+		t.Errorf("the caller's stdin holds %q, want %q — the child must not have consumed it", string(left), held)
+	}
+}
+
 // The preflight probe rides the same socket as the real command: a real round-trip whose stdout is
 // captured for the pure interpreter, with its HOME an ordinary request variable rather than an
 // export clause.
 func TestProbeExecCapturesStdoutOverTheSocket(t *testing.T) {
 	home := t.TempDir()
 	out, err := probeExec(context.Background(), ProbeRequest{
-		Container: "tool",
-		Socket:    daemonOn(t),
-		Command:   []string{"sh", "-lc", probeBody("")},
-		Env:       []string{"HOME=" + home},
+		Socket:  daemonOn(t),
+		Command: []string{"sh", "-lc", probeBody("")},
+		Env:     []string{"HOME=" + home},
 	})
 	if err != nil {
 		t.Fatalf("probeExec: %v", err)
@@ -211,23 +329,99 @@ func TestProbeExecCapturesStdoutOverTheSocket(t *testing.T) {
 	}
 }
 
+// probeWedgeBound bounds the two waits in the deadline test — the wedged command starting, and its
+// process group dying once the session closes. Both are immediate in practice; the bound exists so a
+// regression fails as an assertion here instead of hanging until go test reaps the binary.
+const probeWedgeBound = 30 * time.Second
+
 // A wedged probe cannot outlive the bound that catches it: the deadline returns an error to the
-// advisory path AND the probe's process group is killed, which the pipe it held reaching
-// end-of-file is the proof of.
+// advisory path AND the probe's process group is killed. The death is OBSERVED rather than inferred
+// — the wedged command holds a fifo's write end open for its whole life (the shell opens fd 3 and
+// the `sleep` it execs inherits it), so the read end reaching end-of-file is the process group
+// going away, and a probe that survives fails as an assertion at the bound below rather than
+// wedging the test binary until go test's own timeout reaps it.
 func TestProbeExecDeadlineKillsTheProbe(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "probe-ran-on")
+	fifo := filepath.Join(t.TempDir(), "probe-alive")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo(%s): %v", fifo, err)
+	}
+	socket := daemonOn(t)
+
+	// The command reports its own pid over the fifo and then holds the write end open for the rest of
+	// its life. Reading that line is the handshake that says it really started — opening a fifo for
+	// reading blocks until a writer opens it, so nothing polls and nothing sleeps.
+	type started struct {
+		f   *os.File
+		br  *bufio.Reader
+		pid int
+		err error
+	}
+	up := make(chan started, 1)
+	go func() {
+		f, err := os.OpenFile(fifo, os.O_RDONLY, 0)
+		if err != nil {
+			up <- started{err: err}
+			return
+		}
+		br := bufio.NewReader(f)
+		line, err := br.ReadString('\n')
+		if err != nil {
+			up <- started{f: f, err: err}
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(line))
+		up <- started{f: f, br: br, pid: pid, err: err}
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go cancel()
-	_, err := probeExec(ctx, ProbeRequest{
-		Container: "tool",
-		Socket:    daemonOn(t),
-		Command:   []string{"sh", "-c", "sleep 300; touch " + marker},
+	probed := make(chan error, 1)
+	go func() {
+		_, err := probeExec(ctx, ProbeRequest{
+			Socket:  socket,
+			Command: []string{"sh", "-c", "exec 3>" + fifo + "; echo $$ >&3; sleep 300"},
+		})
+		probed <- err
+	}()
+
+	var wedged started
+	select {
+	case wedged = <-up:
+		if wedged.err != nil {
+			t.Fatalf("reading the wedged command's pid over the fifo: %v", wedged.err)
+		}
+	case err := <-probed:
+		t.Fatalf("probeExec returned (%v) before its command reported in — the wedge never started", err)
+	case <-time.After(probeWedgeBound):
+		t.Fatalf("the wedged command never reported in over the fifo within %s", probeWedgeBound)
+	}
+	// The daemon made it a group leader, so this reaps the whole group. It fires only when the
+	// assertion below fails: a failing run must not leave a live `sleep 300` behind, nor park the
+	// daemon's own shutdown behind it for five minutes and swallow the failure with it.
+	killed := false
+	t.Cleanup(func() {
+		if !killed {
+			_ = unix.Kill(-wedged.pid, unix.SIGKILL)
+		}
+		_ = wedged.f.Close()
 	})
-	if err == nil {
+
+	cancel()
+	if err := <-probed; err == nil {
 		t.Fatal("probeExec err = nil, want the deadline error")
 	}
-	if _, statErr := os.Stat(marker); statErr == nil {
-		t.Error("the probe ran past its deadline — the wedged command must be killed with the session")
+
+	dead := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(wedged.br)
+		dead <- err
+	}()
+	select {
+	case err := <-dead:
+		if err != nil {
+			t.Fatalf("reading the wedged command's fifo: %v", err)
+		}
+		killed = true
+	case <-time.After(probeWedgeBound):
+		t.Fatalf("the wedged command still held its fifo open %s after the deadline — closing the session must kill its process group", probeWedgeBound)
 	}
 }

@@ -1293,8 +1293,8 @@ func TestPreflightProbeErrorIsAdvisory(t *testing.T) {
 	}
 }
 
-// TS-06-07: the probe rides the same transport as the real command — same socket, same container,
-// same `bash -lc` shell — and its request carries HOME ALONE, NOT the real command's full mirror.
+// TS-06-07: the probe rides the same transport as the real command — same socket, same `bash -lc`
+// shell — and its request carries HOME ALONE, NOT the real command's full mirror.
 // The absence of a representative non-HOME var (TERM) and of a secret-shaped one (GH_TOKEN) from the
 // probe is the security value of the narrowing; the `command -v` check for the declared argv0 is
 // still present.
@@ -1311,8 +1311,8 @@ func TestPreflightProbeRequestShape(t *testing.T) {
 	if !rp.called {
 		t.Fatal("probe seam was not called")
 	}
-	if rp.req.Container != "esp-idf" || rp.req.Socket != socketFor("esp-idf") {
-		t.Errorf("probe target = (container %q, socket %q), want the resolved target", rp.req.Container, rp.req.Socket)
+	if rp.req.Socket != socketFor("esp-idf") {
+		t.Errorf("probe socket = %q, want the resolved target's %q", rp.req.Socket, socketFor("esp-idf"))
 	}
 	if len(rp.req.Command) != 3 || rp.req.Command[0] != "bash" || rp.req.Command[1] != "-lc" {
 		t.Fatalf("probe Command = %v, want [bash -lc <body>]", rp.req.Command)

@@ -101,10 +101,9 @@ type ExecPlan struct {
 // login shell as the real command; Env carries HOME alone. It runs in the container's own working
 // directory — the probe checks the environment, not the caller's cwd.
 type ProbeRequest struct {
-	Container string
-	Socket    string
-	Command   []string
-	Env       []string
+	Socket  string
+	Command []string
+	Env     []string
 }
 
 // Deps are the injectable seams cexec depends on. Production wires real seams (NewDeps, seams.go);
@@ -684,10 +683,9 @@ func preflight(ctx context.Context, d Deps, plan ExecPlan, act toolActivation) (
 	defer cancel()
 
 	out, err := d.Probe(probeCtx, ProbeRequest{
-		Container: plan.Container,
-		Socket:    plan.Socket,
-		Command:   []string{act.Shell, "-lc", probeBody(argv0)},
-		Env:       homeEnv(plan.Env),
+		Socket:  plan.Socket,
+		Command: []string{act.Shell, "-lc", probeBody(argv0)},
+		Env:     homeEnv(plan.Env),
 	})
 	if err != nil {
 		if len(act.Wrapper) > 0 {
