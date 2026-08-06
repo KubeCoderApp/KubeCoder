@@ -70,6 +70,7 @@ from .podcomposer import (
     CatalogUnavailable,
     PodComposer,
     persistent_overlay_dirs,
+    unresolvable_service_secrets,
     validate_home_overlays,
     validate_shared_repos,
 )
@@ -387,7 +388,7 @@ class EnvironmentService:
                 # cloning anything (D096/D115/D122). Both validators are pure; compose() re-runs
                 # them, which is why the create path can afford to call them twice.
                 #
-                # The catalog assertion comes first and is NOT a manifest check: it fails the
+                # The catalog resolution comes first and is NOT a manifest check: it fails the
                 # attempt when the catalog Secret cannot be read at all, or omits one of the
                 # controller's own enumerated keys. Both are deployment/ESO faults, so they raise
                 # CatalogUnavailable, NOT ManifestInvalid — the operator's manifest is fine and must
@@ -395,8 +396,9 @@ class EnvironmentService:
                 # ensure_env, for the same before-provisioning reason as the validators; the
                 # manifest's OWN catalog-backed names are no longer checked at this seam at all,
                 # because an unknown one no longer refuses anything — compose() degrades around it
-                # and records a warning.
-                self._composer.assert_catalog_usable()
+                # and records a warning. The key set it yields decides the service subfolders below,
+                # which is why the read is kept rather than discarded.
+                catalog_names = self._composer.catalog_names()
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
                 # The authoritative state/ reconcile: the last ensure_env before the pod, so its
@@ -405,7 +407,7 @@ class EnvironmentService:
                 state_chown_ok = self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),
-                    self._service_subfolders(manifest),
+                    self._service_subfolders(manifest, catalog_names),
                 )
 
                 for extra in manifest.repos:
@@ -686,20 +688,22 @@ class EnvironmentService:
         logger.warning("env %s starts without a code-tunnel slot: %s", env_id, warning.detail)
         self._meta.append_issue(env_id, warning)
 
-    def _service_subfolders(self, manifest: Manifest) -> list[str]:
+    def _service_subfolders(self, manifest: Manifest, catalog_names: frozenset[str]) -> list[str]:
         """The data subfolder to provision per manifest-declared catalog service.
 
-        The tolerant ``.get`` is the load-bearing part: an unknown service name is SKIPPED, which is
-        exactly what ``podcomposer.degrade_catalog_names`` does to it on the other side. The two
-        halves are not structurally coupled — this walk pre-dates the composer's drop and runs
-        before ``compose`` is even called — so they are pinned to agree by test. Diverge, and the
-        env gets either an orphan ``sidecars/<subfolder>`` for a sidecar that was never composed, or
-        a composed sidecar with no data directory."""
+        Skipping exactly what the composer drops is the load-bearing part, and there are two
+        reasons a service is dropped: an unknown name (the tolerant ``.get``) and a catalog key the
+        entry declares that the live catalog does not hold
+        (``podcomposer.unresolvable_service_secrets``, shared with the composer rather than
+        re-derived). The two halves are not structurally coupled — this walk pre-dates the
+        composer's drop and runs before ``compose`` is even called — so they are pinned to agree by
+        test. Diverge, and the env gets either an orphan ``sidecars/<subfolder>`` for a sidecar that
+        was never composed, or a composed sidecar with no data directory."""
         subfolders: list[str] = []
         for entry in manifest.services:
             name = entry.use if isinstance(entry, ServiceSelector) else entry
             service = self._config.services.get(name)
-            if service is not None:
+            if service is not None and not unresolvable_service_secrets(service, catalog_names):
                 subfolders.append(service.subfolder)
         return subfolders
 

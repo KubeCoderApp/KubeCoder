@@ -258,6 +258,27 @@ KANIKO_TOOLCHAIN_BLOCK: dict[str, Any] = {
     "busyboxShareImage": "busybox:musl",
 }
 
+# A catalog service declaring ``secrets`` (slice 135) — the only shape that carries BOTH a secret
+# declaration and a ``dataPath``, which is what makes the drop's two halves (no sidecar, no
+# ``sidecars/<subfolder>``) observable at once. Kept OUT of SAMPLE_CONFIG on purpose, mirroring the
+# two blocks above: tests opt in by adding it to the services catalog and naming it in a manifest.
+# ``github-rw`` is a SAMPLE_CATALOG_KEYS member, so the entry resolves against the default fake
+# catalog; a test drives the drop by declaring a key the catalog does not hold. The catalog's own
+# ``env`` is present so the composed order (declared env first, injected secretKeyRefs after) is
+# assertable.
+SECRET_SERVICE_BLOCK: dict[str, Any] = {
+    "container": {
+        "name": "gitproxy",
+        "image": "registry:5000/gitproxy:latest",
+        "env": [{"name": "GIT_USERNAME", "value": "x-access-token"}],
+        "resources": {"limits": {"memory": "256Mi"}},
+    },
+    "subfolder": "gitproxy",
+    "dataPath": "/var/lib/gitproxy",
+    "ports": [{"port": 6061, "type": "http"}],
+    "secrets": {"GITHUB_TOKEN": "github-rw"},
+}
+
 
 @pytest.fixture
 def config() -> ControllerConfig:

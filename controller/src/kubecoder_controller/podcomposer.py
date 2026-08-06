@@ -100,7 +100,7 @@ from kubecoder_contracts import (
 )
 
 from . import layout, naming
-from .config import ControllerConfig, ProfileConfig, ToolchainConfig
+from .config import ControllerConfig, ProfileConfig, ServiceConfig, ToolchainConfig
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
 from .gitclient import repo_slug
 from .k8s import K8sClient
@@ -673,6 +673,21 @@ def _degrade_warning(title: str, detail: str) -> EnvIssue:
     )
 
 
+def unresolvable_service_secrets(
+    service: ServiceConfig, catalog_names: frozenset[str]
+) -> list[str]:
+    """The catalog keys ``service.secrets`` declares that the live catalog does not hold, sorted.
+
+    Non-empty ⇒ the service is DROPPED (:func:`degrade_catalog_names`): a sidecar that started
+    without one of its declared secrets would be healthy-looking and broken on every request.
+
+    The predicate both halves of that drop share — the composer's, and
+    ``EnvironmentService._service_subfolders``, which decides the service data directories before
+    ``compose`` is ever called. Neither may re-derive it: divergence leaves an orphan
+    ``sidecars/<subfolder>`` for a sidecar that was never composed."""
+    return sorted({key for key in service.secrets.values() if key not in catalog_names})
+
+
 def degrade_catalog_names(
     manifest: Manifest,
     config: ControllerConfig,
@@ -698,6 +713,11 @@ def degrade_catalog_names(
     unknown ``tools[].``  drops the toolchain entirely     a warning naming the selector
     ``use``
     ===================== ================================ ==================================
+
+    A known ``services`` entry takes the same drop for a second reason: the CATALOG entry declares
+    a ``secrets`` key the live catalog does not hold (:func:`unresolvable_service_secrets`). The
+    manifest is blameless there — the fault is the catalog's — so only the warning's remedy
+    differs.
 
     The environment **starts** in every case. The operator's reason for wanting this is diagnosis
     ergonomics: an unknown name is very hard to correct from *outside* a dead environment, and a
@@ -750,17 +770,35 @@ def degrade_catalog_names(
     for entry, (name, _expose) in zip(
         manifest.services, _normalized_services(manifest), strict=True
     ):
-        if name in config.services:
-            kept_services.append(entry)
-            continue
-        issues.append(
-            _degrade_warning(
-                f"service {name!r} is not in the catalog, so it was dropped from the environment",
-                "The environment is running without it — no sidecar, no data directory and no "
-                "exposed ports. Correct the service name in .kubecoder/config.yaml, then restart "
-                "the environment.",
+        service = config.services.get(name)
+        if service is None:
+            issues.append(
+                _degrade_warning(
+                    f"service {name!r} is not in the catalog, so it was dropped from the "
+                    "environment",
+                    "The environment is running without it — no sidecar, no data directory and no "
+                    "exposed ports. Correct the service name in .kubecoder/config.yaml, then "
+                    "restart the environment.",
+                )
             )
-        )
+            continue
+        # A catalog service is dropped WHOLE when the catalog lacks a key it declares — the
+        # operator's manifest is fine, so the remedy named here is the catalog's, not the
+        # manifest's.
+        missing = unresolvable_service_secrets(service, catalog_names)
+        if missing:
+            issues.append(
+                _degrade_warning(
+                    f"service {name!r} was dropped from the environment: the catalog is missing "
+                    + ", ".join(repr(key) for key in missing),
+                    "The environment is running without it — no sidecar, no data directory and no "
+                    f"exposed ports. Has ESO synced the catalog Secret {catalog_secret_name!r} "
+                    "yet? Once the key is there the environment has to be restarted to pick the "
+                    "service up.",
+                )
+            )
+            continue
+        kept_services.append(entry)
     if len(kept_services) != len(manifest.services):
         updates["services"] = kept_services
 
@@ -876,20 +914,19 @@ class PodComposer:
         self._catalog_secret_name = catalog.secret_name
         self._deployment_id = deployment_id
 
-    def assert_catalog_usable(self) -> None:
-        """Raise :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of
-        the controller's own :data:`REQUIRED_CATALOG_KEYS` — a cluster read, not a free call.
+    def catalog_names(self) -> frozenset[str]:
+        """The live admissible catalog key set — a cluster read, not a free call. Raises
+        :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of the
+        controller's own :data:`REQUIRED_CATALOG_KEYS`.
 
-        Exposed for the create seam alone, and for one reason: those two conditions are fatal, and
-        ``_bring_up`` must hit them BEFORE ``storage.ensure_env`` provisions the overlay dirs and
-        service subfolders. ``compose`` resolves the catalog again later for its own use; on the
-        sync path, which provisions nothing ahead of composing, that single resolution is the only
-        one and this method is not called at all.
-
-        Only the assertion is exported, not the name set: a manifest name absent from a *usable*
-        catalog no longer refuses anything (:func:`degrade_catalog_names`), so the create seam has
-        nothing left to check the names against."""
-        self._catalog.names()
+        Exposed for the create seam alone, which needs both halves of it: those two conditions are
+        fatal and ``_bring_up`` must hit them BEFORE ``storage.ensure_env`` provisions anything, and
+        the set itself is what ``EnvironmentService._service_subfolders`` decides service data
+        directories against — the same key set ``degrade_catalog_names`` drops a service on, so the
+        two cannot disagree about which sidecars exist. ``compose`` resolves the catalog again later
+        for its own use; on the sync path, which provisions nothing ahead of composing, that single
+        resolution is the only one and this method is not called at all."""
+        return self._catalog.names()
 
     def compose(
         self,
@@ -1784,6 +1821,16 @@ class PodComposer:
             mounts = list(container.get("volumeMounts", []))
             mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
             container["volumeMounts"] = mounts
+        # The declared catalog secrets — the ONE thing this composer injects into an otherwise
+        # verbatim service container. Appended after the catalog's own ``env`` entries; every key is
+        # known present, because a service declaring one the catalog lacks was dropped whole by
+        # ``degrade_catalog_names`` before composition reached here.
+        if service.secrets:
+            env = list(container.get("env", []))
+            env.extend(
+                self._catalog_ref(env_var, key) for env_var, key in service.secrets.items()
+            )
+            container["env"] = env
         return container
 
     def _samba_sidecar(self, manifest: Manifest) -> dict[str, Any]:

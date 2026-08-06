@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -38,6 +39,7 @@ from .conftest import (
     SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
+    SECRET_SERVICE_BLOCK,
     DeferredExecutor,
     FakeCoreV1,
     InlineExecutor,
@@ -685,6 +687,42 @@ def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -
     assert "ghost-service" not in init_names
     assert "postgres" in init_names
     assert "ghost-service" in _issue_texts(h, env.env_id)[0]
+
+
+@pytest.mark.parametrize(
+    ("catalog_key", "kept"), [("github-rw", True), ("unseeded-catalog-key", False)]
+)
+def test_service_dropped_for_a_missing_catalog_key_gets_no_data_directory(
+    tmp_path: Path, catalog_key: str, kept: bool
+) -> None:
+    # Slice 135's half of the desync trap above: _service_subfolders runs BEFORE compose and decides
+    # the sidecars/<subfolder> dirs off the raw manifest, so it has to know the SECOND drop reason
+    # (a catalog key the service declares that the live catalog lacks) as well as the first. Both
+    # cases are driven, because a walk that provisioned nothing would pass the drop half alone.
+    service = {**copy.deepcopy(SECRET_SERVICE_BLOCK), "secrets": {"GITHUB_TOKEN": catalog_key}}
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)
+
+    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
+    init_names = {c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]}
+    expected = ["gitproxy", "postgres"] if kept else ["postgres"]
+    assert sorted(p.name for p in sidecars.iterdir()) == expected
+    assert ("gitproxy" in init_names) is kept
+    issues = _issue_texts(h, env.env_id)
+    if kept:
+        assert issues == []
+    else:
+        assert len(issues) == 1 and "gitproxy" in issues[0]
 
 
 def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import json
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    SECRET_SERVICE_BLOCK,
     ControllerApp,
     FakeCoreV1,
     FakeMetricsV1,
@@ -255,6 +257,29 @@ def test_catalog_payload_is_names_descriptions_ports_in_config_order(
     assert toolchain["ports"] == [{"port": 8080, "type": "tcp"}]
 
     assert body["profiles"] == ["claude-dev"]  # names in config order
+
+
+def test_catalog_never_shows_a_service_its_declared_secrets(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # D182/D183: CatalogServiceView is name/description/ports, and slice 135's `secrets` field does
+    # NOT join it — /catalog is unauthenticated, so neither the env-var names a service needs nor
+    # the catalog keys behind them may leak through it.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["gitproxy"] = copy.deepcopy(SECRET_SERVICE_BLOCK)
+    client, _ = _catalog_client(
+        ControllerConfig.model_validate(config_dict), settings, metadata_store
+    )
+
+    body = client.get("/catalog").json()
+
+    gitproxy = next(s for s in body["services"] if s["name"] == "gitproxy")
+    assert set(gitproxy) == {"name", "description", "ports"}
+    # Not just the key set: neither the env-var name nor the catalog key appears anywhere in the
+    # services section. (`github-rw` DOES appear under `secrets` — that list is the live catalog's
+    # own key set, which the route has always served.)
+    services_json = json.dumps(body["services"])
+    assert "GITHUB_TOKEN" not in services_json and "github-rw" not in services_json
 
 
 def test_catalog_secrets_are_live_eso_catalog_keys(
@@ -1060,7 +1085,7 @@ def test_the_read_path_never_resolves_the_catalog(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-18's OTHER half — the negative the two 503 tests above do not pin. The catalog read is a
-    # bring-up/sync cost by construction (only compose() and assert_catalog_usable() resolve it); an
+    # bring-up/sync cost by construction (only compose() and catalog_names() resolve it); an
     # environment's PROJECTION is assembled by store.EnvironmentBuilder from stored metadata plus
     # the live cache, which holds no k8s client. That property is what keeps one ESO hiccup from
     # blanking every env card at once, and it is convention rather than mechanism, so pin it.

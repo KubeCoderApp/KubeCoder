@@ -21,7 +21,8 @@ profile/service container YAML omits ``resources.limits.memory`` — the admissi
 memory figure is sourced from that field (R7/D030), so a missing limit is a fatal config
 error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
-:func:`assert_profile_env_names`).
+:func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
+name (see :func:`assert_service_secret_env_names`).
 """
 
 from __future__ import annotations
@@ -149,6 +150,19 @@ class ServiceConfig(ConfigModel):
     # text — no parameterization/templating (ports/commands are fixed). Empty ("") = no section
     # rendered; single word -> no alias.
     instructions: str = ""
+    # ``{ENV_VAR: catalog-key}`` — catalog secrets this service needs, projected onto its sidecar as
+    # ``secretKeyRef`` env vars against the controller's CONFIGURED catalog Secret (D031, never a
+    # literal name). The one thing the composer injects into an otherwise verbatim service container
+    # (``podcomposer._service_sidecar``); everything else the tool sidecars get stays out.
+    #
+    # NOT gated on the environment's declared ``capabilities`` — a catalog service is operator-
+    # curated, so an env selecting it receives whatever keys the entry names.
+    #
+    # A key the LIVE catalog does not hold drops the whole service (sidecar, data directory and
+    # exposed ports) with a warning, exactly as an unknown service name does — see
+    # ``podcomposer.unresolvable_service_secrets``. The env-var NAME is shape-checked at startup by
+    # :func:`assert_service_secret_env_names`; the catalog key deliberately carries no shape rule.
+    secrets: dict[str, str] = Field(default_factory=dict)
 
 
 # Kubernetes quantity for a toolchain sidecar's ``/dev/shm`` ``emptyDir`` sizeLimit (D117):
@@ -703,9 +717,38 @@ def assert_profile_env_names(config: ControllerConfig) -> None:
         raise ConfigError("; ".join(problems))
 
 
+def assert_service_secret_env_names(config: ControllerConfig) -> None:
+    """Startup guard: every ``ServiceConfig.secrets`` key must be a valid POSIX
+    environment-variable name, since it is projected verbatim as a service sidecar's env var name.
+
+    Refused HERE rather than at pod-create time: a malformed name would otherwise be rejected by the
+    API server when the env pod is applied, turning an operator's chart typo into a per-environment
+    bring-up failure instead of a config the controller declines to start on. Same reasoning, and
+    the same shared ``is_valid_env_var_name`` predicate, as the manifest's own ``secrets`` half
+    (``Manifest._validate_secrets``, D134).
+
+    The catalog KEY (the value) carries no shape rule at all: it names an ESO-materialised Secret
+    key, and one the live catalog lacks is a degrade, not a startup failure.
+
+    Offenders accumulate, like :func:`assert_profile_env_names`'s do — one message per redeploy, not
+    one more per fix."""
+    invalid: list[str] = []
+    for name, service in config.services.items():
+        invalid.extend(
+            f"service {name!r} secret {env_var!r}"
+            for env_var in service.secrets
+            if not is_valid_env_var_name(env_var)
+        )
+    if invalid:
+        raise ConfigError(
+            "service secret names must be valid POSIX environment-variable names (a letter or '_', "
+            "followed by letters, digits and '_'); invalid: " + ", ".join(invalid)
+        )
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
-    """Read + validate the controller config file, enforcing the memory-limit and profile-env
-    guards."""
+    """Read + validate the controller config file, enforcing the memory-limit, profile-env and
+    service-secret-name guards."""
     config_path = Path(path or os.environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -725,6 +768,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
         )
     assert_memory_limits(config)
     assert_profile_env_names(config)
+    assert_service_secret_env_names(config)
     return config
 
 

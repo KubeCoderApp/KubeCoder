@@ -63,6 +63,7 @@ from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    SECRET_SERVICE_BLOCK,
     FakeCoreV1,
     _api_exception,
     fake_secret_catalog,
@@ -1817,11 +1818,79 @@ def test_tool_sidecar_excludes_dev_only_kubecoder_vars() -> None:
 def test_service_sidecar_gets_no_platform_env() -> None:
     # CT-07 (operator-confirmed, slice 088): a service sidecar is NOT routed through the tool-env
     # seam — its pod spec carries no controller-projected KUBECODER_* at all. Load-bearing
-    # exclusion, not an incidental omission: the platform block is tools-only.
+    # exclusion, not an incidental omission: the platform block is tools-only. Narrowed by slice
+    # 135 to exactly one exception — a service's DECLARED catalog secrets — which is asserted
+    # below; everything else the tool sidecars get still stays out.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
     for svc in ("minio", "postgres"):
-        env_names = {e["name"] for e in _sidecar(composed, svc).get("env", [])}
+        sidecar = _sidecar(composed, svc)
+        env_names = {e["name"] for e in sidecar.get("env", [])}
         assert not any(n.startswith("KUBECODER_") for n in env_names), svc
+        # A service declaring no secrets gets no injected env at all and no envFrom — the composer
+        # copies the catalog's container verbatim.
+        assert "envFrom" not in sidecar, svc
+
+
+# --- slice 135: a catalog service's declared `secrets` reach its sidecar ----------------
+
+
+def _compose_secret_service(*, secrets=None, catalog=None, services=None):
+    """Compose with the secrets-declaring catalog service selected by name. ``secrets`` replaces
+    its declared map; ``catalog`` overrides the live admissible-name source."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    block = copy.deepcopy(SECRET_SERVICE_BLOCK)
+    if secrets is not None:
+        block["secrets"] = secrets
+    config_dict["services"]["gitproxy"] = block
+    return _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": services if services is not None else ["gitproxy"]},
+        config_dict=config_dict,
+        catalog=catalog,
+    )
+
+
+def test_service_secrets_compose_as_catalog_secret_key_refs() -> None:
+    # The projection: each declared {ENV_VAR: catalog-key} pair becomes a secretKeyRef env entry on
+    # the sidecar, APPENDED after the catalog container's own plain env (which survives untouched).
+    composed = _compose_secret_service(
+        secrets={"GITHUB_TOKEN": "github-rw", "OPENAI_API_KEY": "openai-api-key"}
+    )
+
+    assert _sidecar(composed, "gitproxy")["env"] == [
+        {"name": "GIT_USERNAME", "value": "x-access-token"},
+        {
+            "name": "GITHUB_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": CATALOG_SECRET_NAME, "key": "github-rw"}},
+        },
+        {
+            "name": "OPENAI_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": CATALOG_SECRET_NAME, "key": "openai-api-key"}},
+        },
+    ]
+
+
+def test_service_secret_refs_name_the_configured_catalog_secret() -> None:
+    # The reason the field exists at all rather than hand-authored secretKeyRefs in values.yaml: the
+    # Secret name is the controller's CONFIGURED one (Settings.catalog_secret_name, carried by the
+    # SecretCatalog), never a literal — so a deployment that renames it stays consistent.
+    composed = _compose_secret_service(
+        catalog=fake_secret_catalog(SAMPLE_CATALOG_KEYS, name="other-catalog")
+    )
+
+    ref = _sidecar(composed, "gitproxy")["env"][-1]["valueFrom"]["secretKeyRef"]
+    assert ref == {"name": "other-catalog", "key": "github-rw"}
+
+
+def test_service_secrets_add_nothing_else_to_the_sidecar() -> None:
+    # The narrowed CT-07 contract: declared secrets are the ONLY thing that crosses. The sidecar
+    # still carries no KUBECODER_* block, no envFrom, no home stack and no shared /tmp — its mounts
+    # are exactly the catalog's plus the dataPath one.
+    composed = _compose_secret_service()
+
+    sidecar = _sidecar(composed, "gitproxy")
+    assert [e["name"] for e in sidecar["env"]] == ["GIT_USERNAME", "GITHUB_TOKEN"]
+    assert "envFrom" not in sidecar
+    assert _mounts_map(sidecar) == {"svc-gitproxy": "/var/lib/gitproxy"}
 
 
 # --- shared /tmp + /run/user runtime mounts (CT-04; TS-03) -----------------------------
@@ -4040,6 +4109,36 @@ def test_service_named_against_empty_catalog_is_dropped_with_a_warning() -> None
     assert "postgres" not in init_names
     (issue,) = _warnings(composed)
     assert "postgres" in _issue_text(issue)
+
+
+def test_service_whose_declared_secret_is_missing_is_dropped_whole() -> None:
+    # Slice 135, and the ruling behind it: a service is dropped ENTIRELY when the live catalog lacks
+    # a key its catalog entry declares — not merely stripped of the env var, which would leave a
+    # sidecar that starts and then fails every request. So assert the same sites the unknown-name
+    # drop asserts (sidecar, data volume, exposed port), and that the environment still composes.
+    # An unseeded key, which is the expected landing state for a chart entry whose catalog property
+    # OpenBao does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
+    # SAMPLE_CATALOG_KEYS member is a REQUIRED_CATALOG_KEYS entry, whose absence is fatal.)
+    composed = _compose_secret_service(
+        secrets={"SOPS_AGE_KEY": "unseeded-catalog-key"},
+        services=[{"use": "gitproxy", "expose": [6061]}, "postgres"],
+    )
+
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "gitproxy" not in init_names
+    assert "postgres" in init_names  # the sibling service is untouched
+    assert "svc-gitproxy" not in {v["name"] for v in composed.pod["spec"]["volumes"]}
+    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
+    assert not any(name.startswith("gitproxy") for name in port_names)
+
+    (issue,) = _warnings(composed)
+    text = _issue_text(issue)
+    assert "gitproxy" in text  # the service that went missing
+    assert "unseeded-catalog-key" in text  # ...and the catalog key it wanted
+    # The manifest is blameless here — the fault is the catalog's — so the remedy points at ESO and
+    # the catalog Secret, not at .kubecoder/config.yaml.
+    assert "ESO" in text and CATALOG_SECRET_NAME in text
+    assert ".kubecoder/config.yaml" not in text
 
 
 def test_dropping_the_only_exposed_service_yields_a_port_less_env() -> None:

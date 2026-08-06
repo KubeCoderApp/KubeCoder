@@ -21,7 +21,12 @@ from kubecoder_controller.config import (
     profile_memory_limit,
 )
 
-from .conftest import KANIKO_TOOLCHAIN_BLOCK, SAMBA_CONFIG_BLOCK, SAMPLE_CONFIG
+from .conftest import (
+    KANIKO_TOOLCHAIN_BLOCK,
+    SAMBA_CONFIG_BLOCK,
+    SAMPLE_CONFIG,
+    SECRET_SERVICE_BLOCK,
+)
 
 
 def _write(tmp_path: Path, data: dict) -> Path:
@@ -151,6 +156,51 @@ def test_service_and_toolchain_description_default_empty() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     assert config.services["minio"].description == ""
     assert config.toolchains["esp-idf"].description == ""
+
+
+# --- slice 135: ServiceConfig `secrets` (catalog secrets on a service sidecar) ----------
+
+
+def _config_with_secret_service(secrets: dict[str, str]) -> dict:
+    """SAMPLE_CONFIG plus the secrets-declaring catalog service, its ``secrets`` map replaced."""
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["gitproxy"] = {**copy.deepcopy(SECRET_SERVICE_BLOCK), "secrets": secrets}
+    return data
+
+
+def test_service_secrets_round_trip(tmp_path: Path) -> None:
+    # A service entry's `secrets` map parses as {ENV_VAR: catalog-key} — the generic field any
+    # catalog service may declare, loaded through the same startup path the chart's config takes.
+    config = load_config(
+        _write(tmp_path, _config_with_secret_service({"GITHUB_TOKEN": "github-rw"}))
+    )
+    assert config.services["gitproxy"].secrets == {"GITHUB_TOKEN": "github-rw"}
+
+
+def test_service_secrets_default_empty() -> None:
+    # The four services the chart ships today declare none — absent parses as {}, so a service
+    # carrying no secrets is the unchanged shape.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.services["minio"].secrets == {}
+
+
+def test_malformed_service_secret_env_name_refuses_start(tmp_path: Path) -> None:
+    # The guard is a STARTUP one: a name the k8s API server would reject on the env pod fails where
+    # the config loads instead, and every offender is named in the one message (an operator fixing
+    # chart values wants them all at once).
+    data = _config_with_secret_service({"9BAD": "github-rw", "also bad": "github-rw"})
+    with pytest.raises(ConfigError, match="valid POSIX environment-variable names") as exc:
+        load_config(_write(tmp_path, data))
+    assert "'9BAD'" in str(exc.value) and "'also bad'" in str(exc.value)
+
+
+def test_unknown_service_secret_catalog_key_still_loads(tmp_path: Path) -> None:
+    # Deliberately NO shape rule on the catalog KEY, and no existence check either: whether the live
+    # catalog holds it is a runtime degrade (podcomposer), not a startup failure.
+    config = load_config(
+        _write(tmp_path, _config_with_secret_service({"TOKEN": "no-such-catalog-key"}))
+    )
+    assert config.services["gitproxy"].secrets == {"TOKEN": "no-such-catalog-key"}
 
 
 # --- slice 055: ToolchainConfig activationWrapper + shmSize (CT-07) ---------------------
