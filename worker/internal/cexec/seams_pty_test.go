@@ -2,6 +2,7 @@ package cexec
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,8 +317,15 @@ func TestAttachTerminalResizeReachesTheChildsTerminal(t *testing.T) {
 	// `armed` follows the trap, so a SIGWINCH raised after it cannot land on the default disposition
 	// (ignore) and be lost. The background sleep is what the shell waits ON — POSIX has `wait` return
 	// as soon as a trapped signal has run its handler, so the child reports its new size the moment the
-	// resize reaches it, with nothing polling and nothing sleeping on the test's side.
-	run := runOnTerminal(t, local, d, `stty size; trap 'stty size; exit 0' WINCH; echo armed; sleep 300 & wait`)
+	// resize reaches it, with nothing polling and nothing sleeping on the test's side. It is kept off
+	// the terminal and reaped by pid, because it outlives the command that parked on it whenever the
+	// hangup that would otherwise reap it is ignored: a background process still holding the pty is the
+	// subject of its own test below, and no business of this one.
+	// The pid lands before `armed` does, because `armed` is what releases the test to raise the signal
+	// the trap exits on: a capture after it races that exit and loses the sleep.
+	parked := filepath.Join(t.TempDir(), "parked.pid")
+	run := runOnTerminal(t, local, d, `stty size; trap 'stty size; exit 0' WINCH; sleep 300 </dev/null >/dev/null 2>&1 & echo $! >`+parked+`; echo armed; wait`)
+	t.Cleanup(func() { killSurvivor(t, parked) })
 	seen := local.waitFor(t, "armed")
 	if !strings.Contains(seen, "24 80") {
 		t.Fatalf("the child's terminal came up carrying %q, want the local terminal's own 24x80 — the initial size travels with the request", seen)
@@ -332,4 +340,76 @@ func TestAttachTerminalResizeReachesTheChildsTerminal(t *testing.T) {
 	if code := run.wait(t); code != 0 {
 		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
 	}
+}
+
+// The session ends with the COMMAND, not with the last process holding its terminal. A descendant the
+// command backgrounded keeps a copy of the pty, and nothing is guaranteed to take it away: the hangup
+// the kernel sends when the session leader exits is ignorable — `nohup` and every daemon that reloads
+// on SIGHUP ignore it, and a cexec running under a parent that ignored SIGHUP passes that disposition
+// down its whole process tree. So the survivor below really does outlive the command with the terminal
+// still open, and Run must return anyway.
+func TestAttachTerminalReturnsWhileADescendantStillHoldsTheTerminal(t *testing.T) {
+	local := redirectTerminal(t)
+	d, errb := terminalDeps(t)
+
+	dir := t.TempDir()
+	pidFile, armed := filepath.Join(dir, "survivor.pid"), filepath.Join(dir, "armed")
+	if err := unix.Mkfifo(armed, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", armed, err)
+	}
+
+	// The command does not exit until the survivor has announced itself through the fifo, so the
+	// terminal is genuinely held by a SIGHUP-proof process by the time the session ends — no ordering
+	// is left to chance and nothing sleeps.
+	run := runOnTerminal(t, local, d, `sh -c 'trap "" HUP; echo $$ >`+pidFile+`; echo up >`+armed+`; exec sleep 300' & read up <`+armed+`; echo handed-over`)
+	// Registered after the run, so it runs BEFORE the cleanup that waits for Run: releasing the pty is
+	// what lets a Run this test failed on finish at all.
+	t.Cleanup(func() { killSurvivor(t, pidFile) })
+	local.waitFor(t, "handed-over")
+
+	if code := run.wait(t); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+
+	pid := survivorPID(t, pidFile)
+	if err := unix.Kill(pid, 0); err != nil {
+		t.Fatalf("the survivor (pid %d) was already gone when Run returned (%v), so nothing held the terminal and this test proves nothing", pid, err)
+	}
+	if link, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/fd/1"); err != nil || !strings.HasPrefix(link, "/dev/pts/") {
+		t.Fatalf("the survivor's stdout is %q (%v), want the command's own pty — holding it is what keeps the master from ever reaching end-of-file", link, err)
+	}
+}
+
+// survivorPID reads the pid the deliberately-surviving descendant wrote before it took over the
+// terminal.
+func survivorPID(t *testing.T, pidFile string) int {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("reading the survivor's pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("the survivor's pid file held %q: %v", raw, err)
+	}
+	return pid
+}
+
+// killSurvivor reaps a background process the command left behind. It is orphaned by then — the
+// command that started it is gone — so reapOwnChildren cannot see it, and the hangup that would
+// otherwise reap it is ignored: deliberately by the descendant the drain test arms, ambiently under a
+// nohup'd parent by the sleep the resize test parks on. Either way a test leaves no process behind.
+func killSurvivor(t *testing.T, pidFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		// The command never got as far as arming one; reapOwnChildren covers whatever it did leave.
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Errorf("the survivor's pid file held %q: %v", raw, err)
+		return
+	}
+	_ = unix.Kill(pid, unix.SIGKILL)
 }

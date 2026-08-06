@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -134,6 +135,14 @@ func runOverSocket(plan ExecPlan, stdin, stdout, stderr *os.File) (execsock.Stat
 	return sess.Wait()
 }
 
+// terminalDrainBound caps the wait for the output copy once the command has exited. Everything the
+// command wrote is in the pty's buffer by then, so the copy reaches end-of-file the moment the last
+// slave descriptor closes — microseconds, unless the command left a descendant holding the terminal.
+// Nothing reaps such a survivor: the hangup the kernel sends when the session leader exits is
+// ignorable, deliberately so (that is what `nohup` asks for), and it is ignored wholesale whenever
+// cexec itself runs under a parent that ignored SIGHUP — a nohup'd CI step, for one.
+const terminalDrainBound = 2 * time.Second
+
 // attachTerminal runs an interactive command: the daemon opens the pty and hands back its MASTER, so
 // the child sees a real terminal (stderr merged onto it, as a remote pty merged it before) while
 // this side owns the local terminal — raw mode with a restore on every path (V15), the byte copy in
@@ -219,9 +228,15 @@ func attachTerminal(plan ExecPlan) (execsock.Status, error) {
 	}()
 
 	st, waitErr := sess.Wait()
-	// The child is gone, so its slave ends are closed and the copy above drains what the pty still
-	// holds and then ends. Waiting for it is what keeps a command's last line from being lost.
-	<-drained
+	// The child is gone, so the copy above drains what the pty still holds and then ends once the last
+	// slave closes. Waiting for it is what keeps a command's last line from being lost; the bound is
+	// what keeps a descendant that outlived the command from parking cexec for as long as it lives. A
+	// terminal command's contract is its OWN lifetime, the same as the non-terminal path's, which hands
+	// the child the caller's descriptors and returns when the command exits.
+	select {
+	case <-drained:
+	case <-time.After(terminalDrainBound):
+	}
 	return st, waitErr
 }
 
