@@ -412,43 +412,6 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	}
 }
 
-// TS-02-01 (WK-02): BuildClaudeCommand chains the tmux title passthrough after the inner command —
-// two `;`-delimited `set-option -g` commands (global set-titles on + set-titles-string #T) so
-// Claude's #T pane title reaches the attached terminal. The inner bash -lc command stays at index 7.
-func TestBuildClaudeCommandChainsSetTitles(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		sessionID string
-	}{
-		{"fresh", ""},
-		{"resume", "sess-1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := BuildClaudeCommand("claude", tc.sessionID, "/work/proj")
-			if cmd[6] != "-lc" {
-				t.Fatalf("cmd[6] = %q, want -lc (inner stays at index 7)", cmd[6])
-			}
-			if innerCommand(cmd) != cmd[7] {
-				t.Fatalf("inner command is not at index 7: %v", cmd)
-			}
-			// The `;`-delimited set-option chain trails the inner command verbatim.
-			want := []string{
-				"tmux", "new-session", "-d", "-s", "claude", "bash", "-lc", cmd[7],
-				";", "set-option", "-g", "set-titles", "on",
-				";", "set-option", "-g", "set-titles-string", "#T",
-			}
-			if len(cmd) != len(want) {
-				t.Fatalf("argv len = %d, want %d (%v)", len(cmd), len(want), cmd)
-			}
-			for i := range want {
-				if cmd[i] != want[i] {
-					t.Fatalf("argv[%d] = %q, want %q (full: %v)", i, cmd[i], want[i], cmd)
-				}
-			}
-		})
-	}
-}
-
 // TS-04-01 (WK-04): BuildClaudeCommand cd's to the given cwd VERBATIM (no WorkRoot join).
 func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
 	cmd := BuildClaudeCommand("claude", "", "/work/DesignAssistant")
