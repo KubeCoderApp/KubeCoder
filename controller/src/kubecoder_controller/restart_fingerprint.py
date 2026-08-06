@@ -313,10 +313,12 @@ def _mount_path(mount: Any) -> str | None:
 
 def _home_overlays(container: Any) -> frozenset[str]:
     """The dirs the pod overlays onto the shared home (R5): every dev-container mount landing at a
-    DIRECT child of the home root — the ``.local`` ImageVolume, the controller's system persistent
-    dirs, and each ``home_overlays`` entry a manifest or a selected toolchain contributes
-    (``podcomposer.persistent_overlay_dirs``). An overlay is a hostPath volume mounted over the
-    shared home, so a running pod cannot absorb an add/remove in place — the pod must be recreated.
+    DIRECT child of the home root — the ``.local`` ImageVolume, the per-pod ``.kube`` emptyDir
+    (``podcomposer.HOME_OVERLAY_DIRS``), the controller's system persistent dirs, and each
+    ``home_overlays`` entry a manifest or a selected toolchain contributes
+    (``podcomposer.persistent_overlay_dirs``). Whatever its volume kind, an overlay is mounted over
+    the shared home, so a running pod cannot absorb an add/remove in place — the pod must be
+    recreated.
 
     The home root is located through the ``home`` base mount rather than read from config, so one
     configured value (``storage.home_path``) reduces to one member value on both sides: the running
@@ -327,7 +329,9 @@ def _home_overlays(container: Any) -> frozenset[str]:
     projections one level down at ``$HOME/.kube/…`` (:func:`_kube_access`'s member). Never empty
     in practice — the system list and ``.local`` are unconditional — and identical on a pod
     composed before this member existed, since it reads mounts the composer already emitted rather
-    than an annotation only new pods carry."""
+    than an annotation only new pods carry. A pod predating an overlay-tier change does report a
+    one-time delta (slice 127's ``.kube``), cleared by the boot roll that recreates every running
+    env on deploy (D156)."""
     mounts = _volume_mounts(container)
     root = None
     for mount in mounts:

@@ -1523,11 +1523,12 @@ class PodComposer:
     def _home_stack_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         """The shared home base + its overlay stack, in the exact order the dev container mounts it,
         so BOTH the dev container and every tool/toolchain sidecar consume ONE definition (D117
-        parity): the ``home`` base, the per-pod ``.local`` ImageVolume overlay, the per-env
-        persistent overlays (``persistent_overlay_dirs``), then the read-only per-file kubeconfig
-        subPath projections. A
-        tool sidecar mounting this identical stack resolves the same ``HOME`` contents as the dev
-        container. None of the overlays take a subPath (only the per-file kubeconfig mounts do)."""
+        parity): the ``home`` base, the per-pod ``.local`` ImageVolume overlay, the per-pod
+        ``HOME_OVERLAY_DIRS`` emptyDirs (``.kube``), the per-env persistent overlays
+        (``persistent_overlay_dirs``), then the read-only per-file kubeconfig subPath projections —
+        which land inside the ``.kube`` emptyDir emitted above them. A tool sidecar mounting this
+        identical stack resolves the same ``HOME`` contents as the dev container. None of the
+        overlays take a subPath (only the per-file kubeconfig mounts do)."""
         home = self._config.storage.home_path
         mounts: list[dict[str, Any]] = [{"name": HOME_VOLUME_NAME, "mountPath": home}]
         # Per-pod overlays on top of the shared home: ``.local`` (the local-home ImageVolume) then

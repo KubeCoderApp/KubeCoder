@@ -11,7 +11,8 @@ import (
 // The bring-up establish runs in an env with NO code-tunnel capability: cfg.TunnelEnabled() is false
 // and the shared Machine settings link is established anyway. setup.LinkSharedMachineSettings reads
 // no capability at all, so this seam is where a tunnel gate would have to be written — and where the
-// "every env pod" rule is pinned. Gating or dropping the call turns this red.
+// "every env pod" rule is pinned. Gating or dropping establishMachineSettings' own call to it turns
+// this red.
 func TestEstablishMachineSettingsLinksWithoutACodeTunnel(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, Tunnel: false})

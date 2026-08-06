@@ -351,7 +351,9 @@ func establishEnvName(cfg *config.Config) {
 // per-env overlay and has nothing to do with the code-tunnel capability, so the establish runs in
 // EVERY env pod and is never gated on cfg.TunnelEnabled(). A failure is NON-fatal — logged and
 // swallowed, never returned — so the link can never brick startup. Extracted from run() so both
-// contracts are unit-testable: this is the only seam at which a capability gate is expressible.
+// contracts are unit-testable: setup.LinkSharedMachineSettings reads no capability, so a tunnel
+// gate could only be written here or at run()'s call site, and machinesettings_test.go turns red on
+// the former (run() itself has no test harness, like every other establish it calls).
 func establishMachineSettings(cfg *config.Config) {
 	if err := setup.LinkSharedMachineSettings(cfg); err != nil {
 		slog.Warn("failed to link the shared VS Code Machine settings", "error", err)
