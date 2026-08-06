@@ -2,7 +2,14 @@ package session
 
 import (
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
 )
+
+// The tmux leaf seams below run REAL tmux (per the real-implementation testing policy): each test
+// owns a throwaway server it creates through tmuxtest and tears down completely, and none of them
+// ever touches a server it did not create. The seams are socket-less in production, so the tests
+// drive them exactly as shipped — tmuxtest redirects them through the environment.
 
 // TS-01-01: TmuxTarget returns the tmux exact-match target token "=" + name.
 func TestTmuxTargetIsExactMatch(t *testing.T) {
@@ -14,127 +21,95 @@ func TestTmuxTargetIsExactMatch(t *testing.T) {
 	}
 }
 
-// fakeTmux is a shared in-memory tmux alive-set the three leaf seams read/mutate. has-session
-// and kill-session both EXACT-match the `=name` target so the fake reproduces tmux's exact-match
-// semantics (a `=claude` op never matches `claude-2`).
-type fakeTmux struct {
-	alive    map[string]bool
-	killArgv [][]string
-}
-
-func newFakeTmux(names ...string) *fakeTmux {
-	f := &fakeTmux{alive: map[string]bool{}}
-	for _, n := range names {
-		f.alive[n] = true
-	}
-	return f
-}
-
-// install points BOTH the TmuxSessionAlive package var (killTmuxSession's own liveness guard)
-// and the runTmux seam (the kill) at this fake, restoring the originals when the test ends.
-func (f *fakeTmux) install(t *testing.T) {
-	t.Helper()
-	origAlive := TmuxSessionAlive
-	origRun := runTmux
-	t.Cleanup(func() {
-		TmuxSessionAlive = origAlive
-		runTmux = origRun
-	})
-	TmuxSessionAlive = func(name string) bool {
-		// Exact-match: has-session -t =name matches only the session named exactly name.
-		return f.alive[name]
-	}
-	runTmux = func(args ...string) error {
-		f.killArgv = append(f.killArgv, args)
-		// Reproduce `kill-session -t =name`: remove only the exactly-targeted session.
-		if len(args) == 3 && args[0] == "kill-session" && args[1] == "-t" {
-			name, ok := exactTargetName(args[2])
-			if ok {
-				delete(f.alive, name)
-			}
-		}
-		return nil
-	}
-}
-
-// exactTargetName strips the `=` exact-match prefix from a tmux target, reporting whether it was
-// an exact-match token (the only form the kill seam should ever emit).
-func exactTargetName(target string) (string, bool) {
-	if len(target) > 0 && target[0] == '=' {
-		return target[1:], true
-	}
-	return target, false
-}
-
-// TS-01-02: killTmuxSession sends the exact-match kill argv [kill-session -t =claude].
-func TestKillTmuxSessionExactMatchArgv(t *testing.T) {
-	f := newFakeTmux("claude")
-	f.install(t)
-
-	if err := killTmuxSession("claude"); err != nil {
-		t.Fatalf("killTmuxSession: %v", err)
-	}
-	if len(f.killArgv) != 1 {
-		t.Fatalf("kill argv calls = %d, want 1", len(f.killArgv))
-	}
-	got := f.killArgv[0]
-	want := []string{"kill-session", "-t", "=claude"}
-	if len(got) != len(want) {
-		t.Fatalf("kill argv = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("kill argv = %v, want %v", got, want)
-		}
-	}
-}
-
-// TS-01-03: killTmuxSession("claude") with {claude, claude-2} alive removes only claude (no
-// cross-match, direction 1).
-func TestKillTmuxSessionDoesNotCrossMatchPrefix(t *testing.T) {
-	f := newFakeTmux("claude", "claude-2")
-	f.install(t)
-
-	if err := killTmuxSession("claude"); err != nil {
-		t.Fatalf("killTmuxSession: %v", err)
-	}
-	if f.alive["claude"] {
-		t.Errorf("claude should have been killed")
-	}
-	if !f.alive["claude-2"] {
-		t.Errorf("claude-2 must remain alive (no cross-match on kill)")
-	}
-}
-
-// TS-01-04: killTmuxSession("claude") with only claude-2 alive (claude ABSENT) is a no-op — the
-// liveness guard exact-matches =claude (false), the kill never fires, claude-2 untouched
-// (no cross-match, direction 2).
-func TestKillTmuxSessionAbsentTargetIsNoOp(t *testing.T) {
-	f := newFakeTmux("claude-2")
-	f.install(t)
-
-	if err := killTmuxSession("claude"); err != nil {
-		t.Fatalf("killTmuxSession: %v", err)
-	}
-	if len(f.killArgv) != 0 {
-		t.Errorf("kill argv = %v, want none (absent target guarded by liveness)", f.killArgv)
-	}
-	if !f.alive["claude-2"] {
-		t.Errorf("claude-2 must remain alive (absent-target kill must not match it)")
-	}
-}
-
-// TS-01-05: TmuxSessionAlive("claude") with only claude-2 alive returns false (has-session
-// exact-matches =claude, does not match claude-2).
+// TS-01-05: TmuxSessionAlive exact-matches against a real server — with only claude-2 running, a
+// liveness check for claude is false. The counterfactual is asserted on the same server so the
+// property is proved against tmux's own target grammar rather than restated: the bare `-t claude`
+// form DOES resolve to claude-2 there, which is precisely what TmuxTarget's `=` prefix defeats.
 func TestTmuxSessionAliveExactMatch(t *testing.T) {
-	f := newFakeTmux("claude-2")
-	f.install(t)
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude-2")
 
 	if TmuxSessionAlive("claude") {
 		t.Errorf("TmuxSessionAlive(claude) = true, want false (claude absent; claude-2 must not match)")
 	}
 	if !TmuxSessionAlive("claude-2") {
 		t.Errorf("TmuxSessionAlive(claude-2) = false, want true")
+	}
+	if out, err := srv.TryRun("has-session", "-t", "claude"); err != nil {
+		t.Errorf("bare `has-session -t claude` = %v (%s), want a prefix match onto claude-2 — the real grammar TmuxTarget exists to disable", err, out)
+	}
+}
+
+// TS-01-03: killTmuxSession("claude") with {claude, claude-2} on a real server removes only claude
+// (no cross-match, direction 1). The surviving sessions are read from tmux itself, not through the
+// seam under test.
+func TestKillTmuxSessionDoesNotCrossMatchPrefix(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude")
+	srv.NewSession("claude-2")
+
+	if err := killTmuxSession("claude"); err != nil {
+		t.Fatalf("killTmuxSession: %v", err)
+	}
+	if got := srv.Sessions(); len(got) != 1 || got[0] != "claude-2" {
+		t.Errorf("sessions after killing claude = %v, want [claude-2] only (=claude must not cross onto claude-2)", got)
+	}
+}
+
+// TS-01-04: killTmuxSession("claude") with only claude-2 running (claude ABSENT) is a no-op — the
+// liveness guard exact-matches =claude (false) and the kill never fires. Real tmux is what makes the
+// guard observable: `kill-session -t =claude` against an absent session exits nonzero, so an
+// unguarded kill would surface here as an error rather than as nil.
+func TestKillTmuxSessionAbsentTargetIsNoOp(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude-2")
+
+	if err := killTmuxSession("claude"); err != nil {
+		t.Errorf("killTmuxSession(claude) with claude absent = %v, want nil (the liveness guard short-circuits before tmux's can't-find-session exit)", err)
+	}
+	if got := srv.Sessions(); len(got) != 1 || got[0] != "claude-2" {
+		t.Errorf("sessions after an absent-target kill = %v, want [claude-2] untouched", got)
+	}
+	if _, err := srv.TryRun("kill-session", "-t", "=claude"); err == nil {
+		t.Errorf("`kill-session -t =claude` against an absent session succeeded, so the guard the previous assertion proves would be unobservable")
+	}
+}
+
+// TS-01-06: AttachedTmuxSessions returns exactly the sessions a REAL client is attached to — not
+// every session on the server.
+func TestAttachedTmuxSessionsWithRealClient(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude")
+	srv.NewSession("claude-2")
+	srv.Attach("claude-2")
+
+	got := AttachedTmuxSessions()
+	if len(got) != 1 || !got["claude-2"] {
+		t.Errorf("AttachedTmuxSessions = %v, want {claude-2} only (claude is running but unattached)", got)
+	}
+}
+
+// TS-01-07: a running server with no client attached degrades to the EMPTY set (tmux list-clients
+// prints nothing), which is what hides nothing from the reconnect picker.
+func TestAttachedTmuxSessionsNoClients(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude")
+
+	got := AttachedTmuxSessions()
+	if got == nil || len(got) != 0 {
+		t.Errorf("AttachedTmuxSessions with no client attached = %v, want a non-nil empty set", got)
+	}
+}
+
+// TS-01-08: no server at all degrades to the EMPTY set rather than an error — the production
+// promise that on doubt every session stays visible.
+func TestAttachedTmuxSessionsNoServer(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.Kill() // no session was ever created; make "no server" explicit rather than incidental
+
+	got := AttachedTmuxSessions()
+	if got == nil || len(got) != 0 {
+		t.Errorf("AttachedTmuxSessions with no server = %v, want a non-nil empty set", got)
 	}
 }
 
