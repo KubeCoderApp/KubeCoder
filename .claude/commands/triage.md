@@ -57,8 +57,12 @@ Separate what shouldn't become a slice, and confirm the separation with the oper
   archive with a short comment. (Whether something is already *implemented* is a code question;
   the planner discovers that cheaply.)
 - **Pure discussion**, nothing actionable → flag for the operator.
-- **Infrastructure or tooling outside the dev-agent slice workflow** → note for the operator; it
-  is handled outside slices.
+- **Operator-owned work** — infrastructure or tooling outside the dev-agent slice workflow, or an
+  action only the operator can take → move the card to **Operator Actions**, with a one-line
+  comment saying what is theirs to do.
+- **Solution Known** — small, low-risk, and it passes the litmus in step 5 → apply the
+  **Solution Known** label and write the acceptance criteria into the card, per step 5. These
+  skip filing (step 4) and planning both: step 5 batches them straight into a run-ready slice.
 
 Group the rest **by subject, on the asks as written**. Favor larger groups — a slice plans into
 3–6 (max 10) project-local, independently testable, PR-sized tasks, and a group that would
@@ -103,7 +107,38 @@ Add each slice to the **Pending** section of `<spec-repo>/README.md` — one lin
 existing entries, `- **NNN** — <short title>: <one-clause summary> (#refs)` — and commit the
 slice folders to the specs repo, staging files by name.
 
-### 5. Close out
+### 5. Sweep the Solution Known cards
+
+**The litmus (and the risk filter):** a card earns the label only if you can write its acceptance
+criteria — outcome-level, one or a few — from the card text alone. You never open code here, so
+if the criteria would need grounding, the card is not Solution Known and goes the normal route.
+Never label concurrency or timing behaviour, storage-layout or wire-contract changes, or a card
+that leaves anything open ("investigate", "decide", "confirm"): a known-looking solution can
+still be risky work. When a card qualifies, append its criteria to the card description under an
+`## Acceptance criteria` heading — label and criteria travel together, so a later session can
+sweep cards this one only labelled. The label set is part of step 3's confirmation with the
+operator.
+
+When the Inbox holds **five or more** labelled cards with this project's owner tag (fewer simply
+accumulate — say so in the close-out), assemble the payload — one item per card: a short
+imperative title, `target` (a `kc project list` component name or a sibling-repo path, read off
+the paths the card itself cites — routing, not code reading), the card description verbatim as
+`body`, and the criteria; a multi-item card whose bullets need different targets becomes several
+items citing the same card (the script's docstring holds the schema) — and run:
+
+```bash
+python3 tools/ai_workflow/sweep_slice.py <payload.json>
+```
+
+It allocates the number, writes `slice.md` / `plan.md` / `verification.json` under
+`<spec-repo>/slices/NNN_<slug>/` — born planned, skipping `/plan-slice` — validates the plan with
+the run loop's `--dry-run`, adds the README **Pending** line, and stages by name. Relay its
+errors verbatim; on success, fold the results into step 6: commit the staged spec-repo files, one
+Kanban **To Do** card `[NNN] Residual sweep`, and archive each swept card with a comment naming
+the slice folder. Running the slice stays the operator's move (`/run-slice`), like any other.
+Rules and rationale: `docs/conventions/residual-sweep.md`.
+
+### 6. Close out
 
 - **Kanban:** one **To Do** card per slice — title `[NNN] <slice title>`, this project's owner
   tag and no other, a short highlights summary, a pointer to the slice folder, and the subsumed
@@ -112,7 +147,9 @@ slice folders to the specs repo, staging files by name.
   with a short comment. Items the operator parks go to **Later**; rejections to **Won't Do**.
 - **Delete the working document** — if deleting it would lose a fact, it isn't absorbed yet.
 - **Notify the operator** per the host convention — "N items triaged into M slices under
-  `<spec-repo>/slices/backlog/`. Run /plan-slice on a slice when ready." — and stop.
+  `<spec-repo>/slices/backlog/`. Run /plan-slice on a slice when ready." — plus, when step 5 ran,
+  "K cards swept into slice NNN — run /run-slice on it when ready" (or how many labelled cards
+  are still accumulating) — and stop.
 
 Stop means stop: planning is the operator's next move, in their own time. The one exception — the
 operator explicitly asks to carry straight on into `/plan-slice` *and* you agree the change is

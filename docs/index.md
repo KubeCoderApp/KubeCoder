@@ -48,6 +48,9 @@ runs.)
   reads.
 - [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
   sessions over `kc session`, which model each role runs on, and the nested-delegation rule.
+- [conventions/residual-sweep.md](conventions/residual-sweep.md) — the Solution Known lane:
+  cards whose acceptance criteria triage can write from the card text alone batch into a
+  generated, planning-free slice via `sweep_slice.py`, executed by the ordinary run loop.
 
 KubeCoder-specific:
 
