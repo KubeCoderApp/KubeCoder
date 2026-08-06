@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // TS-03-01 (WK-03): an opened /dev/null classifies non-interactive (false). Before the
@@ -33,46 +35,17 @@ func TestFileIsTerminalRegularFile(t *testing.T) {
 	}
 }
 
-// parseAttachedClients parses one attached session name per line, trimming whitespace and skipping
-// blank/trailing lines. This is the pure half of the attachedTmuxSessions live seam (WK-01).
-func TestParseAttachedClients(t *testing.T) {
-	got := parseAttachedClients("claude\nclaude-2\n")
-	if len(got) != 2 || !got["claude"] || !got["claude-2"] {
-		t.Errorf("parseAttachedClients = %v, want {claude, claude-2}", got)
-	}
-}
+// NewDeps wires AttachedNames to session.AttachedTmuxSessions — the single home for the
+// attached-session query (WK-01). The wiring reads that rebindable package var at NewDeps call time,
+// so a fake installed before the constructor runs is what the picker sees.
+func TestNewDepsWiresAttachedNamesToTheSessionPackage(t *testing.T) {
+	previous := session.AttachedTmuxSessions
+	t.Cleanup(func() { session.AttachedTmuxSessions = previous })
+	session.AttachedTmuxSessions = func() map[string]bool { return map[string]bool{"claude-2": true} }
 
-// A blank line and a trailing empty line (tmux -F output ends with a newline) are skipped — no ""
-// name enters the set.
-func TestParseAttachedClientsSkipsBlankAndTrailing(t *testing.T) {
-	got := parseAttachedClients("claude\n\n  \nclaude-3\n")
-	if len(got) != 2 || !got["claude"] || !got["claude-3"] {
-		t.Errorf("parseAttachedClients = %v, want {claude, claude-3} (blanks skipped)", got)
-	}
-	if got[""] {
-		t.Errorf("parseAttachedClients kept an empty name: %v", got)
-	}
-}
-
-// The SAME session name on multiple client rows (two clients attached to one session) dedups into a
-// single set member.
-func TestParseAttachedClientsDedups(t *testing.T) {
-	got := parseAttachedClients("claude\nclaude\nclaude\n")
-	if len(got) != 1 || !got["claude"] {
-		t.Errorf("parseAttachedClients = %v, want a single deduped {claude}", got)
-	}
-}
-
-// Empty output (no clients / a degraded query) yields a non-nil EMPTY set — never nil-panic, never
-// hide everything. This mirrors attachedTmuxSessions's exec-error degrade (which returns the empty
-// set): an empty attached-set hides nothing, so on doubt every session is shown.
-func TestParseAttachedClientsEmptyIsNonNilEmpty(t *testing.T) {
-	got := parseAttachedClients("")
-	if got == nil {
-		t.Fatal("parseAttachedClients(\"\") = nil, want a non-nil empty map")
-	}
-	if len(got) != 0 {
-		t.Errorf("parseAttachedClients(\"\") = %v, want an empty set", got)
+	got := NewDeps(TransportAuto).AttachedNames()
+	if len(got) != 1 || !got["claude-2"] {
+		t.Errorf("AttachedNames = %v, want {claude-2} from session.AttachedTmuxSessions", got)
 	}
 }
 

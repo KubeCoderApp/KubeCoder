@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -54,11 +53,14 @@ func NewDeps(transport Transport) Deps {
 			// the program's options.
 			return tea.NewProgram(m, tea.WithAltScreen(), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		},
-		Out:           os.Stdout,
-		Err:           os.Stderr,
-		Attach:        attachTmux,
-		IsTTY:         isTTY,
-		AttachedNames: attachedTmuxSessions,
+		Out:    os.Stdout,
+		Err:    os.Stderr,
+		Attach: attachTmux,
+		IsTTY:  isTTY,
+		// The attached-session query has ONE home, session.AttachedTmuxSessions (the daemon reaches
+		// the same var through the launcher's TmuxAttached seam). It is a rebindable package var, so
+		// this reads its value at NewDeps call time — production calls NewDeps once per invocation.
+		AttachedNames: session.AttachedTmuxSessions,
 	}
 }
 
@@ -129,35 +131,6 @@ func isTTY() bool {
 // is unit-testable (an opened /dev/null / a regular file) without swapping the os.Stdin global.
 func fileIsTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
-}
-
-// attachedTmuxSessions returns the set of tmux session names that currently have a client attached
-// (WK-01), so the reconnect picker can hide a session already open in another terminal. It runs
-// `tmux list-clients -F '#{client_session}'` (one attached session name per client row) and parses
-// the output. On ANY error (no tmux, no server, no clients) it degrades to an EMPTY set — the goal
-// is to HIDE already-attached sessions, so on doubt show them all rather than hide one the operator
-// needs. Exercised live in the pod (LV-01); tests fake the Deps.AttachedNames seam and unit-test
-// the pure parseAttachedClients helper.
-func attachedTmuxSessions() map[string]bool {
-	out, err := exec.Command("tmux", "list-clients", "-F", "#{client_session}").Output()
-	if err != nil {
-		return map[string]bool{}
-	}
-	return parseAttachedClients(string(out))
-}
-
-// parseAttachedClients parses `tmux list-clients -F '#{client_session}'` output into the set of
-// attached session names: one name per line, blank/trailing lines skipped, the same name on multiple
-// client rows deduped into the set. Always returns a non-nil map (empty output -> empty set). Pure so
-// it is unit-testable without exec.Command.
-func parseAttachedClients(out string) map[string]bool {
-	names := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		if name := strings.TrimSpace(line); name != "" {
-			names[name] = true
-		}
-	}
-	return names
 }
 
 // attachArgv builds the EXACT-match `tmux attach` argv for a session name. tmux PREFIX-matches a

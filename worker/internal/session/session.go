@@ -86,12 +86,14 @@ var TmuxSessionAlive = func(name string) bool {
 	return cmd.Run() == nil
 }
 
-// AttachedTmuxSessions returns the set of tmux session names that currently have a client attached,
-// the daemon-side equivalent of the CLI-side attach detection in internal/sessioncli (slice 075). It
-// runs `tmux list-clients -F '#{client_session}'` (one attached session name per client row) and
-// parses the output; on ANY error (no tmux, no server, no clients) it degrades to an EMPTY set. It is
-// a package var so tests replace it with a scripted fake (the manager reaches it through the launcher
-// seam, TmuxAttached, exactly as it reaches TmuxSessionAlive) and no test spawns a real tmux.
+// AttachedTmuxSessions returns the set of tmux session names that currently have a client attached.
+// This is the SINGLE definition of that query: the daemon reaches it through the launcher's
+// TmuxAttached seam, and `kc session`'s reconnect picker through Deps.AttachedNames, which
+// sessioncli.NewDeps wires straight to this var. It runs `tmux list-clients -F '#{client_session}'`
+// (one attached session name per client row) and parses the output; on ANY error (no tmux, no server,
+// no clients) it degrades to an EMPTY set — the goal is to HIDE already-attached sessions, so on doubt
+// show them all rather than hide one the operator needs. It is a package var so tests replace it with
+// a scripted fake, exactly as they do TmuxSessionAlive.
 var AttachedTmuxSessions = func() map[string]bool {
 	out, err := exec.Command("tmux", "list-clients", "-F", "#{client_session}").Output()
 	if err != nil {

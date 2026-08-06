@@ -138,12 +138,16 @@ func TestTmuxSessionAliveExactMatch(t *testing.T) {
 	}
 }
 
-// parseAttachedClients (the daemon-side attach detection, slice 075) parses one attached session
-// name per line, trimming whitespace, skipping blanks, and deduping the same name across client rows.
+// parseAttachedClients (the attach detection behind AttachedTmuxSessions, the single home both the
+// daemon and `kc session` read) parses one attached session name per line, trimming whitespace,
+// skipping blank and trailing lines, and deduping the same name across client rows.
 func TestParseAttachedClients(t *testing.T) {
 	got := parseAttachedClients("claude\n\n  \nclaude-2\nclaude-2\n")
 	if len(got) != 2 || !got["claude"] || !got["claude-2"] {
 		t.Fatalf("parseAttachedClients = %v, want {claude, claude-2} (blanks skipped, deduped)", got)
+	}
+	if got[""] {
+		t.Errorf("parseAttachedClients kept an empty name: %v", got)
 	}
 	if empty := parseAttachedClients(""); empty == nil || len(empty) != 0 {
 		t.Errorf("parseAttachedClients(\"\") = %v, want a non-nil empty set", empty)
