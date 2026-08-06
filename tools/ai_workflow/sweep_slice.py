@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """File a residual-sweep slice from Solution Known Trello cards — mechanically.
 
-/triage labels a card **Solution Known** when it is small, low-risk, and its
-acceptance criteria can be written from the card text alone, and records those
-criteria on the card. This script turns a batch of such cards into a run-ready
+/triage marks a card **Solution Known** — small, low-risk, its acceptance
+criteria writable from the card text alone — by recording those criteria on
+the card. This script turns a batch of such cards into a run-ready
 slice — the planned artifacts /plan-slice would otherwise produce — so the
 batch skips planning entirely and goes straight to /run-slice
 (docs/conventions/residual-sweep.md):

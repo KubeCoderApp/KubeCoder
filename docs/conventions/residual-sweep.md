@@ -3,12 +3,12 @@
 Slice runs shed residuals: small advisory findings the generation bar routes to Trello cards
 instead of fixing mid-run (consult trivia, doc drift, test hygiene). Most are real work but far
 too small to justify a planning session each — yet fixing them ad hoc would lose every gate the
-workflow exists to provide. The sweep is the lane between: `/triage` labels qualifying cards
-**Solution Known**, writes their acceptance criteria at labelling time, and
+workflow exists to provide. The sweep is the lane between: `/triage` marks qualifying cards
+**Solution Known** by writing their acceptance criteria onto the card, and
 `tools/ai_workflow/sweep_slice.py` batches them into a mechanically generated slice that skips
 `/plan-slice` and executes through the ordinary run loop, gates intact.
 
-## The label, and the litmus
+## The mark, and the litmus
 
 A card earns **Solution Known** only if its acceptance criteria can be written from the card text
 alone — outcome-level, no code opened. Triage never opens application code, and this litmus is
@@ -18,8 +18,9 @@ If the criteria would need research, the card goes the normal triage → plan ro
 excluded regardless of how known the fix looks: concurrency or timing behaviour, storage-layout
 or wire-contract changes, and any card that leaves something open ("investigate", "decide",
 "confirm"). The criteria are appended to the card description under an `## Acceptance criteria`
-heading, so label and criteria travel together across triage sessions; the label set is confirmed
-with the operator like every other sort outcome.
+heading — that section is the card's only mark, persisting across triage sessions until a sweep
+archives the card; the Solution Known set is confirmed with the operator like every other sort
+outcome.
 
 ## The generator
 
@@ -45,6 +46,6 @@ of shipping unreviewed risk. Consult, test phase, and doc phase run as for any s
 
 ## Card lifecycle
 
-Label + criteria at triage → swept cards archived with a comment naming the slice folder when the
-slice files → one Kanban **To Do** card `[NNN] Residual sweep` → `/run-slice`, launched by the
+Criteria onto the card at triage → swept cards archived with a comment naming the slice folder
+when the slice files → one Kanban **To Do** card `[NNN] Residual sweep` → `/run-slice`, launched by the
 operator like any other slice, closes out through the normal `close_slice.py` path.

@@ -60,9 +60,9 @@ Separate what shouldn't become a slice, and confirm the separation with the oper
 - **Operator-owned work** — infrastructure or tooling outside the dev-agent slice workflow, or an
   action only the operator can take → move the card to **Operator Actions**, with a one-line
   comment saying what is theirs to do.
-- **Solution Known** — small, low-risk, and it passes the litmus in step 5 → apply the
-  **Solution Known** label and write the acceptance criteria into the card, per step 5. These
-  skip filing (step 4) and planning both: step 5 batches them straight into a run-ready slice.
+- **Solution Known** — small, low-risk, and it passes the litmus in step 5 → write the
+  acceptance criteria into the card, per step 5. These skip filing (step 4) and planning both:
+  step 5 batches them straight into a run-ready slice.
 
 Group the rest **by subject, on the asks as written**. Favor larger groups — a slice plans into
 3–6 (max 10) project-local, independently testable, PR-sized tasks, and a group that would
@@ -115,12 +115,12 @@ if the criteria would need grounding, the card is not Solution Known and goes th
 Never label concurrency or timing behaviour, storage-layout or wire-contract changes, or a card
 that leaves anything open ("investigate", "decide", "confirm"): a known-looking solution can
 still be risky work. When a card qualifies, append its criteria to the card description under an
-`## Acceptance criteria` heading — label and criteria travel together, so a later session can
-sweep cards this one only labelled. The label set is part of step 3's confirmation with the
-operator.
+`## Acceptance criteria` heading — that section is the only mark a qualifying card carries, and
+it persists, so a later session sweeps cards this one only qualified. The Solution Known set is
+part of step 3's confirmation with the operator.
 
-When the Inbox holds **five or more** labelled cards with this project's owner tag (fewer simply
-accumulate — say so in the close-out), assemble the payload — one item per card: a short
+When the Inbox holds **five or more** qualifying cards with this project's owner tag (fewer
+simply accumulate — say so in the close-out), assemble the payload — one item per card: a short
 imperative title, `target` (a `kc project list` component name or a sibling-repo path, read off
 the paths the card itself cites — routing, not code reading), the card description verbatim as
 `body`, and the criteria; a multi-item card whose bullets need different targets becomes several
@@ -148,7 +148,7 @@ Rules and rationale: `docs/conventions/residual-sweep.md`.
 - **Delete the working document** — if deleting it would lose a fact, it isn't absorbed yet.
 - **Notify the operator** per the host convention — "N items triaged into M slices under
   `<spec-repo>/slices/backlog/`. Run /plan-slice on a slice when ready." — plus, when step 5 ran,
-  "K cards swept into slice NNN — run /run-slice on it when ready" (or how many labelled cards
+  "K cards swept into slice NNN — run /run-slice on it when ready" (or how many qualifying cards
   are still accumulating) — and stop.
 
 Stop means stop: planning is the operator's next move, in their own time. The one exception — the
