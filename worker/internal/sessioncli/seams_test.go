@@ -53,37 +53,39 @@ func TestNewDepsWiresAttachedNamesToTheSessionPackage(t *testing.T) {
 }
 
 // TS-04-18 (WK-01, real tmux): the attach site — the third TmuxTarget targeting site — is
-// exact-matched by REAL tmux. With only claude-2 on a throwaway server, the argv attachArgv builds
-// for "claude" resolves no target at all, while the bare `-t claude` form the `=` prefix defeats
-// resolves straight onto claude-2 and only then fails on the terminal. Target resolution is what is
-// provable here: attachTmux replaces the process image (syscall.Exec) and a completed attach needs a
-// controlling terminal, which neither the gate's container nor CI's Go stage has — the child's stdin
-// is /dev/null (exec.Cmd's default), which makes "open terminal failed" the deterministic outcome of
-// a RESOLVED target everywhere this suite runs. The exec itself stays live-verified (LV-01).
+// exact-matched by REAL tmux. Target resolution is what is provable here: attachTmux replaces the
+// process image (syscall.Exec) and a completed attach needs a controlling terminal, which neither the
+// gate's container nor CI's Go stage has, so every attach below fails; WHERE it fails is the signal.
+// The discriminator is tmux's own answer for a target that resolved, read off the running binary
+// rather than hardcoded — the two execution homes run different tmux releases, and nothing about this
+// property depends on the wording of either release's diagnostics. The exec itself stays
+// live-verified (LV-01).
 func TestAttachArgvTargetExactMatchesRealTmux(t *testing.T) {
 	srv := tmuxtest.New(t)
 	srv.NewSession("claude-2")
 
-	argv := attachArgv("claude")
-	if out := runTmuxArgv(t, argv); !strings.Contains(out, "can't find session") {
-		t.Errorf("tmux %v = %q, want a target-resolution failure (=claude must never reach claude-2)", argv, out)
-	}
+	resolved := runTmuxArgv(t, []string{"tmux", "attach", "-t", "=claude-2"})
+
 	bare := []string{"tmux", "attach", "-t", "claude"}
-	if out := runTmuxArgv(t, bare); !strings.Contains(out, "open terminal failed") {
-		t.Errorf("tmux %v = %q, want it to prefix-match claude-2 and fail on the terminal — the real grammar the `=` prefix disables", bare, out)
+	if out := runTmuxArgv(t, bare); out != resolved {
+		t.Errorf("tmux %v = %q, want it to prefix-match claude-2 and fail exactly as a resolved target does (%q) — the real grammar the `=` prefix disables", bare, out, resolved)
+	}
+	argv := attachArgv("claude")
+	if out := runTmuxArgv(t, argv); out == resolved {
+		t.Errorf("tmux %v failed exactly as a RESOLVED target does (%q), so =claude reached claude-2", argv, out)
 	}
 }
 
 // runTmuxArgv runs an attach argv VERBATIM (argv[0] is the binary, socket-less exactly as production
-// runs it) and returns its combined output. Neither case can succeed — no attach completes without a
-// terminal — so the failure tmux reports IS the signal.
+// runs it) and returns its combined output, trimmed. No attach here can succeed, so the failure tmux
+// reports IS the signal.
 func runTmuxArgv(t *testing.T, argv []string) string {
 	t.Helper()
 	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 	if err == nil {
 		t.Fatalf("tmux %v unexpectedly succeeded: %s", argv, out)
 	}
-	return string(out)
+	return strings.TrimSpace(string(out))
 }
 
 // CT-04: NewDeps observes the originating VS Code window from KUBECODER_VSCODE_WINDOW_ID — the

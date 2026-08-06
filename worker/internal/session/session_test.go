@@ -75,6 +75,28 @@ func TestKillTmuxSessionAbsentTargetIsNoOp(t *testing.T) {
 	}
 }
 
+// TS-01-09: the kill argv itself exact-matches — killTmuxSession("claude") with only claude-2 on the
+// server destroys nothing (no cross-match, direction 2). The liveness guard makes that direction
+// unreachable in the ordinary path, which is why the guard is forced true here: what it leaves
+// unreachable is precisely the live race the `=` exists for — a session that dies between the guard's
+// check and the kill, leaving a bare `kill-session -t claude` to prefix-match onto claude-2. The kill
+// is real tmux; only the guard's answer is scripted, to reproduce that window deterministically.
+func TestKillTmuxSessionExactMatchesWhenLivenessRaces(t *testing.T) {
+	srv := tmuxtest.New(t)
+	srv.NewSession("claude-2")
+
+	previous := TmuxSessionAlive
+	t.Cleanup(func() { TmuxSessionAlive = previous })
+	TmuxSessionAlive = func(string) bool { return true } // claude died right after the check
+
+	if err := killTmuxSession("claude"); err == nil {
+		t.Errorf("killTmuxSession(claude) with claude absent = nil, want tmux's can't-find-session exit — a nil error means the target RESOLVED, and the only session to resolve onto is claude-2")
+	}
+	if got := srv.Sessions(); len(got) != 1 || got[0] != "claude-2" {
+		t.Errorf("sessions after the raced kill = %v, want [claude-2] untouched (=claude must not cross onto claude-2)", got)
+	}
+}
+
 // TS-01-06: AttachedTmuxSessions returns exactly the sessions a REAL client is attached to — not
 // every session on the server.
 func TestAttachedTmuxSessionsWithRealClient(t *testing.T) {

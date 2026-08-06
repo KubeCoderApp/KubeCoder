@@ -70,9 +70,9 @@ func TmuxTarget(name string) string {
 	return "=" + name
 }
 
-// runTmux runs a tmux subcommand. It is a package var (mirroring the TmuxSessionAlive seam
-// style) so tests can replace it with a recorder and assert the exact argv reaches tmux
-// without launching a real binary.
+// runTmux runs a tmux subcommand. It is a package var (mirroring the TmuxSessionAlive seam style)
+// so the manager tests can drive the kill sequencing without a real binary; the argv it receives is
+// proved against real tmux in session_test.go.
 var runTmux = func(args ...string) error {
 	return exec.Command("tmux", args...).Run()
 }
