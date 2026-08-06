@@ -3114,12 +3114,15 @@ def test_samba_sidecar_mounts_work_rw_and_configmap_subpaths() -> None:
 
 
 def test_samba_sidecar_isolated_mount_set() -> None:
-    # TS-02-03 (CT-01 crux): the samba sidecar's mount-name set is EXACTLY {work, samba-config} —
-    # NO home base / home-* overlay, NO kubeconfig, NO shared /tmp or /run/user, NO
-    # state/worker/env-config. This is the structural /work-only confinement of an smbd compromise.
-    sidecar = _sidecar(_compose_samba(), "samba")
+    # TS-02-03 (CT-01 crux): the samba sidecar's mount-name set is EXACTLY {work, samba-config} plus
+    # the shared-repo overmounts inside /work (slice 127) — NO home base / home-* overlay, NO
+    # kubeconfig, NO shared /tmp or /run/user, NO state/worker/env-config. This is the structural
+    # /work-only confinement of an smbd compromise, re-asserted with a shared repo declared so the
+    # exact set cannot pass vacuously against a manifest that composes no overmount at all.
+    slug = repo_slug(_SHARED["url"])
+    sidecar = _sidecar(_compose_samba({**SAMPLE_MANIFEST, "repos": [_SHARED]}), "samba")
     names = {m["name"] for m in sidecar["volumeMounts"]}
-    assert names == {"work", "samba-config"}
+    assert names == {"work", "samba-config", f"sharedrepo-{slug}"}
     assert not any(n.startswith("home") for n in names)  # no home base and no home-* overlay
     # no worker/env-config/state/etc-claude-code AND no run-kubecoder (parity-only, slice 119)
     assert names.isdisjoint(_NON_PARITY_BASE_MOUNTS)
@@ -3271,6 +3274,43 @@ def test_shared_repo_hostpath_and_overmount() -> None:
     assert host_path == f"/zpool-dev/{shared_repo_rel_path(ENV_ID, slug)}"
     # the dev container overmounts it at /work/<path>
     assert _dev_mounts(composed)[f"sharedrepo-{slug}"] == "/work/libs/thing"
+
+
+def test_shared_repo_overmount_reaches_every_parity_sidecar() -> None:
+    # slice 127 (#437): the overmount is not the dev container's alone — every tool/toolchain parity
+    # sidecar (inline AND toolchain) carries the byte-identical mount, so `cexec <tool> ls
+    # /work/libs/thing` lists the shared checkout instead of the empty dir the per-env work volume
+    # holds at that path. It follows the sidecar's own /work mount, which is what makes it an
+    # overmount rather than a shadowed one.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "repos": [_SHARED], "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    slug = repo_slug(_SHARED["url"])
+    volume = f"sharedrepo-{slug}"
+    dev = composed.pod["spec"]["containers"][0]
+    expected = [m for m in dev["volumeMounts"] if m["name"] == volume]
+    assert expected == [{"name": volume, "mountPath": "/work/libs/thing"}]
+    for name in ("esp-idf-tool", "esp-idf"):
+        mounts = _sidecar(composed, name)["volumeMounts"]
+        assert [m for m in mounts if m["name"] == volume] == expected
+        names = [m["name"] for m in mounts]
+        assert names.index("work") < names.index(volume)
+
+
+def test_shared_repo_overmount_reaches_the_samba_share() -> None:
+    # slice 127 (#437): the same path over the Samba share resolves the shared checkout too — the
+    # identical overmount, after samba's own /work mount, off the volume _volumes composes for every
+    # container. The narrowed isolation this widens is re-asserted with a shared repo present in
+    # test_samba_sidecar_isolated_mount_set.
+    composed = _compose_samba({**SAMPLE_MANIFEST, "repos": [_SHARED]})
+    volume = f"sharedrepo-{repo_slug(_SHARED['url'])}"
+    assert volume in {v["name"] for v in composed.pod["spec"]["volumes"]}
+    mounts = _sidecar(composed, "samba")["volumeMounts"]
+    assert [m for m in mounts if m["name"] == volume] == [
+        {"name": volume, "mountPath": "/work/libs/thing"}
+    ]
+    names = [m["name"] for m in mounts]
+    assert names.index("work") < names.index(volume)
 
 
 def test_shared_repo_annotation_sorted() -> None:

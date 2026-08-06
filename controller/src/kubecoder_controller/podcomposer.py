@@ -37,8 +37,9 @@ for the controller model:
 - **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<slug>/envs/<hash>``
   directly (D050/R9/D122), so they are not auto-pinned by a PVC; placement is stamped explicitly.
   A repo marked ``shared`` is cloned once per project at ``<zfsHostPath>/<slug>/repos/<repo-slug>``
-  and hostPath-overmounted into the dev container at ``/work/<path>`` over the per-env work volume,
-  so every env of the project shares one working tree (D122); the shared-repo mount set is stamped
+  and hostPath-overmounted at ``/work/<path>`` over the per-env work volume in every container that
+  mounts ``/work``, so every env of the project shares one working tree (D122) and the path resolves
+  the same checkout in a ``cexec`` session and over the Samba share; the mount set is stamped
   on the pod as the ``SHARED_REPOS_ANNOTATION`` the restart fingerprint reads.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
@@ -1218,7 +1219,7 @@ class PodComposer:
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
-            init_containers.append(self._samba_sidecar())
+            init_containers.append(self._samba_sidecar(manifest))
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
         # M2 (D122): EVERY controller-internal pod annotation goes into ONE merged dict — the two
@@ -1506,10 +1507,14 @@ class PodComposer:
         ]
 
     def _shared_repo_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
-        """Overmount each shared clone at ``/work/<path>`` on the DEV container only (D122), over
-        the per-env ``work`` hostPath — the operator-chosen manifest ``path`` becomes visible as the
-        project's ONE shared working tree. The volume (hostPath ``<host>/<slug>/repos/<repo-slug>``)
-        is added by :meth:`_volumes`; the clone is populated before the pod starts (CT-06)."""
+        """Overmount each shared clone at ``/work/<path>`` (D122), over the per-env ``work``
+        hostPath — the operator-chosen manifest ``path`` becomes visible as the project's ONE shared
+        working tree. Carried by EVERY container class that mounts ``/work``: the dev container,
+        each tool/toolchain parity sidecar and the samba share, in each case after that container's
+        own ``/work`` mount, so the path resolves the checkout wherever ``/work`` is visible over
+        the empty dir the per-env ``work`` volume holds there. The volume (hostPath
+        ``<host>/<slug>/repos/<repo-slug>``) is added by :meth:`_volumes`; the clone is populated
+        before the pod starts (CT-06)."""
         return [
             {"name": _shared_repo_volume(slug), "mountPath": f"/work/{path}"}
             for path, slug, _url, _ref in self._normalized_shared_repos(manifest)
@@ -1695,10 +1700,10 @@ class PodComposer:
                 }
             )
         # Shared-repo hostPath volumes (D122): each shared extra mounts the project's ONE clone at
-        # ``<host>/<slug>/repos/<repo-slug>`` (sibling of envs/, NOT under this env's work/) into
-        # the dev container at /work/<path> (see _shared_repo_mounts), overmounting the per-env work
-        # volume. The name is ``sharedrepo-<repo-slug>`` (NOT a ``shared-`` prefix — that would
-        # false-match SHARED_TMP_VOLUME in the fingerprint). Same layout derivation as
+        # ``<host>/<slug>/repos/<repo-slug>`` (sibling of envs/, NOT under this env's work/) at
+        # /work/<path> in every container that mounts /work (see _shared_repo_mounts), overmounting
+        # the per-env work volume. The name is ``sharedrepo-<repo-slug>`` (NOT a ``shared-`` prefix
+        # — that would false-match SHARED_TMP_VOLUME in the fingerprint). Same layout derivation as
         # storage.shared_repo_dir, so the mount source is exactly what the controller cloned (m4).
         for _path, slug, _url, _ref in self._normalized_shared_repos(manifest):
             volumes.append(
@@ -1780,7 +1785,7 @@ class PodComposer:
             container["volumeMounts"] = mounts
         return container
 
-    def _samba_sidecar(self) -> dict[str, Any]:
+    def _samba_sidecar(self, manifest: Manifest) -> dict[str, Any]:
         """The Samba ``/work`` sidecar (D139) — a native sidecar (init container with
         ``restartPolicy: Always``) composed only when ``config.samba`` is set (the caller gates it).
 
@@ -1788,10 +1793,12 @@ class PodComposer:
         privileged port 445 and the init script runs ``useradd``/``smbpasswd``), exposes 445 named
         ``samba``, and projects the dedicated single-key credential Secret **by reference** via
         ``envFrom`` (D031 — never copied; it cannot over-project because that Secret holds only the
-        one credential key). It mounts **only** ``/work`` read-write plus the chart ConfigMap's two
-        subPath files — NO home stack, NO ``.local``/kubeconfig, NO catalog secret, NO shared
-        ``/tmp``//run/user, NO ``state``/``worker``/``env-config``, and NO ``env`` list. That
-        ``/work``-only isolation is what structurally confines an ``smbd`` compromise (CT-01).
+        one credential key). Its mount set is closed at ``/work`` read-write, each shared repo's
+        overmount inside it (so the share resolves the same checkout the dev container does), and
+        the chart ConfigMap's two subPath files — NO home stack, NO ``.local``/kubeconfig, NO
+        catalog secret, NO shared ``/tmp``//run/user, NO ``state``/``worker``/``env-config``, and
+        NO ``env`` list. That ``/work``-only isolation is what structurally confines an ``smbd``
+        compromise (CT-01).
         ``resources`` comes straight from config (limits-only; startup-guarded) — the pod-level
         :func:`_zero_memory_request` pass then books its memory request at 0, like every other
         composed container (D124)."""
@@ -1813,6 +1820,8 @@ class PodComposer:
             "volumeMounts": [
                 # /work read-write (no readOnly key) — the ONLY env data samba shares.
                 {"name": "work", "mountPath": "/work"},
+                # Each shared clone overmounted at /work/<path>, after the work mount it lands in.
+                *self._shared_repo_mounts(manifest),
                 # smb.conf + the make-users init script, subPath-mounted read-only from the single
                 # samba-config configMap volume (defaultMode 0o755 makes the script executable).
                 {
@@ -1839,7 +1848,9 @@ class PodComposer:
         per-pod volume the dev container mounts writable, so the worker-maintained
         ``/run/kubecoder/env-name`` file (D113) is readable in-tool and live on a rename), the
         shared home stack (``_home_stack_mounts`` — the identical stack the dev container mounts),
-        the shared ``/tmp`` + ``/run/user`` runtime mounts, and — when the tool/toolchain declares
+        the shared ``/tmp`` + ``/run/user`` runtime mounts, each shared repo's ``/work/<path>``
+        overmount (``_shared_repo_mounts`` — so a ``cexec`` into the sidecar reads the same checkout
+        the dev container does, not the empty dir under it), and — when the tool/toolchain declares
         ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar mounting these resolves
         the same identity, ``HOME``, home contents, and ``/tmp`` + socket namespace as the dev
         container, differing only by the image's binaries. Since slice 125 it also mounts the worker
@@ -1864,6 +1875,7 @@ class PodComposer:
         ]
         mounts += self._home_stack_mounts(manifest)
         mounts += self._shared_runtime_mounts()
+        mounts += self._shared_repo_mounts(manifest)
         if shm_size is not None:
             mounts.append({"name": _shm_volume(name), "mountPath": "/dev/shm"})
         return mounts
