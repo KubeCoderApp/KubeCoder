@@ -1960,6 +1960,20 @@ def test_service_secrets_add_nothing_else_to_the_sidecar() -> None:
     assert _mounts_map(sidecar) == {"svc-gitproxy": "/var/lib/gitproxy"}
 
 
+def test_secret_service_selected_by_bare_name_publishes_no_port() -> None:
+    # A declared-secrets service reaches terraform (slice 135's consumer) over the shared pod
+    # network namespace only: selected by BARE NAME — no ``expose:`` — its catalog port stays
+    # inside the pod and is folded into no env-tier Service entry. The catalog ``ports:`` entry
+    # declares the port's TYPE, nothing more.
+    composed = _compose_secret_service()
+
+    assert _sidecar(composed, "gitproxy")  # the service IS composed — the assertion below is real
+    ports = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert "web" in ports  # the manifest's own app port still is
+    assert not any("gitproxy" in name for name in ports)
+    assert not any(p["port"] == 6061 for p in ports.values())
+
+
 # --- shared /tmp + /run/user runtime mounts (CT-04; TS-03) -----------------------------
 
 
