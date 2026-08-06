@@ -37,9 +37,11 @@ right before appending. A parallel session's commit that sweeps up your specs fi
 accident of the shared tree, not another agent working your change.
 
 **Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
-takes the spec repo's devlock across its test and doc phases and pushes under that hold, so
-nothing outside a run has to arrange it. **Deploying to prd always requires the operator's
-explicit green light** — that gate lives in
+takes the spec repo's devlock across its test and doc phases and pushes under that hold. **Never
+`git push` yourself, in any repo: only the run loop pushes autonomously.** Every other session
+ends its work at the commit — no push, no build tracking — and leaves pushing to the operator's
+explicit request; an unrequested push is an unrequested deploy. **Deploying to prd always
+requires the operator's explicit green light** — that gate lives in
 [`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md), with the
 mechanics and hazards.
 
