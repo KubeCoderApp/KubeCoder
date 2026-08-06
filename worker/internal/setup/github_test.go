@@ -1,42 +1,72 @@
 package setup
 
 import (
+	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 )
 
-// recordingRunner captures command specs without running a real binary. It can script per-call
-// combined output (outputs) and per-call failure (failAt holds the zero-based call indexes that
-// should return an error); fail makes every call fail. Calls beyond the scripted slices succeed with
-// an empty output. (Shared with advisory_test.go, whose call sequence is fixed/index-stable; the
-// github read-before-write tests use the argv-keyed gitConfigRunner below instead, since the
-// read-then-write refactor reorders the call sequence — plan-review Minor-3.)
-type recordingRunner struct {
-	specs   []wexec.Spec
-	fail    bool
-	outputs []string
-	failAt  map[int]bool
+// The github-auth tests below run REAL git (per the real-implementation testing policy): the step
+// drives the production wexec.OSRunner and reads and writes a scratch ~/.gitconfig under t.TempDir().
+// What that buys over the argv-scripted fake it replaces is git's own read semantics — above all the
+// exit-1-means-absent convention the whole read-before-write design rests on (D109, D1.3) — plus two
+// proofs a fake cannot make: a stranded ~/.gitconfig.lock really does fail a write, so "the
+// already-configured re-run issues none" stops being symbolic, and `--replace-all` really does
+// collapse a multi-value safe.directory list, so the membership scan's suppression is visible in the
+// config afterwards.
+//
+// No test may touch the operator's own git config: production overrides HOME for these invocations
+// (github.go:25-34) and scratchHome clears everything that outranks it.
+
+// configPath is the global config `git config --global` resolves to under home.
+func configPath(home string) string { return filepath.Join(home, ".gitconfig") }
+
+// scratchHome returns the HOME for one real-git test, wired so `git config --global` can only resolve
+// inside it. GIT_CONFIG_GLOBAL and an XDG global config both OUTRANK HOME, so either one left in
+// place would send the step's writes to the operator's own config. The identity vars are set
+// explicitly because envOr feeds them straight into the step and the sandbox exports them; an empty
+// value selects the built-in default.
+func scratchHome(t *testing.T, userName, userEmail string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("GIT_USER_NAME", userName)
+	t.Setenv("GIT_USER_EMAIL", userEmail)
+	unsetEnv(t, "GIT_CONFIG_GLOBAL")
+	return home
 }
 
-func (r *recordingRunner) Run(spec wexec.Spec) (string, error) {
-	idx := len(r.specs)
+// unsetEnv removes key for the duration of the test, restoring it afterwards (t.Setenv only sets).
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	old, ok := os.LookupEnv(key)
+	if !ok {
+		return
+	}
+	os.Unsetenv(key)
+	t.Cleanup(func() { os.Setenv(key, old) })
+}
+
+// realGitRunner is the production wexec.OSRunner with a recorder in front: every spec runs for real —
+// real git, real exit codes, real output — and is also kept, so the read-before-write assertions can
+// ask which invocations the step issued. It substitutes nothing.
+type realGitRunner struct{ specs []wexec.Spec }
+
+func (r *realGitRunner) Run(spec wexec.Spec) (string, error) {
 	r.specs = append(r.specs, spec)
-	out := ""
-	if idx < len(r.outputs) {
-		out = r.outputs[idx]
-	}
-	if r.fail || r.failAt[idx] {
-		return out, os.ErrInvalid
-	}
-	return out, nil
+	return wexec.OSRunner{}.Run(spec)
 }
 
-func (r *recordingRunner) lines() []string {
+func (r *realGitRunner) lines() []string {
 	out := make([]string, 0, len(r.specs))
 	for _, s := range r.specs {
 		out = append(out, strings.Join(s.Args, " "))
@@ -53,20 +83,6 @@ func anyLine(lines []string, substr string) bool {
 	return false
 }
 
-// gitConfigRunner drives the github-auth read-before-write tests. Because the refactor interleaves
-// `git config --global --get`/`--get-all` reads with the writes, per-call output / failure is keyed
-// by ARGV SHAPE rather than by absolute call index (which the refactor reorders — plan-review
-// Minor-3): readOutputs maps a recognised read key (the `safe.directory` / `user.name` / `user.email`
-// / `credential.helper` read) to the value that read returns; readFails marks reads that should error
-// (modelling an absent key → git exit 1). A read whose key is in neither map succeeds with empty
-// output (the absent signal). Writes always succeed unless writeFail is set.
-type gitConfigRunner struct {
-	specs       []wexec.Spec
-	readOutputs map[string]string
-	readFails   map[string]bool
-	writeFail   bool
-}
-
 // readKey returns the config key a `git config --global --get`/`--get-all <key>` read targets, or
 // "" when the spec is not a read (i.e. it is a write).
 func readKey(args []string) string {
@@ -77,29 +93,6 @@ func readKey(args []string) string {
 		return args[4]
 	}
 	return ""
-}
-
-func (r *gitConfigRunner) Run(spec wexec.Spec) (string, error) {
-	r.specs = append(r.specs, spec)
-	if key := readKey(spec.Args); key != "" {
-		if r.readFails[key] {
-			return "", os.ErrInvalid
-		}
-		return r.readOutputs[key], nil
-	}
-	// A write.
-	if r.writeFail {
-		return "", os.ErrInvalid
-	}
-	return "", nil
-}
-
-func (r *gitConfigRunner) lines() []string {
-	out := make([]string, 0, len(r.specs))
-	for _, s := range r.specs {
-		out = append(out, strings.Join(s.Args, " "))
-	}
-	return out
 }
 
 // wroteConfig reports whether a `git config --global` WRITE was issued for key — i.e. a spec that is
@@ -137,33 +130,105 @@ func anyConfigWrite(specs []wexec.Spec) bool {
 	return false
 }
 
-// alreadySet scripts the gitConfigRunner so every read returns the already-current desired value:
-// safe.directory contains `*`, the identity matches the defaults, credential.helper is `store`.
-// It clears GIT_USER_NAME / GIT_USER_EMAIL first: those override the defaults the reads are scripted
-// with (github.go:envOr), and a dev environment may export them, which would make the scripted
-// identity stale and provoke the very write these tests assert never happens.
-func alreadySet(t *testing.T) *gitConfigRunner {
-	t.Setenv("GIT_USER_NAME", "")
-	t.Setenv("GIT_USER_EMAIL", "")
-	return &gitConfigRunner{readOutputs: map[string]string{
-		"safe.directory":    "*",
-		"user.name":         defaultGitUserName,
-		"user.email":        defaultGitUserEmail,
-		"credential.helper": "store",
-	}}
+// gitConfigValues reports what git stores for key in the scratch config, read through an explicit
+// --file so the read cannot inherit the same HOME resolution the writes are under test for: a write
+// that missed the scratch home shows up here as an absent key. Git's exit 1 is the absent signal,
+// including for a config file that was never created.
+func gitConfigValues(t *testing.T, home, key string) []string {
+	t.Helper()
+	out, err := exec.Command("git", "config", "--file", configPath(home), "--get-all", key).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		t.Fatalf("read %s from the scratch config: %v", key, err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 }
 
-// TS-01-01 (WK-01/WK-02): with every read returning the already-set desired value the step issues
-// NO `git config --global` write — only `--get`/`--get-all` reads appear — and returns nil.
+// gitConfigValue is gitConfigValues for a key the step writes single-valued ("" when absent).
+func gitConfigValue(t *testing.T, home, key string) string {
+	t.Helper()
+	got := gitConfigValues(t, home, key)
+	if len(got) == 0 {
+		return ""
+	}
+	if len(got) != 1 {
+		t.Fatalf("%s holds %d values (%v), want one", key, len(got), got)
+	}
+	return got[0]
+}
+
+// seedGitConfig writes the scratch config's PRE-state with real git — the state the step's reads then
+// find. It addresses the file directly rather than through HOME, so the file the seed builds and the
+// file the step resolves are the same file only if production's HOME override works.
+func seedGitConfig(t *testing.T, home string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"config", "--file", configPath(home)}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed git config %v: %v\n%s", args, err, out)
+	}
+}
+
+// alreadyWired seeds the scratch config into exactly the state WireGithubAuth wants, so every
+// read-before-write gate finds its value already current.
+func alreadyWired(t *testing.T, home string) {
+	t.Helper()
+	seedGitConfig(t, home, "--replace-all", "safe.directory", "*")
+	seedGitConfig(t, home, "user.name", defaultGitUserName)
+	seedGitConfig(t, home, "user.email", defaultGitUserEmail)
+	seedGitConfig(t, home, "credential.helper", "store")
+}
+
+// assertScratchOriginOnly asserts that, under the env the step itself runs git with, every global
+// config entry git can see comes from the scratch home. Git's global scope is two files, not one: it
+// falls back to $XDG_CONFIG_HOME/git/config when ~/.gitconfig does not exist, and writes there too,
+// so an unconfigured home is exactly where a stray XDG_CONFIG_HOME would capture the step's writes.
+func assertScratchOriginOnly(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	out, err := (wexec.OSRunner{}).Run(wexec.Spec{
+		Args: []string{"git", "config", "--global", "--list", "--show-origin"},
+		Env:  gitEnv(cfg),
+	})
+	if err != nil {
+		t.Fatalf("list the global config the step sees: %v", err)
+	}
+	want := "file:" + configPath(cfg.Home)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		origin, _, ok := strings.Cut(line, "\t")
+		if !ok || origin != want {
+			t.Errorf("the step's global config carries %q, from %q — want everything from %q", line, origin, want)
+		}
+	}
+}
+
+// TS-01-01 (WK-01/WK-02): a re-run over an already-configured global config issues NO
+// `git config --global` write — only `--get`/`--get-all` reads — and leaves the config file
+// byte-identical. Every gate's "already current" verdict here is real git's own output and exit code.
 func TestIdempotentNoWritesWhenAlreadySet(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
+	alreadyWired(t, home)
+	before, err := os.ReadFile(configPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet(t)
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
+
 	if anyConfigWrite(rec.specs) {
 		t.Errorf("a git config --global write was issued despite already-set config: %v", rec.lines())
+	}
+	after, err := os.ReadFile(configPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("the global config changed:\nbefore %q\nafter  %q", before, after)
 	}
 	// The reads DID happen (so the gating is real, not skipped).
 	if !anyLine(rec.lines(), "--get-all safe.directory") {
@@ -177,113 +242,129 @@ func TestIdempotentNoWritesWhenAlreadySet(t *testing.T) {
 	}
 }
 
-// TS-01-02 (WK-02): the already-set setup PLUS a pre-existing ~/.gitconfig.lock in the temp home
-// still completes with no config write — symbolic proof that the lock-contending write path is
-// never taken (the recordingRunner takes no real lock).
+// TS-01-02 (WK-02): the already-set setup PLUS a stranded ~/.gitconfig.lock. Real git refuses to write
+// while that lock exists ("could not lock config file", exit 255), so the step completing at all is
+// the proof that it attempted no write — the case the fake could only make symbolically. Its mirror
+// is TestGenuineWriteErrorPropagates: same stranded lock, opposite outcome, because there the reads
+// find work to do.
 func TestStrandedLockDoesNotBlockWhenAlreadySet(t *testing.T) {
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, ".gitconfig.lock"), []byte("stale"), 0o600); err != nil {
+	home := scratchHome(t, "", "")
+	alreadyWired(t, home)
+	lock := configPath(home) + ".lock"
+	if err := os.WriteFile(lock, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet(t)
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth with a stranded lock: %v", err)
 	}
 	if anyConfigWrite(rec.specs) {
-		t.Errorf("a git config --global write was issued (would contend on the stranded lock): %v", rec.lines())
+		t.Errorf("a git config --global write was issued (it would have contended on the lock): %v", rec.lines())
 	}
 	// The lock is left in place — the step does not manage it (scope boundary).
-	if _, err := os.Stat(filepath.Join(home, ".gitconfig.lock")); err != nil {
+	if _, err := os.Stat(lock); err != nil {
 		t.Errorf(".gitconfig.lock should be left untouched: %v", err)
 	}
 }
 
-// TS-01-03 (RE-01): when the reads report the keys absent/wrong the correct writes ARE issued —
-// safe.directory=*, user.name, user.email — honouring the GIT_USER_NAME / GIT_USER_EMAIL overrides.
+// TS-01-03 (RE-01): when the keys are absent or hold the wrong value the writes ARE issued, and what
+// real git ends up storing is the assertion — safe.directory=*, the GIT_USER_NAME / GIT_USER_EMAIL
+// overrides, and credential.helper=store over a wrong pre-existing value.
 func TestGenuineWritesWhenAbsentOrWrong(t *testing.T) {
-	t.Setenv("GIT_USER_NAME", "Custom Name")
-	t.Setenv("GIT_USER_EMAIL", "custom@example.com")
+	home := scratchHome(t, "Custom Name", "custom@example.com")
+	seedGitConfig(t, home, "credential.helper", "cache") // present but WRONG -> must be rewritten
 
-	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	// safe.directory + identity reads error (absent); credential.helper read returns a WRONG value.
-	rec := &gitConfigRunner{
-		readFails:   map[string]bool{"safe.directory": true, "user.name": true, "user.email": true},
-		readOutputs: map[string]string{"credential.helper": "cache"},
-	}
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 
-	lines := rec.lines()
-	if !anyLine(lines, "--replace-all safe.directory *") {
-		t.Errorf("safe.directory=* not written when absent: %v", lines)
-	}
-	if !anyLine(lines, "git config --global user.name Custom Name") {
-		t.Errorf("user.name override not written: %v", lines)
-	}
-	if !anyLine(lines, "git config --global user.email custom@example.com") {
-		t.Errorf("user.email override not written: %v", lines)
-	}
-	if !wroteConfig(rec.specs, "credential.helper") {
-		t.Errorf("credential.helper=store not written when the read returned a wrong value: %v", lines)
+	for _, want := range []struct{ key, value string }{
+		{"safe.directory", "*"},
+		{"user.name", "Custom Name"},
+		{"user.email", "custom@example.com"},
+		{"credential.helper", "store"},
+	} {
+		if got := gitConfigValue(t, home, want.key); got != want.value {
+			t.Errorf("%s = %q in the env's global config, want %q: %v", want.key, got, want.value, rec.lines())
+		}
 	}
 }
 
-// TS-01-04 (WK-01 / D1.2): a multi-value safe.directory read that already contains `*` (e.g.
-// `*\n/work\n/foo`) must suppress the --replace-all write — the membership test detects `*` across
-// the multi-value list. This is the load-bearing guard against re-taking the lock every start.
+// TS-01-04 (WK-01 / D1.2): a multi-value safe.directory list that already contains `*` suppresses the
+// --replace-all write. Real `--get-all` output — several lines, the `*` not first — is what the
+// membership scan reads, and the list afterwards is the second half of the proof: --replace-all
+// collapses the list to a single value, so an unsuppressed write shows up as the siblings vanishing.
 func TestMultiValueSafeDirectoryDetectsWildcard(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
+	alreadyWired(t, home)
+	seedGitConfig(t, home, "--replace-all", "safe.directory", "/work")
+	seedGitConfig(t, home, "--add", "safe.directory", "*")
+	seedGitConfig(t, home, "--add", "safe.directory", "/foo")
+
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet(t)
-	rec.readOutputs["safe.directory"] = "*\n/work\n/foo"
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 	if wroteConfig(rec.specs, "safe.directory") {
 		t.Errorf("safe.directory --replace-all issued despite `*` present in a multi-value list: %v", rec.lines())
 	}
+	want := []string{"/work", "*", "/foo"}
+	if got := gitConfigValues(t, home, "safe.directory"); !slices.Equal(got, want) {
+		t.Errorf("safe.directory = %v, want %v left untouched", got, want)
+	}
 }
 
-// A multi-value safe.directory list WITHOUT `*` must still write — the membership test is exact.
+// A multi-value safe.directory list WITHOUT `*` must still write — the membership test is exact. Real
+// git then collapses the list to the single `*` the step asked for, which is the point of
+// --replace-all rather than --add.
 func TestMultiValueSafeDirectoryWritesWhenWildcardMissing(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
+	alreadyWired(t, home)
+	seedGitConfig(t, home, "--replace-all", "safe.directory", "/work")
+	seedGitConfig(t, home, "--add", "safe.directory", "/foo")
+
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet(t)
-	rec.readOutputs["safe.directory"] = "/work\n/foo"
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 	if !anyLine(rec.lines(), "--replace-all safe.directory *") {
 		t.Errorf("safe.directory=* not written when `*` is absent from the multi-value list: %v", rec.lines())
 	}
+	if got := gitConfigValues(t, home, "safe.directory"); !slices.Equal(got, []string{"*"}) {
+		t.Errorf("safe.directory = %v after the write, want [*]", got)
+	}
 }
 
-// TS-01-05 (RE-02): rw + a non-empty token + credential.helper read absent ⇒ ~/.git-credentials at
-// mode 0600 in the x-access-token form (unconditional write) AND credential.helper=store written.
+// TS-01-05 (RE-02): rw + a non-empty token over an unconfigured home ⇒ the identity DEFAULTS land
+// (nothing exported), safe.directory=*, credential.helper=store, and ~/.git-credentials at mode 0600
+// in the x-access-token form. This is also where the scratch-home isolation is asserted: an
+// unconfigured home is the state in which git will reach for a second global location, so it is the
+// one case where a write could still land outside the env's own home.
 func TestRwWiresCredentialStore(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := &gitConfigRunner{} // all reads return empty/absent -> writes needed
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 
-	lines := rec.lines()
-	if !wroteConfig(rec.specs, "safe.directory") {
-		t.Errorf("safe.directory not set: %v", lines)
+	for _, want := range []struct{ key, value string }{
+		{"safe.directory", "*"},
+		{"user.name", defaultGitUserName},
+		{"user.email", defaultGitUserEmail},
+		{"credential.helper", "store"},
+	} {
+		if got := gitConfigValue(t, home, want.key); got != want.value {
+			t.Errorf("%s = %q in the env's global config, want %q: %v", want.key, got, want.value, rec.lines())
+		}
 	}
-	if !wroteConfig(rec.specs, "user.name") {
-		t.Errorf("user.name not set: %v", lines)
-	}
-	if !wroteConfig(rec.specs, "user.email") {
-		t.Errorf("user.email not set: %v", lines)
-	}
-	if !anyLine(lines, "credential.helper store") {
-		t.Errorf("credential.helper store not wired: %v", lines)
-	}
+	assertScratchOriginOnly(t, cfg)
 
 	creds := filepath.Join(home, ".git-credentials")
 	body, err := os.ReadFile(creds)
@@ -305,9 +386,11 @@ func TestRwWiresCredentialStore(t *testing.T) {
 // TS-01-05 (RE-02): when credential.helper is ALREADY `store`, the ~/.git-credentials write still
 // happens (unconditional, D1.1) but NO credential.helper write is issued (read-before-write).
 func TestRwSkipsCredentialHelperWriteWhenAlreadyStore(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
+	alreadyWired(t, home)
+
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := alreadySet(t)
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
@@ -320,21 +403,24 @@ func TestRwSkipsCredentialHelperWriteWhenAlreadyStore(t *testing.T) {
 	}
 }
 
-// TS-01-06 (RE-02): level none writes no credentials and issues no credential.helper line.
+// TS-01-06 (RE-02): level none writes no credentials and never touches credential.helper — the key is
+// absent from the env's global config afterwards, and the step neither read nor wrote it.
 func TestNoneLevelWiresNoCredentials(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "none", Home: home})
-	rec := &gitConfigRunner{}
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 
-	lines := rec.lines()
-	if !wroteConfig(rec.specs, "safe.directory") {
-		t.Errorf("safe.directory not set: %v", lines)
+	if got := gitConfigValue(t, home, "safe.directory"); got != "*" {
+		t.Errorf("safe.directory = %q, want * (the identity half runs at every level): %v", got, rec.lines())
 	}
-	if anyLine(lines, "credential.helper") {
-		t.Errorf("credential.helper should not be touched (no read, no write): %v", lines)
+	if anyLine(rec.lines(), "credential.helper") {
+		t.Errorf("credential.helper should not be touched (no read, no write): %v", rec.lines())
+	}
+	if got := gitConfigValues(t, home, "credential.helper"); got != nil {
+		t.Errorf("credential.helper = %v in the global config, want absent", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".git-credentials")); !os.IsNotExist(err) {
 		t.Errorf(".git-credentials should not exist")
@@ -343,27 +429,35 @@ func TestNoneLevelWiresNoCredentials(t *testing.T) {
 
 // TS-01-06 (RE-02): rw with an empty token writes no credentials and issues no credential.helper.
 func TestEmptyTokenWiresNoCredentials(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
 	cfg.GhToken = "" // rw but no token -> identity only
-	rec := &gitConfigRunner{}
+	rec := &realGitRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)
 	}
 	if anyLine(rec.lines(), "credential.helper") {
 		t.Errorf("credential.helper should not be touched without a token: %v", rec.lines())
 	}
+	if got := gitConfigValues(t, home, "credential.helper"); got != nil {
+		t.Errorf("credential.helper = %v in the global config, want absent", got)
+	}
 	if _, err := os.Stat(filepath.Join(home, ".git-credentials")); !os.IsNotExist(err) {
 		t.Errorf(".git-credentials should not exist")
 	}
 }
 
-// RE-01: a genuine WRITE error still propagates (it is not swallowed like a read error).
+// RE-01: a genuine WRITE error propagates (it is not swallowed the way a read error is). Real git
+// supplies the failure: a stranded ~/.gitconfig.lock over a config that still NEEDS its writes makes
+// the very first `git config --global` exit non-zero. The mirror of
+// TestStrandedLockDoesNotBlockWhenAlreadySet — same lock, opposite outcome.
 func TestGenuineWriteErrorPropagates(t *testing.T) {
-	home := t.TempDir()
+	home := scratchHome(t, "", "")
+	if err := os.WriteFile(configPath(home)+".lock", []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	rec := &gitConfigRunner{writeFail: true} // reads succeed-empty (write needed), writes error
-	if err := WireGithubAuth(cfg, rec); err == nil {
+	if err := WireGithubAuth(cfg, &realGitRunner{}); err == nil {
 		t.Errorf("WireGithubAuth should propagate a genuine git config write error")
 	}
 }

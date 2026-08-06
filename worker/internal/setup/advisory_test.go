@@ -14,6 +14,39 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
 
+// recordingRunner captures command specs without running a real binary. It can script per-call
+// combined output (outputs) and per-call failure (failAt holds the zero-based call indexes that
+// should return an error); fail makes every call fail. Calls beyond the scripted slices succeed with
+// an empty output. Both its consumers — the advisory sequence here and BuildSteps in steps_test.go —
+// have fixed, index-stable call sequences.
+type recordingRunner struct {
+	specs   []wexec.Spec
+	fail    bool
+	outputs []string
+	failAt  map[int]bool
+}
+
+func (r *recordingRunner) Run(spec wexec.Spec) (string, error) {
+	idx := len(r.specs)
+	r.specs = append(r.specs, spec)
+	out := ""
+	if idx < len(r.outputs) {
+		out = r.outputs[idx]
+	}
+	if r.fail || r.failAt[idx] {
+		return out, os.ErrInvalid
+	}
+	return out, nil
+}
+
+func (r *recordingRunner) lines() []string {
+	out := make([]string, 0, len(r.specs))
+	for _, s := range r.specs {
+		out = append(out, strings.Join(s.Args, " "))
+	}
+	return out
+}
+
 // hasHomeOverride reports whether env carries a HOME=<home> override (relocated from the
 // deleted hooks_test.go for the advisory HOME-override assertion).
 func hasHomeOverride(env []string, home string) bool {
