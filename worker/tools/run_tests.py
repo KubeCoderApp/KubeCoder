@@ -15,7 +15,7 @@ WORKER_DIR = Path(__file__).resolve().parents[1]
 GATES = [
     ("go vet", ["go", "vet", "./..."]),
     ("go build", ["go", "build", "./..."]),
-    ("go test", ["go", "test", "./..."]),
+    ("go test", ["go", "test", "-race", "./..."]),
 ]
 
 

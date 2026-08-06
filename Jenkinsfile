@@ -96,6 +96,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build + test kubecoder-worker (Go)') {
             withEnv(['GOFLAGS=-buildvcs=false']) {
                 container('golang') {
+                    // tmux is a TEST dependency of this stage (slice 093): the session and setup
+                    // packages drive a real tmux binary and carry no skip guard, so a stage that
+                    // cannot install it must fail the build rather than go green having silently
+                    // skipped the very tests that need it. golang:1.24-bookworm ships no tmux and
+                    // runs as root, so apt works. git needs nothing here — the image derives from
+                    // buildpack-deps:bookworm-scm.
+                    sh 'apt-get update && apt-get install -y --no-install-recommends tmux'
                     dir('worker') {
                         sh 'test -z "$(gofmt -l .)"'
                         sh 'go build ./...'
