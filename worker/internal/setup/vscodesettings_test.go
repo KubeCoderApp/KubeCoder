@@ -17,46 +17,37 @@ func readText(t *testing.T, path string) string {
 	return string(raw)
 }
 
-// The link is established in EVERY env pod — with a code-tunnel capability and without one alike —
-// creating the whole ~/.vscode-server/data/Machine chain and seeding the shared file with "{}".
-func TestLinkSharedMachineSettingsEstablishesLinkInEveryEnv(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		tunnel bool
-	}{
-		{name: "no code-tunnel capability", tunnel: false},
-		{name: "code-tunnel capability", tunnel: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := filepath.Join(t.TempDir(), "home")
-			cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, Tunnel: tc.tunnel})
+// The establish creates the whole ~/.vscode-server/data/Machine chain and seeds the shared file with
+// "{}". Its only input is cfg.Home; the "runs in every env pod, tunnel or not" rule is pinned at the
+// bring-up seam that could gate it (cmd/worker's establishMachineSettings), not here.
+func TestLinkSharedMachineSettingsEstablishesLink(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 
-			if err := LinkSharedMachineSettings(cfg); err != nil {
-				t.Fatalf("LinkSharedMachineSettings: %v", err)
-			}
+	if err := LinkSharedMachineSettings(cfg); err != nil {
+		t.Fatalf("LinkSharedMachineSettings: %v", err)
+	}
 
-			link := filepath.Join(home, ".vscode-server", "data", "Machine", "settings.json")
-			shared := filepath.Join(home, ".vscode-server-shared", "Machine-settings.json")
-			if link != cfg.MachineSettingsLink() || shared != cfg.MachineSettingsShared() {
-				t.Fatalf("paths = %q / %q, want %q / %q", cfg.MachineSettingsLink(), cfg.MachineSettingsShared(), link, shared)
-			}
-			dest, err := os.Readlink(link)
-			if err != nil {
-				t.Fatalf("Machine settings should be a symlink: %v", err)
-			}
-			if dest != shared {
-				t.Errorf("settings.json -> %q, want the shared file %q", dest, shared)
-			}
-			if !filepath.IsAbs(dest) {
-				t.Errorf("link target %q is not absolute", dest)
-			}
-			if got := readText(t, shared); got != "{}" {
-				t.Errorf("seeded shared file = %q, want {}", got)
-			}
-			if got := readText(t, link); got != "{}" {
-				t.Errorf("settings read through the link = %q, want {}", got)
-			}
-		})
+	link := filepath.Join(home, ".vscode-server", "data", "Machine", "settings.json")
+	shared := filepath.Join(home, ".vscode-server-shared", "Machine-settings.json")
+	if link != cfg.MachineSettingsLink() || shared != cfg.MachineSettingsShared() {
+		t.Fatalf("paths = %q / %q, want %q / %q", cfg.MachineSettingsLink(), cfg.MachineSettingsShared(), link, shared)
+	}
+	dest, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("Machine settings should be a symlink: %v", err)
+	}
+	if dest != shared {
+		t.Errorf("settings.json -> %q, want the shared file %q", dest, shared)
+	}
+	if !filepath.IsAbs(dest) {
+		t.Errorf("link target %q is not absolute", dest)
+	}
+	if got := readText(t, shared); got != "{}" {
+		t.Errorf("seeded shared file = %q, want {}", got)
+	}
+	if got := readText(t, link); got != "{}" {
+		t.Errorf("settings read through the link = %q, want {}", got)
 	}
 }
 

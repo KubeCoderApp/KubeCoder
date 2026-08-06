@@ -206,12 +206,8 @@ func run() error {
 	establishEnvName(cfg)
 
 	// Point the VS Code Remote server's Machine settings at the fleet-shared file (every startup,
-	// every env pod, NON-fatal and not a gating BuildSteps step, like the env-name file above):
-	// ~/.vscode-server is a per-env overlay, so the link is per-pod state, and it must not hang off
-	// the code-tunnel capability — an env without a tunnel opens with the same shared settings.
-	if err := setup.LinkSharedMachineSettings(cfg); err != nil {
-		slog.Warn("failed to link the shared VS Code Machine settings", "error", err)
-	}
+	// every env pod, NON-fatal and not a gating BuildSteps step, like the env-name file above).
+	establishMachineSettings(cfg)
 
 	runner := wexec.OSRunner{}
 	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
@@ -347,6 +343,18 @@ func establishEnvName(cfg *config.Config) {
 	}
 	if err != nil {
 		slog.Warn("failed to establish env-name file", "error", err)
+	}
+}
+
+// establishMachineSettings points the VS Code Remote server's per-pod Machine settings file at the
+// fleet-shared file (setup.LinkSharedMachineSettings). ~/.vscode-server is the Remote server's own
+// per-env overlay and has nothing to do with the code-tunnel capability, so the establish runs in
+// EVERY env pod and is never gated on cfg.TunnelEnabled(). A failure is NON-fatal — logged and
+// swallowed, never returned — so the link can never brick startup. Extracted from run() so both
+// contracts are unit-testable: this is the only seam at which a capability gate is expressible.
+func establishMachineSettings(cfg *config.Config) {
+	if err := setup.LinkSharedMachineSettings(cfg); err != nil {
+		slog.Warn("failed to link the shared VS Code Machine settings", "error", err)
 	}
 }
 
