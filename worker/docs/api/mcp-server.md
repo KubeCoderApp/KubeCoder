@@ -8,7 +8,9 @@ trusting every co-pod container
 
 The MCP handler is the http server's **root handler**; there is no mux on that port, so the server
 answers on any path. The `/mcp` path is a registration convention only — it exists to build the URL
-written into `~/.claude.json` and appears in one log line.
+written into `~/.claude.json` and appears in one log line. The listener is built on a cancellable base
+context, because cancelling it is the only thing that ends a connected client's standing GET when the
+worker shuts down ([../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 
 ## Why Streamable HTTP, why loopback
 

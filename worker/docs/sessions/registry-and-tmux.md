@@ -87,7 +87,10 @@ step's record, not a second log of the write, and it stays.
 - **Status** returns the interactive half of the unified status snapshot (`StatusSnapshot`, mode
   `interactive`), whose **`attached`** field comes from **daemon-side tmux-attach detection**
   (`session.AttachedTmuxSessions` → `tmux list-clients -F '#{client_session}'`, reached through the
-  launcher's injectable `TmuxAttached` seam, mirroring `TmuxAlive`). The cross-kind Drive coordinator
+  launcher's injectable `TmuxAttached` seam, mirroring `TmuxAlive`). That var is the **single**
+  definition of the query:
+  `kc session`'s reconnect picker reads the same one through its own seam
+  ([connect-cli.md](connect-cli.md)), rather than a CLI-side copy. The cross-kind Drive coordinator
   (`internal/drive`) dispatches a `{name}` status/end to this manager or to the headless engine by
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Clear** kills and relaunches under the **same name in the same recorded cwd** with a new id —

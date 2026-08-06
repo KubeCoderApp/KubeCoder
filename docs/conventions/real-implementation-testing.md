@@ -15,12 +15,19 @@ from the real binary ([worker/docs/testing.md](../../worker/docs/testing.md)).
 
 With throwaway instances and scripted setup/teardown:
 
-- **Binaries we invoke** — tmux (a throwaway server per test, `tmux -L <socket>`), git (scratch repos
-  in `t.TempDir()` / `tmp_path`), shells, the `code` CLI's local behaviour.
+- **Binaries we invoke** — tmux (a private throwaway server per test), git (scratch repos and scratch
+  config homes in `t.TempDir()` / `tmp_path`), shells, the `code` CLI's local behaviour.
 - **Our own components** — the controller app (in-process ASGI for a consumer's tests), the worker's
   handlers, the MCP server, the contracts package.
 - **Infrastructure we run** — the Kubernetes cluster, filesystems, anything that can be stood up in a
   container.
+
+The isolation has to reach **the code under test**, not just the test. A socket or config flag does
+that only where production takes one; where it does not — every worker tmux call is socket-less — the
+test redirects the tool through the environment instead, and proves the redirection landed before it
+runs anything destructive. Getting this wrong is not a flaky test: an unisolated `kill-server` in a
+container that shares `/tmp` with a dev container destroys the operator's live session on every gate
+run.
 
 ## External — fake the wire, as thin as possible
 
@@ -69,10 +76,13 @@ tracked:
   cluster and no network. The compensation is explicit: the real cluster is available to agents and
   is where the behaviour a fake cannot prove — scheduling, deletion timing, admission — is verified.
   This is a settled operator ruling; do not stall controller work on it or re-litigate it per slice.
-- **worker** ([testing.md](../../worker/docs/testing.md)) — the subprocess, tmux and git seams are
-  faked while CI's `golang:1.24-bookworm` stage still lacks tmux. Until that lands the interim floor
-  holds: any change that composes or parses a real tool's CLI must probe the real binary ad hoc and
-  shape its fixtures from captured output.
+- **worker** ([testing.md](../../worker/docs/testing.md)) — the seams that spawn tmux and git drive
+  the real binaries, in both of the suite's homes (CI's Go stage installs tmux; the sandbox's Go
+  toolchain image ships it), and a missing binary fails the suite rather than skipping it. What is
+  still faked sits above them: the launcher's own resume/survival interface, the advisory steps'
+  subprocess runner, and the `code` CLI behind the tunnel. For those the interim floor holds — a
+  change that composes or parses one of their CLIs must probe the real binary ad hoc and shape its
+  fixtures from captured output.
 - **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own. The
   cross-app suite already drives the bot's real `ControllerClient` against the real controller app
   over `httpx.ASGITransport`, which is where that gap closes.

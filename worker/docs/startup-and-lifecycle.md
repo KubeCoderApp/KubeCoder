@@ -85,12 +85,17 @@ worker, in order:
 1. stops the background context, so the monitor quiesces **before** the flip;
 2. flips every running session to `was-running` and persists the registry
    ([sessions/status-machine.md](sessions/status-machine.md));
-3. **broadcasts a shutdown signal on both SSE hubs** so the long-lived stream handlers end promptly. A
-   plain `Shutdown` does **not** cancel an in-flight request context, so without this drain the first
-   `Shutdown` would block on a parked handler for the whole grace window;
+3. **ends every long-lived stream** so its handler returns promptly — a shutdown broadcast on both SSE
+   hubs, plus a cancel of the MCP listener's own base context, which is what ends the standing GET the
+   MCP SDK parks for a connected client (it returns on request-context cancellation, stream completion
+   or session close, and a `Shutdown` is none of those). A plain `Shutdown` does **not** cancel an
+   in-flight request context, so without this drain each `Shutdown` would block on a parked handler for
+   its whole deadline. The base-context cancel is scoped to the MCP listener **alone**: the other two
+   drain through their hubs, and sharing a base context with them would also cancel the in-flight
+   *non-streaming* requests their graceful shutdown exists to let finish;
 4. gracefully shuts down each of the three servers with **its own** timeout, so the localhost and MCP
    listeners never inherit an already-expired context from the control listener's shutdown.
 
-The kubelet's default 30s grace is ample for a sub-second registry persist and the SSE drain, which is
-why a signal handler suffices and a preStop hook is unnecessary. A fatal listener error returns
+The kubelet's default 30s grace is ample for a sub-second registry persist and the stream drain, which
+is why a signal handler suffices and a preStop hook is unnecessary. A fatal listener error returns
 *before* this teardown, so on that path neither the flip nor the drain runs.

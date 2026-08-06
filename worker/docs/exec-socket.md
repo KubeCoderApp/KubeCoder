@@ -129,8 +129,9 @@ process is never pid 1 and an orphan is the infrastructure container's to collec
 ## Testing
 
 The transport is exercised against a **real in-process daemon** over a real socket, not a fake
-(`daemon_test.go`, `protocol_test.go`, and `seams_test.go` driving the production `runOverSocket`
-with its descriptors swapped for pipes) — descriptor passing, pty allocation, exit-status fidelity
-and kill-on-disconnect all reach that way with no cluster, per the module's real-implementation
-policy ([testing.md](testing.md)). The one piece left for live validation is the interactive arm that
-touches this process's own terminal.
+(`daemon_test.go`, `protocol_test.go`, and `seams_test.go` driving the production `runOverSocket`) —
+descriptor passing, pty allocation, exit-status fidelity and kill-on-disconnect all reach that way
+with no cluster, per the module's real-implementation policy ([testing.md](testing.md)). The
+interactive arm is covered the same way: the client-side test allocates its own pty and makes it the
+test process's stdio, so no coverage waits on a controlling terminal the CI agent does not have. What
+is left for a live check there is a human at a real terminal, not an untested code path.

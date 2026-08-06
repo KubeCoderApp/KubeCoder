@@ -155,9 +155,10 @@ stopped pick would resolve to an open against dead tmux. Stopped sessions remain
 **Hiding already-attached sessions (WK-01).** Reconnecting to a session that already has a client
 attached from another terminal is not useful, so the tab hides it. Attachment is a **tmux-local**
 determination — the CLI runs in the dev container beside the tmux server that hosts the sessions —
-read through a `Deps` seam (production runs `tmux list-clients -F '#{client_session}'`; `SessionView`
-gains no field and no wire contract changes). A tmux-query error degrades to an **empty set** (show
-all): the goal is to hide attached sessions, so on doubt they are shown, never hidden.
+read through a `Deps` seam that production wires to the daemon's own query, `session.AttachedTmuxSessions`
+([registry-and-tmux.md](registry-and-tmux.md)); `SessionView` gains no field and no wire contract
+changes. A tmux-query error degrades to an **empty set** (show all): the goal is to hide attached
+sessions, so on doubt they are shown, never hidden.
 
 **The bare path applies the same filter (#139)**, so a lone running in-cwd session that is already
 open in another terminal routes to create-fresh instead of putting the operator in front of a picker

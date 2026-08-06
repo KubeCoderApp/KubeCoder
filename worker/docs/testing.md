@@ -6,7 +6,10 @@ production code, all in plain stdlib `testing` — there is no assertion library
 ## Layout and running
 
 Tests live beside the code as `*_test.go`. Shared fixtures live in `internal/internaltest`, imported
-only from test files — the Go analogue of a `conftest.py`.
+only from test files — the Go analogue of a `conftest.py`. `internal/tmuxtest` is the same shape (a
+production-tree package whose only consumers are `_test.go` files, as stdlib's `net/http/httptest`
+is): it exists because the throwaway-tmux recipe below spans three packages and is safety-critical, so
+there is exactly one audited copy of it.
 
 ```bash
 go test -race ./...      # the whole worker module — CI runs exactly this
@@ -27,14 +30,17 @@ full module, so there is no reason to run the plain form.
   cwds and projects.
 
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
-directories whenever a test touches the filesystem. Two fixed paths need explicit redirection:
+directories whenever a test touches the filesystem, and **assume no host path exists beyond the one
+`t.TempDir()` hands back**: a fixture that defaulted its working directory to `/work` passed in the
+sandbox, where the checkout makes that path real, and failed on CI's plain `golang:1.24-bookworm`
+agent, where nothing does. Two fixed paths need explicit redirection:
 
 - the **private state dir**, via `UseStateDir(t, dir)` (or `SeedRegistry`, which calls it), so a test
   never touches the real `/var/lib/kubecoder-worker`;
 - **`ManagedClaudeMdDir`**, which every test driving `RenderAndInstallClaude` **must** point at a
   `t.TempDir()`. The render `MkdirAll`s it unconditionally and the factory defaults it to the real
-  `/etc/claude-code`, which is not writable under the CI golang stage's uid — so an un-overridden
-  render test is red in CI and would pollute `/etc/claude-code` if run as root.
+  `/etc/claude-code`, so an un-overridden render test reaches outside its own temp dir — failing
+  where that path is not writable and polluting a real system directory where it is.
 
 The SessionStart-hook report fold is staged through `StageReport`.
 
@@ -52,26 +58,60 @@ comparing raw bytes: the Go projection is parse-compatible, not byte-identical
 The route inventory itself is fixture-driven — a shared JSON fixture is asserted against the live mux,
 with a negative self-check so one-sided path or status drift fails ([api/surface-3.md](api/surface-3.md)).
 
-## Faking I/O
+The MCP listener is driven the same way over the **real** go-sdk handler rather than a stand-in: a raw
+initialize handshake, then the standing GET the SDK parks, so the shutdown drain that ends it is
+proved against the pinned SDK's own behaviour ([startup-and-lifecycle.md](startup-and-lifecycle.md)).
+A future SDK bump that changes how that GET terminates fails here.
 
-Tests are hermetic — no real `git`, `tmux`, `code` or network — so every external effect is an
-injectable seam:
+## Real binaries, and what stays faked
 
-- **subprocess and git** — a recording runner captures command specs; assertions are made on the
-  recorded argv plus the real files the step writes under `t.TempDir()`, including their modes.
-- **tmux and the launch flow** — the launcher's seams are overridden to drive the
-  resume → survival-poll → fresh-fallback logic without launching anything, with a fake clock so the
-  settle-window poll is deterministic. **No test ever sleeps.**
+The tools the worker shells out to are controlled components, so the seams that spawn them drive the
+real thing, one throwaway instance per test:
+
+- **tmux** — exact-match targeting (has-session, kill, the attach target), the attached-session query,
+  and the whole launch chain `BuildClaudeCommand` composes, its chained `set-option`s included. Each
+  test takes a private server from `internal/tmuxtest` and **never operates on a server it did not
+  itself create** — a safety rule before a hygiene one, because the container the gate runs in shares
+  `/tmp` with the dev container and inherits its `$TMUX`, so an unisolated kill would take the
+  operator's own session with it. Isolation is environmental (`TMUX` and `TMUX_PANE` removed, a
+  per-test `TMUX_TMPDIR`), not a socket flag: every production call is socket-less, so a server
+  started under `-L` would not be the one the code under test talks to. `tmuxtest.New` proves that
+  redirection before a test runs anything destructive. The launched `claude` is a stub on the
+  session's PATH — the real one is baked into the dev image alone — which also holds the session up
+  for the tmux-side assertions.
+- **git** — the github-auth step's read-before-write config handling runs against a scratch home in
+  `t.TempDir()`. Git's global scope is two files and `$XDG_CONFIG_HOME`/`$GIT_CONFIG_GLOBAL` outrank
+  `HOME`, so the fixture neutralises those too and asserts every key it reads came from the scratch
+  file; a stranded `~/.gitconfig.lock` is what produces a genuine write failure, real git refusing to
+  write through one while reading past it.
+- **the cexec transport, its shell and its terminal** — the production socket path runs over an
+  in-process exec daemon; the assembled command bodies run under a pinned static busybox
+  (self-provisioned into `t.TempDir()` and sha256-checked), so quoting and the interaction between a
+  natively applied environment and a login profile are checked against a real shell; and the
+  production Exec seam runs both of its stdin decisions, its interactive arm through a pty the test
+  allocates and installs as this process's own stdio.
+- **the filesystem, where we own it** — the `~/.claude.json` lock and atomic write run under
+  `t.TempDir()`. The filesystem and the worker's own mkdir lock are controlled components, so held
+  and stale-lock cases manipulate the lock directory directly on disk rather than through a fake,
+  with a tiny threaded backoff budget for speed.
+
+A missing tmux or git is a **suite failure, not a skip**, so neither CI nor the sandbox can go green
+having silently skipped this coverage. **No test ever sleeps**, here or above the binaries: where a
+real component has to be waited for, the wait is a deadline that returns the instant the component
+answers — a handshake over a fifo, tmux's own `%session-changed`, a fd reaching end-of-file — and the
+bound only decides how long a wedged run takes to become a failure.
+
+What stays faked is what sits *above* those binaries, or outside the pod:
+
+- **the launch flow's decision logic** — the resume → survival-poll → fresh-fallback dance goes
+  through the launcher's own interface with a fake clock, so the settle-window poll is deterministic.
+  That interface is ours, sitting above tmux; it is not a tmux seam.
+- **subprocess, for the advisory steps** — a recording runner captures the apt and `setup:` command
+  specs; assertions are made on the recorded argv plus the real files the step writes under
+  `t.TempDir()`, including their modes.
 - **the tunnel** — the parse and state core is exercised by feeding raw CLI stdout lines to the
   unexported line handler and asserting the resulting state. The process is never spawned; the
   re-entry guard and the poll loop go through an injectable spawner and clock.
-- **the filesystem, where we own it** — the `~/.claude.json` lock and atomic write run **for real**
-  under `t.TempDir()`. The filesystem and the worker's own mkdir lock are controlled components, so
-  held and stale-lock cases manipulate the lock directory directly on disk rather than through a fake,
-  with a tiny threaded backoff budget for speed.
-- **a real shell, for cexec** — the assembled command bodies are exercised against a pinned static
-  busybox, so the quoting and export composition are checked against a real shell rather than only
-  against expectations.
 - **the TUI** — the picker is driven through `teatest`.
 
 ## Goldens
@@ -110,22 +150,27 @@ Two rules follow, and the last-activity suite embodies both:
 
 A change is covered when each new branch has a test — success **and** the failure, skip or fallback
 path — error responses assert the status code *and* the problem+json slug, and any external command or
-file effect is verified through a recorder, a fake, or a real `t.TempDir()` artifact. Never by hitting
-a live binary, the network, or the real home directory.
+file effect is verified against the real thing where we control it: the binary's own behaviour, and
+the artifact the step writes under `t.TempDir()`. A recorder or a fake covers only what is left. Never
+the real home directory — a real-binary test redirects every path the tool could resolve, and proves
+the redirection rather than assuming it.
 
 ## Validation boundary
 
-The subprocess-touching end-to-end behaviour — the real `code` CLI, real tmux launch/resume/survival,
-live `code tunnel` stdout parsing — cannot be validated in the sandbox. Unit-test the decision points
-with fakes; final sign-off of those paths requires the operator's live-cluster validation. Do not claim
-them as sandbox-verified.
+The boundary is what no test home supplies: the real `claude` and `code` binaries are baked into the
+dev image alone, and `code tunnel`'s stdout comes from Microsoft's relay. Behaviour that depends on
+them — the resume/survival dance around a Claude that really launches, live tunnel parsing — still
+needs the operator's live-cluster validation and must not be claimed as sandbox-verified. The **tmux**
+half of that launch path is no longer in the set: the chain, the targeting and the attach query are
+proved here against a real server.
 
 ## Faking policy
 
 Fake only what we do not control
-([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). tmux and git
-are controlled binaries and belong under real coverage — throwaway `tmux -L` servers, scratch repos in
-`t.TempDir()`; the seam-faked suite is a tracked exception awaiting CI's golang stage gaining tmux.
-Until then, any change that composes or parses a real tool's CLI must probe the real binary ad hoc and
-shape fakes from captured output — imagined fixtures are how four tmux-class defects escaped to prod.
-Truly external effects, the tunnel relay and the network, stay faked.
+([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). Both test
+homes carry what that demands: CI's Go stage installs tmux at the top of the worker stage and derives
+git from `buildpack-deps`, and the sandbox's Go toolchain image ships both. Where a fake of a
+controlled tool survives — the advisory steps' subprocess runner, the `code` CLI — the interim floor
+holds: a change that composes or parses that tool's CLI must probe the real binary ad hoc and shape
+its fixtures from captured output, because imagined fixtures are how four tmux-class defects escaped
+to prod. Truly external effects — the tunnel relay, anything off this pod — stay faked.

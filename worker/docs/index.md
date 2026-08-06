@@ -132,8 +132,10 @@ the root [`docs/`](../../docs/index.md).
 
 - [code-style.md](code-style.md) — package layout and the dependency directions worth protecting,
   the map-merge carve-out, the single error path, and the mode-decided logging rule.
-- [testing.md](testing.md) — the seam-and-fake model, the `internaltest` factories, `httptest` for the
-  API, the three golden families, and what "covered" means.
+- [testing.md](testing.md) — which binaries the suite drives for real (tmux through the `tmuxtest`
+  throwaway-server harness, git, the cexec transport and its pty) and what stays faked above them, the
+  `internaltest` factories, `httptest` for the API, the three golden families, and what "covered"
+  means.
 
 ## Maintaining this index
 

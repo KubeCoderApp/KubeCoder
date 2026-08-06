@@ -63,8 +63,19 @@ the working tree rather than a git archive.
 
 ## Build and test the whole Go worker module
 
-`gofmt -l .` empty, then `go build ./... && go vet ./... && go test ./...` under
-`GOFLAGS=-buildvcs=false`. The VCS stamping is disabled because the workspace is owned by a
+`apt-get install -y --no-install-recommends tmux`, then `gofmt -l .` empty, then
+`go build ./... && go vet ./... && go test -race ./...` under `GOFLAGS=-buildvcs=false`.
+
+tmux is a **test dependency** of this stage, not a convenience: the worker's session and setup
+packages drive a real tmux binary and carry no skip guard, so a stage that cannot install it fails the
+build instead of going green having skipped exactly that coverage
+([real-implementation-testing.md](../conventions/real-implementation-testing.md)).
+`golang:1.24-bookworm` ships no tmux and runs the stage as root, so apt works; git needs nothing,
+because that image derives from `buildpack-deps:bookworm-scm`. The install rides this stage alone —
+the two other stages sharing the `golang` container scope their suites to `./internal/contracts/...`
+and `-run TestCLIReference`, neither of which can reach a tmux test.
+
+The VCS stamping is disabled because the workspace is owned by a
 different uid than the build user, so git refuses it as dubious ownership and the `cmd/worker` main
 package would fail to build.
 

@@ -94,11 +94,26 @@ A terminating signal (SIGINT, SIGTERM, SIGHUP) restores the terminal, closes the
 what kills the remote process group — and exits **128+N**, a third exit-code family alongside the
 transport and setup codes ([cli-exit-codes.md](cli-exit-codes.md)).
 
+A terminal session ends with **its own command**, not with the last process holding the pty. Once the
+command exits, the copy off the pty master gets a bounded 2s drain: everything the command wrote is
+already in the pty's buffer, so the copy normally ends microseconds later, when the last slave
+descriptor closes — and the bound is what stops a descendant the command left behind from parking
+`cexec` for as long as that descendant lives. Such a survivor is not killed. Ignoring the hangup that
+follows the session leader's exit is exactly what `nohup` asks for, and `cexec` inherits an ignored
+SIGHUP wholesale when it runs under a parent that ignored one (a `nohup`'d CI step, for instance), so
+the survivor is legitimate and cexec stops waiting instead. That makes a terminal command's contract
+the same as the non-terminal path's, which hands the child the caller's own descriptors and returns
+when the command exits.
+
 ## Testing boundary
 
-Every unit test drives fakes for the decision logic: no real cluster, PTY or raw mode. The transport
-is not faked — `seams_test.go` drives the production socket path against an in-process daemon. One
-tier above that, `busybox_test.go` runs the **assembled command bodies** over that same real
+The decision logic is driven through fakes, and no test needs a cluster. Everything below it is real:
+`seams_test.go` drives the production socket path against an in-process daemon — including the Exec
+seam's own stdin decision, asserted both ways, so inverting it turns the suite red rather than leaving
+`cexec tool cat < file` silently reading nothing — and `seams_pty_test.go` allocates a pty, installs
+it as this process's stdio and runs the interactive arm through it: the copy pair both ways, raw mode
+and its byte-identical restore, a SIGWINCH that really resizes the child's terminal, and the bounded
+drain. One tier above that, `busybox_test.go` runs the **assembled command bodies** over that same real
 transport against a pinned real busybox `sh`, so the quoting and the interaction between a natively
 applied environment and a login profile are checked against a real shell rather than only against
 expectations.
