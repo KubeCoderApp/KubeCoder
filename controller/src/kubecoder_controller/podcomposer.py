@@ -56,8 +56,9 @@ The env home is split into **three storage tiers** mounted over a single shared 
   from the image into the shared home at start (k8s can't mount-overlay a single file).
 - **Per-pod** — ``.local`` is a Kubernetes **ImageVolume** mounting the local-home image's root
   directly at ``$HOME/.local`` (no ``subPath``) — the kubelet distributes ``.local`` (where
-  ``.local/bin/claude`` lives) instead of the home-seed init. No home overlay is a per-pod
-  ``emptyDir`` any more (``HOME_OVERLAY_DIRS`` is empty — D116).
+  ``.local/bin/claude`` lives) instead of the home-seed init. ``.kube`` is a plain ``emptyDir``
+  (``HOME_OVERLAY_DIRS``) that the per-file kubeconfig ``subPath`` mounts land inside, so the
+  dir's file set equals the granted set on every start. Neither is ever image-seeded (D116).
 - **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
   (``.cache``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
   ``.vscode-cli-data``) unioned-and-deduplicated with the manifest's
@@ -221,11 +222,18 @@ DEFAULT_TOOL_SHELL = "bash"
 # images (used as the repo author specifies) and the three ImageVolumes (see ``_volumes``).
 CONFIG_IMAGE_PULL_POLICY = "Always"
 
-# Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116): every home
-# overlay is either the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS) or the ``.local``
-# Kubernetes ImageVolume (see LOCAL_OVERLAY_DIRNAME / _volumes, never seeded), so no overlay is a
-# per-pod emptyDir any more.
-HOME_OVERLAY_DIRS: tuple[str, ...] = ()
+# ``~/.kube`` is a per-pod ephemeral emptyDir. The three kubeconfig subPath mounts land INSIDE it
+# (``_home_stack_mounts`` emits this overlay ahead of them), so the dir the pod sees is created
+# fresh every start and its file set always equals the granted set. Without it the mounts land
+# straight on the fleet-shared home, where the kubelet leaves a zero-byte mountpoint stub behind
+# for each file — root-owned, so no in-pod process can remove it — and an env that never held
+# ``kubePrdWrite`` still shows a ``config-prd-write``. Being per-pod also makes the dir writable
+# by the env uid, so kubectl's discovery cache works.
+KUBE_OVERLAY_DIRNAME = ".kube"
+# Per-pod emptyDir home overlays: ephemeral, never image-seeded, never reaching the shared home
+# (D116). Everything else is either the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS)
+# or the ``.local`` Kubernetes ImageVolume (see LOCAL_OVERLAY_DIRNAME / _volumes).
+HOME_OVERLAY_DIRS: tuple[str, ...] = (KUBE_OVERLAY_DIRNAME,)
 # The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
 # under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
 # survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` AND
@@ -413,7 +421,7 @@ def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> lis
 
 # Every controller built-in home-overlay dir whose derived volume name a manifest/toolchain entry
 # may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
-# (``HOME_OVERLAY_DIRS`` is empty now — D116), AND the system persistent list (which now includes
+# (``HOME_OVERLAY_DIRS`` — ``.kube``), AND the system persistent list (which now includes
 # ``.vscode-cli-data``). A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
 # entry, which is a legitimate dedup (handled in validate_home_overlays).
 _RESERVED_OVERLAY_DIRS = (
@@ -449,7 +457,9 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
        which already silently dedups identical dirnames.
     2. **Built-in-tier collision** — a NON-verbatim dir whose derived ``vol`` is a reserved built-in
        name (the ImageVolume ``.local`` or a per-pod ephemeral). So ``.cache`` (a verbatim
-       system-list member) is an allowed dedup, but ``cache``/``local`` are rejected.
+       system-list member) is an allowed dedup, but ``cache``/``local``/``.kube`` are rejected —
+       the per-pod ``.kube`` emptyDir is not in the system list, so even its verbatim spelling is a
+       collision rather than a dedup, and a second mount at ``$HOME/.kube`` would be an invalid pod.
     3. **Different-dotting collision** — two DIFFERENT dirnames deriving the same ``vol`` (e.g.
        manifest ``gradle`` + toolchain ``.gradle`` → both ``home-gradle``) cannot coexist; named
        with both sources.
@@ -1515,9 +1525,10 @@ class PodComposer:
         container. None of the overlays take a subPath (only the per-file kubeconfig mounts do)."""
         home = self._config.storage.home_path
         mounts: list[dict[str, Any]] = [{"name": HOME_VOLUME_NAME, "mountPath": home}]
-        # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
-        # (see _volumes); ``HOME_OVERLAY_DIRS`` is empty now (D116), so this loop emits just
-        # ``.local``. None take a subPath.
+        # Per-pod overlays on top of the shared home: ``.local`` (the local-home ImageVolume) then
+        # ``HOME_OVERLAY_DIRS``'s emptyDirs — see _volumes for both. None take a subPath. ``.kube``
+        # is emitted HERE, ahead of the kubeconfig projections below, because the kubelet mounts in
+        # declaration order: the fresh emptyDir has to exist before the per-file mounts land in it.
         for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Per-env persistent overlays (hostPath, see _volumes), mounted at $HOME/<dir> over the
@@ -1659,8 +1670,8 @@ class PodComposer:
                 "image": {"reference": self._config.images.local_home, "pullPolicy": "Always"},
             }
         )
-        # Per-pod emptyDir home overlays. ``HOME_OVERLAY_DIRS`` is empty now (D116), so this emits
-        # nothing; the loop stays as the mechanism a future image-seeded per-pod overlay would use.
+        # Per-pod emptyDir home overlays (``.kube``): ephemeral, so nothing under them survives a
+        # restart or reaches the shared home, and writable by the env uid under the pod's fsGroup.
         for dirname in HOME_OVERLAY_DIRS:
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
         # Per-env persistent overlays: a durable hostPath under ``<env-id>/home/<dir>`` (not an
@@ -1728,10 +1739,10 @@ class PodComposer:
         ``.bashrc``/``.profile``/``.bash_logout`` into the shared home **only when the shared home
         does not already have that file**, so a user-edited dotfile is never clobbered (the old
         ``cp -a`` overwrote every start; that is what makes slice 052's prompt snippet durable). No
-        overlay-copy step any more — the per-pod image-seeded overlay set is empty
-        (``HOME_OVERLAY_DIRS``). Runs as root so ``cp -a`` can
-        preserve times/ownership onto the shared-home mountpoint; the copied files keep the image's
-        ownership (uid 1000)."""
+        overlay-copy step: no home overlay is image-seeded — the per-pod ``HOME_OVERLAY_DIRS``
+        emptyDirs start empty by design and ``.local`` arrives as an ImageVolume. Runs as root so
+        ``cp -a`` can preserve times/ownership onto the shared-home mountpoint; the copied files
+        keep the image's ownership (uid 1000)."""
         home = self._config.storage.home_path
         dotfiles = " ".join(HOME_DOTFILES)
         script = (
@@ -2094,12 +2105,17 @@ class PodComposer:
     def _kubeconfig_projections(self, manifest: Manifest) -> list[_KubeconfigProjection]:
         """The kubeconfig files to project for this env: the base ``config`` always, plus a
         write file per effective grant. _volumes and _dev_mounts iterate THIS one list so a
-        volume always has its matching subPath mount and vice-versa (D085)."""
+        volume always has its matching subPath mount and vice-versa (D085).
+
+        Each lands inside the per-pod ``KUBE_OVERLAY_DIRNAME`` emptyDir the home stack mounts
+        first, so the dir's file set equals the projected set on every start — the file for an
+        ungranted cluster is absent, not a zero-byte stub."""
         home = self._config.storage.home_path
+        kube = f"{home}/{KUBE_OVERLAY_DIRNAME}"
         projections = [
             _KubeconfigProjection(
                 catalog_key=KUBECONFIG_BASE_KEY,
-                abs_path=f"{home}/.kube/{KUBECONFIG_BASE_FILE}",
+                abs_path=f"{kube}/{KUBECONFIG_BASE_FILE}",
                 basename=KUBECONFIG_BASE_FILE,
                 volume_name=KUBECONFIG_BASE_KEY,
             )
@@ -2109,7 +2125,7 @@ class PodComposer:
             projections.append(
                 _KubeconfigProjection(
                     catalog_key=KUBECONFIG_DEV_WRITE_KEY,
-                    abs_path=f"{home}/.kube/{KUBECONFIG_DEV_WRITE_FILE}",
+                    abs_path=f"{kube}/{KUBECONFIG_DEV_WRITE_FILE}",
                     basename=KUBECONFIG_DEV_WRITE_FILE,
                     volume_name=KUBECONFIG_DEV_WRITE_KEY,
                 )
@@ -2118,7 +2134,7 @@ class PodComposer:
             projections.append(
                 _KubeconfigProjection(
                     catalog_key=KUBECONFIG_PRD_WRITE_KEY,
-                    abs_path=f"{home}/.kube/{KUBECONFIG_PRD_WRITE_FILE}",
+                    abs_path=f"{kube}/{KUBECONFIG_PRD_WRITE_FILE}",
                     basename=KUBECONFIG_PRD_WRITE_FILE,
                     volume_name=KUBECONFIG_PRD_WRITE_KEY,
                 )

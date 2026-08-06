@@ -1119,20 +1119,29 @@ def test_persistent_overlays_dedup_system_entry() -> None:
     assert len(cache_mounts) == 1
 
 
-def test_no_home_overlay_is_a_per_pod_emptydir() -> None:
-    # slice 105 / D088 + D116: no home overlay is a per-pod emptyDir any more (HOME_OVERLAY_DIRS is
-    # empty; .vscode-cli-data re-tiered to persistent) — every `home-*` overlay is a hostPath, save
-    # .local (the ImageVolume). .cache stays a per-env persistent hostPath.
+def test_kube_dir_is_a_per_pod_emptydir() -> None:
+    # slice 127 (#397): ~/.kube is the per-pod emptyDir overlay `home-kube` — NOT a hostPath and
+    # NOT the shared home — so nothing an earlier pod or an earlier grant left there is visible,
+    # and the dir is writable by the env uid under the pod's fsGroup (kubectl's discovery cache).
+    # The rest of the overlay tiers are unchanged: .cache stays per-env persistent, .local the
+    # ImageVolume.
     composed = _compose()
     vols = _vols(composed)
-    home_overlays = [
-        v for v in composed.pod["spec"]["volumes"]
-        if v["name"].startswith("home-") and v["name"] != "home-local"
-    ]
-    assert home_overlays  # guard: the filter actually selected the overlay volumes
-    assert all("emptyDir" not in v and "hostPath" in v for v in home_overlays)
+    assert vols["home-kube"] == {"name": "home-kube", "emptyDir": {}}
+    assert _dev_mounts(composed)["home-kube"] == "/home/ubuntu/.kube"
     assert vols["home-cache"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.cache"
     assert "image" in vols["home-local"]
+
+
+def test_kube_overlay_is_not_provisioned_on_the_host() -> None:
+    # slice 127 (#397): being per-pod is the whole point — `.kube` must not join the per-env
+    # persistent tier, so no hostPath volume and no <env_root>/home/.kube dir for storage to
+    # provision, and nothing under it can survive a restart or reach the fleet-shared home.
+    composed = _compose()
+    assert ".kube" not in persistent_overlay_dirs(
+        Manifest.model_validate(SAMPLE_MANIFEST), ControllerConfig.model_validate(SAMPLE_CONFIG)
+    )
+    assert "hostPath" not in _vols(composed)["home-kube"]
 
 
 def test_vscode_cli_data_is_per_env_persistent_hostpath() -> None:
@@ -1244,6 +1253,17 @@ def test_reject_home_overlay_cross_tier_local() -> None:
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".local"]})
     assert ".local" in str(exc.value)
+
+
+@pytest.mark.parametrize("entry", [".kube", "kube", "..kube"])
+def test_reject_home_overlay_cross_tier_kube(entry: str) -> None:
+    # slice 127 (#397): .kube is the per-pod emptyDir tier, NOT a system-list dir, so a manifest or
+    # toolchain entry deriving home-kube is refused at admission whatever its dotting — composing
+    # it would put two volumes at $HOME/.kube and duplicate the volume name (an invalid pod).
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
+    assert entry in str(exc.value)
+    assert "home-kube" in str(exc.value)
 
 
 def test_accept_vscode_cli_data_home_overlay_dedup() -> None:
@@ -1523,6 +1543,9 @@ def test_tool_sidecar_mounts_full_parity_stack() -> None:
     assert mounts["run-kubecoder"] == "/run/kubecoder"  # read-only, slice 119
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # CT-05: .local reversed into tools
+    # slice 127: the per-pod .kube emptyDir too, so a cexec into the sidecar shows the SAME
+    # kubeconfig file set as the dev container rather than the shared home underneath.
+    assert mounts["home-kube"] == "/home/ubuntu/.kube"
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
     assert mounts["home-cache"] == "/home/ubuntu/.cache"
     assert mounts["kubeconfig"] == "/home/ubuntu/.kube/config"
@@ -2214,6 +2237,7 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
         ("etc-claude-code", "/etc/claude-code"),
         ("home", "/home/ubuntu"),
         ("home-local", "/home/ubuntu/.local"),
+        ("home-kube", "/home/ubuntu/.kube"),
         ("home-cache", "/home/ubuntu/.cache"),
         ("home-vscode-cli-servers", "/home/ubuntu/.vscode-cli-servers"),
         ("home-vscode-server", "/home/ubuntu/.vscode-server"),
@@ -2879,6 +2903,17 @@ def test_prd_grant_two_level_truth_table() -> None:
         assert ("kubeconfig-prd-write" in mounts) is expected, msg
         assert "kubeconfig" in vols, msg
         assert env["kubePrdWrite"] is expected, msg
+
+
+def test_kube_overlay_precedes_the_kubeconfig_projections() -> None:
+    # slice 127 (#397), the correctness crux: the kubelet mounts in declaration order, so the fresh
+    # `home-kube` emptyDir has to be mounted BEFORE the per-file kubeconfig subPath mounts that land
+    # inside it. Mounted after, each projection would land on the fleet-shared home and leave the
+    # root-owned zero-byte stub the defect is made of.
+    composed = _compose_with_grants(manifest_dev=True, manifest_prd=True)
+    order = [m["name"] for m in composed.pod["spec"]["containers"][0]["volumeMounts"]]
+    for projection in ("kubeconfig", "kubeconfig-dev-write", "kubeconfig-prd-write"):
+        assert order.index("home-kube") < order.index(projection), projection
 
 
 def test_present_flags_match_projection_independently() -> None:

@@ -1437,9 +1437,9 @@ def test_grant_from_the_global_default_equals_the_manifest_grant() -> None:
 def test_mount_members_steady_state_reports_no_delta() -> None:
     # THE fleet-safety case for both members: a running pod read back off the API server against a
     # candidate composed from the same manifest → no delta, with BOTH members non-empty (an
-    # empty==empty pass would prove nothing). A pod composed before this slice carries exactly
-    # these mounts — the composer is unchanged here — so no running environment lands in a
-    # permanent restart-required loop on the first sync after the release.
+    # empty==empty pass would prove nothing). Slice 127 added the per-pod `.kube` overlay, so a pod
+    # composed before it does report a one-time home-overlays delta — cleared by D156's boot roll,
+    # which recreates every running env on deploy.
     both = {"homeOverlays": [".m2"], **_granted(kubeDevWrite=True)}
     running = _compose(both)
     candidate = _compose(both)
@@ -1447,6 +1447,7 @@ def test_mount_members_steady_state_reports_no_delta() -> None:
     assert fp.home_overlays == frozenset(
         {
             ".local",
+            ".kube",
             ".cache",
             ".vscode-cli-servers",
             ".vscode-server",
