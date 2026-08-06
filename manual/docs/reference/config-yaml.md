@@ -345,7 +345,9 @@ gives a service a data folder, that data lives in the environment's own storage 
 restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
 pod). A name the catalog does not have is **dropped**: the environment starts without that sidecar,
 its data directory and its ports, and says so on its card ([a mistyped catalog
-name](#a-mistyped-catalog-name)).
+name](#a-mistyped-catalog-name)). A service you named **correctly** can be dropped the same way, for
+a reason that is not in this file at all — see [a service dropped by the
+deployment](#a-service-dropped-by-the-deployment).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
 same service — is rejected when the file is parsed. Each `expose` port number must be between **1
@@ -890,6 +892,31 @@ Fix the name — the live list is your deployment's, not this manual's — then 
 **Everything else on this page still refuses.** An unknown key, a bad `homeOverlays` entry, a tool
 name colliding with a service, a `shared:` repo whose URL will not parse: those still put the
 environment in **error** and still fail a sync. Degrading is specific to the four catalog names.
+
+### A service dropped by the deployment
+
+One drop is **not** your typo. A catalog service may need credentials of its own — the operator
+writes them on the catalog entry, as [`secrets`](controller-yaml.md#services), naming keys of the
+deployment's secret catalog. If the catalog does not hold one of those keys, that service is dropped
+just as a mistyped name is: no sidecar, no data directory, none of its ports, the environment
+running, a warning on the card.
+
+Your `services:` entry is correct in that case, and re-typing it changes nothing. The warning is
+what tells you: it names the **missing catalog key** and points at the secret catalog, where a
+mistyped name's warning points back at `.kubecoder/config.yaml`. Nothing you can write in this file
+fixes it — the key has to be added to the deployment's secret catalog, which is the operator's to
+do. Once it is there, **restart the environment** to pick the service up; as with every warning
+here, the card describes the last startup, not how things stand now.
+
+**This is the one drop the card's service list does not reflect.** A mistyped service name
+disappears from the list; a service dropped for a missing catalog key is still listed there, and on
+a running environment still reads as *ready*, with links for whatever ports you exposed. Those links
+reach nothing — the sidecar was never composed. Trust the warning over the list here: working out
+that the service is absent takes a read of the catalog, and the card is deliberately built without
+one.
+
+Only the service that declares the missing key is affected. Every other service in your list still
+comes up.
 
 ## Using both files together
 

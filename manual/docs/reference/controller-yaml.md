@@ -86,6 +86,10 @@ start — logging the problem and exiting — when:
   `resources` omits `resources.limits.memory`;
 - any toolchain `container` declares `command` or `args` — in any form, an empty list included.
   KubeCoder composes every tool sidecar's command itself (see [`toolchains`](#toolchains));
+- any service [`secrets`](#services) entry names an environment variable that is not a well-formed
+  name, or one that entry's own `container.env` already declares. The *key* it maps to is not
+  checked here — a key the catalog does not hold is a running-environment degrade, not a startup
+  failure;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
@@ -143,8 +147,9 @@ Two things around this are easy to get wrong:
     profile's `env`, every toolchain's `container` and its [`homeOverlays`](#toolchains), and the
     [`kubeAccess`](#kubeaccess) write defaults an environment does not override itself. Some of it
     is not — a **service's**
-    `container` is never compared, only which services the environment selects and which of their
-    ports it exposes, so a service's image or memory limit can change without any sync noticing.
+    `container` and its [`secrets`](#services) are never compared, only which services the
+    environment selects and which of their ports it exposes, so a service's image, memory limit or
+    secret mapping can change without any sync noticing.
     `imagePullPolicy` and `instructions` are in none of it.
 
     You will not normally meet this, because the deploy that delivered the change already recreated
@@ -215,6 +220,9 @@ services:
     dataPath: /var/lib/postgresql/data   # omit and the sidecar is ephemeral
     ports:
       - { port: 5432, type: tcp }
+    secrets:                          # ENV_VAR -> secret-catalog key, handed to THIS sidecar
+      BACKUP_UPLOAD_TOKEN: backup-upload-token   # by reference; a key the catalog lacks
+                                                 # drops the whole service
     description: PostgreSQL 18.       # the one-line `kc catalog` blurb
     instructions: >-
       PostgreSQL 18, reachable at localhost:5432. Connect as user `postgres` with
@@ -458,8 +466,38 @@ none to select.
 | `subfolder` | the name of this service's data folder inside an environment's own storage. **Required** |
 | `dataPath` | the in-container path that folder is mounted at. Absent = the sidecar is **ephemeral** |
 | `ports` | a list of `{port, type}` records. Default: empty |
+| `secrets` | `ENV_VAR: <catalog key>` pairs handed to this sidecar as environment variables. Default: empty |
 | `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the service to the agent. Default: `""` |
+
+**`secrets` is how a service gets credentials of its own.** Each entry maps an environment-variable
+name to a key of the deployment's [secret catalog](#what-this-file-defines-and-what-selects-it), and
+the controller hands the sidecar that variable **by reference** — the pod spec names the catalog
+Secret and the key, and Kubernetes resolves it when the container starts. The value is never copied
+into this file, into the controller, or into anything a repository can read. The variables land after
+the ones written in `container.env`, and they reach that **one sidecar** only: nothing about them is
+visible from the dev container, and [`kc catalog`](cli/kc-catalog.md) never shows them.
+
+Four things to know before writing one:
+
+- **The key must be in the secret catalog** — it is not defined here. Adding a key there is an
+  External Secrets Operator action, described under [what this file
+  defines](#what-this-file-defines-and-what-selects-it).
+- **A key the catalog does not hold drops the whole service.** Not just the variable: the
+  environment comes up with no sidecar, no data directory and none of that service's ports, and a
+  warning on its card names the missing key and points at the catalog. Every *other* service still
+  runs and the environment still starts. The reasoning is that a service started without one of its
+  credentials would look healthy and fail every request instead.
+- **It is not filtered by a repository's `capabilities`.** A catalog entry is yours, so an
+  environment that selects the service gets whatever keys the entry names — including
+  `github-rw`, which a repository's own [`capabilities.github`](config-yaml.md#capabilitiesgithub)
+  would otherwise gate. Write a service's `secrets` as a deployment-wide grant, because that is what
+  it is.
+- **The environment-variable name is checked at startup.** It must be a well-formed name (a letter
+  or `_`, then letters, digits and `_`), and it must not repeat a name the same entry's
+  `container.env` already declares — the projected reference would silently replace the value you
+  wrote there. Either mistake **refuses controller startup**. The catalog *key* is deliberately not
+  checked: a key that is simply absent is the degrade above, not a deploy failure.
 
 **`description` and `instructions` are different surfaces, and it is worth writing both.**
 `description` is the one-line answer to *"what is this thing?"* that an operator sees when they run
@@ -738,8 +776,13 @@ environment is composed — the default profile substituted, the service or tool
 environment starts, and a warning on its card says so. See
 [a mistyped catalog name](config-yaml.md#a-mistyped-catalog-name).
 
-The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. The
-admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
+The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. Neither is
+the one name *this* file resolves against something other than itself: a value in a
+[`services` entry's own `secrets:`](#services) map. Both are drawn from the **secret catalog**, and
+they differ only in what a missing key costs — a repository's names one unset variable, a service
+entry's the whole service.
+
+The admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
 overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External
 Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
 reads that Secret's key set — and only its keys, never a value — each time it composes an

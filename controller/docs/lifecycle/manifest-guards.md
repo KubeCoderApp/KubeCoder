@@ -64,6 +64,23 @@ The entries also survive a successful bring-up, because `_clear_error_on_success
 `error`-severity entries only — that scoping is what makes a degrade visible at all, a degrade being
 by definition recorded by an attempt that then succeeds.
 
+## A catalog service is dropped for a second reason, which is not the manifest's fault
+
+The table above is about names a *repo* declares. A `services` entry the catalog **does** define is
+dropped on the same terms when the catalog **entry itself** declares a `secrets` key
+([catalogs.md](../config/catalogs.md), D196) that the live catalog does not hold: no sidecar, no
+data directory, no exposed ports, no instruction blurb, a `warning`, and the environment starts.
+
+Only the blame differs, and with it the remedy the warning names. An unknown name points the
+operator at `.kubecoder/config.yaml`; this one points at ESO and the catalog Secret, because the
+manifest is correct and the deployment's catalog is what is short a key. Dropping the whole service
+rather than just the env var is the deliberate half: a sidecar started without one of its declared
+secrets is healthy-looking and broken on every request.
+
+`podcomposer.unresolvable_service_secrets(service, catalog_names)` is the predicate, and both sites
+that decide the drop call it rather than re-deriving it — `degrade_catalog_names`, and
+`environment_service._service_subfolders` below.
+
 ## A decision sits ahead of the dereference it governs
 
 The rule not to "tidy" away: **whatever settles a catalog name runs before anything dereferences that
@@ -81,9 +98,14 @@ every builder below is handed the degraded manifest because there is no other on
 dereference site can be forgotten.
 
 Two dereferences sit outside that rebind. `environment_service._service_subfolders` provisions
-`sidecars/<subfolder>` before `compose` is called and skips an unknown service with a tolerant
-`.get` — the same outcome by a different mechanism, with nothing structurally coupling the two
-halves, so they are pinned to agree by test. The **toolchain drop sits one layer lower** for the
+`sidecars/<subfolder>` before `compose` is called, and has to skip exactly what the composer drops:
+an unknown service, by a tolerant `.get`, and a service whose declared catalog key is missing, by
+the shared `unresolvable_service_secrets`. Sharing that predicate is what keeps the second rule from
+diverging; the first is still the same outcome by a different mechanism, pinned to agree by test —
+as is this walk's own re-implementation of the `ServiceSelector` unwrap. Diverge, and the env gets
+either an orphan `sidecars/<subfolder>` for a sidecar that was never composed, or a composed sidecar
+whose data directory the kubelet then creates root-owned, since the hostPath mount is
+`DirectoryOrCreate` and no later bring-up repairs it. The **toolchain drop sits one layer lower** for the
 sharper version of the same reason: `_bring_up` calls `validate_home_overlays` and
 `persistent_overlay_dirs` on the raw manifest *before* composing, and the latter feeds
 `storage.ensure_env`, so a drop carried only by the rebind would mkdir the `home/<dir>` overlay of a
@@ -129,10 +151,18 @@ operator's `.kubecoder/config.yaml`, so both carry one shared title naming the *
 a single constant so the recorded error and the sync `503` cannot drift into separate wordings.
 
 **Resolving the admissible names costs a cluster round trip** — a live read of the Secret's key set,
-never its values. `compose()` resolves it for its own use; the create path pays for one more up front
-(`PodComposer.assert_catalog_usable`) so an unusable catalog fails the attempt *before*
-`storage.ensure_env` provisions anything. Only the assertion is exported there, not the name set: a
-name absent from a *usable* catalog refuses nothing, so the create seam has nothing left to check
-names against. Both reads are per bring-up attempt, not per projection — caching the set would put a
-staleness window between an ESO update and what the controller admits, and passing the set as a
-parameter is what keeps `degrade_catalog_names` pure.
+never its values — and a bring-up attempt or a sync makes exactly **one**.
+`PodComposer.catalog_names()` is that read, called at the seam rather than inside composition: the
+create path calls it before `storage.ensure_env`, so an unusable catalog fails the attempt before
+anything is provisioned, and both seams hand the resolved set to `compose()`, which never reads the
+catalog itself.
+
+**One read rather than two is a correctness property, not a saving.** The create path's two
+consumers of the set straddle the slow clone/chown region — `_service_subfolders` provisions the
+data directories at the top, `degrade_catalog_names` drops the services at the bottom — and ESO
+rewrites the Secret asynchronously. Two reads could answer differently across that gap, and the
+disagreement is precisely the orphan-directory split above.
+
+The read is per attempt, not per projection: caching the set would put a staleness window between an
+ESO update and what the controller admits, and passing it as a parameter is what keeps
+`degrade_catalog_names` pure.

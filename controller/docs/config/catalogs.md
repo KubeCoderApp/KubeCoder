@@ -24,8 +24,42 @@ guards are [config-model.md](config-model.md); what the composer builds out of a
   catalog's declaration of what a port *is*: a repo exposes a service port by number, and the
   composer reads the type from here (`tcp` when the number is unlisted) to build the env Service's
   entries. They are also what `GET /catalog` advertises.
+- **`secrets`** — `{ENV_VAR: catalog-key}`, the ESO catalog keys this service needs on its sidecar.
+  Below.
 
-The shipped catalog covers Postgres, OpenSearch, MinIO and RabbitMQ (D065).
+The shipped catalog covers Postgres, OpenSearch, MinIO, RabbitMQ (D065) and a git-backed Terraform
+HTTP state backend.
+
+## A service entry may declare the catalog secrets its sidecar needs (D196)
+
+`secrets` maps an env-var name to a secret-catalog key, and the composer projects each as a
+`secretKeyRef` against the controller's **configured** catalog Secret — the same `_catalog_ref` the
+dev container's own projection uses, so the Secret's name is resolved from
+`Settings.catalog_secret_name` and never written a second time
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). The alternative — authoring
+raw `secretKeyRef`s into the entry's `container.env` — needs no controller field but hardcodes that
+name in the chart.
+
+**The projection is not gated on the selecting environment's `capabilities`.** A catalog entry is
+operator-curated, so an environment that selects the service receives whatever keys the entry names.
+`github-rw` is the case that makes this concrete: the *dev container* receives it as `GH_TOKEN` only
+when the manifest's `capabilities.github` is `rw`, while a service entry naming it hands its sidecar
+that token whatever the environment declares. The bound is the operator's curation of the catalog,
+not the repo's manifest.
+
+**A declared key the live catalog does not hold drops the whole service** — sidecar, data directory,
+exposed ports and instruction blurb — with a warning, and the environment still starts. The two
+rejected alternatives are why: omitting just the env var leaves a sidecar that starts and then fails
+every request, and failing composition lets one bad catalog seed take down every environment
+selecting the service. The rule and its two enforcement sites are
+[manifest-guards.md](../lifecycle/manifest-guards.md).
+
+The env-var **name** is guarded at startup, the catalog **key** deliberately is not
+([config-model.md](config-model.md)): a bad name is an operator typo the API server would otherwise
+turn into a per-environment bring-up failure, while a key the catalog lacks is the degrade above.
+
+Nothing about a service's secret declarations reaches `GET /catalog`: `CatalogServiceView` carries
+`name`/`description`/`ports` only (D182, D183).
 
 ## Toolchains and the manifest's `{use:}` selector (D115)
 

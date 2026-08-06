@@ -70,7 +70,8 @@ all `registry:5000/<image>`.
 The node **can** reach upstream registries directly, so the rule when authoring any pod spec, catalog
 entry or env manifest is: **reference a general base image by its upstream source, never through
 `registry:5000`.** The chart's own catalog is the worked example — `postgres:18`,
-`opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `minio/minio`, `busybox:musl` and
+`opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `minio/minio`, `busybox:musl`,
+`ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` and
 `registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug` are all upstream references.
 (`registry:5000/debian` does exist, but it is the operator's *own* debian base, not a Docker Hub
 mirror.)

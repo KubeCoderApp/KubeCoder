@@ -33,14 +33,17 @@ every sidecar has already Started when the pod's dotfiles are settled.
 ## Service sidecars are raw container YAML (D029)
 
 A catalog `ServiceConfig.container` is a raw Kubernetes container spec. The composer copies it,
-defaults `name` to the catalog key, sets `restartPolicy: Always`, and appends the data mount when the
-entry declares a `dataPath` ([mounts.md](mounts.md)). Nothing else is added: a service sidecar gets
-**none** of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, no shared
+defaults `name` to the catalog key, sets `restartPolicy: Always`, appends the data mount when the
+entry declares a `dataPath` ([mounts.md](mounts.md)), and appends one `secretKeyRef` env var per
+entry in the catalog entry's own `secrets` map ([catalogs.md](../config/catalogs.md), D196) — after
+the container's authored `env`, so authoring order is preserved.
+
+Those declared secrets are the **only** thing the composer injects. A service sidecar gets **none**
+of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, no `envFrom`, no shared
 `/tmp` or `/run/user`, no `.local`, no `/dev/shm`, and no exec daemon, so it keeps its own image's
 command and is **not** a `cexec` target. It runs a real workload rather than idling, so hosting the
 daemon would mean supervising that workload rather than being it; `kubectl exec` from outside is how
-one is debugged. The only pod-wide property it shares is
-`shareProcessNamespace`. The catalog's authoring shape is [catalogs.md](../config/catalogs.md).
+one is debugged. The only pod-wide property it shares is `shareProcessNamespace`.
 
 ## Tool sidecars come from two authoring forms (D078/D115)
 

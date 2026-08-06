@@ -19,11 +19,11 @@ hostile tenant.
 The composer hands each container only what it needs, so the crown jewels concentrate in the dev
 container:
 
-| Container | `KUBECODER_*` tokens | `secrets` + `GH_TOKEN` | shared home | `/work` |
+| Container | `KUBECODER_*` tokens | catalog secrets | shared home | `/work` |
 | --- | :---: | :---: | :---: | :---: |
-| dev | ✓ | ✓ | ✓ | ✓ |
+| dev | ✓ | the manifest's, plus `GH_TOKEN` | ✓ | ✓ |
 | tool / toolchain sidecar | ✓ | — | ✓ | ✓ |
-| catalog service sidecar | — | — | — | — |
+| catalog service sidecar | — | its own entry's `secrets:` | — | — |
 | kaniko build sidecar | — | — | — | ✓ |
 | Samba sidecar | — | — | — | ✓ |
 | init containers | — | — | — | — |
@@ -40,8 +40,15 @@ container:
   Service, kaniko, Samba and init containers receive none, and `cexec` forwards none either — its env
   mirror drops the whole `KUBECODER_` prefix
   ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)).
-- **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. The Samba sidecar carries
-  its own dedicated single-key SMB credential and nothing else.
+- **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. A **catalog service
+  sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
+  [catalogs.md](../../controller/docs/config/catalogs.md)), projected by `secretKeyRef` from the same
+  ESO catalog. That declaration is the operator's, in the chart, and is **not** gated on the
+  selecting environment's `capabilities` — so a service entry naming `github-rw` hands its sidecar a
+  GitHub write token in an environment whose own `capabilities.github` is `none`. What bounds it is
+  the operator's curation of the catalog, and the fact that a service sidecar is the container with
+  the least of everything else. The Samba sidecar carries its own dedicated single-key SMB credential
+  and nothing else.
 - **The shared home and `/work`** go to the dev container and the tool/toolchain sidecars, because a
   `cexec` into a tool sidecar is meant to look like the dev box (D117). Kaniko and Samba take `/work`
   without the home, both as root; catalog service sidecars mount neither, only their own data volume.
@@ -78,7 +85,10 @@ Under the single-operator model these are documented rather than fixed:
 
 1. **`/proc/<pid>/environ`.** A compromised **root** service sidecar can read the dev container's
    process environment through the shared PID namespace and recover its secret env vars — `GH_TOKEN`,
-   the control token, the manifest `secrets`. The same holds for a `cexec`'d command's own process
+   the control token, the manifest `secrets`. It runs in both directions: a service sidecar's own
+   declared catalog secrets are env vars too, so any compromised co-pod container reaches them the
+   same way, and the withholding in the table above buys blast-radius reduction rather than
+   confinement. The same holds for a `cexec`'d command's own process
    for its lifetime: the mirrored environment reaches it natively, so it is in that process's
    `environ` — but never on its argv or in the world-readable `/proc/<pid>/cmdline`
    ([exec-socket.md](../../worker/docs/exec-socket.md)). Removing the shared PID namespace would cost
@@ -92,9 +102,11 @@ Both are supply-chain scenarios against operator-chosen images, and the mitigati
 **version-pinning the catalog service images** (D145) so an operator-chosen image is not silently
 replaced. That mitigation is **not in force**: the `controllerConfig`-sourced images run
 `imagePullPolicy: Always` as a logged interim override, which for the six third-party catalog images
-(`postgres:18`, `opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `minio/minio`,
-`kaniko:debug`, `busybox:musl`) *increases* exposure to exactly this path until version pinning
-lands.
+on floating tags (`postgres:18`, `opensearchproject/opensearch:2`, `rabbitmq:4.3-management`,
+`minio/minio`, `kaniko:debug`, `busybox:musl`) *increases* exposure to exactly this path until
+version pinning lands. `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` is the exception that
+shows what the mitigation looks like: it carries the same `imagePullPolicy: Always` for uniformity,
+but its tag is already an operator-pinned version.
 
 ## Not covered here
 

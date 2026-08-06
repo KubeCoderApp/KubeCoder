@@ -145,8 +145,10 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a pod that
   restarted without being asked to — an out-of-memory kill, say — or a name in
   `.kubecoder/config.yaml` that its catalog did not have, which the environment
-  [started without](../reference/config-yaml.md#a-mistyped-catalog-name). Warnings show on a
-  running environment, which is the point of having them: the status alone would not.
+  [started without](../reference/config-yaml.md#a-mistyped-catalog-name) — and a catalog service can
+  be dropped that way with [no name wrong at
+  all](../reference/config-yaml.md#a-service-dropped-by-the-deployment). Warnings show on a running
+  environment, which is the point of having them: the status alone would not.
 
   That last kind is worth reading rather than skimming past. "Running" is not the same as "doing
   what you asked for": an environment that came up without a secret, on a substituted profile, or

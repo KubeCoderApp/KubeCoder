@@ -34,7 +34,7 @@ untouched.
 | Producer | Severity |
 |---|---|
 | a bring-up or teardown step that failed (`EnvironmentService._record_error`) | `error` |
-| composition dropping or substituting an unknown catalog-backed name | `warning` |
+| composition dropping or substituting a catalog-backed name it could not resolve | `warning` |
 | a `state/` or `work/` chown that could not be applied, naming the Start/Reset remedy | `warning` |
 | a start that could not reserve a code-tunnel slot at the cap | `warning` |
 | the [stuck-bring-up detector](../lifecycle/recovery.md) | `error` |

@@ -5,10 +5,13 @@ Secrets Operator** from OpenBao into a namespace Secret, and reaches a pod **by 
 spec names the Secret and the key, and the kubelet resolves it (D031). Nothing on the control plane
 ever holds a secret value.
 
-The rule for adding one: **put it in the ESO catalog, then name it** in the repo manifest's
-`secrets:`. Never create a Secret directly, never bake one into an image or a config file. There is
-no controller-side list to update alongside it and no redeploy — the key becomes admissible as soon
-as ESO has materialised it.
+The rule for adding one: **put it in the ESO catalog, then name it** — in the repo manifest's
+`secrets:`, for the dev container, or in a `controllerConfig.services` entry's `secrets:`, for that
+service's sidecar ([catalogs.md](../../controller/docs/config/catalogs.md)). Never create a Secret
+directly, never bake one into an image or a config file. There is no controller-side list to update
+alongside it and no redeploy — the key becomes admissible as soon as ESO has materialised it. (The
+chart-side declaration is itself a chart edit, so that half does take a deploy; the *key* still does
+not.)
 
 ## The wiring
 
@@ -63,6 +66,12 @@ important the key is, and not which mechanism projects it.
   `podcomposer.degrade_catalog_names` resolves it away (the configured default profile substituted;
   the service, toolchain or env var dropped), the environment starts, and a `warning` records what
   that cost. A running environment is what makes the problem diagnosable at all.
+- **Keys a catalog *service entry* declares** — the operator's own `secrets:` map on a
+  `controllerConfig.services` entry (D196) — are best effort too, and drop **the whole service**
+  rather than one variable: a sidecar started minus one of its declared secrets is healthy-looking
+  and broken on every request, and hard-failing composition would let one bad seed take down every
+  environment selecting the service. The manifest is blameless here, so the warning names the
+  catalog and ESO instead of `.kubecoder/config.yaml`.
 - **Keys the controller declares for itself** are a **hard deployment requirement**.
   `REQUIRED_CATALOG_KEYS` is derived from the composition constants rather than re-listed, and holds
   four: `github-rw` plus the three kubeconfig files `kubeconfig`, `kubeconfig-dev-write` and

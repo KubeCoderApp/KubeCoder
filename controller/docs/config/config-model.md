@@ -123,6 +123,14 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   repeat a name within its profile, or use a name that is not a valid POSIX environment-variable
   name (D167, [pod-env.md](../kubernetes/pod-env.md)). Offenders accumulate per rule, so an operator
   fixing chart values gets every offending entry at once, not one more per redeploy.
+- **`assert_service_secret_env_names`** — a catalog service's `secrets` key becomes its sidecar's
+  env-var name verbatim, so it must be a valid POSIX environment-variable name and must not repeat a
+  name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). The
+  collision rule exists because the API server does not catch it: the composer appends the
+  `secretKeyRef`s after the authored `env`, and a container carrying one name twice is accepted with
+  the last entry winning, silently replacing the authored value. Offenders accumulate per rule. The
+  catalog **key** the name maps to carries no shape rule at all — a key the live catalog lacks is a
+  degrade, not a startup failure ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 - **`externalBaseUrl` and `internalBaseUrl` are http(s) origins with a host** (D089/D102) — a port
   and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it

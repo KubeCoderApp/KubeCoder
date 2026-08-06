@@ -59,6 +59,13 @@ manifests whose names resolve to nothing, and it resolves them **the same way co
   ([admission.md](../lifecycle/admission.md)) — the two are not the same number.
 - each `services` entry → `_build_services` skips one `config.services` does not hold.
 
+That second rule covers unknown **names** only. Composition drops a catalog service for a second
+reason — its catalog entry declares a secret key the live catalog does not hold
+([manifest-guards.md](../lifecycle/manifest-guards.md)) — and this path cannot see it, because
+deciding it takes a cluster read the projection deliberately never makes. Such a service stays
+listed on the card, beside the warning saying it was dropped. The divergence is pinned by test
+rather than closed, and the wire contract states it (`api/controller-api.md`).
+
 **The projection re-derives nothing else.** It produces no warning of its own and never reads the
 catalog Secret; the entries naming what was substituted or dropped were written at compose time and
 are projected as recorded. The decision is recorded where it is made, and the read path only has to

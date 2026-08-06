@@ -9,9 +9,11 @@ HTTPS front Services ([https-offload.md](https-offload.md)). What goes *into* th
 binary ([worker-delivery.md](worker-delivery.md)), environment variables ([pod-env.md](pod-env.md))
 and the sidecars with their init ordering ([sidecars.md](sidecars.md)).
 
-Composing is **not pure**: `compose()` resolves the admissible catalog secret names from the live
-catalog Secret and can raise `CatalogUnavailable` for reasons its arguments do not describe, which is
-why it belongs on the bring-up and sync paths only ([admission.md](../lifecycle/admission.md)).
+`compose()` makes no cluster read of its own: the admissible catalog secret names arrive as its
+`catalog_names` argument, resolved once per attempt by `PodComposer.catalog_names()` — this module's
+only I/O, and the reason composition belongs on the bring-up and sync paths alone
+([manifest-guards.md](../lifecycle/manifest-guards.md),
+[admission.md](../lifecycle/admission.md)).
 
 ## The dev container is the profile's raw container spec (D030)
 

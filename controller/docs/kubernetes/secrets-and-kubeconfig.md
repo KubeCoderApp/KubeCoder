@@ -21,8 +21,14 @@ pod, and how the catalog behind it is read.
   best-effort contract already promised. No caller reconstructs a raise around it, so a Kubernetes
   read failure never surfaces as a `500`.
 - **`GH_TOKEN`** (by the manifest's github level, catalog key `github-rw`) and the manifest's **named
-  secrets** are projected as env vars by `secretKeyRef` from the **ESO catalog Secret** named by
-  `catalog_secret_name`. To add a secret, add it to the catalog and name it in the manifest.
+  secrets** are projected onto the **dev container** as env vars by `secretKeyRef` from the **ESO
+  catalog Secret** named by `catalog_secret_name`. To add a secret, add it to the catalog and name it
+  in the manifest.
+- **A catalog service entry's own `secrets` map** is projected the same way, by the same
+  `_catalog_ref`, onto **that service's sidecar** ([catalogs.md](../config/catalogs.md), D196). It is
+  the deployment's declaration rather than the repo's, so it is not gated on the environment's
+  `capabilities` the way `GH_TOKEN` is, and a key the live catalog lacks drops the service instead of
+  omitting the variable.
 - **Values by reference; keys read.** `SecretCatalog` reads the catalog Secret's **key set** — and
   only its keys — once per bring-up or sync, with no cache: the admissible secret names *are* those
   keys, resolved live, which is why a manifest can name a key the moment ESO materialises it with no

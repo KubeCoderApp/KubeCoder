@@ -52,9 +52,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
   composition gate (D161), the Samba block (D139), and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
-  YAML with per-env `dataPath` (D029/D065), toolchains and the manifest's `{use:}` selector (D115),
-  the load-time validators, and `description` (operator-facing) vs `instructions` (agent-facing,
-  D183).
+  YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
+  capability-ungated sidecar projection it gets (D196), toolchains and the manifest's `{use:}`
+  selector (D115), the load-time validators, and `description` (operator-facing) vs `instructions`
+  (agent-facing, D183).
 - [config/settings.md](config/settings.md) — the operational values delivered as environment
   variables rather than in the config file, including `KUBECODER_DEPLOYMENT_ID` and how the
   deployment identity reaches the process.
@@ -76,8 +77,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, catalog-backed names that degrade
-  rather than refuse, why a decision sits ahead of the dereference it governs, why an unknown
-  `secrets` value is omitted (and wedges the pod into `error`), and the required catalog keys.
+  rather than refuse, the service dropped whole when the catalog lacks a key its *catalog entry*
+  declares, why a decision sits ahead of the dereference it governs, why an unknown `secrets` value
+  is omitted (and wedges the pod into `error`), the required catalog keys, and the one catalog
+  resolution a bring-up or sync makes.
 - [lifecycle/provisioning.md](lifecycle/provisioning.md) — bring-up: the controller clones and
   reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
