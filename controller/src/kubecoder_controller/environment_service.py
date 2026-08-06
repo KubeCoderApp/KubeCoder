@@ -396,8 +396,11 @@ class EnvironmentService:
                 # ensure_env, for the same before-provisioning reason as the validators; the
                 # manifest's OWN catalog-backed names are no longer checked at this seam at all,
                 # because an unknown one no longer refuses anything — compose() degrades around it
-                # and records a warning. The key set it yields decides the service subfolders below,
-                # which is why the read is kept rather than discarded.
+                # and records a warning. The key set it yields is this attempt's ONLY resolution:
+                # it decides the service subfolders below AND is handed to compose(), which does not
+                # read the catalog itself — a second read could answer differently across the slow
+                # region between them (ESO rewrites the Secret asynchronously) and leave a composed
+                # sidecar whose data directory was never provisioned.
                 catalog_names = self._composer.catalog_names()
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
@@ -462,6 +465,7 @@ class EnvironmentService:
                     control_token,
                     self_action_token,
                     meta.name if meta else None,
+                    catalog_names=catalog_names,
                 )
                 # THE RECORDING SEAM. Composition decides what to drop or substitute for an unknown
                 # catalog-backed name; those decisions become entries on THIS attempt's issue list,
@@ -695,10 +699,12 @@ class EnvironmentService:
         reasons a service is dropped: an unknown name (the tolerant ``.get``) and a catalog key the
         entry declares that the live catalog does not hold
         (``podcomposer.unresolvable_service_secrets``, shared with the composer rather than
-        re-derived). The two halves are not structurally coupled — this walk pre-dates the
-        composer's drop and runs before ``compose`` is even called — so they are pinned to agree by
-        test. Diverge, and the env gets either an orphan ``sidecars/<subfolder>`` for a sidecar that
-        was never composed, or a composed sidecar with no data directory."""
+        re-derived). ``catalog_names`` is the attempt's single resolution, which ``compose`` is
+        handed too, so the second rule cannot answer differently on either side of the slow clone
+        region. What is still only pinned by test is this walk's own re-implementation of the
+        ``ServiceSelector`` unwrap: diverge there, and the env gets either an orphan
+        ``sidecars/<subfolder>`` for a sidecar that was never composed, or a composed sidecar with
+        no data directory."""
         subfolders: list[str] = []
         for entry in manifest.services:
             name = entry.use if isinstance(entry, ServiceSelector) else entry

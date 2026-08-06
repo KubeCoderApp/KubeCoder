@@ -10,16 +10,16 @@ objects the controller applies for an environment:
   ``.home`` DNS + LB IP),
 - the **env Pod**.
 
-**Composing is NOT pure — it reads the cluster.** :meth:`PodComposer.compose`'s first statement
-resolves the admissible secret names from the LIVE catalog Secret (:class:`SecretCatalog`, one
+**This module reads the cluster in exactly one place**: :meth:`PodComposer.catalog_names` resolves
+the admissible secret names from the LIVE catalog Secret (:class:`SecretCatalog`, one
 ``get_secret`` per resolution), and raises :class:`CatalogUnavailable` when that Secret cannot be
-read or omits one of :data:`REQUIRED_CATALOG_KEYS`. So a composition needs a reachable API server
-and can fail for reasons that have nothing to do with its arguments. That read is this module's
-ONLY I/O, and it belongs on the bring-up and sync paths alone: an environment's PROJECTION is
-assembled from stored metadata plus the live cache (``store.EnvironmentBuilder``, which holds no
-k8s client), and moving a catalog resolution onto that path would make every env card depend on
-the catalog being readable. The individual builders below stay free of it — only ``compose``
-resolves the set, and it hands the result to the pure :func:`degrade_catalog_names`.
+read or omits one of :data:`REQUIRED_CATALOG_KEYS`. The bring-up and sync seams call it once per
+attempt and hand the set to :meth:`compose`, which performs no I/O itself — so one resolution
+decides both the service data directories the create path provisions before composing and the
+services composition keeps. That read belongs to those two paths alone: an environment's
+PROJECTION is assembled from stored metadata plus the live cache (``store.EnvironmentBuilder``,
+which holds no k8s client), and moving a catalog resolution onto that path would make every env
+card depend on the catalog being readable.
 
 The Pod mirrors the validated ``hack/phase2-worker-testpod/04-pod.yaml`` template, adapted
 for the controller model:
@@ -732,7 +732,8 @@ def degrade_catalog_names(
     ``catalog_names`` is the admissible secret-name set, resolved LIVE from the catalog Secret by
     :meth:`SecretCatalog.names`; ``catalog_secret_name`` is that Secret's name, which the secret
     warning points the operator at. Taking the set as a parameter is what keeps this function
-    **pure**: resolving it is a cluster read, and it is the caller — ``compose`` — that pays for it.
+    **pure**: resolving it is a cluster read, and the bring-up/sync seam pays for it once per
+    attempt (:meth:`PodComposer.catalog_names`).
 
     The two conditions that stay FATAL are not here and are not affected: a catalog that cannot be
     read at all, and one missing a controller-enumerated key, both raise :class:`CatalogUnavailable`
@@ -915,17 +916,23 @@ class PodComposer:
         self._deployment_id = deployment_id
 
     def catalog_names(self) -> frozenset[str]:
-        """The live admissible catalog key set — a cluster read, not a free call. Raises
+        """Resolve the live admissible catalog key set — a cluster read, not a free call. Raises
         :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of the
         controller's own :data:`REQUIRED_CATALOG_KEYS`.
 
-        Exposed for the create seam alone, which needs both halves of it: those two conditions are
-        fatal and ``_bring_up`` must hit them BEFORE ``storage.ensure_env`` provisions anything, and
-        the set itself is what ``EnvironmentService._service_subfolders`` decides service data
-        directories against — the same key set ``degrade_catalog_names`` drops a service on, so the
-        two cannot disagree about which sidecars exist. ``compose`` resolves the catalog again later
-        for its own use; on the sync path, which provisions nothing ahead of composing, that single
-        resolution is the only one and this method is not called at all."""
+        The ONE resolution a bring-up attempt or a sync makes: both seams call this and hand the
+        set to :meth:`compose`, which never reads the catalog itself. That is what couples the
+        create path's two consumers of it — ``EnvironmentService._service_subfolders``, which
+        provisions the service data directories *before* composition, and
+        :func:`degrade_catalog_names`, which drops the services — to one answer. Two reads could
+        disagree: ESO rewrites the Secret asynchronously and the slow clone/chown region sits
+        between them. The disagreement leaves either an orphan ``sidecars/<subfolder>`` or a
+        composed sidecar whose data directory the kubelet then creates root-owned (the hostPath
+        mount is ``DirectoryOrCreate``), which no later bring-up repairs.
+
+        The create seam calls it before ``storage.ensure_env`` for the second half of its job: both
+        conditions above are fatal, and ``_bring_up`` must hit them before anything is
+        provisioned."""
         return self._catalog.names()
 
     def compose(
@@ -936,6 +943,8 @@ class PodComposer:
         control_token: str,
         self_action_token: str,
         name: str | None,
+        *,
+        catalog_names: frozenset[str],
     ) -> ComposedEnv:
         # ``name`` is the env's optional display name (slice 052), threaded down to the dev
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
@@ -953,10 +962,14 @@ class PodComposer:
         # The fourth name, an unknown ``tools[].use``, is only RECORDED here — ``_catalog_tools``
         # drops it, one layer below the rebind, because the create path resolves toolchains before
         # this method is reached at all.
+        #
+        # ``catalog_names`` is the caller's already-resolved key set and is never re-read here: the
+        # create seam decides the ``sidecars/<subfolder>`` dirs off the same set before this method
+        # is reached (:meth:`catalog_names`).
         degraded = degrade_catalog_names(
             manifest,
             self._config,
-            self._catalog.names(),
+            catalog_names,
             catalog_secret_name=self._catalog_secret_name,
         )
         manifest = degraded.manifest

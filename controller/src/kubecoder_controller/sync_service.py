@@ -108,9 +108,10 @@ class SyncService:
         # ``compose`` can raise ``ManifestInvalid`` for a controller-reserved-name collision (a
         # tool name shadowing the dev/home-seed container); map it to 422 here as
         # ``_read_manifest`` does for the contract layer, so the sync path returns a clean
-        # validation_error, not a 500 (REQ-SYNC). It can also raise ``CatalogUnavailable`` while
-        # resolving the admissible secret names off the live catalog Secret — a different fault with
-        # a different answer, mapped separately below.
+        # validation_error, not a 500 (REQ-SYNC). Resolving the admissible secret names off the live
+        # catalog Secret — this seam's single read, which composition consumes rather than repeats —
+        # can raise ``CatalogUnavailable``: a different fault with a different answer, mapped
+        # separately below, which is why it sits inside the same ``try``.
         try:
             candidate = self._composer.compose(
                 env_id,
@@ -119,6 +120,7 @@ class SyncService:
                 secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
                 secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
                 meta.name if meta else None,
+                catalog_names=self._composer.catalog_names(),
             )
         except ManifestInvalid as exc:
             raise ProblemException(

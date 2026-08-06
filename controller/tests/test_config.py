@@ -194,6 +194,17 @@ def test_malformed_service_secret_env_name_refuses_start(tmp_path: Path) -> None
     assert "'9BAD'" in str(exc.value) and "'also bad'" in str(exc.value)
 
 
+def test_service_secret_shadowing_the_containers_own_env_refuses_start(tmp_path: Path) -> None:
+    # SECRET_SERVICE_BLOCK's container declares GIT_USERNAME as a plain value. The composer appends
+    # the secretKeyRef entries AFTER that env, and the API server accepts a container carrying one
+    # name twice with the last winning — so a colliding declaration would silently replace the
+    # authored value. Refused where the config loads instead.
+    data = _config_with_secret_service({"GIT_USERNAME": "github-rw"})
+    with pytest.raises(ConfigError, match="cannot repeat a name") as exc:
+        load_config(_write(tmp_path, data))
+    assert "'GIT_USERNAME'" in str(exc.value)
+
+
 def test_unknown_service_secret_catalog_key_still_loads(tmp_path: Path) -> None:
     # Deliberately NO shape rule on the catalog KEY, and no existence check either: whether the live
     # catalog holds it is a runtime degrade (podcomposer), not a startup failure.

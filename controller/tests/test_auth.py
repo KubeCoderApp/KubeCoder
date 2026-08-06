@@ -61,7 +61,13 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID), None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        _manifest(on_disk),
+        "tok",
+        _env_token(ENV_ID),
+        None,
+        catalog_names=composer.catalog_names(),
     )
     return composed.pod, composed.service
 

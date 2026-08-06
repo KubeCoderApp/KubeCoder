@@ -22,7 +22,8 @@ memory figure is sourced from that field (R7/D030), so a missing limit is a fata
 error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
-name (see :func:`assert_service_secret_env_names`).
+name or one its own container ``env`` already carries (see
+:func:`assert_service_secret_env_names`).
 """
 
 from __future__ import annotations
@@ -160,8 +161,9 @@ class ServiceConfig(ConfigModel):
     #
     # A key the LIVE catalog does not hold drops the whole service (sidecar, data directory and
     # exposed ports) with a warning, exactly as an unknown service name does — see
-    # ``podcomposer.unresolvable_service_secrets``. The env-var NAME is shape-checked at startup by
-    # :func:`assert_service_secret_env_names`; the catalog key deliberately carries no shape rule.
+    # ``podcomposer.unresolvable_service_secrets``. The env-var NAME is checked at startup by
+    # :func:`assert_service_secret_env_names` — POSIX shape, and no collision with a name the
+    # container's own ``env`` declares; the catalog key deliberately carries no shape rule.
     secrets: dict[str, str] = Field(default_factory=dict)
 
 
@@ -718,8 +720,9 @@ def assert_profile_env_names(config: ControllerConfig) -> None:
 
 
 def assert_service_secret_env_names(config: ControllerConfig) -> None:
-    """Startup guard: every ``ServiceConfig.secrets`` key must be a valid POSIX
-    environment-variable name, since it is projected verbatim as a service sidecar's env var name.
+    """Startup guards on every ``ServiceConfig.secrets`` key, which is projected verbatim as a
+    service sidecar's env var name: it must be a valid POSIX environment-variable name, and it must
+    not repeat a name the same entry's container ``env`` already declares.
 
     Refused HERE rather than at pod-create time: a malformed name would otherwise be rejected by the
     API server when the env pod is applied, turning an operator's chart typo into a per-environment
@@ -727,23 +730,41 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
     the same shared ``is_valid_env_var_name`` predicate, as the manifest's own ``secrets`` half
     (``Manifest._validate_secrets``, D134).
 
+    The collision rule exists because the API server does NOT refuse the second offence: the
+    composer appends the ``secretKeyRef`` entries after the container's own ``env``, and a container
+    carrying one name twice is accepted with the last entry winning — the authored plain value
+    silently replaced. :func:`assert_profile_env_names` refuses a repeat within its own scope for
+    the same reason.
+
     The catalog KEY (the value) carries no shape rule at all: it names an ESO-materialised Secret
     key, and one the live catalog lacks is a degrade, not a startup failure.
 
     Offenders accumulate, like :func:`assert_profile_env_names`'s do — one message per redeploy, not
     one more per fix."""
     invalid: list[str] = []
+    shadowed: list[str] = []
     for name, service in config.services.items():
-        invalid.extend(
-            f"service {name!r} secret {env_var!r}"
-            for env_var in service.secrets
-            if not is_valid_env_var_name(env_var)
-        )
+        container_env = {entry.get("name") for entry in service.container.get("env") or []}
+        for env_var in service.secrets:
+            label = f"service {name!r} secret {env_var!r}"
+            if not is_valid_env_var_name(env_var):
+                invalid.append(label)
+            if env_var in container_env:
+                shadowed.append(label)
+    problems: list[str] = []
     if invalid:
-        raise ConfigError(
+        problems.append(
             "service secret names must be valid POSIX environment-variable names (a letter or '_', "
             "followed by letters, digits and '_'); invalid: " + ", ".join(invalid)
         )
+    if shadowed:
+        problems.append(
+            "a service secret cannot repeat a name the same container's own env declares (the "
+            "projected secretKeyRef would silently replace that value); offending: "
+            + ", ".join(shadowed)
+        )
+    if problems:
+        raise ConfigError("; ".join(problems))
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:

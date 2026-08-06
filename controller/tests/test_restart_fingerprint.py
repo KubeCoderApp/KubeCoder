@@ -42,6 +42,7 @@ from kubecoder_controller.restart_fingerprint import (
 )
 
 from .conftest import (
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
@@ -51,6 +52,9 @@ from .conftest import (
 
 CATALOG = "kubecoder-secret-catalog"
 DEV_NAME = "dev"
+# What ``_composer``'s fake catalog resolves to. compose() takes the resolved set from its caller
+# (the create/sync seams resolve once per attempt), so every compose here is handed the same one.
+_CATALOG_NAMES = frozenset(SAMPLE_CATALOG_KEYS)
 
 
 def _config() -> ControllerConfig:
@@ -69,7 +73,13 @@ def _compose(
     raw.update(manifest_overrides or {})
     manifest = Manifest.model_validate(raw)
     return _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", name
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        "env-abc.self-tok",
+        name,
+        catalog_names=_CATALOG_NAMES,
     )
 
 
@@ -102,7 +112,7 @@ def test_profile_image_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the profile changed"
 
@@ -121,7 +131,7 @@ def test_memory_value_change_reports_memory() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the memory limit changed"
 
@@ -210,7 +220,13 @@ def test_instructions_text_change_reports_no_delta() -> None:
             }
         )
         return _composer(config).compose(
-            "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", None
+            "env-abc",
+            "pvginkel/DesignAssistant",
+            manifest,
+            "tok",
+            "env-abc.self-tok",
+            None,
+            catalog_names=_CATALOG_NAMES,
         )
 
     running = _compose_instructions("original guidance")
@@ -256,10 +272,22 @@ def test_self_action_token_diff_reports_no_delta() -> None:
     config = _config()
     manifest = Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST))
     running = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.running-body", None
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        "env-abc.running-body",
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.candidate-body", None
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        "env-abc.candidate-body",
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     # sanity: the two composes really do carry different self-action tokens (asymmetric input)
     assert (
@@ -278,10 +306,22 @@ def test_environment_name_diff_reports_no_delta() -> None:
     config = _config()
     manifest = Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST))
     running = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", "old-name"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        "env-abc.self-tok",
+        "old-name",
+        catalog_names=_CATALOG_NAMES,
     )
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", "new-name"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        "env-abc.self-tok",
+        "new-name",
+        catalog_names=_CATALOG_NAMES,
     )
     # sanity: the two composes really do carry different KUBECODER_ENVIRONMENT_NAME values
     running_env = {e["name"]: e for e in running.pod["spec"]["containers"][0]["env"]}
@@ -330,7 +370,7 @@ def test_canonicalisation_equivalent_resources_report_no_delta() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
 
     # the running pod the cluster actually canonicalised to (author-written verbatim)
@@ -359,7 +399,7 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
     config2 = _config()
     config2.profiles["claude-dev"].main_container["resources"] = {
@@ -372,7 +412,7 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the profile changed"
 
@@ -938,7 +978,7 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
             Manifest.model_validate(raw),
             "tok",
             "env-abc.self-tok",
-            None,
+            None, catalog_names=_CATALOG_NAMES,
         )
 
     manifest_overrides = {"tools": [{"use": "esp-idf"}]}
@@ -1059,7 +1099,7 @@ def _compose_env(
         Manifest.model_validate(raw),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
 
 
@@ -1388,7 +1428,13 @@ def test_toolchain_home_overlay_change_reports_home_overlays_only() -> None:
     raw = copy.deepcopy(SAMPLE_MANIFEST)
     raw.update(manifest_overrides)
     candidate = _composer(ControllerConfig.model_validate(extended)).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(raw), "tok", "s", None
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(raw),
+        "tok",
+        "s",
+        None,
+        catalog_names=_CATALOG_NAMES,
     )
     assert _reason(running, candidate) == "the home overlays changed"
 
@@ -1427,7 +1473,7 @@ def test_grant_from_the_global_default_equals_the_manifest_grant() -> None:
         Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST)),
         "tok",
         "env-abc.self-tok",
-        None,
+        None, catalog_names=_CATALOG_NAMES,
     )
     candidate = _compose(_granted(kubeDevWrite=True))
     assert _running_fp(running).kube_access == frozenset({"kubeconfig", "kubeconfig-dev-write"})

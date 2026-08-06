@@ -953,7 +953,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
         Manifest.model_validate(on_disk),
         "tok",
         "pvginkel-da-abc.self-tok",
-        None,
+        None, catalog_names=composer.catalog_names(),
     )
     return composed.pod, composed.service
 

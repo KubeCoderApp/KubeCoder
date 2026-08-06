@@ -94,7 +94,13 @@ def _compose():
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
 
 
@@ -110,7 +116,13 @@ def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None):
         SAMPLE_DEPLOYMENT_ID,
     )
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
 
 
@@ -179,7 +191,13 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     env = json.loads(composed.config_map["data"]["env.json"])
     assert env["claudeCode"]["autoStart"] is True
@@ -221,7 +239,13 @@ def test_env_config_map_carries_packages() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     env = json.loads(composed.config_map["data"]["env.json"])
     assert env["packages"] == ["cowsay"]
@@ -363,7 +387,13 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     def _postgres_blurb(env_id: str) -> str:
         env = json.loads(
             composer.compose(
-                env_id, "pvginkel/DesignAssistant", manifest, "t", f"{env_id}.self-tok", None
+                env_id,
+                "pvginkel/DesignAssistant",
+                manifest,
+                "t",
+                f"{env_id}.self-tok",
+                None,
+                catalog_names=composer.catalog_names(),
             ).config_map["data"]["env.json"]
         )
         return next(
@@ -429,7 +459,13 @@ def test_service_app_port_protocol_mapping() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     svc = composer.compose(
-        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DA",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     ).service
     ports = {p["name"]: p for p in svc["spec"]["ports"]}
 
@@ -481,7 +517,13 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     svc = composer.compose(
-        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DA",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     ).service
     ports = {p["name"]: p for p in svc["spec"]["ports"]}
 
@@ -816,7 +858,13 @@ def _compose_with_name(name):
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", name
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        name,
+        catalog_names=composer.catalog_names(),
     )
 
 
@@ -1170,7 +1218,15 @@ def test_vscode_cli_data_distinct_hostpath_per_env() -> None:
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
 
     def _vscode_path(env_id: str, repo: str) -> str:
-        pod = composer.compose(env_id, repo, manifest, "tok", f"{env_id}.self-tok", None).pod
+        pod = composer.compose(
+            env_id,
+            repo,
+            manifest,
+            "tok",
+            f"{env_id}.self-tok",
+            None,
+            catalog_names=composer.catalog_names(),
+        ).pod
         vols = {v["name"]: v for v in pod["spec"]["volumes"]}
         return vols["home-vscode-cli-data"]["hostPath"]["path"]
 
@@ -1397,10 +1453,15 @@ def test_no_ports_yields_no_service() -> None:
     # a LoadBalancer with an empty spec.ports is rejected by the API server.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({"cwd": "Animals", "capabilities": {"github": "rw"}})
-    composed = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    ).compose(
-        ENV_ID, "pvginkel/Animals", manifest, "tok", f"{ENV_ID}.self-tok", None
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    composed = composer.compose(
+        ENV_ID,
+        "pvginkel/Animals",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     assert composed.service is None
 
@@ -1412,7 +1473,13 @@ def test_github_none_omits_gh_token() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     pod = composer.compose(
-        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DA",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     ).pod
     env_names = {e["name"] for e in pod["spec"]["containers"][0]["env"]}
     assert "GH_TOKEN" not in env_names
@@ -2849,7 +2916,15 @@ def _compose_with_grants(
     composer = PodComposer(
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
-    return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None)
+    return composer.compose(
+        ENV_ID,
+        "pvginkel/DA",
+        manifest,
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+    )
 
 
 def _kube_volumes(composed) -> dict[str, dict]:
@@ -3146,7 +3221,13 @@ def _compose_samba(manifest_dict=None):
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
 
 
@@ -3471,7 +3552,13 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
     )
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
 
 
@@ -3736,7 +3823,7 @@ def _compose_kaniko_undeclared(manifest_dict=None):
         ),
         "control-tok",
         f"{ENV_ID}.self-tok",
-        None,
+        None, catalog_names=composer.catalog_names(),
     )
 
 
@@ -4011,10 +4098,22 @@ def test_compose_never_mutates_the_config() -> None:
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     first = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     second = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     # nothing the composer did not compose was touched — the config and its source dict alike
     assert raw == before
@@ -4308,10 +4407,38 @@ def test_degrade_catalog_names_is_pure() -> None:
 
 # --- slice 099 / R1: the admissible names come from the LIVE catalog Secret -------------------
 #     Two failure branches that must never collapse into one:
-#       (a) the catalog could not be read AT ALL      -> CatalogUnavailable, composition refuses
+#       (a) the catalog could not be read AT ALL      -> CatalogUnavailable, the seam refuses
 #       (b) the catalog read fine, a manifest name is absent -> ManifestInvalid, exactly as before
 #     Collapsing (a) into an empty admissible set would turn one ESO hiccup into a fleet-wide
 #     admission outage — every running env's next sync rejecting every `secrets:` entry.
+#     ``_compose_manifest`` resolves the names the way the bring-up and sync seams do (one
+#     ``catalog_names()`` per attempt, handed to compose), so (a) surfaces out of the helper.
+
+
+def test_compose_never_resolves_the_catalog_itself() -> None:
+    # The mechanism behind the seams' single resolution (test_environment_service pins what it
+    # buys): compose does no cluster I/O at all — it decides on the set it was handed, which is the
+    # same set the create path already provisioned the service data directories from. Driven with a
+    # catalog whose every read raises: composition succeeds, so it made none.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(
+        config, "kubecoder-prd", fake_secret_catalog(None), SAMPLE_DEPLOYMENT_ID
+    )
+
+    composed = composer.compose(
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=frozenset(SAMPLE_CATALOG_KEYS),
+    )
+
+    # ...and the handed set is what admits names: the manifest's `openai-api-key` is projected.
+    dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert "OPENAI_API_KEY" in dev_env
+    assert composed.issues == []
 
 
 def test_admissible_names_come_from_the_live_secret_not_a_config_list() -> None:
@@ -4849,5 +4976,11 @@ def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
         config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", name
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        name,
+        catalog_names=composer.catalog_names(),
     )

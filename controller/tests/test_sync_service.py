@@ -76,7 +76,13 @@ def _running_pod_for(
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), deployment_id)
     composed = composer.compose(
-        ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        REPO,
+        Manifest.model_validate(manifest),
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     return composed.pod, composed.service
 
@@ -907,7 +913,13 @@ def _front_services_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
-        ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
+        ENV_ID,
+        REPO,
+        Manifest.model_validate(manifest),
+        "tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
     )
     return composed.front_services
 

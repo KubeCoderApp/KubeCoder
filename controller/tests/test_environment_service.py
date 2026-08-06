@@ -725,6 +725,55 @@ def test_service_dropped_for_a_missing_catalog_key_gets_no_data_directory(
         assert len(issues) == 1 and "gitproxy" in issues[0]
 
 
+def test_an_eso_sync_mid_bring_up_cannot_split_a_sidecar_from_its_data_directory(
+    tmp_path: Path,
+) -> None:
+    # Why the attempt resolves the catalog ONCE and hands the set to compose. The subfolder walk
+    # runs before the slow clone/chown region and the composer's drop after it, so two reads of a
+    # Secret ESO rewrites asynchronously could straddle a sync — and the drop warning steers the
+    # operator into exactly that window (seed the key, restart). The unrepairable half is a composed
+    # sidecar with no data dir: the hostPath volume is DirectoryOrCreate, so the kubelet creates it
+    # root-owned and _ensure_chowned_dir never touches a dir it did not create.
+    class _CatalogGainingAKey(FakeCoreV1):
+        """The catalog Secret gains ``late-key`` immediately after its first read."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.catalog_reads = 0
+
+        def read_namespaced_secret(self, name: str, _ns: str, **kw: Any) -> Any:
+            secret = super().read_namespaced_secret(name, _ns, **kw)
+            if name == CATALOG_SECRET_NAME:
+                self.catalog_reads += 1
+                seed_secret_catalog(
+                    self, [*SAMPLE_CATALOG_KEYS, "late-key"], name=CATALOG_SECRET_NAME
+                )
+            return secret
+
+    service = {**copy.deepcopy(SECRET_SERVICE_BLOCK), "secrets": {"GITHUB_TOKEN": "late-key"}}
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    core = _CatalogGainingAKey()
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        core=core,
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)
+
+    assert core.catalog_reads == 1  # the mechanism: one resolution, consumed by both halves
+    # ...and the behaviour it buys — both halves took the first read's answer.
+    init_names = {c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]}
+    assert "gitproxy" not in init_names
+    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
+    assert sorted(p.name for p in sidecars.iterdir()) == ["postgres"]
+
+
 def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path) -> None:
     # The card is the channel this whole slice points the operator at — controller-api.md: "the
     # omission is reported on the environment, so a `kc env sync` caller has to look at the env card
@@ -761,6 +810,39 @@ def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path
     assert len(texts) == 2
     assert any("ghost-profile" in t and "claude-dev" in t for t in texts)
     assert any("ghost-service" in t for t in texts)
+
+
+def test_the_card_still_lists_a_service_dropped_for_a_missing_catalog_key(
+    tmp_path: Path,
+) -> None:
+    # The KNOWN divergence from the agreement above, pinned so it cannot widen unnoticed. The card
+    # is assembled by store.EnvironmentBuilder, which holds no k8s client on purpose
+    # (test_the_read_path_never_resolves_the_catalog): it can re-derive the unknown-NAME drop from
+    # the config catalog, but not this one, which only the live catalog's key set decides. So the
+    # service is listed beside the warning saying it was dropped — the pod is the arbiter.
+    service = {
+        **copy.deepcopy(SECRET_SERVICE_BLOCK),
+        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
+    }
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)
+
+    card = h.store.get(env.env_id)
+    assert card is not None
+    assert [s.name for s in card.services] == ["gitproxy", "postgres"]
+    pod = h.core.pods_named[env.env_id]
+    assert "gitproxy" not in {c["name"] for c in pod["spec"]["initContainers"]}
+    assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
 
 
 # 'cache' is the alternate-dotting bypass (derived home-cache collides with the system .cache on

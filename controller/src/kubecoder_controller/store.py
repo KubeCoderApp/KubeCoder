@@ -569,7 +569,13 @@ class EnvironmentBuilder:
         outright — no sidecar, no exposed ports, no data directory — so it is not part of this
         environment and projecting it would put "``ghost`` is ready on :9000" on the same card as
         the warning saying ``ghost`` was dropped. The dropped name is reported by that warning,
-        which is the channel that owns it; the services list reports what is running."""
+        which is the channel that owns it.
+
+        That covers the unknown NAMES alone. Composition drops a service for a second reason — its
+        catalog entry declares a key the LIVE catalog does not hold (slice 135) — and this builder
+        cannot see it: resolving the catalog is a cluster read, and the read path deliberately holds
+        no k8s client. Such a service is still listed here, beside the warning saying it was
+        dropped."""
         if manifest is None:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
