@@ -43,8 +43,10 @@ container:
 - **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. The Samba sidecar carries
   its own dedicated single-key SMB credential and nothing else.
 - **The shared home and `/work`** go to the dev container and the tool/toolchain sidecars, because a
-  `cexec` into a tool sidecar is meant to look like the dev box (D117). Kaniko and Samba mount
-  `/work` alone, both as root; catalog service sidecars mount neither, only their own data volume.
+  `cexec` into a tool sidecar is meant to look like the dev box (D117). Kaniko and Samba take `/work`
+  without the home, both as root; catalog service sidecars mount neither, only their own data volume.
+  A project's shared-repo clones ride the `/work` column wherever it is ticked **except** kaniko,
+  whose exact five-mount set is not widened ([mounts.md](../../controller/docs/kubernetes/mounts.md)).
 
 ## What every co-pod container is trusted with anyway
 

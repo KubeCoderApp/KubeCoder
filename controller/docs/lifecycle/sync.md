@@ -70,8 +70,8 @@ restart.
 
 **Two members read the dev container's mount set directly.** A manifest or toolchain `homeOverlays`
 entry and an effective `kubeDevWrite`/`kubePrdWrite` grant both reach the pod as *mounts*, and no
-other member sees them: an overlay is a hostPath mounted over the shared home
-([home-and-overlays.md](../kubernetes/home-and-overlays.md)) and a grant is a read-only per-file
+other member sees them: an overlay is a mount over the shared home, whatever volume kind backs it
+([home-and-overlays.md](../kubernetes/home-and-overlays.md)), and a grant is a read-only per-file
 kubeconfig subPath under `$HOME/.kube` (D085,
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). So `home_overlays` is the set
 of dirnames of the mounts landing on a **direct child** of the home root — located through the
@@ -81,11 +81,13 @@ than by a `kubeconfig-` prefix (the `sharedrepo-` lesson).
 
 That **narrows** the module's older blanket — "volumes and volumeMounts never participate" — to
 exactly those two named slices. Everything else the composer mounts still participates in nothing:
-the unconditional emptyDirs, the ImageVolumes, `/work`, the shared-repo overmounts (read through
-their annotation instead). The direct-child rule is also what keeps the two members apart — the
-kubeconfig files sit a level down at `$HOME/.kube/…`, so they are `kube_access`'s and never
-`home_overlays`'. A test strips each class of mount in turn and pins which report one member and
-which report none.
+every emptyDir and ImageVolume landing **outside** the home root, `/work`, the shared-repo overmounts
+(read through their annotation instead). What decides membership is where a mount lands, not what
+backs it: `.local` is an ImageVolume and `.kube` an emptyDir, and both are `home_overlays` because
+both sit at a direct child of the home root. The direct-child rule is also what keeps the two members
+apart — the kubeconfig files sit a level down at `$HOME/.kube/…`, so they are `kube_access`'s and
+never `home_overlays`'. A test strips each class of mount in turn and pins which report one member
+and which report none.
 
 **Neither takes the annotation seam**, and the migration argument runs the opposite way from
 `shared_repos`: an annotation is safe only where both sides read empty on a pod composed before it

@@ -92,15 +92,17 @@ shared helper, so parity cannot drift between them:
   sidecar runs as its container command comes from, so the mount and the composed argv have to agree
   or the container cannot start. The vsix ImageVolume is **not** part of parity: it is
   dev-container-only, since no sidecar runs the tunnel that installs the extension.
-- **The full home stack** — the shared `home` base, the `.local` ImageVolume, every per-env
-  persistent overlay, and the read-only per-file kubeconfig projections
-  ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for both roles, so the tool's
-  home equals the dev container's by construction. The kubeconfig files are still projected by
+- **The full home stack** — the shared `home` base, the `.local` ImageVolume, the per-pod `.kube`
+  `emptyDir`, every per-env persistent overlay, and the read-only per-file kubeconfig projections
+  that land inside `.kube` ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for
+  both roles, so the tool's home equals the dev container's by construction — including the `~/.kube`
+  file set, which a `cexec` sees byte-identical. The kubeconfig files are still projected by
   reference from the ESO catalog, so a second read-only consumer changes nothing about the projection
   posture ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
-- **`/work`, and `/run/kubecoder` read-only** — the same per-pod volume the dev container writes, so
-  the env-name file is readable from a tool prompt and a rename of a running env is live in-tool with
-  no extra machinery ([mounts.md](mounts.md)).
+- **`/work` plus each shared repo's `/work/<path>` overmount, and `/run/kubecoder` read-only** — the
+  same volumes the dev container mounts, so a shared checkout resolves in a tool prompt rather than
+  reading as an empty directory, the env-name file is readable there, and a rename of a running env
+  is live in-tool with no extra machinery ([mounts.md](mounts.md)).
 - **`HOME` plus the `KUBECODER_*` platform block**, merged over the tool's declared env
   ([pod-env.md](pod-env.md), D181).
 - **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)) — which is also where this
@@ -114,7 +116,8 @@ The dev-container-exclusive mounts are deliberately not here.
 
 A catalog toolchain declaring `minimal: true` is an **isolated build
 tool** and composes a root `/work`-only shape *instead of* this stack — none of the home stack,
-`HOME`, platform block, `/run/kubecoder`, shared `/tmp`, kubeconfig, catalog secret or `/dev/shm`.
+`HOME`, platform block, `/run/kubecoder`, shared `/tmp`, kubeconfig, catalog secret, `/dev/shm` or
+shared-repo overmount, so a shared repo's `/work/<path>` is simply not there in it.
 That shape, its share-init and its run properties are [build-toolchains.md](build-toolchains.md)
 (D144).
 
@@ -123,11 +126,13 @@ That shape, its share-init and its run properties are [build-toolchains.md](buil
 `_samba_sidecar` composes a native sidecar named `samba` when `controllerConfig.samba` is present. It
 runs as **root** (`runAsUser: 0`, overriding the pod-level env uid), exposes 445, projects its
 dedicated single-key credential Secret by reference through `envFrom`, and mounts **only** `/work`
-read-write plus the chart ConfigMap's two `subPath` files — no home stack, no kubeconfig, no catalog
-secret, no shared `/tmp`, no `state`/`worker`/`env-config`, and no `env` list at all. That
-`/work`-only isolation is what structurally confines an `smbd` compromise. Its `resources` come
-straight from config, limits-only, and the pod-wide zeroing pass books its memory request at 0 like
-every other composed container ([pod-composition.md](pod-composition.md)).
+read-write, each shared repo's overmount inside it, and the chart ConfigMap's two `subPath` files —
+no home stack, no kubeconfig, no catalog secret, no shared `/tmp`, no `state`/`worker`/`env-config`,
+and no `env` list at all. That `/work`-only isolation is what structurally confines an `smbd`
+compromise; the overmounts widen the share to what `/work` already means everywhere else, not to a
+new tier ([mounts.md](mounts.md)). Its `resources` come straight from config, limits-only, and the
+pod-wide zeroing pass books its memory request at 0 like every other composed container
+([pod-composition.md](pod-composition.md)).
 
 The feature — what the share is for, its wire capability bit, and the operator-facing posture — is
 [samba-work-share.md](../../../docs/platform/samba-work-share.md) (D139); the `SambaConfig` block and

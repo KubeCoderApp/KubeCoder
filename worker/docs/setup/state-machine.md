@@ -46,6 +46,10 @@ so a `~/.claude.json` merge that declines to write (see
   [advisory.md](advisory.md).
 - **`establishEnvName`** — the `/run/kubecoder/env-name` file is cosmetic and non-fatal, written on
   every startup rather than as a step. [../config-input.md](../config-input.md).
+- **`establishMachineSettings`** — the shared VS Code Machine-settings symlink, for the same reason:
+  a failure there must not hold a pod out of Ready, and it applies to every env pod rather than to
+  the tunnel-gated set the two tunnel steps key off.
+  [../vscode-machine-settings.md](../vscode-machine-settings.md).
 
 ## Reading the state
 

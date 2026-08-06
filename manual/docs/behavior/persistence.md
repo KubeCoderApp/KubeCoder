@@ -8,10 +8,10 @@ There are **four lifetimes**, and every path in a running environment has exactl
 
 | Lifetime | What it means | Examples |
 | --- | --- | --- |
-| **Shared** | one copy for the whole KubeCoder deployment, seen by *every* environment | your Claude login, `~/.claude`, git identity, shell history |
+| **Shared** | one copy for the whole KubeCoder deployment, seen by *every* environment | your Claude login, `~/.claude`, git identity, shell history, your VS Code Machine settings |
 | **Per environment** | this environment's own storage — survives restarts, emptied by a [Reset](lifecycle.md#reset), dies with the environment | `/work`, the home caches, each service's data folder |
 | **Per project** | one copy shared by every environment of the same repository | the shared-repository clones |
-| **Per pod** | gone the moment the pod is replaced — every Stop, Start, restart or `full-sync` | `/tmp`, `~/.local`, whatever you `apt install` by hand |
+| **Per pod** | gone the moment the pod is replaced — every Stop, Start, restart or `full-sync` | `/tmp`, `~/.local`, `~/.kube`, whatever you `apt install` by hand |
 
 ## The quick answer
 
@@ -34,7 +34,9 @@ That is what makes it convenient and what makes it a trap, in the same breath:
 
 - **Convenient** — your Claude login is done once, for every environment you will ever create. So is
   your git identity (`~/.gitconfig`, `~/.git-credentials`), your shell dotfiles and your shell
-  history.
+  history. So are the **VS Code settings you save at *Machine* scope** in an attached window: they
+  go into one file here rather than into the environment's own VS Code directory, so every
+  environment opens with them and a [Reset](lifecycle.md#reset) does not take them away.
 - **A trap** — it is genuinely shared. `~/.claude/projects/` holds the conversation transcripts of
   *every* environment, bucketed by working directory, so two unrelated repositories checked out under
   the same folder name land in the same bucket (see
@@ -58,7 +60,7 @@ KubeCoder builds in five, and every environment gets all of them:
 | Directory | What it holds |
 | --- | --- |
 | `.cache` | the generic cache directory — general enough that every environment benefits |
-| `.vscode-server` | the VS Code Remote server (the big download), so reconnecting does not re-fetch it |
+| `.vscode-server` | the VS Code Remote server (the big download), so reconnecting does not re-fetch it — your Machine settings are *not* in here, see above |
 | `.vscode-cli-servers` | the servers the VS Code CLI installs |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
 | `.vscode-cli-data` | the tunnel's own identity, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
@@ -76,7 +78,9 @@ global-install directory or a package manager's store: if a toolchain needs one,
 declares it; if *your* repository needs one, you declare it. Nothing is persisted by accident, and
 nothing you have not asked for is masking your home.
 
-### Per-pod: `~/.local`
+### Per-pod: `~/.local` and `~/.kube`
+
+Two directories in the home are rebuilt with the pod and belong to nothing outside it.
 
 `~/.local` is **not storage at all** — it is the contents of a KubeCoder-published image, mounted
 into the pod by Kubernetes. That is where the Claude Code binary itself lives.
@@ -91,6 +95,18 @@ Two consequences:
 If you were reaching for `~/.local` to keep a user-level install, use a
 [`homeOverlays`](../reference/config-yaml.md#homeoverlays) directory instead, and point the tool at
 it.
+
+`~/.kube` holds the [Kubernetes access](../reference/config-yaml.md#capabilitieskubedevwrite-capabilitieskubeprdwrite)
+KubeCoder projects for you, and it is built empty on every pod start so its contents are always
+exactly that:
+
+- `config` — the default kubeconfig, in every environment;
+- `config-dev-write` and `config-prd-write` — one per granted cluster, and **absent** when the grant
+  is not in effect. There is no empty placeholder to misread: if the file is not there, the grant is
+  not there.
+
+Anything *you* put in `~/.kube` is gone on the next restart, and no other environment ever sees it.
+The directory is yours to write in, which is what lets `kubectl` keep its discovery cache.
 
 ## `/work` — your checkouts
 
@@ -108,6 +124,12 @@ repository**, mounted in at the path you gave it. Two environments of the same p
 files there — a commit made in one is immediately present in the other — and a Reset of either
 leaves it alone. That is why it suits big read-only reference repositories and suits nothing you
 intend to edit from two places at once.
+
+It is mounted everywhere `/work` is: the dev container, a
+[`kc cexec`](../reference/cli/kc-cexec.md) into a tool sidecar, and
+[the file share](../using/files.md). The one place it is not is an *isolated build tool* — a
+toolchain the deployment marks `minimal` — which gets `/work` on its own, with nothing at the shared
+repository's path.
 
 ## Everything else in the pod
 
@@ -132,6 +154,6 @@ Per-pod, with no exceptions, and therefore gone on every restart:
 | Shared-repository clones | kept | kept | kept (they belong to the project) |
 | Interactive session records | kept — the sessions come back | **wiped** | **gone** |
 | Headless sessions | **lost** (the conversation survives) | lost | gone |
-| `~/.local`, `/tmp`, hand-installed packages | **lost** | lost | gone |
+| `~/.local`, `~/.kube`, `/tmp`, hand-installed packages | **lost** | lost | gone |
 
 **Commit or push anything you care about before a Reset.** Nothing in KubeCoder does it for you.

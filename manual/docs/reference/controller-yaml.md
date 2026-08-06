@@ -532,7 +532,10 @@ entry becomes a Kubernetes volume named after the directory minus its leading do
 therefore collides with a repository declaring `.gradle`: same derived name, not an exact-dirname
 repeat, so it is a conflict rather than a deduplication, and it is rejected naming both sources. The
 same rejection catches a differently-dotted spelling of a built-in directory (`cache` for the
-built-in `.cache`, or `local`) and an entry whose derived name is not a valid DNS label.
+built-in `.cache`, or `local`) and an entry whose derived name is not a valid DNS label. `.kube` is
+rejected in **every** spelling, verbatim included: KubeCoder rebuilds that directory in each pod for
+the [Kubernetes access](#kubeaccess) it projects, so it is never a persistent overlay to dedup
+against.
 
 That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
 environment that selects the toolchain and declares the other spelling: creating, starting or
@@ -554,9 +557,10 @@ path *inside the toolchain image* — it is not sourced, and a blank first eleme
 
 **`minimal: true` is what makes a toolchain an isolated build tool**, and it is the only thing that
 does. It changes how the sidecar is composed: it gets `/work`, the busybox share and `build.sh`, and
-none of the home stack, `HOME`, `KUBECODER_*` variables, kubeconfig or shared `/tmp` the other tool
-sidecars carry, and it always runs in `/work`. That is the shape an image builder wants and nothing
-else does.
+none of the home stack, `HOME`, `KUBECODER_*` variables, kubeconfig, shared `/tmp` or
+shared-repository mounts the other tool sidecars carry, and it always runs in `/work`. That is the
+shape an image builder wants and nothing else does — a `shared: true` repository is not there at its
+path in here, unlike everywhere else `/work` is.
 
 `buildScript` and `busyboxShareImage` are the two things that shape needs, so **the three keys travel
 together**: `minimal: true` without both of them refuses startup, and either of them on a toolchain
@@ -713,7 +717,9 @@ kubeAccess:
   is a three-state switch, and when it is set — to `true` **or** to `false` — it wins. Absent, this
   default applies.
 - Every environment always gets a **read** kubeconfig. A granted cluster additionally gets a
-  write-capable one, projected as a second file.
+  write-capable one, projected as a second file. Ungranted, that file is **absent** from `~/.kube`
+  rather than present and empty — the directory is rebuilt with the pod and holds exactly the
+  granted set.
 
 ## What this file defines, and what selects it
 

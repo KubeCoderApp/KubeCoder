@@ -306,7 +306,22 @@ Write access to the dev / prd Kubernetes cluster, as a **three-state** switch:
 - `false` — force it off, even if the deployment defaults it on.
 
 An environment always gets a **read** kubeconfig; a granted cluster additionally gets a
-write-capable one. **Forces a restart** — the grant reaches the environment as a file mounted into
+write-capable one. They arrive as files in `~/.kube`:
+
+| File | When |
+| --- | --- |
+| `config` | always — the default a plain `kubectl` uses |
+| `config-dev-write` | only with the dev grant in effect |
+| `config-prd-write` | only with the prd grant in effect |
+
+A write file is **not** the default and is **not** merged into `KUBECONFIG`: pass it explicitly with
+`--kubeconfig`. The environment's own guidance file spells out what each one reaches.
+
+**An ungranted cluster's file is absent, not empty.** `~/.kube` is rebuilt with the pod and holds
+exactly what was granted, so `ls ~/.kube` answers the question outright and there is no zero-byte
+file to mistake for a broken one.
+
+**Forces a restart** — the grant reaches the environment as a file mounted into
 the pod, so a running pod cannot take it on: a `safe-sync` refuses and says *the Kubernetes access
 changed*, and a `full-sync` applies it.
 
@@ -338,9 +353,10 @@ and 65535**. **Forces a restart** — both adding/removing a service and changin
 
 ### `tools`
 
-Tool sidecars: extra containers in the same pod, sharing `/work` and the home directory, and ready
-for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a repository gets a heavyweight
-toolchain (a browser stack, a compiler, a document renderer) without bloating the dev image.
+Tool sidecars: extra containers in the same pod, sharing `/work` — shared repositories included —
+and the home directory, and ready for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a
+repository gets a heavyweight toolchain (a browser stack, a compiler, a document renderer) without
+bloating the dev image.
 
 You do not give a tool a command to run. KubeCoder replaces the image's own command with the small
 agent that serves `kc cexec` for that container — which is both what keeps the container running and
@@ -695,14 +711,20 @@ toolchain needs one, the toolchain declares it (below); if your repository needs
 here. Nothing is persisted by accident.
 
 Everything else in the home is either the [one shared home](../behavior/persistence.md#the-one-home-every-environment-shares)
-every environment mounts, or `~/.local`, which is image content replaced on every pod build. The
-whole picture — and what a Reset keeps — is [what survives, and what does not](../behavior/persistence.md).
+every environment mounts, or one of the two directories rebuilt with the pod — `~/.local`, which is
+image content, and `~/.kube`. The whole picture — and what a Reset keeps — is
+[what survives, and what does not](../behavior/persistence.md).
 
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
-`..`. Anything else is rejected. Naming a built-in directory **verbatim** is harmless — the lists are
+`..`. Anything else is rejected. Naming one of the five **verbatim** is harmless — the lists are
 merged, not duplicated — but naming one with different dotting (`cache` for the built-in `.cache`,
 or `local` for the image-backed `.local`) is an error, as are two entries that reduce to the same
 name; see [Validation](#validation-and-where-the-errors-show-up).
+
+**`.kube` is reserved too, in every spelling.** KubeCoder builds that directory fresh in each pod
+for the [Kubernetes access](#capabilitieskubedevwrite-capabilitieskubeprdwrite) it projects, and it
+is not a persistent overlay — so unlike the five above, even the verbatim `.kube` is rejected rather
+than merged. `kube` is rejected for the same reason.
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
 home directories it needs on its own entry, and the controller merges three lists — the built-in

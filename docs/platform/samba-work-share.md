@@ -5,6 +5,11 @@ so the operator can browse and transfer it from their desktop (D139). It shares 
 read-write, on **445/TCP** — not the home, not any other path — and the pod and Service declare no
 port but 445, so the legacy NetBIOS ports are absent.
 
+`/work` means the same thing here as in the dev container, down to the mounts inside it: a repo the
+project marks `shared: true` resolves over the share as the project's one clone, not as an empty
+directory. That clone outlives the env — a Reset re-clones the env's own checkouts but leaves it
+alone ([shared-repos.md](../../controller/docs/state/shared-repos.md)).
+
 ## Deployment-wide infrastructure, not a catalog service
 
 Samba is **env-pod infrastructure the controller composes**, gated on one optional config block:
@@ -58,9 +63,11 @@ Samba here is a **meaningful widening of exposure**, not a `/work`-only sandbox:
 - `smbd` has a **pre-auth-RCE history**, so this is **not** strictly credential-gated: reachability
   of the port is itself the risk, before any authentication.
 
-The controller's mitigations are **structural** — the `/work`-only mount, the dedicated single-key
-Secret, and no home, kubeconfig or catalog secret on the samba container. They bound what samba
-*itself* touches; they do not undo the root plus shared-PID exposure above. The **operational**
+The controller's mitigations are **structural** — the `/work`-only mount set, the dedicated
+single-key Secret, and no home, kubeconfig or catalog secret on the samba container. What that set
+bounds is a tier, not one env's folder: a shared repo is project-scoped, so the reach extends to the
+clone the project's other environments work in. They bound what samba *itself* touches; they do not
+undo the root plus shared-PID exposure above. The **operational**
 mitigation is to keep the SMB exposure as narrow as the operator's own reach: LAN-only, never public,
 authenticated with the operator's own credential. A proper isolation design — dropping root, or
 removing the shared-PID exposure for this path — is an open follow-up, Triage card #137.

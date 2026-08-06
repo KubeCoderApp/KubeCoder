@@ -39,13 +39,18 @@ anything the environment generates. If you do not have them, they are the operat
 - **`/work` only, read-write.** Your checkouts, exactly as the environment sees them — the same files
   the agent is editing, live. Files you create there are owned by the environment's own user, so the
   agent can read and write them straight away.
+- **Including the shared repositories.** A repository the project marks
+  [`shared: true`](../reference/config-yaml.md#repos) is on the share at its own path, with the same
+  contents every environment of that project sees. It is the one thing here that is not this
+  environment's alone: a file you change over the share changes it for all of them.
 - **Not the home directory.** `~/.claude`, your git config, the caches — none of it is shared. Only
   the source tree.
 - **A running environment only.** The share lives in the environment's pod, so a stopped environment
   has no share. Start it and the share comes back at the same address.
 - **Nothing is copied.** It is the environment's live storage, not a synchronised mirror. A file you
   delete over the share is deleted in the environment, and a [Reset](../behavior/lifecycle.md#reset)
-  wipes everything you can see through it.
+  wipes what you can see through it — everything except the shared repositories, which
+  [belong to the project](../behavior/persistence.md) and survive it.
 
 ## When to reach for it
 

@@ -51,6 +51,9 @@ the root [`docs/`](../../docs/index.md).
   the controller env self-read (D186).
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
   executable (never Go-embedded), the install gating, and the packaging script the image build needs.
+- [vscode-machine-settings.md](vscode-machine-settings.md) — the Remote server's Machine
+  `settings.json` symlinked onto one fleet-shared file: the two home tiers that make it work, the
+  seed-only-when-absent rule, and why the establish is ungated and non-fatal.
 
 ## HTTP surfaces (`api/`)
 

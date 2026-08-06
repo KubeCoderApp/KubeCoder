@@ -27,8 +27,10 @@ One admin kubeconfig reaches both instances: **`~/.kube/config-prd-write`** is f
 single prd cluster, so it reads `kubecoder-dev` and `kubecoder-prd` alike despite its name. A
 same-shaped `~/.kube/config-dev-write` exists but addresses a *different* homelab cluster — never
 use it for KubeCoder-dev. Both are written only when the environment's `config.yaml` grants the
-matching capability (`capabilities.kubePrdWrite` / `kubeDevWrite`); ungranted, the file is present
-but empty, and the default `~/.kube/config` is read-only on both clusters.
+matching capability (`capabilities.kubePrdWrite` / `kubeDevWrite`); ungranted, the file is **absent**
+— `~/.kube` is rebuilt with the pod and holds exactly the granted set, so a missing file means a
+missing grant and not a broken projection. The default `~/.kube/config` is read-only on both
+clusters.
 
 - **Controller Service** `kubecoder-controller`, port `8080`. Its `targetPort` is `8090`, the
   ingress sidecar, which routes `/help/` to the manual container and everything else to the

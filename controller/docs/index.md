@@ -163,12 +163,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D095), and every config-image container declaring `imagePullPolicy: Always` (D145).
 - [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
   mounts and which are shared onward, shared runtime scratch and the exec sockets in it, service
-  data, the shared-repo overmounts (D122), why no container holds a Kubernetes credential (D136),
-  and disjoint-by-construction volume names.
+  data, the shared-repo overmounts (D122) and the three container classes that carry them, why no
+  container holds a Kubernetes credential (D136), and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
-  three tiers and which dirs persist (D096/D115), what is rejected and what is a silent dedup, the
-  home-seed init's once-if-absent dotfiles (D116), and the Claude preamble rendered outside the home
-  (D137).
+  three tiers and which dirs persist (D096/D115), the per-pod `.kube` the kubeconfigs land inside and
+  the stubs it exists to prevent, what is rejected and what is a silent dedup, the home-seed init's
+  once-if-absent dotfiles (D116), and the Claude preamble rendered outside the home (D137).
 - [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
   platform block, plain `env` declared at two levels and merged (D167), the `KUBECODER_*` block
   projected natively onto tool sidecars and fingerprinted so it self-installs (D181), and the trust

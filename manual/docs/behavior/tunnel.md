@@ -75,6 +75,14 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   window's own attach read that rebuilds it.)
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
   to an environment you have used before does not re-download it.
+- **Settings you save at *Machine* scope are shared by every environment.** They land in one file for
+  the whole KubeCoder rather than in the environment's own VS Code directory, so an editor
+  preference you set once in an attached window is there in the next environment you attach to, and
+  a [Reset](lifecycle.md#reset) does not take it back. KubeCoder writes nothing into it — it is
+  created as an empty `{}` the first time any environment starts and never touched again. That one
+  file is the only VS Code settings file KubeCoder shares; anything you save at another scope is
+  where VS Code normally puts it. See
+  [what survives](persistence.md#the-one-home-every-environment-shares).
 - A **restart** — a Stop/Start, or a `full-sync` — takes the tunnel down and brings it back up. Your
   editor reconnects; expect the panels to be reopened for the sessions that survived, which for
   interactive sessions is all of them (see [sessions](sessions.md#what-survives-a-pod-restart)).

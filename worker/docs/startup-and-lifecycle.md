@@ -15,23 +15,27 @@ declaratively, so the worker never clones (D045), and the **serve path originate
 1. `config.Load` reads the input ([config-input.md](config-input.md)).
 2. `establishEnvName` writes or removes `/run/kubecoder/env-name` — non-fatal, on **every** startup
    since `/run` is per-pod, and deliberately **not** a gating step.
-3. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
+3. `establishMachineSettings` links the VS Code Remote server's Machine `settings.json` onto the
+   fleet-shared file ([vscode-machine-settings.md](vscode-machine-settings.md)) — the same shape as
+   the step above, and for the same reason: per-pod state, every env pod, non-fatal, not a gating
+   step.
+4. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
    every consumer that needs them — the holder into both the session manager and the claude-code
    capability, the authority into the manager, the headless engine and the drive coordinator. One
    instance each is what makes them authoritative.
-4. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
+5. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
    failed sweep warns and never gates startup.
-5. The session manager, the headless engine, the two capabilities, the launch-cwd discoverer and the
+6. The session manager, the headless engine, the two capabilities, the launch-cwd discoverer and the
    project service are constructed and tied together by `runtime.New`, with the drive coordinator and
    the project service injected after.
-6. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
+7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-7. One shared payload-less `status-changed` closure is built and injected into the three `/status`
+8. One shared payload-less `status-changed` closure is built and injected into the three `/status`
    producers that already exist — the session registry writer, the tunnel status setters and the
    advisory setup-status holder.
-8. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
+9. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **fourth** `/status`
-   producer, so the same closure is injected here rather than in step 7: `runtime.New` leaves it nil
+   producer, so the same closure is injected here rather than in step 8: `runtime.New` leaves it nil
    until the step list is known, and it must be wired before setup runs or the first transitions poke
    nothing.
 

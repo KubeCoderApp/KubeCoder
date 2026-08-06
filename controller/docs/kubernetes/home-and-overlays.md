@@ -11,11 +11,13 @@ stack ([sidecars.md](sidecars.md), D117), so the composition below is consumed t
 ## The three tiers
 
 - **Shared** — the ZFS home itself, one hostPath volume named `home` mounted at `$HOME`. Anything not
-  overlaid resolves here: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`, and the git identity
-  and credentials, all shared across envs by intent.
-- **Per-pod** — `.local` is a Kubernetes **ImageVolume** mounting the local-home image's root at
-  `$HOME/.local` with no `subPath` (D075), so the kubelet distributes it; `.local/bin/claude` lives
-  there. It is never seeded and never written back.
+  overlaid resolves here: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`,
+  `.vscode-server-shared` and the git identity and credentials, all shared across envs by intent.
+- **Per-pod** — two dirs, neither ever seeded, neither reaching the shared home. `.local` is a
+  Kubernetes **ImageVolume** mounting the local-home image's root at `$HOME/.local` with no `subPath`
+  (D075), so the kubelet distributes it; `.local/bin/claude` lives there, and nothing is written
+  back. `.kube` is a plain `emptyDir` (`HOME_OVERLAY_DIRS`), created fresh on every pod start —
+  [below](#kube-is-fresh-every-start-so-the-kubeconfigs-land-in-a-clean-dir).
 - **Per-env persistent** — one hostPath volume per overlay dir, backed by `home/<dir>` under the
   env's nested storage root ([mounts.md](mounts.md)) and mounted at `$HOME/<dir>`. Each starts empty
   — never image-seeded — and survives a restart or a stop→start.
@@ -30,6 +32,25 @@ report that a restart is needed. The member is read off the dev container's moun
 direct child of the home root, so it needs no annotation and no re-spelling of the configured home
 path. A reset takes the backing dirs with the rest of the env folder
 ([storage-and-metadata.md](../state/storage-and-metadata.md)), so the overlays come back empty.
+
+## `.kube` is fresh every start, so the kubeconfigs land in a clean dir
+
+`_home_stack_mounts` emits the `.kube` `emptyDir` **ahead of** the per-file kubeconfig `subPath`
+projections ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), and the kubelet mounts in
+declaration order — so those files land inside a directory that was created with the pod. The file
+set in `~/.kube` therefore equals the projected set on every start.
+
+Landing them straight on the shared home is what that replaces: a `subPath` mount makes the kubelet
+create its mountpoint, and the mountpoint it leaves behind is a **root-owned zero-byte file** the
+non-root pod cannot remove. On a fleet-shared home those stubs accumulate, so an env whose grant was
+never on still showed a `config-prd-write` — an empty one, but present, and present is what a reader
+checks. The projection logic itself is symmetric and grant-gated; only the directory it wrote into
+was durable.
+
+Being per-pod carries two more properties. Nothing written under `~/.kube` survives a restart or
+reaches the shared home, so one env's kubeconfig work is never another's. And the dir is writable by
+the env uid under the pod's `fsGroup`, which is what makes `kubectl`'s discovery cache work — on the
+shared home it was root-owned and unwritable.
 
 ## Which dirs are persistent (D096/D115)
 
@@ -69,9 +90,14 @@ An exact-dirname repeat across sources — including a verbatim system-list dir 
 `.vscode-cli-data` — is a **silent dedup**, one volume each. The three rejections are: a
 different-dotting collision, where two different dirnames derive one volume name (manifest `gradle`
 plus toolchain `.gradle`), named with both sources; a collision with a non-persistent tier, so
-`cache` and `local` are refused while the verbatim `.cache` dedups; and a derived name that is not a
-valid DNS-1123 label of 63 characters or fewer. A dropped selector contributes no entry, so none of
-these can be reached through one.
+`cache`, `local` and `.kube` are refused while the verbatim `.cache` dedups; and a derived name that
+is not a valid DNS-1123 label of 63 characters or fewer. A dropped selector contributes no entry, so
+none of these can be reached through one.
+
+The dedup covers the **system persistent list only**, which is what makes `.kube` refusable in its
+own spelling: it is per-pod, not persistent, so the exact-dirname pass never absolves it and it
+falls through to the tier collision. That is the point — deduping it would compose a second mount at
+`$HOME/.kube`, an invalid pod.
 
 ## The home-seed init seeds three dotfiles, once if absent (D116)
 
@@ -84,7 +110,8 @@ home does not already have it** — a user-edited dotfile is never clobbered. It
 ownership, which is the env uid. It is the last init container in the pod
 ([sidecars.md](sidecars.md)).
 
-It seeds nothing else. No home overlay is a per-pod `emptyDir`, so there is no overlay-copy step, and
+It seeds nothing else. **No home overlay is image-seeded**, so there is no overlay-copy step: the
+persistent tier starts empty by design, the per-pod `.kube` `emptyDir` is meant to be empty, and
 `.local` arrives as an ImageVolume rather than a copy.
 
 ## The Claude preamble renders outside the home (D137)

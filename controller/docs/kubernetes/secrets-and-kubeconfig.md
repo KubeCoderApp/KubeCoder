@@ -44,6 +44,10 @@ Kubernetes access is granted to an env as projected kubeconfig **files**, not en
 projected only when the env's effective grant for that cluster is on. Each is a Secret volume
 selecting exactly its catalog key, subPath-mounted as a single file under `~/.kube`.
 
+`~/.kube` is itself a per-pod `emptyDir` mounted ahead of those three, so the directory the pod sees
+holds **exactly** what was projected: an ungranted cluster's file is absent, not present-and-empty
+([home-and-overlays.md](home-and-overlays.md#kube-is-fresh-every-start-so-the-kubeconfigs-land-in-a-clean-dir)).
+
 The **effective grant** is resolved once, in `_effective_grants`: the manifest's per-cluster
 capability is a `bool | None` tri-state, so an explicit `true` or `false` wins and an unset key
 resolves to the controller-global default ([config-model.md](../config/config-model.md)) rather than

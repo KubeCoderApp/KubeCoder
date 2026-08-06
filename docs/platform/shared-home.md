@@ -27,9 +27,9 @@ capacity accounting only; the quota is the real bound.
 ## What sharing one home means
 
 Anything not covered by an overlay resolves in the shared home and is therefore visible to every
-environment at once: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`, the shell dotfiles, and the
-git identity and credentials. Which paths are overlaid away from it, and how that list is derived, is
-[home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md).
+environment at once: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`, `.vscode-server-shared`,
+the shell dotfiles, and the git identity and credentials. Which paths are overlaid away from it, and
+how that list is derived, is [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md).
 
 Three consequences are load-bearing:
 
@@ -40,6 +40,12 @@ Three consequences are load-bearing:
   atomic and merge-only-its-own-keys, so they interoperate with Claude Code's own directory lock
   rather than clobber it (D138) —
   [claude-json-write-discipline.md](../../worker/docs/setup/claude-json-write-discipline.md).
+- **Two VS Code files live here on purpose, not by fall-through.** The tunnel login
+  (`.vscode-cli-shared/token.json`) and the Machine-level editor settings
+  (`.vscode-server-shared/Machine-settings.json`) are each one fleet-wide file that a per-pod symlink
+  points at, because the dirs the tools would otherwise write them into are per-env overlays. Doing
+  it once means doing it for every environment there will ever be —
+  [vscode-machine-settings.md](../../worker/docs/vscode-machine-settings.md).
 - **Fall-through is the default.** A path that no tier claims is shared, not per-env. A tool cache
   that no toolchain declares as an overlay silently becomes cross-env state, which is why the
   toolchain that owns a tool declares that tool's cache rather than leaving it to fall through.
@@ -55,6 +61,11 @@ Three consequences are load-bearing:
   `settings.json`, the SessionStart hook, `record_session.sh` — stays shared.
 - **`~/.local`** (D075) — a Kubernetes ImageVolume mounting the local-home image's root, distributed
   by the kubelet. It is image content per pod, not home content.
+- **`~/.kube`** — a per-pod `emptyDir`, so the projected kubeconfig files land in a directory built
+  with the pod rather than on the share. Fall-through here would be actively wrong: the kubelet's
+  per-file `subPath` mounts leave root-owned stubs behind, and on a shared home one env's write grant
+  would leave a file every other env still sees
+  ([home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md#kube-is-fresh-every-start-so-the-kubeconfigs-land-in-a-clean-dir)).
 
 ## No archival
 

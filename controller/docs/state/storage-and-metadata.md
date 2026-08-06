@@ -46,7 +46,8 @@ Three children back a distinct durable tier, and one is not the controller's to 
   recursive `chown_env_work` to `storage.homeUid`, the uid the pod runs as.
 - **`home/<dir>`** — one dir per **per-env persistent** home overlay: the system default list unioned
   with the manifest's `homeOverlays` and every selected toolchain's (D115). The **shared** tier is the
-  single `<zfs>/system/home`; the **per-pod** tier is an ImageVolume with no counterpart on the share.
+  single `<zfs>/system/home`; the **per-pod** tier — an ImageVolume and an `emptyDir` — has no
+  counterpart on the share at all, which is what keeps it out of every env's reach but its own.
 - **`sidecars/<subfolder>`** — one per catalog service, holding that service's persistent data.
 - **`state/`** — the worker daemon's **private** dir (D099). The controller provisions, chowns and
   lifecycle-manages it but never reads or writes its contents; the worker is the sole reader/writer.

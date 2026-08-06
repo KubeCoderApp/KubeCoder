@@ -70,9 +70,18 @@ so the service's data outlives a restart. Only that sidecar mounts it; the catal
 
 A manifest extra repo marked `shared: true` is cloned once per **project** at
 `<zfsHostPath>/<slug>/repos/<repo-slug>` — a sibling of `envs/`, not under any env's `work/` — and
-hostPath-mounted into the **dev container** at `/work/<path>`, an overmount on top of the per-env
-`work` volume. Every env of the project then sees one working tree at the path the manifest chose. An
-ordinary extra clones in place under `work/<path>` and gets no overmount.
+hostPath-mounted at `/work/<path>`, an overmount on top of the per-env `work` volume. Every env of
+the project then sees one working tree at the path the manifest chose. An ordinary extra clones in
+place under `work/<path>` and gets no overmount.
+
+**Three container classes carry the overmount**, each right after its own `/work` mount, off one
+derivation: the dev container, every tool/toolchain parity sidecar, and the samba share
+([sidecars.md](sidecars.md)). Wherever `/work` resolves to the env's tree, `/work/<path>` resolves
+to the shared checkout — a `cexec` into a sidecar and a browse over SMB see what the dev container
+sees. Without the overmount that path falls through to the per-env `work` volume, which holds
+nothing there: a shared repo is cloned outside every env's `work/`. The **isolated build tool** is
+the deliberate exception: it mounts `/work` and takes no overmount, keeping its exact five-mount set
+([build-toolchains.md](build-toolchains.md)). A catalog service sidecar composes no `/work` at all.
 
 `<repo-slug>` comes from `gitclient.repo_slug`, the same derivation the clone side uses, so the mount
 source is exactly the folder the controller populated; the clone is fully populated before the pod
