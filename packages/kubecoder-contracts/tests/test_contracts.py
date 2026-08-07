@@ -1734,6 +1734,34 @@ def test_manifest_capabilities_rejects_unknown_key() -> None:
         Manifest.model_validate({"capabilities": {"kubeDevWrite": True, "kubeNope": True}})
 
 
+# --- the image-builder opt-in (slice 140, R4) -------------------------------------------
+
+
+def test_manifest_image_builder_defaults_false() -> None:
+    # R4: an empty manifest stays valid and declares no builder — absence is the OFF state,
+    # so a repo that never heard of the key composes exactly as it does today.
+    assert Manifest.model_validate({}).image_builder is False
+
+
+def test_manifest_image_builder_round_trips_by_alias() -> None:
+    # R4: the camelCase authoring key parses on a model that forbids extra keys and
+    # re-serializes `by_alias` as `imageBuilder` — ManifestBase installs no alias generator,
+    # so the alias is what makes the authored key reachable at all.
+    manifest = Manifest.model_validate({"imageBuilder": True})
+    assert manifest.image_builder is True
+    wire = manifest.model_dump(by_alias=True)
+    assert wire["imageBuilder"] is True
+    assert "image_builder" not in wire
+
+
+def test_manifest_rejects_misspelled_image_builder_key() -> None:
+    # R4: extra="forbid" turns a typo into a located parse error rather than an environment
+    # that silently comes up with no builder.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"imagebuilder": True})
+    assert exc.value.errors()[0]["type"] == "extra_forbidden"
+
+
 def test_github_level_rejects_ro() -> None:
     # CN-02: the `ro` level is gone; a manifest or worker input declaring it is rejected
     # with the default StrEnum ValidationError, surfacing both `ro` and the permitted set.
@@ -1917,6 +1945,35 @@ def test_worker_env_config_kube_write_rejects_unknown_key() -> None:
                 "kubeNope": True,
             }
         )
+
+
+def test_worker_env_config_image_builder_round_trip() -> None:
+    # R4: the builder present-flag round-trips camelCase ↔ snake_case on the worker-input
+    # contract, so the worker reads it declaratively rather than statting the socket dir.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "imageBuilder": True,
+        }
+    )
+    assert cfg.image_builder is True
+    assert cfg.model_dump(by_alias=True)["imageBuilder"] is True
+
+
+def test_worker_env_config_image_builder_defaults_false() -> None:
+    # R4: an absent flag decodes to False and serializes as a present `imageBuilder` key —
+    # an env config authored before the builder existed reads as "no builder".
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.image_builder is False
+    assert cfg.model_dump(by_alias=True)["imageBuilder"] is False
 
 
 # --- worker-input `instructions` + instructionSections (slice 077, D147) -----------------

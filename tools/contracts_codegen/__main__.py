@@ -202,6 +202,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         repo_dirs=["DesignAssistant", "shared-lib"],
         kube_dev_write=True,
         kube_prd_write=True,
+        image_builder=True,
         control_port=44555,
     ),
     # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each

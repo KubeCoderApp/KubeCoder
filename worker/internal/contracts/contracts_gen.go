@@ -592,6 +592,9 @@ type WorkerEnvConfig struct {
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 
+	// ImageBuilder corresponds to the JSON schema field "imageBuilder".
+	ImageBuilder bool `json:"imageBuilder,omitempty"`
+
 	// InstructionSections corresponds to the JSON schema field "instructionSections".
 	InstructionSections []InstructionSection `json:"instructionSections,omitempty"`
 

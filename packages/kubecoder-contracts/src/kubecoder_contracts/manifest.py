@@ -407,6 +407,11 @@ class Manifest(ManifestBase):
     # forbidden `name`/`image`/`resources`), so the smart union needs no tag field. No bare-string
     # shorthand (unlike `services`): the inline form is a full object, so a string would be unclear.
     tools: list[ManifestTool | ToolchainSelector] = Field(default_factory=list)
+    # Opt in to the per-environment image builder: the env pod gains a builder sidecar the dev
+    # container reaches with the `kaniko` client. Both halves must hold for a builder to exist —
+    # this key says the environment WANTS one, the deployment's chart block says the deployment
+    # CAN build; the key alone is the same "no image builder" story as no key at all.
+    image_builder: bool = Field(default=False, alias="imageBuilder")
     # Plain, non-secret env vars for the env pod's dev container — the repo-authored level of the
     # surface. Everything beyond validating THIS level is the controller's: projecting the values
     # onto the container, and merging them with the setup-wide profile-level `env` (on a name

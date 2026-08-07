@@ -88,4 +88,9 @@ class WorkerEnvConfig(CamelModel):
     # decide whether to list each write file in CLAUDE.md (declarative, no fetch — D003).
     kube_dev_write: bool = False
     kube_prd_write: bool = False
+    # Present-flag: whether this env's pod carries the image builder (the manifest's
+    # `imageBuilder` opt-in, resolved by the controller against the deployment's builder block).
+    # The worker uses it only to decide whether the rendered CLAUDE.md teaches the `kaniko`
+    # client — declarative, no fetch and no stat (D003).
+    image_builder: bool = False
     control_port: int = 44555

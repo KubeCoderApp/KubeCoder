@@ -812,6 +812,11 @@
         "github": {
           "$ref": "#/$defs/WorkerGithub"
         },
+        "imageBuilder": {
+          "default": false,
+          "title": "Imagebuilder",
+          "type": "boolean"
+        },
         "instructionSections": {
           "items": {
             "$ref": "#/$defs/InstructionSection"
