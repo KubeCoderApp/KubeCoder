@@ -583,12 +583,34 @@ func (m *Manager) restoreAll() error {
 	}
 
 	slog.Info("restoring sessions", "count", len(state.Sessions))
+	m.captureCrashInterrupted(&state)
 	for i := range state.Sessions {
 		if _, err := m.restoreOne(&state, state.Sessions[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// captureCrashInterrupted records, for every row still persisted RUNNING, whether Claude Code's own
+// status file says the session was still working when the pod went down. Those rows are exactly the
+// crash path — SIGKILL / OOM / node loss, where no SIGTERM flip ran; a was-running row already
+// carries the flip's authoritative verdict (taken while `claude` was alive and its file current) and
+// is deliberately left alone.
+//
+// It must run BEFORE the first session is relaunched: every `claude` start sweeps the status
+// directory, so restoring the first row would destroy the evidence for every row behind it in the
+// loop. That is why it takes one snapshot here rather than reading per row. Caller must hold the
+// mutex.
+func (m *Manager) captureCrashInterrupted(state *contracts.RuntimeState) {
+	activity := readClaudeActivity(m.cfg.Home)
+	for i := range state.Sessions {
+		if state.Sessions[i].Status != contracts.SessionRegistryStatusRunning {
+			continue
+		}
+		interrupted := activity.interrupted(state.Sessions[i].Name, state.Sessions[i].SessionId)
+		state.Sessions[i].Interrupted = &interrupted
+	}
 }
 
 // restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
@@ -810,15 +832,22 @@ func (m *Manager) statusTarget(name string) (contracts.StatusSnapshot, string, e
 // reflects the pod-shutdown intent; the monitor's in-lock re-check then refuses to reap a
 // was-running entry. A persist failure is logged by the sole writer (path + error + the shutdown
 // framing) and returned; the caller continues shutting down best-effort without logging it again.
+//
+// It is also the AUTHORITATIVE capture of each session's restore-nudge evidence: `claude` is still
+// alive in its tmux pane here, so its status file is present and CURRENT. Every row the flip covers
+// gets a FRESH verdict, so none is left carrying a claim from an earlier pod lifetime.
 func (m *Manager) FlipRunningToWasRunning() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	activity := readClaudeActivity(m.cfg.Home)
 	state := m.read()
 	count := 0
 	for i := range state.Sessions {
 		if state.Sessions[i].Status == contracts.SessionRegistryStatusRunning {
 			state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
+			interrupted := activity.interrupted(state.Sessions[i].Name, state.Sessions[i].SessionId)
+			state.Sessions[i].Interrupted = &interrupted
 			count++
 		}
 	}
