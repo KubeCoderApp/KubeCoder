@@ -5,19 +5,23 @@ that container** — not the Kubernetes `pods/exec` subresource. `internal/execs
 the daemon (`cexecd`, [binary-modes.md](binary-modes.md)) and the client `cexec` dials with. The
 worker module imports no `k8s.io/*` package at all.
 
-The daemon **is** the tool sidecar's container command, so serving the socket is what holds the
-container open — there is no keep-alive process, and a command it starts is an ordinary child of the
+The daemon **is** the sidecar's container command, so serving the socket is what holds the container
+open — there is no keep-alive process, and a command it starts is an ordinary child of the
 container's own foreground process. It originates nothing: no controller call, no API-server call, no
 outbound dial of any kind. It only answers its socket.
 
-Reachability is therefore exactly "**has a daemon**". Tool and toolchain sidecars, including the
-isolated build tool, get one; service sidecars, samba and the dev container do not, and `cexec`
-refuses them by name before it dials anything. The controller composes the daemon argv and the socket
-path together and publishes the path on the per-tool activation channel
-([cexec-tool-activation.md](cexec-tool-activation.md)); the client treats it as opaque. Where the two
-path families live is the composition side
-([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md),
-[mounts.md](../../controller/docs/kubernetes/mounts.md)).
+Reachability is therefore exactly "**has a daemon**". Tool and toolchain sidecars get one; service
+sidecars, samba and the dev container do not, and `cexec` refuses them by name before it dials
+anything. The controller composes the daemon argv and the socket path together and publishes the path
+on the per-tool activation channel ([cexec-tool-activation.md](cexec-tool-activation.md)); the client
+treats it as opaque. Where the two path families live is the composition side
+([mounts.md](../../controller/docs/kubernetes/mounts.md)).
+
+The image-builder sidecar runs the **same server in a second mode** — `kanikod`, whose every request
+is a build rather than a command of the client's choosing, dialed by the `kaniko` client rather than
+by `cexec` ([image-builder-daemon.md](image-builder-daemon.md)). Everything below holds for both
+modes except where
+it says otherwise.
 
 ## One connection is one command
 
@@ -69,6 +73,13 @@ installed and rejects the message.
 The daemon's replies are `started` (the pty master rides with it when one was requested), `exited`
 (an exit code, or the signal that killed the command) and `failed`.
 
+The wait for `started` is the one thing a client may bound: `Command.StartDeadline` sets a read
+deadline that is **cleared the moment the command is running**, so no command is ever bounded by it
+and expiry closes the connection, which the daemon reads as the client going away. `cexec` leaves it
+at the zero value and waits forever; the builder's client sets it, because in front of a serialized
+daemon that wait is a queue wait. The error it surfaces wraps `os.ErrDeadlineExceeded`, so a caller
+can tell a queue wait apart from a transport failure.
+
 ### `failed` carries a reason, and the two classes map apart
 
 - **`setup`** — the daemon refusing the request itself: a malformed request, the wrong descriptor
@@ -91,10 +102,9 @@ That is the rule the whole transport rests on. `cexec` sends a deliberate subset
 the container holds — `PATH` is denylisted from the mirror precisely so the tool image's own
 login-shell `PATH` wins ([cexec-env-mirror.md](cexec-env-mirror.md)), the kubelet-set `KUBECODER_*`
 block reaches tool sidecars natively, and image- or catalog-declared variables arrive the same way. A
-daemon that handed the child only the request's variables would strand `cexec kaniko build.sh` with
-no way to resolve either `build.sh` or the kaniko executable, and strip every tool sidecar's
-self-action token. The executable itself is resolved against the **daemon's** `PATH`, for the same
-reason.
+daemon that handed the child only the request's variables would strand `cexec frontend npm run build`
+with no way to resolve `npm` at all, and strip every tool sidecar's self-action token. The executable
+itself is resolved against the **daemon's** `PATH`, for the same reason.
 
 Nothing in the request is rendered into shell text, which is the point: no mirrored value reaches the
 tool process's argv or its world-readable `/proc/<pid>/cmdline`. It is still in that process's own
@@ -105,14 +115,18 @@ tool process's argv or its world-readable `/proc/<pid>/cmdline`. It is still in 
 
 The daemon binds **unlink-then-bind** (a container restart leaves the previous socket file behind in
 a volume that outlives it, so the path has to be claimed rather than failed on) and then chmods the
-socket `0666`. Connecting to a unix socket needs write permission on it, and the isolated build
-tool's daemon runs as **root** while its client runs as the env uid, so the mode is set explicitly. A
-umask would be wrong: every child the daemon later spawns would inherit it and create its build
-output with it.
+socket `0666`. Connecting to a unix socket needs write permission on it, and the image builder's
+daemon runs as **root** while its client runs as the env uid, so the mode is set explicitly. A umask
+would be wrong: every child the daemon later spawns would inherit it and create its build output with
+it.
 
 World-writable is the honest expression of the policy — the socket exists only where its volume is
 mounted, and **there is no peer-credential check, token or uid gate on it**. Mounting the volume into
-a container is the grant. The mode is set after the bind, which leaves a window in which the socket
+a container is the grant. What that grant *is* differs by mode: on a `cexecd` socket it is "run any
+command in this container", and on the builder's it is "run a build", because the daemon replaces the
+request's argv with the kaniko executor's whatever the client sent
+([image-builder-daemon.md](image-builder-daemon.md)). The mode is set after the bind, which leaves a
+window in which the socket
 exists unconnectable; that window is at daemon startup, before anything can reach the container
 through it.
 

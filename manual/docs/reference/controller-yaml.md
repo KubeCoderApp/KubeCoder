@@ -76,14 +76,16 @@ declares `imagePullPolicy: Always`.** The catalog's images float on mutable tags
 node that already holds a layer keeps serving a stale rebuild indefinitely. It is written on every
 profile `mainContainer` and every service and toolchain `container` — including the ones whose tag
 would already imply it, so that the full set is greppable. Add it to any new profile, service or
-toolchain entry. The [`images`](#images) references are deliberately outside this: they are
-image volumes, not containers, and have no such key.
+toolchain entry. Two exceptions, neither of which is a container spec you write: the
+[`images`](#images) references are image volumes, not containers, and the [`samba`](#samba) and
+[`kaniko`](#kaniko) blocks carry no container spec at all, so KubeCoder sets their pull policy in its
+own code.
 
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
 start — logging the problem and exiting — when:
 
-- any profile `mainContainer`, service `container`, toolchain `container`, or the `samba` block's
-  `resources` omits `resources.limits.memory`;
+- any profile `mainContainer`, service `container`, toolchain `container`, or the `samba` or
+  `kaniko` block's `resources` omits `resources.limits.memory`;
 - any toolchain `container` declares `command` or `args` — in any form, an empty list included.
   KubeCoder composes every tool sidecar's command itself (see [`toolchains`](#toolchains));
 - any service [`secrets`](#services) entry names an environment variable that is not a well-formed
@@ -96,10 +98,10 @@ start — logging the problem and exiting — when:
   and `nodes` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
-- a toolchain sets `minimal: true` without both `buildScript` and `busyboxShareImage`, or sets
-  either of those two without `minimal: true`; or a toolchain has a blank `shell`, a
-  non-positive `shmSize`, an `activationWrapper` that is empty or whose first element is blank, or a
-  `container.env` that is not a list of entries each carrying a non-empty `name`;
+- a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
+  element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
+  `name`;
+- the [`kaniko`](#kaniko) block is present but missing any of its three keys, or carries a fourth;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
 
 Everything else — including `timezone` — is taken at face value.
@@ -134,14 +136,15 @@ again** once your operation has finished.
 Two things around this are easy to get wrong:
 
 - **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares
-  a running pod against a freshly composed candidate, over eleven things: the dev container's
+  a running pod against a freshly composed candidate, over twelve things: the dev container's
   **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
   the **GitHub grant**, which catalog **services** are selected and which of their ports are
   exposed, each **tool sidecar's own content** (image, working directory, environment, resources),
   the merged plain **environment variables** the dev container is built
   with — a profile's `env` and the repository's own, minus the ones the platform sets itself — the
-  set of **shared repositories**, the **home overlay directories** mounted over the shared home, and
-  which **kubeconfigs** the environment has projected into it.
+  set of **shared repositories**, the **home overlay directories** mounted over the shared home,
+  which **kubeconfigs** the environment has projected into it, and the **image builder's** image,
+  memory limit and executor flags.
 
     Some of that is authored here: a profile's `mainContainer` image, resources and memory limit, a
     profile's `env`, every toolchain's `container` and its [`homeOverlays`](#toolchains), and the
@@ -244,21 +247,7 @@ toolchains:
       - { port: 9323, type: http }    # only supplies the TYPE of an exposed port
     activationWrapper: [/opt/tools/activate]   # argv prefix for every cexec command
     shmSize: 1Gi                      # a bigger /dev/shm (Chromium, Playwright)
-    shell: bash                       # the login shell cexec runs commands under
     skipParityChecks: false           # true silences cexec's passwd/HOME warnings
-
-  kaniko:                             # a minimal (isolated) build toolchain
-    container:
-      image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
-      imagePullPolicy: Always
-      securityContext: { runAsUser: 0 }
-      resources:
-        limits: { memory: 4Gi }
-    shell: sh
-    skipParityChecks: true
-    minimal: true                         # this flag, and only this flag, picks the stripped shape
-    buildScript: kubecoder-kaniko-build   # the two fields `minimal: true` requires
-    busyboxShareImage: busybox:musl
 
 # Which GitHub namespaces environments may be created from.
 whitelist:
@@ -294,6 +283,21 @@ samba:
   credentialSecret: kubecoder-samba-credential
   resources:
     limits: { memory: 256Mi }         # REQUIRED
+
+# OPTIONAL. Present = a repository may opt into a container-image builder with
+# `imageBuilder: true`. Absent = no environment gets one, whatever its manifest says.
+kaniko:
+  image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
+  resources:
+    limits: { memory: 4Gi }           # REQUIRED
+  executorFlags:                      # REQUIRED (an empty list is legal)
+    - --insecure
+    - --insecure-registry=registry:5000
+    - --skip-tls-verify
+    - --cleanup
+    - --snapshot-mode=redo
+    - --use-new-run
+    - --compressed-caching=false
 
 # The admission gate: how many environments may run on each node.
 nodes:
@@ -542,11 +546,12 @@ Like `services`, the block is **optional** and defaults to empty.
 | `ports` | a list of `{port, type}` records, as for a service. Default: empty |
 | `activationWrapper` | an argv prefix prepended to every command `kc cexec` runs here. Default: none |
 | `shmSize` | the size of the sidecar's `/dev/shm`, e.g. `1Gi`. Default: none (the 64 MB Kubernetes default) |
-| `shell` | the login shell `kc cexec` runs commands under. Default: `bash` |
 | `skipParityChecks` | `true` silences `kc cexec`'s advisory passwd/HOME warnings. Default: `false` |
-| `minimal` | `true` composes this toolchain as a stripped **isolated build tool** instead of an ordinary tool sidecar. Default: `false` |
-| `buildScript` | a ConfigMap whose `build.sh` is mounted executable at `/kubecoderenvtools/tools/build.sh`. Required with `minimal: true`, refused without it |
-| `busyboxShareImage` | the image whose busybox is copied into the shared `/busybox` volume. Required with `minimal: true`, refused without it |
+
+**Every toolchain image must carry `bash`.** `kc cexec` runs each remote command as `bash -lc`, with
+no per-toolchain override — a near-scratch image without it cannot be a toolchain.
+`skipParityChecks` does not help here: it mutes the advisory passwd/HOME warnings for an image whose
+passwd database you do not control, and grants nothing else.
 
 **You do not give a toolchain a command.** KubeCoder replaces the image's own command with the
 small agent that serves `kc cexec` for that container — which is both what keeps the sidecar running
@@ -593,19 +598,12 @@ Two more rules:
 path *inside the toolchain image* — it is not sourced, and a blank first element refuses startup.
 **`shmSize`**, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
 
-**`minimal: true` is what makes a toolchain an isolated build tool**, and it is the only thing that
-does. It changes how the sidecar is composed: it gets `/work`, the busybox share and `build.sh`, and
-none of the home stack, `HOME`, `KUBECODER_*` variables, kubeconfig, shared `/tmp` or
-shared-repository mounts the other tool sidecars carry, and it always runs in `/work`. That is the
-shape an image builder wants and nothing else does — a `shared: true` repository is not there at its
-path in here, unlike everywhere else `/work` is.
-
-`buildScript` and `busyboxShareImage` are the two things that shape needs, so **the three keys travel
-together**: `minimal: true` without both of them refuses startup, and either of them on a toolchain
-that is not `minimal` refuses startup too — nothing would read them there.
-
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
 default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment.
+
+**A container-image builder is not a toolchain.** It has its own block, [`kaniko`](#kaniko), and a
+repository opts in with a top-level key rather than a `tools:` selector — so a `tools:` entry naming
+a builder gets nothing.
 
 ### `whitelist`
 
@@ -702,6 +700,37 @@ presence of the block is the deployment-wide on/off switch.
 
 All four are required when the block is present. The controller references the ConfigMap and Secret
 by name and passes `resources` through verbatim.
+
+### `kaniko`
+
+**Optional.** The deployment half of the container-image builder. Present, a repository may ask for a
+builder with [`imageBuilder: true`](config-yaml.md#imagebuilder); absent, no environment gets one
+whatever its manifest says, and the `kaniko` command in those environments says so.
+
+Unlike [`samba`](#samba), the block's presence is **not** the whole switch — it says the deployment
+*can* build, and the repository's key says that environment *does*. The reason it is per-environment
+is cost: the builder is a root container on a floating tag, so an environment that never builds
+should neither host it nor pay its image-pull check on every start.
+
+| Key | Meaning |
+| --- | --- |
+| `image` | the kaniko image the builder sidecar runs. **Required** |
+| `resources` | a raw Kubernetes resources block. **Required**, and it **must** carry `limits.memory` — image builds are memory-heavy |
+| `executorFlags` | the flags prepended to **every** build this deployment runs. **Required**; an empty list is legal and means none |
+
+All three are required when the block is present, and a fourth key refuses startup. `executorFlags`
+is required rather than defaulted because it is where registry policy lives — the shipped list
+carries `--insecure-registry=registry:5000` — so a block that omitted it would compose a builder that
+silently cannot reach the registry. Keeping the flags here rather than in KubeCoder's own code is the
+point of the key: changing one is a chart edit, not a new KubeCoder release.
+
+All three values are read **once, when the builder container starts**, so all three are part of the
+[restart check](../behavior/sync.md#the-twelve-changes-that-force-a-restart): editing any of them
+here reaches running environments on their next sync rather than waiting for an unrelated restart.
+
+The sidecar itself mounts **nothing** of the environment it serves — no `/work` at any path — so a
+build reads only the context the dev container streams to it. That is why nothing here configures
+what a build can see.
 
 ### `nodes`
 

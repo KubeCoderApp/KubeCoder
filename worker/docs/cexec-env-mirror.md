@@ -13,11 +13,11 @@ process's argv.
 
 ## The login profile wins over a mirrored value
 
-The remote command runs under `<shell> -lc`, so the login profile is sourced **over** the environment
+The remote command runs under `bash -lc`, so the login profile is sourced **over** the environment
 the daemon set up. A profile that assigns a name the mirror also carries therefore overrides the
 mirrored value, and the `PATH` the login shell ends up with is what resolves the command. That is the
 outcome `PATH`'s place on the denylist below is chosen for — the tool image's own login-shell `PATH`
-is meant to win. `busybox_test.go` pins both halves against a real shell ([cexec.md](cexec.md)).
+is meant to win. Both halves are pinned against a real shell ([cexec.md](cexec.md)).
 
 ## Secrets cross, deliberately
 
@@ -42,7 +42,7 @@ The order is the whole point: the two exclusions are separate layers, not one fl
    carried-over ambient layer, not the platform layer.
 3. **The curated denylist**, exact names plus three patterns.
 
-`HOME` is deliberately never denied and always crosses — a minimal image otherwise has nowhere to
+`HOME` is deliberately never denied and always crosses — a sparse image otherwise has nowhere to
 write.
 
 ## What the denylist holds

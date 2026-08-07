@@ -1,9 +1,9 @@
-# Per-tool activation: shell, wrapper, preflight
+# Per-tool activation: wrapper, preflight
 
 A tool container is somebody else's image, and `cexec` has to run a command in it without knowing what
-it contains — or, first, where to reach it. One channel carries all of that: the **exec socket** the
-container's daemon listens on, the **login shell**, an optional **activation wrapper**, and a
-**skip-parity** flag that mutes the diagnostics a deliberately minimal image would fail.
+it contains — or, first, where to reach it. One channel carries that: the **exec socket** the
+container's daemon listens on, an optional **activation wrapper**, and a **skip-parity** flag that
+mutes the diagnostics an image whose passwd database the operator does not control would fail.
 
 ## The delivery channel (D117)
 
@@ -15,20 +15,19 @@ seam; the parse and normalize steps are pure helpers.
 
 ```json
 {
-  "kaniko":  { "execSocket": "/run/kubecoder-exec/kaniko/exec.sock", "shell": "sh",   "skipParityChecks": true },
-  "esp-idf": { "execSocket": "/run/user/1000/cexec-esp-idf.sock",    "shell": "bash", "skipParityChecks": false,
+  "go":      { "execSocket": "/run/user/1000/cexec-go.sock",      "skipParityChecks": false },
+  "esp-idf": { "execSocket": "/run/user/1000/cexec-esp-idf.sock", "skipParityChecks": true,
                "activationWrapper": ["/opt/esp/entrypoint.sh"] }
 }
 ```
 
-`execSocket` (string), `shell` (string) and `skipParityChecks` (bool) are always emitted;
-`activationWrapper` (array of string) is **omitted entirely** when there is no wrapper — never
-`null`, never `[]`. The controller writes the object form for every tool and `cexec` reads the object
-form for every tool, with no dual-format tolerance.
+`execSocket` (string) and `skipParityChecks` (bool) are always emitted; `activationWrapper` (array of
+string) is **omitted entirely** when there is no wrapper — never `null`, never `[]`. The controller
+writes the object form for every tool and `cexec` reads the object form for every tool, with no
+dual-format tolerance.
 
-The socket path is **opaque to the client** — the controller picks it, and it differs between a
-parity sidecar and an isolated build tool, which is exactly why it is delivered rather than derived.
-`cexec` never guesses one.
+The socket path is **opaque to the client** — the controller picks it and delivers it, so `cexec`
+never guesses one and a change to where sockets live is a controller-side change alone.
 
 The entry is written for exactly the containers the controller gives a daemon, and for no other, so
 its presence **is** reachability:
@@ -37,20 +36,19 @@ its presence **is** reachability:
   → the target is not an exec target: one setup error (255), raised before anything is dialed
   ([cexec.md](cexec.md));
 - **present but malformed** — including a 0-byte file — → **setup error**, fail loud. The controller
-  always writes at least `{}`, so an empty or unparseable file is only ever a controller or mount bug;
-- an entry with an **empty `shell`** normalizes to the default.
+  always writes at least `{}`, so an empty or unparseable file is only ever a controller or mount bug.
 
-## The per-tool login shell
+## The login shell is always `bash`
 
-The remote command always runs as `<shell> -lc <body>`, and the shell **defaults to `bash`**, so an
-ordinary tool is byte-for-byte unchanged. A near-scratch image such as the kaniko build toolchain may
-declare `sh` (D144).
+The remote command runs as `bash -lc <body>`, full stop: there is no per-tool shell knob on either
+authoring form, and nothing in the activation channel can change it. The consequence is a constraint
+on the images the operator curates — **a tool container must carry `bash`** — and it is the reason
+`skipParityChecks` grants no shell latitude either: it mutes diagnostics, not the interpreter.
 
-The shell token is written **literally and unquoted** at all three assembly sites — the real exec, the
-inner `<shell> -s` of the wrapper heredoc, and the preflight probe — so `bash` reproduces every
-assembled string exactly; single-quoting it would turn `bash -s` into `'bash' -s`. The shell is
-trusted operator config, validated non-blank by the controller: `cexec` applies no further validation
-and does not defend against a shell name containing spaces or metacharacters.
+`bash` is a package constant used literally and unquoted at all three assembly sites — the real exec,
+the inner `bash -s` of the wrapper heredoc, and the preflight probe — so every assembled string is
+reproducible from one token. A stale `shell` key from an older composer is ignored: the activation
+parse is a non-strict unmarshal into a struct that no longer declares the field.
 
 ## The activation wrapper
 
@@ -60,9 +58,9 @@ natively — so the wrapper still runs after them, and the tool image's own `PAT
 win. With none declared the remote command runs unchanged.
 
 - **Command form:** `<wrapper…> <cmd>`.
-- **`-s` script form:** the wrapper wraps an inner non-login `<shell> -s` fed the script through a
+- **`-s` script form:** the wrapper wraps an inner non-login `bash -s` fed the script through a
   **quoted heredoc**, so stdin stays unattached and the script passes verbatim:
-  `<wrapper…> <shell> -s <<'SENTINEL'\n<script>\nSENTINEL`. There is no silent `-s` carve-out — a
+  `<wrapper…> bash -s <<'SENTINEL'\n<script>\nSENTINEL`. There is no silent `-s` carve-out — a
   piped build still activates.
 
 Each wrapper element is single-quote-escaped, **then** space-joined, **then** prepended, so a
@@ -95,8 +93,9 @@ no working directory either — the probe checks the environment, not the caller
 - **`HOME` is unset or not writable**, checked against the effective `$HOME` by a self-cleaning
   `touch` and `rm`.
 
-A tool declaring **`skipParityChecks`** mutes both, for a near-scratch image where these gaps are
-expected. The probe round-trip still runs, because it also verifies a declared wrapper.
+A tool declaring **`skipParityChecks`** mutes both, for an image whose passwd database the operator
+does not control and where these gaps are expected. The probe round-trip still runs, because it also
+verifies a declared wrapper.
 
 **Hard error** (the command does **not** run; setup exit code): a **declared** wrapper whose `argv[0]`
 cannot be resolved by `command -v` in the login-shell and export context. The message names the

@@ -60,9 +60,9 @@ Exactly three composed containers override the uid to root, each because it does
 uid cannot: the **home-seed init**, so `cp -a` preserves times and ownership onto the shared-home
 mountpoint ([home-and-overlays.md](home-and-overlays.md)); the **samba sidecar**, because `smbd`
 binds the privileged port 445 and its init script runs `useradd`/`smbpasswd`
-([samba-work-share.md](../../../docs/platform/samba-work-share.md)); and an **isolated build tool**,
-whose kaniko sidecar takes root from the chart's raw container spec and whose busybox share-init
-declares it so the share copy preserves ownership ([build-toolchains.md](build-toolchains.md)).
+([samba-work-share.md](../../../docs/platform/samba-work-share.md)); and the **image-builder
+sidecar**, because kaniko's executor unpacks image layers into its own root filesystem
+([sidecars.md](sidecars.md)).
 
 ## Placement is stamped, because nothing pins the pod implicitly
 

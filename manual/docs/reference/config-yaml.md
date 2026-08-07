@@ -61,14 +61,14 @@ environment](../behavior/sync.md).
 ### 2. It forces a pod restart, and sync tells you so
 
 `profile`, `services`, `ports`, `secrets`, `capabilities.github`, `capabilities.kubeDevWrite`,
-`capabilities.kubePrdWrite`, `tools`, `env`, `homeOverlays`, and any change to the set of `repos:`
-entries marked `shared: true`. These change the *composition* of the pod, so the pod has to be
-recreated.
+`capabilities.kubePrdWrite`, `tools`, `env`, `homeOverlays`, `imageBuilder`, and any change to the
+set of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the pod
+has to be recreated.
 
 A `safe-sync` **refuses** and names what is waiting; `partial-sync` applies the rest and reports
 these as *left unapplied*; `full-sync` applies them and restarts the pod. Your working tree survives
-the restart. The full rules: [the eleven changes that force a
-restart](../behavior/sync.md#the-eleven-changes-that-force-a-restart).
+the restart. The full rules: [the twelve changes that force a
+restart](../behavior/sync.md#the-twelve-changes-that-force-a-restart).
 
 Two of those entries are **not wholesale** — the restart check looks at less of them than you might
 expect, and the keys it does not look at fall into class 3 below:
@@ -156,6 +156,9 @@ tools:
     shmSize: 1Gi                               # optional; bigger /dev/shm (Chromium, Playwright)
     instructions: |
       Renders and inspects PDFs. Run pdftoppm/pdftotext here via `kc cexec pdf-tools …`.
+
+# Give the environment a container-image builder, reachable as `kaniko`. Default false.
+imageBuilder: true
 
 # Plain, non-secret environment variables for the dev container. Your deployment's profile may
 # already declare some; a name you declare here wins over the profile's value.
@@ -465,15 +468,62 @@ Two things follow from the block being the platform's:
   container's [`env`](#env) does — `HOME` as much as a `KUBECODER_` one. The entry is accepted and
   then dropped when the pod is composed, so the platform's value is what the tool sees. Do not name
   one.
-- **An isolated build toolchain has none of it.** A deployment's catalog can declare a toolchain as
-  a stripped, `/work`-only build tool — an image builder is the usual case (see
-  [`toolchains`](controller-yaml.md#toolchains)) — and that shape deliberately carries neither
-  `HOME` nor the `KUBECODER_*` block.
+- **The image builder has none of it.** The builder sidecar [`imageBuilder`](#imagebuilder) turns on
+  is not a tool sidecar at all: it carries no environment variables whatsoever, and nothing of your
+  environment is mounted into it.
 
 These are set on the container itself, not carried in by `kc cexec`. What `cexec` mirrors is the
 *dev container's* environment, layered on top and minus the `KUBECODER_*` names — the full rule is
 on [its own page](cli/kc-cexec.md), and the trap in it is [the caveat
 below](#the-cexec-name-caveat-some-names-never-reach-a-tool).
+
+### `imageBuilder`
+
+`true` gives the environment a **container-image builder** — an extra sidecar in the pod, and a
+`kaniko` command in the dev container that builds an image against it. Default `false`.
+
+```yaml
+imageBuilder: true
+```
+
+```sh
+kaniko --destination registry:5000/my-app:dev   # build and push
+kaniko --no-push                                # build only, to prove the Dockerfile
+kaniko -h                                       # the flags it owns, and the ones it refuses
+```
+
+The build context defaults to your current directory and the dockerfile to `Dockerfile` inside it;
+`--context <dir>` and `--dockerfile <path>` override either. Every other flag goes to the kaniko
+executor unchanged.
+
+**The builder mounts nothing of your environment** — not `/work`, not your home, not your
+kubeconfig. What it builds from is the context directory, which the `kaniko` command tars up and
+streams to it. Three things follow, and they are the whole of what is different from building
+locally:
+
+- **Everything the Dockerfile reads must live under the context.** A `COPY ../something` has nothing
+  to copy from.
+- **A `.dockerignore` is worth writing.** The whole context crosses on every build, and the build
+  prints what that cost — `Sent 25.4 MiB of context in 7.4s (3.1 MiB compressed)` — so a context that
+  has quietly grown is visible rather than just slow. The ignore file is applied to the transfer as
+  well as to the build.
+- **Flags that write a file in the builder are refused**, with a message saying so: `--tar-path`,
+  `--digest-file`, `--image-name-with-digest-file`, `--image-name-tag-with-digest-file` and
+  `--oci-layout-path`. Nothing in your environment could read what they write. Push the image, or use
+  `--no-push`.
+
+**Builds run one at a time.** A second build waits for the first and gives up after two minutes,
+telling you that is what happened; `--timeout <seconds>` waits longer and `--timeout 0` waits
+indefinitely.
+
+Two things have to be true for the builder to exist: this key, **and** your deployment carrying an
+image builder at all ([`kaniko`](controller-yaml.md#kaniko)). If the deployment has none, the key
+still parses and the command tells you the environment has no image builder. Turning the key on or
+off changes the pod's containers, so it is a [restart-forcing
+change](../behavior/sync.md#the-twelve-changes-that-force-a-restart).
+
+The builder is **not** a toolchain: it is not in the toolchain catalog, `kc catalog` does not list
+it, and `kc cexec` cannot reach it. `kaniko` is a command in the dev container, like `kc`.
 
 ### `env`
 

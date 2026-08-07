@@ -34,10 +34,10 @@ tool prompt can still read it — and the worker ImageVolume read-only at the sa
 which is where its exec daemon comes from ([sidecars.md](sidecars.md)). The vsix volume, `state`,
 `/etc/kubecoder` and `/etc/claude-code` reach nothing else.
 
-The dev container additionally mounts **one socket `emptyDir` per selected isolated build tool**, at
-`/run/kubecoder-exec/<use>` — without it `cexec` could not reach that tool's daemon at all. Parity
-sidecars need no counterpart: their sockets sit in the shared runtime scratch below
-([build-toolchains.md](build-toolchains.md)).
+The dev container additionally mounts the **image builder's socket `emptyDir`**, at
+`/run/kubecoder-exec/kaniko`, in an environment that composes a builder — without it the `kaniko`
+client could not reach the build daemon at all. Parity sidecars need no counterpart: their sockets
+sit in the shared runtime scratch below ([sidecars.md](sidecars.md)).
 
 `/run/kubecoder` exists because `/run` is root-owned `0755` and the dev container is non-root, so the
 worker cannot create a path there directly. It is not a home overlay — the path is outside `$HOME` —
@@ -79,9 +79,9 @@ derivation: the dev container, every tool/toolchain parity sidecar, and the samb
 ([sidecars.md](sidecars.md)). Wherever `/work` resolves to the env's tree, `/work/<path>` resolves
 to the shared checkout — a `cexec` into a sidecar and a browse over SMB see what the dev container
 sees. Without the overmount that path falls through to the per-env `work` volume, which holds
-nothing there: a shared repo is cloned outside every env's `work/`. The **isolated build tool** is
-the deliberate exception: it mounts `/work` and takes no overmount, keeping its exact five-mount set
-([build-toolchains.md](build-toolchains.md)). A catalog service sidecar composes no `/work` at all.
+nothing there: a shared repo is cloned outside every env's `work/`. A catalog service sidecar and the
+image-builder sidecar compose no `/work` at all — the builder's exact two-mount set is what makes a
+shared checkout unreachable from a build ([sidecars.md](sidecars.md)).
 
 `<repo-slug>` comes from `gitclient.repo_slug`, the same derivation the clone side uses, so the mount
 source is exactly the folder the controller populated; the clone is fully populated before the pod
@@ -117,8 +117,8 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 
 The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
 `home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
-(`home-`, `svc-`, `shm-`, `sharedrepo-`, and `busybox-`/`build-script-`/`execsock-` for an isolated
-build tool) cannot collide, because each derived name is built from an already-unique service name,
+(`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
+cannot collide, because each derived name is built from an already-unique service name,
 container name, overlay dirname or repo slug. No admission guard is needed for them — only the
 home-overlay derivation, whose input is author-supplied, is validated
 ([home-and-overlays.md](home-and-overlays.md)).

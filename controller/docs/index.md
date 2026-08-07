@@ -50,7 +50,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   why config models are not wire models, `extra="forbid"` and what it couples — including the
   standing optional-with-default rule for a chart-delivered key (D191) — profiles and the
   raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
-  composition gate (D161), the Samba block (D139), and the startup guards.
+  composition gate (D161), the Samba block (D139), the image-builder block and its required
+  `executorFlags` (D199), and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
   YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
   capability-ungated sidecar projection it gets (D196), toolchains and the manifest's `{use:}`
@@ -87,7 +88,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
   rule (D135), and compose-and-apply order with token-stable re-drive (D128).
 - [lifecycle/sync.md](lifecycle/sync.md) — light-touch sync that never pulls and never deletes
-  (D090), the eleven restart-fingerprint members, the prose restart reason they are reported as,
+  (D090), the twelve restart-fingerprint members, the prose restart reason they are reported as,
   and the safe / partial / full mode gate.
 - [lifecycle/recovery.md](lifecycle/recovery.md) — a bring-up whose process died: no pod long past
   grace is detected and **recorded**, never auto-re-driven (D2); why a slow bring-up is not fought
@@ -181,12 +182,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
   sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115) and the
   controller-authored exec-daemon command neither of them declares, tool-container parity (D117),
-  and the samba sidecar.
-- [kubernetes/build-toolchains.md](kubernetes/build-toolchains.md) — the isolated build tool (D144):
-  the `shell` / `skipParityChecks` run properties, the per-tool activation channel and the
-  `execSocket` that decides reachability, the `minimal: true` declaration every gate reads and the
-  two feature fields it requires, the kaniko sidecar's five mounts under the `/kubecoderenvtools`
-  prefix, the busybox share-init, the build-script ConfigMap, and reserved names.
+  the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
+  the `workingDir` pin that survives `--cleanup`.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
   per-cluster write grants (D085).

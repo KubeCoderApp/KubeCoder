@@ -24,7 +24,8 @@ ConfigMap the chart renders from its values and mounts. It holds the versioned, 
 definitions: the profiles and `defaultProfile`; the service and toolchain catalogs; the namespace
 `whitelist` and `github.apiBaseUrl` ([repo-discovery.md](repo-discovery.md)); env-pod `placement`
 ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
-paths, the shared home's user and uid), `images` and the optional `samba` block; the per-node
+paths, the shared home's user and uid), `images` and the optional `samba` and `kaniko` blocks; the
+per-node
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeAccess`
 write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`;
 `maxTunnels` ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected
@@ -107,6 +108,21 @@ container's memory request at 0 (D124, [pod-composition.md](../kubernetes/pod-co
 `assert_memory_limits` still guards its `limits.memory` — wrapped in a container-shaped dict so one
 extractor serves every guarded container, and skipped when the block is absent.
 
+## The image-builder block (D199)
+
+`kaniko: ImageBuilderConfig | None`, authored under that key because the chart names the block after
+the executor it carries, while everything the operator and the agent touch — the manifest key, the
+worker flag, the socket variable — is spelled `imageBuilder`. Unlike samba's, its presence is only
+**half** the switch: it says the deployment *can* build, and an environment's own `imageBuilder: true`
+says it *does* ([image-builder.md](../../../docs/platform/image-builder.md)).
+
+All three keys are chart-delivered and the controller adds none: `image`, a raw limits-only
+`resources` dict guarded like samba's, and `executorFlags`. That last one is **required rather than
+default-empty** — an empty list is legal and means "no flags", but a chart that forgot the key must
+refuse startup rather than compose a builder whose executor cannot reach the registry, since the
+shipped list is where the homelab's registry policy lives. Keeping the flags here rather than in the
+worker is the point: changing one is a chart change, never a worker release.
+
 ## Startup guards
 
 `load_config` refuses to return a config it cannot vouch for, and `main()` logs the resulting
@@ -116,7 +132,8 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
 - **`defaultProfile` names a defined profile**, so `ControllerConfig.profile`'s fallback cannot
   miss.
 - **`assert_memory_limits`** — every profile `mainContainer`, every catalog service and toolchain
-  `container` and the samba `resources` set `resources.limits.memory`, and **no** toolchain
+  `container`, the samba `resources` and the image builder's `resources` set
+  `resources.limits.memory`, and **no** toolchain
   `container` declares `command` or `args` ([catalogs.md](catalogs.md)). Offenders across both rules
   accumulate into one error.
 - **`assert_profile_env_names`** — a profile `env` entry may not name a platform-owned variable,

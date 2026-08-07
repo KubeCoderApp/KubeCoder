@@ -127,9 +127,8 @@ intend to edit from two places at once.
 
 It is mounted everywhere `/work` is: the dev container, a
 [`kc cexec`](../reference/cli/kc-cexec.md) into a tool sidecar, and
-[the file share](../using/files.md). The one place it is not is an *isolated build tool* — a
-toolchain the deployment marks `minimal` — which gets `/work` on its own, with nothing at the shared
-repository's path.
+[the file share](../using/files.md). The [image builder](../reference/config-yaml.md#imagebuilder)
+has no `/work` at all, shared or otherwise — it sees only the context each build streams to it.
 
 ## Everything else in the pod
 

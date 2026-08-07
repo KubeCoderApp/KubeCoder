@@ -10,12 +10,17 @@ see without asking the control plane. The naming rule every KubeCoder-owned vari
 `_dev_env` is the **single site** that builds the dev container's list, and every platform name in it
 is a literal there. It emits, in order:
 
-- `HOME`, the projected `TZ`, and a `PATH` that leads with `/opt/kubecoder/bin` so everything the
-  worker ImageVolume carries — `worker`, `cexec`, `kc`, `track_build.py` — resolves by bare name
-  ([worker-delivery.md](worker-delivery.md));
+- `HOME`, the projected `TZ`, and a `PATH` that leads with `/opt/kubecoder/bin` and its
+  `imagebuilder` subdirectory, so everything the worker ImageVolume carries — `worker`, `cexec`,
+  `kc`, `track_build.py`, and the `kaniko` client that cannot sit at the image root — resolves by
+  bare name ([worker-delivery.md](worker-delivery.md));
 - `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`,
   `KUBECODER_CONTROLLER_URL`, and the two path pointers `KUBECODER_ENV_JSON` /
   `KUBECODER_TOOL_ACTIVATION_JSON` into the mounted ConfigMap ([env-configmap.md](env-configmap.md));
+- `KUBECODER_IMAGE_BUILDER_SOCKET`, the dev-side path of the builder's socket, **omitted entirely**
+  when the environment composes no builder — the `kaniko` client reads that absence as "this
+  environment has no image builder" and says so, rather than statting a path and guessing
+  ([image-builder.md](../../../docs/platform/image-builder.md));
 - the VS Code tunnel data-dir variables (`VSCODE_CLI_DATA_DIR` and its two keychain flags);
 - `KUBECODER_CONTROL_TOKEN` and `KUBECODER_ENV_TOKEN` as `secretKeyRef`s to the per-env Secret;
 - `KUBECODER_ENVIRONMENT_NAME`, **omitted entirely** when the env has no display name — never an
@@ -115,8 +120,8 @@ than in the field.
 ## The trust boundary this draws
 
 The control token and the platform identity reach the **dev container** and **tool sidecars**
-natively, kubelet-set, so nothing running in a container can spoof them; **service sidecars** and an
-**isolated build tool** receive no `KUBECODER_*` from the controller and are forwarded none by
-`cexec`, which drops the whole prefix from its env mirror. That is the sidecar-env half of the
+natively, kubelet-set, so nothing running in a container can spoof them; **service sidecars** and the
+**image-builder sidecar** receive no `KUBECODER_*` from the controller — the builder carries no `env`
+list at all — and are forwarded none by `cexec`, which drops the whole prefix from its env mirror. That is the sidecar-env half of the
 pod-internal trust model — the mirror's half is [cexec.md](../../../worker/docs/cexec.md) and the
 model's root topic is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md) (D136).

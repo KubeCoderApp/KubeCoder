@@ -104,7 +104,7 @@ one is passed.
 The sync result view carries arithmetic of its own, guarded the same way: 15 clamped repo paths
 (1470) + the header, whose label is a display name of up to 64 raw characters escaped at `esc()`'s
 widest 6× expansion (398) + the *left unapplied* line carrying the longest restart reason the
-controller can send (266) + the joins (16) = **2150**, and
+controller can send (285) + the joins (16) = **2169**, and
 `test_sync_result_view_worst_case_stays_under_budget` pins that rendered length. The reason's bound
 is not a copied literal: the guard imports `longest_restart_reason()` from the controller's closed
 vocabulary ([sync.md](../../../controller/docs/lifecycle/sync.md)), so a vocabulary that grows moves

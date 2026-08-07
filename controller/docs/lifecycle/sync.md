@@ -27,15 +27,16 @@ Because cloning is the only mutation, the result reports **only the repos it clo
 like a non-shared extra — and an `outcome` that is always `cloned`, the sole `RepoSyncOutcome` value
 the contract defines. There is no skip reason, because a skipped repo is not reported.
 
-## The eleven fingerprint members
+## The twelve fingerprint members
 
 Some manifest edits can only take effect by recreating the pod. One extractor runs identically over
 each side's `(pod, service)` pair — the running objects and the freshly composed candidate — and
-reduces each to eleven value-normalized, sorted members; the members that differ are what the
+reduces each to twelve value-normalized, sorted members; the members that differ are what the
 restart is needed for:
 
 `profile` (the dev container's image plus its non-memory resources) · `memory` · `services` · `ports`
-· `secrets` · `github` · `tools` · `shared_repos` · `env` · `home_overlays` · `kube_access`.
+· `secrets` · `github` · `tools` · `shared_repos` · `env` · `home_overlays` · `kube_access` ·
+`image_builder`.
 
 The member names are **controller-internal**: what crosses the wire is prose built from them
 ([below](#the-reason-that-crosses-the-wire)), never the member list itself.
@@ -47,7 +48,7 @@ and `secrets`, which are otherwise the dev container's port list and its catalog
 when the github level is none. `services` joins the pod's init containers with the Service's
 `{name}-{port}` ports, minus the fixed `home-seed` init and minus anything the pod names as a tool.
 
-**Noise discipline.** Only these eleven members are compared, never a deep pod diff, so Kubernetes'
+**Noise discipline.** Only these twelve members are compared, never a deep pod diff, so Kubernetes'
 own defaulting outside them is ignored by construction. Within a member, scalars are compared and
 every list is sorted: port *numbers*, memory in parsed bytes, cpu in millicores, so `4Gi` vs
 `4096Mi` and `1` vs `1000m` are equal.
@@ -105,7 +106,7 @@ safe-sync forever.
 
 **`tools` compares a sidecar's whole content** — image, `workingDir`, env and resources — with two
 deliberate omissions. The parity `HOME` the controller injects onto every tool sidecar (D117,
-[build-toolchains.md](../kubernetes/build-toolchains.md)) is always the same constant and a user-set
+[sidecars.md](../kubernetes/sidecars.md)) is always the same constant and a user-set
 tool `HOME` never wins, so it carries no restart signal and is skipped. And only `limits`
 participate: capacity is governed by the env count cap and every composed container's memory request
 is booked at 0 ([admission.md](admission.md)), so a tool's *request* has nothing to compare, while a
@@ -134,6 +135,16 @@ off the API server with the key absent. Keying on `value` would give the running
 different member values for one configured variable: a permanent `env` delta no restart can clear.
 `tools` normalizes empty tool-env values identically, but does *not* also filter `valueFrom`, because
 a catalog toolchain sidecar may carry a raw `valueFrom` entry the member is meant to cover.
+
+**`image_builder` is the builder sidecar's image, command and resource limits** — `None` for a pod
+that composes none ([sidecars.md](../kubernetes/sidecars.md)). It is the one member whose whole
+input is chart-supplied, and it exists because all three of those values are read once, at container
+start: without it, raising the builder's memory limit or changing an executor flag would reach only
+environments that happened to restart for some other reason. Its command is where the executor flags
+live, so this is also the member that makes the "flags are chart-tunable without a worker release"
+property hold. A tool-named init container is excluded the way `_services` excludes one — `kaniko` is
+reserved only where the builder composes, so an environment that did not opt in may legitimately
+carry a tool of that name and must not report a builder delta.
 
 ## The mode gate
 

@@ -85,11 +85,11 @@ real thing, one throwaway instance per test:
   file; a stranded `~/.gitconfig.lock` is what produces a genuine write failure, real git refusing to
   write through one while reading past it.
 - **the cexec transport, its shell and its terminal** — the production socket path runs over an
-  in-process exec daemon; the assembled command bodies run under a pinned static busybox
-  (self-provisioned into `t.TempDir()` and sha256-checked), so quoting and the interaction between a
-  natively applied environment and a login profile are checked against a real shell; and the
-  production Exec seam runs both of its stdin decisions, its interactive arm through a pty the test
-  allocates and installs as this process's own stdio.
+  in-process exec daemon; the assembled command bodies run under the host's real `bash`, so quoting
+  and the interaction between a natively applied environment and a login profile are checked against
+  a real shell; and the production Exec seam runs both of its stdin decisions, its interactive arm
+  through a pty the test allocates and installs as this process's own stdio. Nothing in this suite
+  reaches the network.
 - **the filesystem, where we own it** — the `~/.claude.json` lock and atomic write run under
   `t.TempDir()`. The filesystem and the worker's own mkdir lock are controlled components, so held
   and stale-lock cases manipulate the lock directory directly on disk rather than through a fake,

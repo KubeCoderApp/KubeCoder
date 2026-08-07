@@ -6,8 +6,8 @@ the worker only fills it — it computes none of the flags it is handed (D003).
 
 `internal/claudemd` owns the render: `templates/CLAUDE.md.tmpl` is a `text/template` embedded via
 `//go:embed`, and `Render(ctx)` executes it against a `Context` and returns markdown. The `Context`
-carries `EnvId`, `Cwd`, `GithubLevel` (`none`/`rw`), and the two opt-in kube write grants
-`KubeDevWrite` / `KubePrdWrite` (D085).
+carries `EnvId`, `Cwd`, `GithubLevel` (`none`/`rw`), the two opt-in kube write grants
+`KubeDevWrite` / `KubePrdWrite` (D085), and `ImageBuilder`.
 
 `Context.CodeTunnelAutoStart` is read by **no** template. The tunnel prose it gated was cut, and the
 field is retained by operator decision — an unused template parameter is not worth the churn. A reader
@@ -35,7 +35,7 @@ see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` ow
 | `## Kubernetes access` | names `KUBECODER_ENVIRONMENT_ID` and the default read-only `~/.kube/config`; adds `~/.kube/config-dev-write` under `KubeDevWrite` and `~/.kube/config-prd-write` under `KubePrdWrite`, each explicitly **not** merged into `KUBECONFIG` |
 | `## Commits & notifications` | nothing — fixed text |
 | `## Sub-agents` | nothing — fixed text |
-| `## Tooling` | nothing — fixed text |
+| `## Tooling` | `ImageBuilder` — the `kaniko` bullet is present only in an environment that has a builder; the rest is fixed text |
 
 ## What earns an eager slot
 
@@ -74,7 +74,12 @@ preamble omits. Naming where the omitted material lives is what makes omitting i
 where operator skills live, not whether the preamble may name them, so the carve-out is recorded here.
 
 The per-service and per-tool instruction blurbs are **not** in the preamble; they are surfaced by
-`kc env describe` ([../env-describe.md](../env-describe.md)).
+`kc env describe` ([../env-describe.md](../env-describe.md)). The **image builder** is the one
+capability taught here rather than there, and deliberately so: it is in neither catalog, so it has no
+`instructions` field to ride and `kc env describe` says nothing about it — this preamble is the only
+place an agent learns the `kaniko` command exists
+([image-builder-client.md](../image-builder-client.md)). That is a knowing departure from the D147 split rather
+than drift back into it, and it holds only while the builder stays out of the catalogs.
 
 ## Goldens
 

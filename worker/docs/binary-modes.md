@@ -8,18 +8,20 @@ before any arm runs.
 | basename | Mode |
 | --- | --- |
 | `cexec` (exact `==`) | the pre-cobra cexec short-circuit; `argv[1:]` passes verbatim to the grammar ([cexec.md](cexec.md)) |
+| `kaniko` (exact `==`) | the pre-cobra image-builder **client**; `argv[1:]` is the build's flags ([image-builder-client.md](image-builder-client.md)) |
 | `cexecd` | the in-pod **exec daemon** a tool sidecar runs as its container command; its one argument is the socket path to bind ([exec-socket.md](exec-socket.md)) |
+| `kanikod` | the image builder's **daemon**, run by the builder sidecar; its first argument is the socket path to bind and the rest are the executor flags it prepends to every build |
 | `worker` (exact `==`) | the env daemon — binds the three listeners and holds the pod open until SIGTERM ([startup-and-lifecycle.md](startup-and-lifecycle.md)) |
 | anything else, canonically `kc` | the user-facing CLI, a cobra tree ([cli-tree.md](cli-tree.md)) |
 
 Three properties of that order are load-bearing:
 
-- The **cexec check runs first**, before either daemon check and before cobra, so a binary invoked as
-  `cexec` can never serve, whatever else is true. It is an exact `==`, so `cexecd` — which shares the
-  prefix — can never fall into the client arm.
-- Both daemon matches are an **exact `==`**, never a prefix, so an unknown basename falls to the CLI
-  (which prints help) and never to a daemon. Only the literal `worker` and `cexecd` invocations
-  serve.
+- The **two client checks run first**, before any daemon check and before cobra, so a binary invoked
+  as `cexec` or `kaniko` can never serve, whatever else is true. Each is an exact `==`, so `cexecd`
+  and `kanikod` — which share their client's prefix — can never fall into a client arm.
+- Every daemon match is an **exact `==`**, never a prefix, so an unknown basename falls to the CLI
+  (which prints help) and never to a daemon. Only the literal `worker`, `cexecd` and `kanikod`
+  invocations serve.
 - Each daemon's error maps to **exit 1** directly in its own arm, bypassing cobra, so a daemon
   failure can never collapse into the CLI's usage-error code.
 
@@ -35,18 +37,23 @@ it buys is that a test can drive any arm, cobra's included, from an argv it comp
 
 ## Why argv[0] selects the mode (D125)
 
-One image file has to be four things, and each role wants its own name: the controller launches
-`/opt/kubecoder/bin/worker` as the dev container's command and `…/bin/cexecd <socket>` as every tool
-sidecar's, the operator and the in-pod agent type `kc session` / `kc project test` / `kc cexec`, and
-`cexec esp-idf …` is the short-circuit symlink. One binary, no second artifact, no flag to remember.
-The CLI is named `kc` rather than `worker` so the user-facing surface reads as a tool of its own,
-with the daemons kept off it entirely.
+One image file has to be six things, and each role wants its own name: the controller launches
+`/opt/kubecoder/bin/worker` as the dev container's command, `…/bin/cexecd <socket>` as every tool
+sidecar's and `/kubecoderenvtools/bin/kanikod <socket> …` as the image builder's, the operator and
+the in-pod agent type `kc session` / `kc project test` / `kc cexec`, and `cexec esp-idf …` and
+`kaniko --destination …` are the two short-circuit symlinks. One binary, no second artifact, no flag
+to remember. The CLI is named `kc` rather than `worker` so the user-facing surface reads as a tool of
+its own, with the daemons kept off it entirely.
+
+That the builder's client and daemon are one binary from one mounted image is load-bearing beyond
+convenience: a pod can never hold two versions of the protocol between them, so there is nothing to
+version-negotiate across the build socket ([exec-socket.md](exec-socket.md)).
 
 ## slog is the daemon's channel (D155)
 
-`slog` belongs to the daemons. The `worker` and `cexecd` arms install a text handler at `INFO` on
-stderr — both are servers; **every other arm gets a dead handler** — not enabled at any level *and*
-with no sink, so a record can neither be formatted nor written. A CLI path with something to say must
+`slog` belongs to the daemons. The `worker`, `cexecd` and `kanikod` arms install a text handler at
+`INFO` on stderr — all three are servers; **every other arm gets a dead handler** — not enabled at
+any level *and* with no sink, so a record can neither be formatted nor written. A CLI path with something to say must
 **print** it; there is no level above which logging leaks back in.
 
 The reason is the shared `internal/exec` runner, which logs every command it runs. That is exactly
@@ -55,7 +62,8 @@ under `kc project setup` it interleaved with the terse status output the operato
 Silencing at the **mode seam** rather than at the runner fixes every current and future CLI path at
 once, and costs nothing: the CLI packages already print through injected writers. The `cexec` arm is
 silenced too, so the same code cannot log differently depending on whether it was reached as
-`kc cexec …` or through the symlink.
+`kc cexec …` or through the symlink; the `kaniko` arm is silenced on the same rule, and the build's
+own logging is its daemon's, in the builder container.
 
 The dead handler is deliberately observable — `slog.Default().Enabled` is false at every standard
 level under a CLI arm — so the rule is provable from a unit test that drives `dispatch`.
@@ -97,27 +105,53 @@ is a mount of `bin`. Its whole layout:
 | `worker` | the static binary, built `CGO_ENABLED=0 GOFLAGS=-trimpath -ldflags="-s -w"` |
 | `cexec` | a **relative** symlink to `worker`, baked at build time |
 | `cexecd` | a **relative** symlink to `worker`, baked at build time |
+| `kanikod` | a **relative** symlink to `worker`, baked at build time |
 | `kc` | a **relative** symlink to `worker`, baked at build time |
 | `track_build.py` | the Jenkins build-tracking tool, copied from `tools/ai_workflow/` at build time |
+| `imagebuilder/kaniko` | a **relative** symlink to `../worker` — the one mode that cannot sit at the root |
 
 `track_build.py` is the one entry that is neither the binary nor a link to it. It rides here purely
 to reach the env pod's `PATH`, and it is copied straight out of the repo rather than vendored,
 because the Dockerfile's build context is the workspace root. Its `COPY` is staged **after** the
 symlink step, so editing the script rebuilds that layer alone and never the Go build.
 
+Every symlink target is a **bare relative path** — `worker`, or `../worker` for the one entry a
+directory down — never an absolute one, so the links are mount-path-agnostic and a tree `COPY` into
+the scratch stage preserves them (a per-file `COPY` of a symlink would dereference it).
+
+### Why the client is not at the root
+
+**This image is built by kaniko**, and kaniko cannot ship an entry called `kaniko`. Two independent
+mechanisms in its own `pkg/util/fs_util.go` see to that, and both were confirmed against real builds:
+saving a cross-stage dependency copies with a skip whose test is `strings.HasSuffix(src, "/kaniko")`,
+so **any** entry of that name at **any** depth inside a `COPY --from=` source tree is dropped before
+the ship stage sees it; and `/kaniko` is the first entry of kaniko's `defaultIgnoreList`, filtered out
+of every snapshot, so the image root is closed to that name whatever the source was called. A
+*regular file* of that name fails the build outright; a symlink vanishes silently. `kanikod` survives
+because the check is a plain suffix.
+
+So the client is staged under a different name outside the tree and gets its real one from its own
+single-source `COPY`, which lands it at `imagebuilder/kaniko`. That `COPY` goes **before** the tree
+copy on purpose: kaniko adds a symlink's resolved target to the layer that creates it, so with the
+tree first the image would carry a second whole copy of the binary; dangling at snapshot time the
+link costs a few hundred bytes.
+
+The controller has to know where it landed, since that directory joins the dev container's `PATH`.
+The Dockerfile's landing path and the composer's `WORKER_IMAGE_BUILDER_BIN_DIR` are one contract, and
+neither file can see the other's half, so a test on each side pins it.
+
+### Delivery
+
 The controller mounts that image into the env pod as a read-only Kubernetes **ImageVolume** (D121) at
 two paths: `/opt/kubecoder/bin` on the dev container and on every parity tool sidecar, and
-`/kubecoderenvtools/bin` on the isolated build tool, whose daemon therefore resolves at
-`/kubecoderenvtools/bin/cexecd` straight from the image root
-([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). It launches
-`/opt/kubecoder/bin/worker` from the dev container with `/opt/kubecoder/bin` on PATH, which is where
-the operator's `kc …` and `cexec …` invocations resolve the symlinks. The mount root, the launched
-argv[0] and the PATH lead all derive from one controller constant, so they cannot drift; the
-composition side is [pod-composition.md](../../controller/docs/kubernetes/pod-composition.md).
-
-Every symlink target is a **bare relative path** — `worker` — never an absolute one, so the links are
-mount-path-agnostic and a tree `COPY` into the scratch stage preserves them (a per-file `COPY` of a
-symlink would dereference it).
+`/kubecoderenvtools/bin` on the image-builder sidecar, whose daemon therefore resolves at
+`/kubecoderenvtools/bin/kanikod` straight from the image root
+([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)). It launches
+`/opt/kubecoder/bin/worker` from the dev container with `/opt/kubecoder/bin` and its `imagebuilder`
+subdirectory on PATH, which is where the operator's `kc …`, `cexec …` and `kaniko …` invocations
+resolve the symlinks. The mount root, the launched argv[0] and both PATH leads derive from one
+controller constant, so they cannot drift; the composition side is
+[pod-composition.md](../../controller/docs/kubernetes/pod-composition.md).
 
 The packaged VS Code extension is **not** in this image; it ships as its own
 ([vscode-extension.md](vscode-extension.md)).

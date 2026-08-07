@@ -39,7 +39,11 @@ composition constants.
 
 Free-text guidance reaches the agent through `kc env describe`, the in-pod rundown of what this
 environment can do — **not** through the pod's CLAUDE.md, whose template carries no instruction slot
-([env-describe.md](../../../worker/docs/env-describe.md)). It is fed from two fields:
+([env-describe.md](../../../worker/docs/env-describe.md)). Nothing authored in a catalog or a
+manifest reaches the preamble; the one capability taught there instead is the image builder, which
+has no catalog entry to carry an `instructions` field at all
+([claude-md-template.md](../../../worker/docs/setup/claude-md-template.md)). It is fed from two
+fields:
 
 - **`preamble.instructions`** — the env-level blurb, verbatim from `manifest.preamble.instructions`.
 - **`instructionSections`** — one `{name, instructions}` block per **in-use** service or tool whose
@@ -66,7 +70,7 @@ them with the env self-read to give the agent a full per-env rundown.
 ## `tool-activation.json` is the second data key
 
 The per-tool activation map the worker's `cexec` reads, delivered as a sibling **raw-JSON** file
-rather than a `WorkerEnvConfig` field (D117/D144) — deliberately, so it stays off the Go-codegen
+rather than a `WorkerEnvConfig` field (D117) — deliberately, so it stays off the Go-codegen
 closure and the CI contracts drift gate.
 
 It is keyed by the exact Kubernetes container name `cexec` targets: an inline tool by its `.name`, a
@@ -77,9 +81,9 @@ selected toolchain rather than only for wrapper-declaring ones:
 - `execSocket` is **always** present — where that container's exec daemon listens, as the *dev*
   container sees it. It is what makes the container a `cexec` target at all, so the map's membership
   and the set of containers that get a daemon are the same set by construction
-  ([build-toolchains.md](build-toolchains.md));
-- `shell` and `skipParityChecks` are **always** present — the operator-curated run properties,
-  folding to `bash` / `false` for an inline tool, which has no catalog entry to carry them (D144);
+  ([sidecars.md](sidecars.md));
+- `skipParityChecks` is **always** present — the operator-curated run property, folding to `false`
+  for an inline tool, which has no catalog entry to carry it;
 - `activationWrapper` appears **only** when the tool declares one — omitted entirely otherwise, never
   `null`, never `[]`.
 

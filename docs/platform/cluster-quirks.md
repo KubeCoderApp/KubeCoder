@@ -21,8 +21,9 @@ The consequence: **KubeCoder never puts a `subPath` on an ImageVolume.** It comp
 this way, and each mount lands the whole image root —
 
 - the **worker ship image**, whose root is the binaries directory, at `/opt/kubecoder/bin` on the
-  dev container and every parity tool sidecar (D121) and at `/kubecoderenvtools/bin` on an isolated
-  build tool ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md));
+  dev container and every parity tool sidecar (D121) and at `/kubecoderenvtools/bin` on the
+  image-builder sidecar
+  ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md));
 - the **vsix ship image**, whose root holds `extension.vsix` alone, at `/opt/kubecoder/share` on the
   dev container (D095);
 - the **local-home image** at `$HOME/.local` (D075), where `.local/bin/claude` lives
@@ -50,12 +51,12 @@ writable — an `emptyDir` over an image's existing `var/`, or a ConfigMap mount
 over an existing directory, both mount fine. The same ConfigMap as a `subPath` **file** whose target
 does not exist fails with the identical error.
 
-This is what forces the isolated build tool's three `/kubecoderenvtools` mounts to be **siblings**
-rather than nested under the ship-image mount: that image is `scratch` and its root is flat — every
-entry is a file or a symlink, so there is no directory for a nested mount to land in
-([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)). The
-same rule is why `/opt/kubecoder` on the dev container is an ordinary directory of the dev image
-holding two sibling ImageVolume mounts, rather than a mount with volumes nested inside it.
+This is what forces the image-builder sidecar's two `/kubecoderenvtools` mounts to be **siblings**
+rather than the socket volume nesting under the ship-image mount: that image is `scratch` and its
+root is almost flat — its entries are files and symlinks, plus the one directory holding the client
+symlink ([sidecars.md](../../controller/docs/kubernetes/sidecars.md)). The same rule is why
+`/opt/kubecoder` on the dev container is an ordinary directory of the dev image holding two sibling
+ImageVolume mounts, rather than a mount with volumes nested inside it.
 
 ## `registry:5000` holds only the operator's own images
 
@@ -69,13 +70,13 @@ all `registry:5000/<image>`.
 
 The node **can** reach upstream registries directly, so the rule when authoring any pod spec, catalog
 entry or env manifest is: **reference a general base image by its upstream source, never through
-`registry:5000`.** The chart's own catalog is the worked example — `postgres:18`,
-`opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `minio/minio`, `busybox:musl`,
-`ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` and
+`registry:5000`.** The chart's own `controllerConfig` is the worked example — `postgres:18`,
+`opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `minio/minio`,
+`ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` and the image builder's
 `registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug` are all upstream references.
 (`registry:5000/debian` does exist, but it is the operator's *own* debian base, not a Docker Hub
 mirror.)
 
 Choosing a base image for a **tool sidecar** carries one further constraint that is not a cluster
-property: the image must carry the login shell its toolchain declares, `bash` by default
-([build-toolchains.md](../../controller/docs/kubernetes/build-toolchains.md)).
+property: `cexec` runs every remote command under `bash -lc`, so the image must carry `bash`
+([cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md)).

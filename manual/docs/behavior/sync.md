@@ -38,7 +38,7 @@ environment of the project, **mounted** into the pod at the path you gave it. Sy
 lives outside `/work`, in a pool the environments share), and it will report it as `cloned` under
 that path — but the **mount** only appears when the pod is recreated. That is exactly why the shared
 repositories are one of the
-[eleven restart-forcing changes](#the-eleven-changes-that-force-a-restart).
+[twelve restart-forcing changes](#the-twelve-changes-that-force-a-restart).
 
 So a `partial-sync` that adds a shared repo tells you two true things at once: `<path> — cloned`,
 *and* a **left unapplied** line saying *the shared repositories changed*. Look in the pod and there
@@ -112,10 +112,10 @@ the indicator — *KubeCoder: syncing* while it runs, then, if the sync succeede
 read that follows it. A sync that failed leaves the entries as they were and is reported with its
 cause.
 
-## The eleven changes that force a restart
+## The twelve changes that force a restart
 
 KubeCoder compares the running pod against a fresh composition of your current configuration, and
-reduces both to **eleven** things. A difference in any of them needs the pod recreated.
+reduces both to **twelve** things. A difference in any of them needs the pod recreated.
 
 You are told which ones in one plain sentence — *the exposed ports and the secret mappings changed*
 — naming the **kinds** of thing that moved, never the values. These are the names it uses:
@@ -133,6 +133,7 @@ You are told which ones in one plain sentence — *the exposed ports and the sec
 | *the environment variables* | the plain environment variables the dev container is built with — one added, one removed, or a value edited. Both levels count: your own [`env:`](../reference/config-yaml.md#env) block and the profile's setup-wide one are merged, and the merged set is baked into the pod's spec |
 | *the home overlays* | the per-environment home directories mounted over the shared home — a [`homeOverlays`](../reference/config-yaml.md#homeoverlays) entry added or removed, yours or one a selected toolchain brings. They are mounts, so a running pod cannot pick one up |
 | *the Kubernetes access* | which kubeconfigs are projected into the environment — the write grants [`capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`](../reference/config-yaml.md#capabilitieskubedevwrite-capabilitieskubeprdwrite) turned on or off |
+| *the image builder* | the [`imageBuilder`](../reference/config-yaml.md#imagebuilder) opt-in turned on or off, and — because the deployment sets them and the builder reads them once, at start — the builder's image, its memory limit and the flags it passes to every build |
 
 Everything else is **not** compared at all, so it can never force a restart:
 

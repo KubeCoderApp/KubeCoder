@@ -77,8 +77,8 @@ Local commands:
   one.
 - **`cexec`** — the remote command's code passes through **verbatim**, and a signal-killed remote
   command reports 128+N the way a shell does; **1** when the daemon could not *start* the command (a
-  working directory that does not exist in the target, an unresolvable login shell) — a remote
-  failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
+  working directory that does not exist in the target, a container image carrying no `bash`) — a
+  remote failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
   line); 255 a cexec setup or usage error, including a container with no exec socket, a malformed
   activation file, an unresolvable declared activation wrapper, and a request the daemon refuses;
   128+N when a terminating signal is caught locally. A leading `-h` prints usage to stdout and exits
@@ -86,3 +86,13 @@ Local commands:
   **2 is unreachable through `cexec`**: it sets `DisableFlagParsing` and carries no `Args` validator,
   so cobra parses nothing after the verb and the grammar is the sole parser and sole reporter of a bad
   invocation — in both the `kc cexec …` and the bare-symlink form.
+- **`kaniko`** — the same taxonomy, over the same transport
+  ([image-builder-client.md](image-builder-client.md)): the executor's own code passes through
+  verbatim and 128+N when a signal killed it; **1** when the builder could not start the executor;
+  125 a transport
+  failure; 255 the client's own setup and usage errors — a refused output-file flag, a dockerfile it
+  could not resolve inside the context, an environment with no image builder, a builder that is not
+  accepting connections, the queue timeout, and a context that could not be sent. A build that ended
+  before the context finished crossing reports **the build's** status, not a client error. `-h`
+  prints the client's own usage to stdout and exits 0; cobra's 2 is unreachable here too, since the
+  symlink arm is checked before the tree is built.

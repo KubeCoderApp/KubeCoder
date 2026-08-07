@@ -4,8 +4,11 @@ The two operator-curated catalogs registered on `ControllerConfig` (`config.py`)
 declares and how the controller validates it. Both are optional and default-empty, and both are
 picked up by a repo's `.kubecoder/config.yaml` by name. The file that carries them and its load
 guards are [config-model.md](config-model.md); what the composer builds out of an entry is
-[sidecars.md](../kubernetes/sidecars.md) and
-[build-toolchains.md](../kubernetes/build-toolchains.md).
+[sidecars.md](../kubernetes/sidecars.md).
+
+The image builder is in **neither** catalog — it is its own `controllerConfig` block, opted into by a
+top-level manifest key rather than by a `tools:` selector
+([image-builder.md](../../../docs/platform/image-builder.md)).
 
 ## Services are raw Kubernetes container YAML (D029)
 
@@ -87,11 +90,11 @@ The remaining fields are declared here and consumed elsewhere:
   toolchain image) and **`shmSize`** (the `emptyDir` `sizeLimit` for the sidecar's oversized
   `/dev/shm`) mirror the inline `ManifestTool` fields exactly (D117), so a curated toolchain gains
   the same tool-container parity knobs a repo-private one has.
-- **`shell`** (default `"bash"`) and **`skipParityChecks`** are the per-tool run properties
-  delivered to the worker's `cexec`; **`minimal`** (default `false`) is the declaration that flips
-  the entry from the parity shape to the `/work`-only build shape, and **`buildScript`** plus
-  **`busyboxShareImage`** are the two feature fields that shape consumes (D144). All five:
-  [build-toolchains.md](../kubernetes/build-toolchains.md).
+- **`skipParityChecks`** (default `false`) is a per-tool run property delivered to the worker's
+  `cexec` on the tool-activation channel ([env-configmap.md](../kubernetes/env-configmap.md)): it
+  suppresses the advisory passwd/HOME parity warnings for an image whose passwd database the
+  operator does not control. It grants no capability
+  ([cexec-tool-activation.md](../../../worker/docs/cexec-tool-activation.md)).
 
 ## Catalog entries are validated at load
 
@@ -103,11 +106,6 @@ rather than at pod composition:
   `Ki/Mi/Gi/Ti` or `k/M/G/T`, so `1.5Gi` passes and `0`, `512MB`, `512 Mi` do not;
 - a present `activationWrapper` is a non-empty `argv` whose `argv[0]` is not blank (set-but-empty is
   a mistake, not a synonym for absent);
-- `shell` is non-blank, since `cexec` would otherwise run the remote command under an empty login
-  shell;
-- `minimal: true` carries **both** `buildScript` and `busyboxShareImage`, and neither appears
-  without it — a half-declared minimal tool and a parity toolchain carrying fields nothing reads are
-  both refused;
 - `container.env`, if present, is a list of mappings each carrying a non-empty string `name`. The
   parity composer merges the controller's authoritative env block by iterating that list and reading
   `entry["name"]`, so guarding the shape here turns an opaque composition-time crash into a startup

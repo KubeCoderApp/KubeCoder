@@ -1,8 +1,8 @@
 # Pod-internal trust model
 
 An env pod runs the dev container beside whatever sidecars the manifest and config select — catalog
-**service** sidecars, **tool**/**toolchain** sidecars, an optional isolated **kaniko** build sidecar,
-an optional **Samba** sidecar — plus init containers, all sharing one network namespace and one PID
+**service** sidecars, **tool**/**toolchain** sidecars, an optional **image-builder** sidecar, an
+optional **Samba** sidecar — plus init containers, all sharing one network namespace and one PID
 namespace. This is who inside that pod is trusted with what, and why the two residuals that leaves
 are accepted rather than closed (D136).
 
@@ -24,7 +24,7 @@ container:
 | dev | ✓ | the manifest's, plus `GH_TOKEN` | ✓ | ✓ |
 | tool / toolchain sidecar | ✓ | — | ✓ | ✓ |
 | catalog service sidecar | — | its own entry's `secrets:` | — | — |
-| kaniko build sidecar | — | — | — | ✓ |
+| image-builder sidecar | — | — | — | — |
 | Samba sidecar | — | — | — | ✓ |
 | init containers | — | — | — | — |
 
@@ -37,8 +37,8 @@ container:
 - **The `KUBECODER_*` control and env tokens** reach the dev container and every tool/toolchain
   sidecar, kubelet-set so nothing in a container can spoof them
   ([pod-env.md](../../controller/docs/kubernetes/pod-env.md#the-kubecoder_-platform-block-on-tool-sidecars-d181)).
-  Service, kaniko, Samba and init containers receive none, and `cexec` forwards none either — its env
-  mirror drops the whole `KUBECODER_` prefix
+  Service, image-builder, Samba and init containers receive none, and `cexec` forwards none either —
+  its env mirror drops the whole `KUBECODER_` prefix
   ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)).
 - **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. A **catalog service
   sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
@@ -50,10 +50,15 @@ container:
   the least of everything else. The Samba sidecar carries its own dedicated single-key SMB credential
   and nothing else.
 - **The shared home and `/work`** go to the dev container and the tool/toolchain sidecars, because a
-  `cexec` into a tool sidecar is meant to look like the dev box (D117). Kaniko and Samba take `/work`
-  without the home, both as root; catalog service sidecars mount neither, only their own data volume.
-  A project's shared-repo clones ride the `/work` column wherever it is ticked **except** kaniko,
-  whose exact five-mount set is not widened ([mounts.md](../../controller/docs/kubernetes/mounts.md)).
+  `cexec` into a tool sidecar is meant to look like the dev box (D117). Samba takes `/work` without
+  the home, as root; catalog service sidecars mount neither, only their own data volume. A project's
+  shared-repo clones ride the `/work` column wherever it is ticked
+  ([mounts.md](../../controller/docs/kubernetes/mounts.md)).
+- **The image-builder sidecar holds none of it, `/work` included.** Its whole mount set is the worker
+  ImageVolume and its own socket `emptyDir`, so the work dataset is not in its mount namespace at any
+  path and a build reads only the context the dev container streamed to it
+  ([image-builder.md](image-builder.md)). It is root, and that root reaches nothing of the
+  environment.
 
 ## What every co-pod container is trusted with anyway
 
@@ -76,8 +81,10 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   open its socket — no peer-credential check, no token, no uid gate — so mounting the volume the
   socket lives on *is* the authorization. A parity sidecar's socket sits in the shared
   `/run/user/<uid>` scratch, so every parity sidecar can drive every other one's daemon, not just the
-  dev container. An isolated build tool's socket is on a dedicated volume the dev container alone
-  also mounts.
+  dev container. The image builder's socket is on a dedicated volume the dev container alone also
+  mounts, and its daemon serves one thing — the kaniko executor, whatever the request said — so the
+  grant it hands out is "run a build" rather than a root shell
+  ([image-builder-daemon.md](../../worker/docs/image-builder-daemon.md)).
 
 ## The two accepted residuals
 
@@ -101,9 +108,9 @@ Under the single-operator model these are documented rather than fixed:
 Both are supply-chain scenarios against operator-chosen images, and the mitigation D136 leans on is
 **version-pinning the catalog service images** (D145) so an operator-chosen image is not silently
 replaced. That mitigation is **not in force**: the `controllerConfig`-sourced images run
-`imagePullPolicy: Always` as a logged interim override, which for the six third-party catalog images
-on floating tags (`postgres:18`, `opensearchproject/opensearch:2`, `rabbitmq:4.3-management`,
-`minio/minio`, `kaniko:debug`, `busybox:musl`) *increases* exposure to exactly this path until
+`imagePullPolicy: Always` as a logged interim override, which for the five third-party images on
+floating tags (`postgres:18`, `opensearchproject/opensearch:2`, `rabbitmq:4.3-management`,
+`minio/minio` and the image builder's `kaniko:debug`) *increases* exposure to exactly this path until
 version pinning lands. `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` is the exception that
 shows what the mitigation looks like: it carries the same `imagePullPolicy: Always` for uniformity,
 but its tag is already an operator-pinned version.

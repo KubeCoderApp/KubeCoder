@@ -1,17 +1,17 @@
 # Worker documentation index
 
 Design and conventions for the KubeCoder worker — one static Go binary that is the env pod's daemon,
-the in-pod `kc` CLI, and both halves of the `cexec` transport. This page is a pure fan-out: one line
-per doc. Read the entry for the area you are changing; cross-cutting and system-level design lives in
+the in-pod `kc` CLI, and both halves of the `cexec` transport and of the image builder. This page is a
+pure fan-out: one line per doc. Read the entry for the area you are changing; cross-cutting and system-level design lives in
 the root [`docs/`](../../docs/index.md).
 
 ## The binary and its modes
 
 - [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → env daemon, `cexecd`
-  → exec daemon, `kc` → CLI, `cexec` → the short-circuit), why every daemon match is an exact `==`,
-  the daemon-only slog channel (D155), the generated `kc` reference and its two drift gates, the
-  `scratch` ImageVolume layout and its two mount paths (D068/D121), and the no-VS-Code-tasks rule
-  (D073).
+  → exec daemon, `kanikod` → build daemon, `kc` → CLI, `cexec`/`kaniko` → the two short-circuits),
+  why every daemon match is an exact `==`, the daemon-only slog channel (D155), the generated `kc`
+  reference and its two drift gates, the `scratch` ImageVolume layout with the one entry kaniko
+  cannot let sit at the root, its two mount paths (D068/D121), and the no-VS-Code-tasks rule (D073).
 - [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `catalog` /
   `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which five verbs dial the
   controller** while the daemon dials nothing, and shell completion: how it is enabled, the five
@@ -35,14 +35,22 @@ the root [`docs/`](../../docs/index.md).
   remote command (D191), how the activation channel's socket path decides which containers are
   reachable at all, the cwd mirror, and terminal/signal handling (D079).
 - [exec-socket.md](exec-socket.md) — the transport under it (D192): the `cexecd` daemon as the tool
-  container's command, one-connection-one-command, stdio as passed descriptors (`SCM_RIGHTS`) with
-  the pty master coming back, the request environment layered over the container's, `0666` +
-  mount reachability as the whole boundary, and the disconnect-kills-the-process-group rule.
+  container's command and `kanikod` as its second mode, one-connection-one-command, stdio as passed
+  descriptors (`SCM_RIGHTS`) with the pty master coming back, the bounded wait for `started`, the
+  request environment layered over the container's, `0666` + mount reachability as the whole
+  boundary, and the disconnect-kills-the-process-group rule.
+- [image-builder-daemon.md](image-builder-daemon.md) — `kanikod` (D199): why every request runs the
+  kaniko executor and nothing else, the two flags the daemon appends last, the boot-snapshot sweep
+  that keeps one build from corrupting the next, and what it refuses outright.
+- [image-builder-client.md](image-builder-client.md) — `kaniko`: the flags it owns and the ones it
+  refuses, kaniko's dockerfile resolution applied while the tree still exists,
+  queue-wait-then-stream with its pipe and EPIPE rules, the three designed failure messages, and how
+  the context is packed and `.dockerignore`d.
 - [cexec-env-mirror.md](cexec-env-mirror.md) — the **denylist** boundary (ambient − `KUBECODER_*` −
   the curated list) and the ruling that secrets **do** cross into a tool sidecar (D118).
-- [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool exec socket, shell, activation
-  wrapper and skip-parity flag, their off-codegen delivery channel, and the on-connect preflight
-  (D117/D144).
+- [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool exec socket, activation wrapper
+  and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
+  on-connect preflight (D117).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
   hand-written Go mirror, fail-fast terse output, `--project` selection, and the config.yaml boundary.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,

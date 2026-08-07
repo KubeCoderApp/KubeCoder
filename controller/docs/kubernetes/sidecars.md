@@ -11,24 +11,14 @@ emitted in. The dev container is [pod-composition.md](pod-composition.md); the m
 The composer appends in exactly this sequence, and the pod spec preserves it:
 
 1. **Service sidecars**, one per manifest `services` entry, in manifest order.
-2. **Tool sidecars**, one per composed `tools` entry, in declaration order — with a
-   `<use>-busybox-share` run-to-completion init emitted **immediately before** each isolated build
-   tool's sidecar.
+2. **Tool sidecars**, one per composed `tools` entry, in declaration order.
 3. **The samba sidecar**, when `controllerConfig.samba` is set.
-4. **The home-seed init**, always last.
+4. **The image-builder sidecar**, when the environment composes one.
+5. **The home-seed init**, always last.
 
-Two of those positions carry meaning. The share-init is emitted **immediately before** the sidecar it
-feeds, so each selected build tool is paired with its own share, and so the copy is never gated on
-the startup of the container that consumes it — k8s holds each init container until the preceding
-native sidecar reports Started, so the reverse order would make populating `/busybox` wait on the
-very sidecar that needs it. (That sidecar would Start on an empty share anyway: its command is an
-absolute path into the worker ship ImageVolume, not a shell.) Separately, no `cexec`'d `<shell> -lc`
-can run in it before the share is populated — `/busybox` holds the **only** shell an isolated build
-tool has ([build-toolchains.md](build-toolchains.md)) — and being run-to-completion is what delivers
-that: the share-init runs to the end before the next container in the list starts, and the dev
-container — the only `cexec` client, since it alone mounts the activation channel — starts after
-every init. And home-seed is last because it is run-to-completion too: keeping it at the tail means
-every sidecar has already Started when the pod's dotfiles are settled.
+Only the last position carries meaning: home-seed is run-to-completion, so keeping it at the tail
+means every sidecar has already Started when the pod's dotfiles are settled. Everything before it is
+a native sidecar, and k8s holds each init container until the preceding one reports Started.
 
 ## Service sidecars are raw container YAML (D029)
 
@@ -67,9 +57,9 @@ composed daemon argv ([catalogs.md](../config/catalogs.md)).
 
 A toolchain's `expose` ports reach the env Service as `<toolchain>-<port>`, exactly as a service's
 do. The composer rejects a tool name that collides with a controller-emitted container name (the
-profile's dev-container name, `home-seed`, `samba` when configured, and each selected isolated build
-tool's derived share-init name — each reserved only when it is actually emitted, so the same tool
-name still composes on a deployment that emits no such container), and rejects colliding emitted
+profile's dev-container name, `home-seed`, `samba` when configured, and `kaniko` in an environment
+that composes the image builder — each reserved only when it is actually emitted, so the same tool
+name still composes where nothing emits that container), and rejects colliding emitted
 Service port names, which the manifest schema cannot see because it does not know about the `tcp/udp`
 split or the `<service>-<port>` naming.
 
@@ -117,13 +107,6 @@ shared helper, so parity cannot drift between them:
 The pod's `shareProcessNamespace` completes the likeness ([pod-composition.md](pod-composition.md)).
 The dev-container-exclusive mounts are deliberately not here.
 
-A catalog toolchain declaring `minimal: true` is an **isolated build
-tool** and composes a root `/work`-only shape *instead of* this stack — none of the home stack,
-`HOME`, platform block, `/run/kubecoder`, shared `/tmp`, kubeconfig, catalog secret, `/dev/shm` or
-shared-repo overmount, so a shared repo's `/work/<path>` is simply not there in it.
-That shape, its share-init and its run properties are [build-toolchains.md](build-toolchains.md)
-(D144).
-
 ## The samba sidecar
 
 `_samba_sidecar` composes a native sidecar named `samba` when `controllerConfig.samba` is present. It
@@ -140,3 +123,49 @@ pod-wide zeroing pass books its memory request at 0 like every other composed co
 The feature — what the share is for, its wire capability bit, and the operator-facing posture — is
 [samba-work-share.md](../../../docs/platform/samba-work-share.md) (D139); the `SambaConfig` block and
 its startup memory guard are [config-model.md](../config/config-model.md).
+
+## The image-builder sidecar
+
+`_image_builder_sidecar` composes a native sidecar named `kaniko` when — and only when — the chart's
+`controllerConfig.kaniko` block is present **and** the manifest sets `imageBuilder: true`. That
+two-key gate is a single method every image-builder site reads (the sidecar, the socket volume, the
+dev-container mount and env var, the reserved name, the worker's guidance flag), so no site can
+answer "is there a builder" differently from another. The feature is
+[image-builder.md](../../../docs/platform/image-builder.md) (D199).
+
+Its container dict is built **from scratch** — the block carries no raw container spec — so what it
+holds is the whole of it:
+
+- **Root** (`runAsUser: 0`, overriding the pod-level env uid): kaniko's executor unpacks image layers
+  into its own root filesystem.
+- **`imagePullPolicy: Always`**, declared here for the same reason samba's is: no raw dict reaches
+  this composer for the chart to write it into ([worker-delivery.md](worker-delivery.md), D145).
+- **The command is the build daemon**, `/kubecoderenvtools/bin/kanikod <socket>` with the block's
+  `executorFlags` appended — the same `<binary> <socket>` head every exec daemon takes, since both
+  daemons read the socket path as `argv[1]`.
+- **Exactly two mounts**, and the absence of everything else is the requirement rather than an
+  omission: the worker ship ImageVolume read-only at `/kubecoderenvtools/bin`, which is where
+  `kanikod` comes from, and its own socket `emptyDir` at `/kubecoderenvtools/var`. **No `/work` at
+  any path**, no shared-repo overmount, no home stack, no `HOME` or `KUBECODER_*` block — no `env`
+  list at all — no `/run/kubecoder`, no shared `/tmp` or `/run/user`, no kubeconfig, no catalog
+  secret, no `/dev/shm`. Nothing of the environment is in this container's mount namespace.
+- **`workingDir` pinned to the socket mount**, and that is not cosmetic: unpinned, the daemon
+  inherits the kaniko image's own WORKDIR on the ephemeral root filesystem, which the executor's
+  `--cleanup` deletes between builds — after which every later spawn fails. A mount path survives
+  that pass, because kaniko ignore-lists every path it reads out of `/proc/self/mountinfo`.
+  `/kaniko` would survive too and is deliberately not used: kaniko writes its own `Dockerfile` there
+  on every build.
+- **`resources` straight from config**, limits-only; the pod-wide zeroing pass books its memory
+  request at 0 like every other composed container ([pod-composition.md](pod-composition.md)), and
+  `limits.memory` presence is a startup guard on samba's clause
+  ([config-model.md](../config/config-model.md)).
+
+The socket `emptyDir` is the one volume shared with the dev container, which mounts it at an ordinary
+`/run` literal of its own ([mounts.md](mounts.md)) and finds the path in a projected env var
+([pod-env.md](pod-env.md)) — the `/kubecoderenvtools` prefix stays gated to the builder. The volume
+reaches those two containers and nothing else.
+
+The builder is **not** a `cexec` target: it is neither an inline tool nor a selected toolchain, so it
+gets no entry in the activation map and `cexec` refuses it before it dials anything. The only client
+of its daemon is the dev container's `kaniko` command
+([image-builder-client.md](../../../worker/docs/image-builder-client.md)).

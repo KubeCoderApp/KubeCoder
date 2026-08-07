@@ -113,7 +113,8 @@ seam's own stdin decision, asserted both ways, so inverting it turns the suite r
 `cexec tool cat < file` silently reading nothing — and `seams_pty_test.go` allocates a pty, installs
 it as this process's stdio and runs the interactive arm through it: the copy pair both ways, raw mode
 and its byte-identical restore, a SIGWINCH that really resizes the child's terminal, and the bounded
-drain. One tier above that, `busybox_test.go` runs the **assembled command bodies** over that same real
-transport against a pinned real busybox `sh`, so the quoting and the interaction between a natively
-applied environment and a login profile are checked against a real shell rather than only against
-expectations.
+drain. The same file runs the **assembled command bodies** over that transport against the real
+`bash` the test host carries — the argv round-trip, the wrapper-then-heredoc form, the `-s` body
+verbatim, and a login profile beating the mirror on a name it assigns — so the quoting and the
+interaction between a natively applied environment and a login profile are checked against a real
+shell rather than only against expectations.

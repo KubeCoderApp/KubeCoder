@@ -1,9 +1,10 @@
 # KubeCoder — Worker
 
-The worker is the in-pod agent — one per environment pod. One static Go binary that is four things,
+The worker is the in-pod agent — one per environment pod. One static Go binary that is six things,
 selected by its own argv[0] basename: the **env daemon** (`worker`) serving the controller's surface
-③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the
-operator/agent **CLI** (`kc`), and the sibling-container exec client (`cexec`).
+③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the **build
+daemon** (`kanikod`) the image-builder sidecar runs as its own, the operator/agent **CLI** (`kc`),
+the sibling-container exec client (`cexec`), and the image-builder client (`kaniko`).
 
 ## Environment
 
@@ -16,8 +17,9 @@ operator/agent **CLI** (`kc`), and the sibling-container exec client (`cexec`).
 
 ## Invariants to respect
 
-- **Neither daemon originates a call.** Nothing in the serve path imports
-  `internal/controllerclient`, and the exec daemon dials nothing at all — it only answers its socket.
+- **No daemon originates a call.** Nothing in the serve path imports
+  `internal/controllerclient`, and neither socket daemon dials anything at all — each only answers
+  its socket.
   The **CLI** modes are a different matter — `kc env sync`, `env rename`, `env describe`, `catalog`
   and `status` dial surface ① for their own env as short-lived client processes. Keep that split: a
   new *server*-path controller call is a design change.
