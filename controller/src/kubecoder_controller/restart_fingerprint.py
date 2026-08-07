@@ -20,14 +20,15 @@ extra add/remove) yields an empty delta by construction (CT-05/RE-01).
 **The image builder (slice 140):** the builder is a controller-emitted, unannotated sidecar, so its
 *presence* already lands in ``services`` — which compares name and ports only, and the builder has
 no ports. That is enough for the manifest opt-in (an add/remove is a membership change) but not for
-what the chart supplies: the builder's image and, more importantly, the executor flag list that
-rides as trailing argv on its container command. Those flags are chart-tunable precisely so a flag
-change never ships a worker release, and they are read once at container start — without a member
-of their own, an edited flag would reach only the environments that happened to restart for some
-other reason. So the builder's ``(image, command)`` is its own member.
+what the chart supplies: the builder's image, its resource limits, and the executor flag list that
+rides as trailing argv on its container command. All three are chart-tunable precisely so changing
+one never ships a worker release, and all three are read once at container start — without a member
+of their own, an edited flag (or a raised memory limit) would reach only the environments that
+happened to restart for some other reason. So the builder's ``(image, command, resources)`` is its
+own member.
 
 **Noise discipline (D1):** only the twelve explicit scalar/sorted members are compared — never a
-deep pod-dict diff. k8s-applied defaults outside the eleven fields are ignored by construction;
+deep pod-dict diff. k8s-applied defaults outside those fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
 
@@ -126,6 +127,14 @@ _ToolContent = tuple[
     tuple[str, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]],  # ("resources", …)
 ]
 
+# The image-builder sidecar's chart-supplied content (slice 140): its image, its command (whose
+# tail is the executor flag list) and its value-normalized resource limits.
+_BuilderContent = tuple[
+    str | None,
+    tuple[str, ...],
+    tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...],
+]
+
 
 @dataclass(frozen=True)
 class RestartFingerprint:
@@ -134,7 +143,7 @@ class RestartFingerprint:
     the shared-repo mount set (slice 058, D122), ``env`` for the merged profile+manifest
     plain env set (slice 102, D167), ``home_overlays`` / ``kube_access`` for the two
     mount-carried classes (slice 064, R5/R6), and ``image_builder`` for the builder sidecar's
-    chart-supplied image + executor flags (slice 140)."""
+    chart-supplied image + executor flags + resource limits (slice 140)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -147,7 +156,7 @@ class RestartFingerprint:
     env: tuple[tuple[str, str], ...]
     home_overlays: frozenset[str]
     kube_access: frozenset[str]
-    image_builder: tuple[str | None, tuple[str, ...]] | None
+    image_builder: _BuilderContent | None
 
 
 def _as_dict(obj: Any) -> Any:
@@ -441,12 +450,11 @@ def _services(
     return tuple(sorted(out))
 
 
-def _image_builder(
-    pod: Any, tool_names: frozenset[str]
-) -> tuple[str | None, tuple[str, ...]] | None:
-    """The image-builder sidecar's ``(image, command)`` (slice 140), or ``None`` for a pod that
-    composes no builder. The command is the whole point: its tail is the chart-supplied executor
-    flag list, which the daemon reads once at container start.
+def _image_builder(pod: Any, tool_names: frozenset[str]) -> _BuilderContent | None:
+    """The image-builder sidecar's ``(image, command, resources)`` (slice 140), or ``None`` for a
+    pod that composes no builder — the block's three chart-supplied keys, each read once at
+    container start. The command is the load-bearing one: its tail is the executor flag list, which
+    exists in the chart precisely so a flag change never ships a worker release.
 
     Tool-named init containers are excluded for the same reason :func:`_services` excludes them —
     ``kaniko`` is a reserved container name ONLY in an environment that composes the builder, so an
@@ -456,7 +464,11 @@ def _image_builder(
         return None
     for init in _init_containers(pod):
         if _get(init, "name") == IMAGE_BUILDER_CONTAINER_NAME:
-            return (_get(init, "image"), tuple(_get(init, "command") or ()))
+            return (
+                _get(init, "image"),
+                tuple(_get(init, "command") or ()),
+                _normalized_limits(init),
+            )
     return None
 
 
@@ -473,18 +485,19 @@ def _normalize_resource_value(key: str, raw: Any) -> int | str:
         return raw
 
 
-def _normalized_tool_resources(
+def _normalized_limits(
     container: Any,
 ) -> tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]:
-    """A tool sidecar's ``resources`` value-normalized + sorted — **limits only**, including
-    ``memory`` (a tool has no separate memory member): cpu → millicores, every other quantity →
-    parsed bytes, an unparseable extended key kept by raw value.
+    """A sidecar's ``resources`` value-normalized + sorted — **limits only**, including ``memory``
+    (neither the ``tools`` member nor ``image_builder`` has a separate memory member; ``memory``
+    reads the dev container alone): cpu → millicores, every other quantity → parsed bytes, an
+    unparseable extended key kept by raw value.
 
-    Requests do not participate in the tool-resources fingerprint at all: capacity is governed by
-    the env count cap, so the composer books every composed container's memory request at 0 (D124,
-    ``podcomposer._zero_memory_request``) and a tool's *request* carries no meaning to compare.
+    Requests do not participate in either member at all: capacity is governed by the env count cap,
+    so the composer books every composed container's memory request at 0 (D124,
+    ``podcomposer._zero_memory_request``) and a sidecar's *request* carries no meaning to compare.
     Comparing limits only also means a running pod predating that zeroing — one carrying
-    ``requests == limits``, the Kubernetes-defaulted shape — produces no ``tools`` delta against a
+    ``requests == limits``, the Kubernetes-defaulted shape — produces no delta against a
     freshly composed candidate, while a genuinely different *limit* still does (#88/#209)."""
     resources = _get(container, "resources") or {}
     limits = _get(resources, "limits") or {}
@@ -523,7 +536,7 @@ def _tool_content(container: Any) -> _ToolContent:
         ("image", image),
         ("workingDir", working_dir),
         ("env", env),
-        ("resources", _normalized_tool_resources(container)),
+        ("resources", _normalized_limits(container)),
     )
 
 

@@ -3461,6 +3461,26 @@ def test_image_builder_mount_set_is_exactly_two_and_holds_no_work() -> None:
     assert "readOnly" not in socket_mount
 
 
+def test_image_builder_carries_no_env_and_nothing_else() -> None:
+    # R2/V02's other isolation half — "no kubeconfig, no catalog secret". The exact-mount-set
+    # assertion above cannot reach it by construction: the catalog secret, the control token and the
+    # env-self token arrive as `env` entries with a secretKeyRef, never as mounts. The builder is a
+    # from-scratch dict, so the pin is its whole key set — it carries no `env` list at all, and
+    # nothing (a secret ref, the platform block) can be added to it unnoticed.
+    sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
+    assert set(sidecar) == {
+        "name",
+        "image",
+        "imagePullPolicy",
+        "restartPolicy",
+        "securityContext",
+        "command",
+        "workingDir",
+        "volumeMounts",
+        "resources",
+    }
+
+
 def test_image_builder_working_dir_is_one_of_its_own_mounts_and_not_kaniko() -> None:
     # R3: unpinned, the executor's --cleanup deletes the daemon's inherited cwd and every later
     # spawn fails. The pin must therefore be a MOUNT path (kaniko ignore-lists what it reads out of
@@ -3594,17 +3614,21 @@ def test_image_builder_env_fingerprint_stable_and_lands_in_services() -> None:
     assert compute_restart_reason(running, candidate) is None
 
 
-def test_image_builder_image_and_executor_flags_fingerprint() -> None:
+def test_image_builder_chart_supplied_content_fingerprints() -> None:
     # R32, settled as "add a member": `services` compares name and ports only, so without a member
     # of its own a chart-side change to the builder would reach only environments that happened to
     # restart for another reason — and R12's whole premise is that a flag change is chart-side.
-    # Both halves of the block's content therefore report a restart, in the closed vocabulary.
+    # ALL THREE of the block's chart-supplied keys are read once at container start (the memory
+    # limit as much as the flags: raising it because builds OOM-kill must reach running envs), so
+    # each reports a restart, in the closed vocabulary.
     running = _builder_fingerprint(_compose_builder())
     bumped = copy.deepcopy(_builder_config_dict())
     bumped["kaniko"]["image"] = "registry:5000/kaniko:next"
     reflagged = copy.deepcopy(_builder_config_dict())
     reflagged["kaniko"]["executorFlags"] = ["--cleanup"]
-    for config_dict in (bumped, reflagged):
+    resized = copy.deepcopy(_builder_config_dict())
+    resized["kaniko"]["resources"] = {"limits": {"memory": "8Gi"}}
+    for config_dict in (bumped, reflagged, resized):
         candidate = fingerprint_from_composed(
             _compose_manifest(_BUILDER_MANIFEST, config_dict=config_dict),
             catalog_secret_name=CATALOG_SECRET_NAME,

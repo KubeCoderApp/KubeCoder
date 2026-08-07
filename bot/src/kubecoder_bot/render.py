@@ -555,15 +555,15 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 #                     (rename_service.MAX_NAME_LENGTH) of any printable text, escaped unclamped.
 #                     html.escape's widest substitution is 6 chars (`'` → `&#x27;`), so
 #                     14 + 64 × 6 = 398.
-#   "Left unapplied — needs restart: " (32) + the restart reason (≤234)      = 266
+#   "Left unapplied — needs restart: " (32) + the restart reason (≤253)      = 285
 #                     The reason is the controller's class-level prose over a CLOSED vocabulary —
 #                     one phrase per restart-fingerprint member, never an interpolated manifest
 #                     value — so its maximum is the whole vocabulary joined (every member changed
-#                     at once), 234 chars today. That is what makes this line bounded without a
+#                     at once), 253 chars today. That is what makes this line bounded without a
 #                     clamp; the guard measures it against the controller's own vocabulary rather
 #                     than a copy, so growing the vocabulary moves the number here, not silently.
 #   "\n" joins      = 17 lines − 1                             = 16
-#   total           = 1470 + 398 + 266 + 16 = 2150 < 4096  ✓
+#   total           = 1470 + 398 + 285 + 16 = 2169 < 4096  ✓
 #   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 398 + 15 = 1883.)
 # See test_render.py::test_sync_result_view_worst_case_* for the measured, non-vacuous guards.
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
