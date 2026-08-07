@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,6 +37,7 @@ from kubecoder_controller.podcomposer import (
     VSIX_MOUNT_PATH,
     VSIX_VOLUME_NAME,
     WORKER_BIN_DIR,
+    WORKER_IMAGE_BUILDER_BIN_DIR,
     WORKER_MOUNT_ROOT,
     WORKER_VOLUME_NAME,
     CatalogUnavailable,
@@ -1070,6 +1073,38 @@ def test_vsix_imagevolume_is_dev_only_at_the_share_sibling() -> None:
     for container in [*spec["containers"][1:], *spec["initContainers"]]:
         names = {m["name"] for m in container.get("volumeMounts", [])}
         assert VSIX_VOLUME_NAME not in names, container["name"]
+
+
+# --- the image builder's client link: below the ship image's root, and on PATH ---------
+
+_WORKER_DOCKERFILE = Path(__file__).resolve().parents[2] / "worker" / "Dockerfile"
+
+
+def test_dev_path_carries_the_image_builder_client_directory() -> None:
+    # ``kaniko`` is the one dispatch symlink the ship image cannot carry at its root, so PATH leads
+    # with the mount and the subdirectory it lands in instead — both ahead of everything else.
+    entries = _dev_env_map(_compose())["PATH"]["value"].split(":")
+    assert entries[:2] == [WORKER_BIN_DIR, WORKER_IMAGE_BUILDER_BIN_DIR]
+    assert WORKER_IMAGE_BUILDER_BIN_DIR.startswith(f"{WORKER_BIN_DIR}/")
+
+
+def test_worker_image_ships_the_kaniko_client_where_the_dev_path_looks_for_it() -> None:
+    # The other half of that contract, and why it exists: CI builds this image WITH kaniko, which
+    # drops any entry whose last path component is ``kaniko`` while saving a cross-stage dependency
+    # and ignore-lists ``/kaniko`` out of every snapshot. A ``ln -s worker kaniko`` in the root
+    # chain therefore ships nothing at all — silently, as the deployed dev-286 image proved — so the
+    # link is staged under another name and renamed by its own COPY, one directory down. Neither
+    # file can show the other's half, hence a test across both.
+    text = _WORKER_DOCKERFILE.read_text()
+
+    assert set(re.findall(r"ln -s worker (\S+)", text)) == {"cexec", "cexecd", "kanikod", "kc"}
+
+    copies = re.findall(r"^COPY --from=build (\S+) (\S+)$", text, re.MULTILINE)
+    src, dest = next((s, d) for s, d in copies if d.rsplit("/", 1)[-1] == "kaniko")
+    assert not src.endswith("/kaniko")
+    # the image root lands whole at the mount path, so the client's directory in the pod is that
+    # mount plus the COPY destination's own directory
+    assert f"{WORKER_BIN_DIR}{dest.rsplit('/', 1)[0]}" == WORKER_IMAGE_BUILDER_BIN_DIR
 
 
 # --- per-env persistent home-overlay tier (D096; TS-01) --------------------------------

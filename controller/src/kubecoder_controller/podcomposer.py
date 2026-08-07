@@ -128,6 +128,12 @@ WORKER_VOLUME_NAME = "worker"
 WORKER_MOUNT_ROOT = "/opt/kubecoder"
 WORKER_BIN_DIR = f"{WORKER_MOUNT_ROOT}/bin"
 WORKER_BINARY = f"{WORKER_BIN_DIR}/worker"
+# The image builder's client is the one dispatch symlink that does NOT sit at the ship image's root:
+# that image is built by kaniko, which drops any entry whose last path component is ``kaniko`` and
+# ignore-lists ``/kaniko`` out of every snapshot (``worker/Dockerfile`` carries the mechanism). It
+# ships one directory down, so the dev container's PATH must carry that directory too — the
+# Dockerfile's landing path and this constant are one contract, pinned by a test.
+WORKER_IMAGE_BUILDER_BIN_DIR = f"{WORKER_BIN_DIR}/imagebuilder"
 VSIX_VOLUME_NAME = "vsix"
 VSIX_MOUNT_PATH = f"{WORKER_MOUNT_ROOT}/share"
 # The exec daemon (slice 125) is the SAME binary under a different baked symlink: the worker picks
@@ -1430,10 +1436,12 @@ class PodComposer:
             {
                 # ``/opt/kubecoder/bin`` is prepended so ``worker``, ``cexec`` (its baked-in symlink
                 # — D079), and ``kc`` (the in-pod user CLI symlink) all resolve on PATH from the
-                # read-only worker ImageVolume (D121).
+                # read-only worker ImageVolume (D121); its ``imagebuilder`` subdirectory follows
+                # because the ``kaniko`` client cannot be shipped at that root.
                 "name": "PATH",
                 "value": (
-                    f"{WORKER_BIN_DIR}:{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
+                    f"{WORKER_BIN_DIR}:{WORKER_IMAGE_BUILDER_BIN_DIR}"
+                    f":{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
                     ":/usr/sbin:/usr/bin:/sbin:/bin"
                 ),
             },
