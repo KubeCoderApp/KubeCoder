@@ -13,6 +13,7 @@ require (
 require golang.org/x/term v0.30.0
 
 require (
+	github.com/moby/patternmatcher v0.6.1
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/sys v0.36.0
 	gopkg.in/yaml.v3 v3.0.1
