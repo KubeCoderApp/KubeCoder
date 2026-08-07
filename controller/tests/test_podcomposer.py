@@ -2454,8 +2454,8 @@ def test_unknown_toolchain_use_composes_as_if_it_had_never_been_selected() -> No
     # standard build-toolchains.md already sets for an unselected toolchain: "a deployment/manifest
     # that does not select it is byte-for-byte unaffected". A dropped one must reduce to exactly
     # that — so the assertion is the whole ComposedEnv, not a list of artifacts someone has to keep
-    # complete. A toolchain contributes ten-plus artifacts across seven call sites; any per-artifact
-    # test is a checklist that silently stops covering the next one added.
+    # complete. A toolchain contributes artifacts across seven call sites; any per-artifact test is
+    # a checklist that silently stops covering the next one added.
     #
     # The surviving selector is loaded with every knob a toolchain has — instructions, an
     # activation wrapper, a /dev/shm size, home overlays and an exposed port — so it contributes at
@@ -3362,10 +3362,13 @@ def test_no_samba_when_absent() -> None:
 
 
 def test_samba_env_fingerprint_stable() -> None:
-    # RE-01: a samba env's composed candidate and running-side fingerprint match. A
-    # controller-emitted sidecar carries no tool annotation, so it rides the `services` member —
-    # which is derived from the pod on one side and from the composed artifacts on the other. If
-    # those two derivations disagreed about it, every sync would report restart-needed forever.
+    # RE-01: a samba env reports no restart delta against itself, so it does not sit in a permanent
+    # restart-required loop. A controller-emitted sidecar carries no tool annotation, so samba lands
+    # in the `services` member (unported: its Service entry is named plainly, not `{name}-{port}`) —
+    # asserted DIRECTLY, because `fingerprint_from_composed` delegates straight back to
+    # `fingerprint(composed.pod, composed.service)` and the two sides here are therefore one
+    # derivation run twice. The comparison alone passes just as well with samba dropped from the
+    # member outright; only the membership assertion can fail on that.
     composed = _compose_samba()
     running = fingerprint(
         composed.pod,
@@ -3373,6 +3376,7 @@ def test_samba_env_fingerprint_stable() -> None:
         catalog_secret_name=CATALOG_SECRET_NAME,
         dev_container_name="dev",
     )
+    assert dict(running.services)["samba"] == ()
     candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET_NAME)
     assert compute_restart_reason(running, candidate) is None
 
@@ -4245,7 +4249,7 @@ def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
 
 # --- slice 100 / R3: the interim Always-pull invariant (D145 as amended) -----------------------
 #     Every container whose image comes from ``controllerConfig`` declares
-#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the three
+#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the two
 #     composers that build their dict from scratch declare it from CONFIG_IMAGE_PULL_POLICY.
 
 

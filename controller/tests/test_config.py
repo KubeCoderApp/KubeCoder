@@ -337,7 +337,8 @@ def test_toolchain_accepts_well_formed_container_env(tmp_path: Path) -> None:
     assert env[1]["valueFrom"] == {"secretKeyRef": {"name": "s", "key": "k"}}
 
 
-# --- the skipParityChecks run property (CT-01/CT-02; TS-01) ----------------------------
+# --- the toolchain run properties: skipParityChecks (CT-01/CT-02; TS-01) survives, D144's
+#     four refuse startup -----------------------------------------------------------------
 
 
 def test_toolchain_run_properties_default(tmp_path: Path) -> None:
@@ -355,6 +356,30 @@ def test_toolchain_run_properties_camel_and_snake_aliasing(tmp_path: Path) -> No
     assert tc.skip_parity_checks is True
     snake = _config_with_toolchain_field(skip_parity_checks=True)
     assert ControllerConfig.model_validate(snake).toolchains["esp-idf"].skip_parity_checks is True
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("shell", "/bin/sh"),
+        ("minimal", True),
+        ("buildScript", "kubecoder-kaniko-build"),
+        ("busyboxShareImage", "registry:5000/busybox:latest"),
+    ],
+)
+def test_removed_d144_toolchain_key_refuses_start(tmp_path: Path, key: str, value: object) -> None:
+    # Slice 140, the LOUD HALF of the deploy coupling — the same shape as
+    # `test_secret_catalog_key_is_rejected` below and for the same reason. The controller's config
+    # model lands before the chart phase, so a deploy in between meets a chart still declaring the
+    # four D144 run properties. `ToolchainConfig` is extra=forbid, which makes that a STARTUP
+    # FAILURE rather than a silently ignored key: the refusal harms no environment, while a
+    # tolerated key would compose a toolchain whose declared build shape no longer exists.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["toolchains"]["esp-idf"][key] = value
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
 
 
 # --- slice 069: SambaConfig + assert_memory_limits samba guard (CT-01) ------------------
