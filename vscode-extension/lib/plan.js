@@ -10,11 +10,14 @@
 // design Decision 4 / LV-03).
 //
 // That third argument is an identity list, NOT a list of terminal titles. The
-// caller reads it off each terminal's injected env (lib/terminal.js
-// `sessionNameOfTerminal`), and terminals this extension did not create contribute
-// nothing to it. Keying the dedup on the displayed name instead would key it on a
-// value the UI owns and Claude Code rewrites once the tab carries its live title —
-// see lib/terminal.js for why the identity is injected rather than displayed.
+// caller reads it off each terminal by either of the two routes an identity takes —
+// the injected session name (lib/terminal.js `sessionNameOfTerminal`) or the name
+// recorded against the panel's injected launch id (lib/commands.js
+// `launchIdOfTerminal`, slice 131) — and terminals this extension did not create
+// carry neither and contribute nothing. Keying the dedup on the displayed name
+// instead would key it on a value the UI owns and Claude Code rewrites once the tab
+// carries its live title — see lib/terminal.js for why the identity is injected
+// rather than displayed.
 //
 // A panel descriptor is a plain object (NOT a wire type):
 //   { name, cwd, shellPath: "kc", shellArgs: ["session", "attach", <name>], takeFocus }
@@ -229,7 +232,7 @@ function planRestore(sessions, workspaceFolders, openSessionNames) {
 }
 
 // planOpen() is the pure decision for the live SSE open-on-event path (slice 047).
-// It takes one open-session signal ({name, cwd, windowId?}, the worker's Signal —
+// It takes one open-session signal ({name, cwd, windowId?, launchId?}, the worker's Signal —
 // no `state` field, since it is emitted only on a genuine create/open), the session
 // names the already-open panels are attached to, and THIS window's own minted id,
 // and returns a single panel descriptor or null to skip.

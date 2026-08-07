@@ -97,11 +97,13 @@ function repoDirProblem(dir) {
 // outcome rather than a crash or an invented fallback directory: with no primary repo
 // there is no directory these commands could honestly run in.
 //
-// The on-disk check is load-bearing: it keeps the create-offer's recursive mkdir from
-// CREATING the repo directory it was only meant to write inside. The controller's clone is
-// guarded on `(dest/".git").is_dir()` alone (gitclient.py), so a `/work/<Repo>` that exists
-// non-empty without a `.git` takes the clone branch, `git clone` refuses it, and sync never
-// deletes (D045/D090) — no later `kc env sync` heals that.
+// The on-disk check is load-bearing: it keeps the create-offer from being reached at all
+// when there is no repository directory to write inside — the offer's own re-check
+// (writeExampleManifest) is what keeps its recursive mkdir from CREATING one. The
+// controller's clone is guarded on `(dest/".git").is_dir()` alone (gitclient.py), so a
+// `/work/<Repo>` that exists non-empty without a `.git` takes the clone branch, `git
+// clone` refuses it, and sync never deletes (D045/D090) — no later `kc env sync` heals
+// that.
 function resolvePrimaryRepoDir(env, workRoot) {
   const source = resolveEnvJsonPath(env);
 

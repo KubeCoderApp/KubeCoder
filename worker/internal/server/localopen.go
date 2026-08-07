@@ -13,7 +13,8 @@ import (
 // openEventsHandler is the localhost open-session SSE endpoint (GET /local/sessions/events,
 // server→client): the in-pod VS Code session-restore extension dials in as a long-lived subscriber
 // and the worker pushes each open-session signal as one `data:` frame carrying {name,cwd} plus
-// windowId where the request had an originating window (D103).
+// windowId where the request had an originating window (D103) and launchId where it came from an
+// extension-launched panel (slice 131).
 // It mirrors notifyHandler (flusher check, text/event-stream headers, Subscribe/defer
 // Unsubscribe, a 20s keepalive ticker, ctx.Done unsubscribe), but reads runtime.OpenSignaler and
 // marshals opensession.Signal — and is UNAUTHENTICATED (mounted only on the localhost mux, the bind
