@@ -104,7 +104,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         await anyio.to_thread.run_sync(context.watch.start)
         # 105 — the tunnel-reservation reaper: a one-shot startup kick (R2 delayed delete + the
         # orphan sweep over the persisted code_tunnel.json ledger) then the periodic daemon,
-        # mirroring recovery/gc. It runs BEFORE the recovery kick on purpose: recovery's
+        # mirroring recovery. It runs BEFORE the recovery kick on purpose: recovery's
         # orphan-FOLDER sweep removes a metadata-less env remnant past its grace, and a
         # reservation file inside such a remnant must be reclaimed before that removal deletes
         # the only copy of its tunnel identity. Disk-only, so it needs nothing warmed.

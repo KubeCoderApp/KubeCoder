@@ -111,7 +111,7 @@ def test_worker_status_cache_is_single_shared_instance(
     assert context.notifications._worker_status_cache is shared
 
 
-# --- slice 058: dead-weight detector + cleanup + shared-repo GC wiring (TS-12) ----------
+# --- slice 058: dead-weight detector + cleanup wiring (TS-12) ---------------------------
 
 
 def test_build_context_wires_dedicated_sessions_stream_client(
