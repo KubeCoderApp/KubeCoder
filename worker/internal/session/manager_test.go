@@ -46,6 +46,7 @@ type launchCall struct {
 	name      string
 	sessionID string
 	cwd       string
+	nudge     bool
 }
 
 func newFakeLauncher() *fakeLauncher {
@@ -59,12 +60,12 @@ func newFakeLauncher() *fakeLauncher {
 	}
 }
 
-func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
+func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string, nudge bool) error {
 	f.runBeforeLaunch(name)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.launches = append(f.launches, launchCall{name, sessionID, cwd})
+	f.launches = append(f.launches, launchCall{name, sessionID, cwd, nudge})
 	if err := f.launchErr[name]; err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (f *fakeLauncher) SpawnSession(name, cwd string) error {
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.launches = append(f.launches, launchCall{name, "", cwd})
+	f.launches = append(f.launches, launchCall{name, "", cwd, false})
 	if err := f.spawnErr[name]; err != nil {
 		return err
 	}

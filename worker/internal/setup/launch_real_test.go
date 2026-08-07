@@ -204,7 +204,7 @@ func TestLaunchTmuxResumeArgvReachesTheRealClaude(t *testing.T) {
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	l := NewLauncher(cfg, wexec.OSRunner{})
-	if err := l.launchTmux("claude-2", "8c1f-abc", cwd); err != nil {
+	if err := l.launchTmux("claude-2", "8c1f-abc", cwd, false); err != nil {
 		t.Fatalf("launchTmux: %v", err)
 	}
 

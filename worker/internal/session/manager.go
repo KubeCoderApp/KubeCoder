@@ -27,7 +27,9 @@ type launcher interface {
 	// absolute cwd (used verbatim as the launch cd target, never WorkRoot-joined), doing the
 	// survival-poll + fresh-fallback dance, and returns an error when it does not survive. It BLOCKS
 	// through the poll — Clear and the boot restore drive it; the create path does not.
-	LaunchSession(name, sessionID, cwd string) error
+	// nudge gives the resumed session the restore nudge as its initial prompt; it is honoured on the
+	// resume alone (never on a fresh launch, nor on the resume's fresh fallback).
+	LaunchSession(name, sessionID, cwd string, nudge bool) error
 	// SpawnSession launches the named session FRESH in the resolved absolute cwd and returns as soon
 	// as tmux has spawned it: everything LaunchSession does before the survival poll, none of the
 	// waiting. An error means the tmux SPAWN itself failed. It is the create path's optimistic half —
@@ -489,7 +491,7 @@ func (m *Manager) spawnAndRecord(name, cwd string) (contracts.SessionOpResult, s
 // mutex.
 func (m *Manager) launchAndRecord(name, cwd string) (contracts.SessionOpResult, string, error) {
 	m.holder.Clear(name)
-	if err := m.launcher.LaunchSession(name, "", cwd); err != nil {
+	if err := m.launcher.LaunchSession(name, "", cwd, false); err != nil {
 		return contracts.SessionOpResult{}, "", err
 	}
 	return m.record(name, cwd)
@@ -616,8 +618,18 @@ func (m *Manager) captureCrashInterrupted(state *contracts.RuntimeState) {
 // restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
 // the slot, force running, fold any waiting hook report), persisting after each so a crash
 // mid-restore leaves a consistent file. Caller must hold the mutex.
+//
+// It is also where the interruption evidence is CONSUMED: a row that says its session was still
+// working when the pod went down is resumed with the nudge, and the row this restore persists no
+// longer claims it. Nothing records that a nudge was delivered — the next shutdown or boot recomputes
+// the evidence from scratch, so a session interrupted a second time is nudged again. The clear is
+// owed on every path, the skip-if-alive one (which launches nothing) included.
 func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
 	name := entry.Name
+	// The verdict is whatever the capture points stamped BEFORE this loop ran; never re-read the
+	// status directory here — the first relaunch sweeps it.
+	nudge := entry.SessionId != "" && entry.Interrupted != nil && *entry.Interrupted
+	entry.Interrupted = nil
 
 	if m.launcher.TmuxAlive(name) {
 		slog.Info("session already alive; skipping restore", "name", name)
@@ -629,13 +641,13 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	if entry.SessionId != "" {
 		mode = "resume"
 	}
-	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd)
+	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd, "nudge", nudge)
 	// Launch in the row's recorded absolute cwd, routed through resolveCwd: an absolute recorded
 	// cwd is returned verbatim (the normal path), while an (unexpected) empty recorded cwd falls
 	// back to the env.cwd default rather than launching in "" — mirroring Clear's guard and keeping
 	// resolveCwd the single resolution point. The row keeps entry.Cwd as recorded; a later report
 	// fold may update it to a mid-session cd (WK-02).
-	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd)); err != nil {
+	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd), nudge); err != nil {
 		return contracts.SessionEntry{}, err
 	}
 

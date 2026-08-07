@@ -218,15 +218,29 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	return nil
 }
 
+// restoreNudge is the initial prompt a RESUMED session receives when the registry says it was still
+// working when the pod went down. The wording is settled by operator ruling and ships character for
+// character: a model told only that it was interrupted adopts the interruption as its new task, so
+// the text both removes the open question that motivates diagnosis and forbids the concrete
+// behaviours outright, and points at the transcript rather than at itself. Do not reword it.
+const restoreNudge = "Automated platform notice: your environment was restarted mid-task — routine infrastructure, not the operator stopping you, and not caused by your work. The cause is already known and handled; do not investigate the restart or check logs or events. Continue your original task from where the transcript leaves off."
+
 // BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
 // session in the resolved absolute cwd. The cwd is the launch cd target used VERBATIM (no
 // WorkRoot join — the manager resolved it; D081). The session name is both the tmux session name
 // and the value the inner command exports as $KUBECODER_SESSION_NAME, so each session's hook keys
 // its started-session report by its own name regardless of the tmux server's global environment.
-func BuildClaudeCommand(name, sessionID, cwd string) []string {
+//
+// nudge appends restoreNudge as the resumed session's positional prompt, which Claude SUBMITS as a
+// user turn (measured) rather than leaving in the composer — so the model reads it as its next turn.
+// It is honoured on a RESUME only: a fresh launch has no transcript to carry on from.
+func BuildClaudeCommand(name, sessionID, cwd string, nudge bool) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
+		if nudge {
+			claude += " " + shellQuote(restoreNudge)
+		}
 	}
 	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
 		session.EnvVarSessionName, shellQuote(name), shellQuote(cwd), claude)

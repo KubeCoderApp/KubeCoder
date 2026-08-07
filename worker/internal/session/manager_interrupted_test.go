@@ -71,7 +71,8 @@ func TestFlipOverwritesStaleEvidence(t *testing.T) {
 }
 
 // Boot inference covers the CRASH path — the rows still persisted running, where no flip ran — and
-// never overwrites the verdict a flip already recorded on a was-running row.
+// never overwrites the verdict a flip already recorded on a was-running row. The restore CONSUMES
+// each verdict as it goes, so the nudge it delivered is what the capture is read back through.
 func TestRestoreCapturesCrashPathEvidenceOnly(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
@@ -90,9 +91,9 @@ func TestRestoreCapturesCrashPathEvidenceOnly(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertInterrupted(t, "claude", true)
-	assertInterrupted(t, "claude-2", false)
-	assertInterrupted(t, "claude-3", true)
+	assertNudged(t, l, "claude", true)
+	assertNudged(t, l, "claude-2", false)
+	assertNudged(t, l, "claude-3", true)
 }
 
 // The boot read is ONE snapshot taken before the first relaunch: a `claude` start sweeps the status
@@ -118,8 +119,8 @@ func TestRestoreSnapshotsStatusDirBeforeFirstRelaunch(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertInterrupted(t, "claude", true)
-	assertInterrupted(t, "claude-2", true)
+	assertNudged(t, l, "claude", true)
+	assertNudged(t, l, "claude-2", true)
 }
 
 // Every miss is logged loudly enough that the silence is visible: a row the snapshot cannot answer
