@@ -83,6 +83,18 @@ test('reports a primary repo that is not on disk rather than resolving to it', (
   assert.match(read.reason, /does not exist/);
 });
 
+// The other half of the same rule: what is at the path has to be a DIRECTORY. A regular
+// file passes a bare existence check while being no repository at all — and everything
+// downstream would then write inside it.
+test('reports a regular file at the primary repo path rather than resolving to it', () => {
+  const workRoot = tempDir();
+  fs.writeFileSync(path.join(workRoot, 'KubeCoder'), 'not a repository');
+  const read = resolvePrimaryRepoDir(envPointingAt({ repoDirs: ['KubeCoder'] }), workRoot);
+  assert.strictEqual(read.outcome, 'unresolved');
+  assert.match(read.reason, /"KubeCoder"/);
+  assert.match(read.reason, /is not a directory/);
+});
+
 // C1: repoDirs is absent from the minimal legal env.json. No fallback directory is
 // invented — there is no directory these commands could honestly run in.
 test('reports an unresolved primary repo rather than inventing one', () => {
@@ -163,6 +175,19 @@ test('reports no primary repo instead of offering to create one in it', () => {
   assert.deepStrictEqual(fs.readdirSync(workRoot), []);
 });
 
+// A file at the repo path is the second way to reach the offer over something that is not a
+// repository — it would write `.kubecoder/` inside a regular file's own path.
+test('reports a file at the repo path instead of offering to create a manifest under it', () => {
+  const workRoot = tempDir();
+  fs.writeFileSync(path.join(workRoot, 'KubeCoder'), 'not a repository');
+  const env = envPointingAt({ repoDirs: ['KubeCoder'] });
+  for (const spec of PROJECT_COMMANDS) {
+    const plan = planProjectCommand(spec, env, workRoot);
+    assert.strictEqual(plan.action, 'unresolved', spec.verb);
+    assert.match(plan.reason, /is not a directory/);
+  }
+});
+
 test('creates the starter manifest, making .kubecoder if it is missing', () => {
   const repo = tempDir();
   const written = writeExampleManifest(repo);
@@ -192,6 +217,37 @@ test('never overwrites a manifest that appeared since the check', () => {
 
   assert.deepStrictEqual(writeExampleManifest(repo), { outcome: 'exists', path: target });
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'projects:\n  root:\n    build: make\n');
+});
+
+// The offer's mkdir is recursive, so a repo directory that went away between the plan and
+// the operator pressing the button would be created by it — a `/work/<Repo>` with no `.git`
+// that no later `kc env sync` heals. It reports instead, and leaves the path as it found it.
+test('recreates nothing when the repo directory vanished while the offer stood', () => {
+  const workRoot = tempDir();
+  const repo = path.join(workRoot, 'KubeCoder');
+  fs.mkdirSync(repo);
+  fs.rmSync(repo, { recursive: true });
+
+  const written = writeExampleManifest(repo);
+  assert.strictEqual(written.outcome, 'failed');
+  assert.strictEqual(written.path, path.join(repo, '.kubecoder', 'project.yaml'));
+  assert.match(written.reason, /does not exist/);
+  assert.match(writeFailureMessage(written), /could not create/);
+  assert.deepStrictEqual(fs.readdirSync(workRoot), []);
+});
+
+// The same guard over the file case, reached the way the host reaches it: the accept arm
+// writes nothing and hands back a report rather than an ENOTDIR from deep inside the mkdir.
+test('reports a repo path that is a regular file instead of writing into it', async () => {
+  const workRoot = tempDir();
+  const repo = path.join(workRoot, 'KubeCoder');
+  fs.writeFileSync(repo, 'not a repository');
+  const report = missingManifestReport(repo, 'build');
+
+  const written = await followManifestOffer(Promise.resolve(report.button), report, repo);
+  assert.strictEqual(written.outcome, 'failed');
+  assert.match(written.reason, /is not a directory/);
+  assert.strictEqual(fs.readFileSync(repo, 'utf8'), 'not a repository');
 });
 
 test('reports a failed create by its cause rather than throwing', () => {

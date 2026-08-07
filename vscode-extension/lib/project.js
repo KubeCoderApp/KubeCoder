@@ -72,6 +72,22 @@ function resolveRepoDir(workRoot, entry) {
   return path.isAbsolute(entry) ? entry : path.join(workRoot, entry);
 }
 
+// The one on-disk question this surface asks about a repo directory: null when a directory
+// is really there, a phrase naming what is wrong otherwise. `existsSync` cannot answer it —
+// a regular FILE at `/work/<Repo>` passes an existence check and is not a repository. Asked
+// again at write time rather than inherited from the plan, because the answer can change
+// while the operator reads the offer.
+function repoDirProblem(dir) {
+  const stat = fs.statSync(dir, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    return dir + ' does not exist';
+  }
+  if (!stat.isDirectory()) {
+    return dir + ' is not a directory';
+  }
+  return null;
+}
+
 // The env's primary repo: `repoDirs[0]` joined onto the work root, and only if that
 // directory is really there. That the first entry is the primary repo holds by
 // construction — the controller composes `repo_dirs` as the primary entry plus the
@@ -120,10 +136,11 @@ function resolvePrimaryRepoDir(env, workRoot) {
   }
 
   const dir = resolveRepoDir(workRoot, first);
-  if (!fs.existsSync(dir)) {
+  const problem = repoDirProblem(dir);
+  if (problem !== null) {
     return {
       outcome: 'unresolved',
-      reason: 'the environment manifest ' + source + ' names "' + first + '", but ' + dir + ' does not exist',
+      reason: 'the environment manifest ' + source + ' names "' + first + '", but ' + problem,
     };
   }
 
@@ -160,11 +177,20 @@ function planProjectCommand(spec, env, workRoot) {
 // precondition check and the operator accepting the offer is opened, never overwritten —
 // this offer creates a starting point, it does not replace a real manifest.
 //
+// The repo directory is re-checked here for the same reason, in the other direction: the
+// mkdir below is recursive, so a repo directory that went away while the offer stood would
+// be CREATED by it, and nothing heals that (see resolvePrimaryRepoDir). It is reported
+// instead.
+//
 // The mkdir has its OWN catch because a recursive mkdir over a path that is a regular file
 // also raises EEXIST, and that one means "`.kubecoder` is not a directory", not "the
 // manifest is already there".
 function writeExampleManifest(repoDir) {
   const target = projectManifestPath(repoDir);
+  const problem = repoDirProblem(repoDir);
+  if (problem !== null) {
+    return { outcome: 'failed', path: target, reason: problem };
+  }
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
   } catch (err) {
