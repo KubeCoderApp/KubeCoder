@@ -8,7 +8,7 @@
 // cexec is a short-lived foreground CLI command of the worker binary (like sessioncli's
 // `session` subcommands), never part of the worker server's lifecycle. It discovers everything it
 // needs from the per-tool activation channel the controller projects (D117/IC-02): the target's
-// socket path, its login shell, its activation wrapper and its skip-parity flag.
+// socket path, its activation wrapper and its skip-parity flag.
 //
 // Every external effect is an injectable seam on Deps; production wires the real transport (the
 // socket round-trip, the pty master copy, SIGWINCH, and local raw-mode) in NewDeps (seams.go).
@@ -24,15 +24,14 @@
 // over the target container's own environment — so no mirrored value is ever rendered into shell
 // text or reaches the tool process's argv.
 //
-// The remote command runs under the tool's per-tool login shell (default `bash`; a near-scratch
-// image such as the kaniko toolchain may declare `sh`), with the caller's argv single-quote-escaped
-// into the `-lc` body so the remote shell re-parses it back to EXACTLY the argv cexec was given
-// (argv-exact, like kubectl exec — D191; expansion happens in the caller's shell, and `sh -c '…'` is
-// the explicit route to remote shell features). When the target container declares an activation
-// wrapper it is prepended to the remote command, and a cheap on-connect probe warns on parity gaps
-// and hard-errors on a broken declared wrapper (slice 055 / D117); a tool may carry a skip-parity
-// flag that mutes the passwd/HOME parity warnings — the wrapper hard error is never muted
-// (slice 073).
+// The remote command runs under `bash -lc` in every tool container, with the caller's argv
+// single-quote-escaped into the `-lc` body so the remote shell re-parses it back to EXACTLY the
+// argv cexec was given (argv-exact, like kubectl exec — D191; expansion happens in the caller's
+// shell, and `sh -c '…'` is the explicit route to remote shell features). When the target container
+// declares an activation wrapper it is prepended to the remote command, and a cheap on-connect
+// probe warns on parity gaps and hard-errors on a broken declared wrapper (slice 055 / D117); a
+// tool may carry a skip-parity flag that mutes the passwd/HOME parity warnings — the wrapper hard
+// error is never muted (slice 073).
 package cexec
 
 import (
@@ -53,10 +52,10 @@ import (
 
 // Exit codes (A4):
 //   - exitStart (1): the daemon could not START the command — a working directory that does not
-//     exist in the target, an unresolvable login shell. Under the old transport the cwd travelled as
-//     a `cd '<t>' && …` clause, so a missing directory failed INSIDE the remote shell and surfaced as
-//     an ordinary remote command failure; applying it natively must not re-class it as cexec's own
-//     setup family.
+//     exist in the target, or a container with no `bash`. Under the old transport the cwd travelled
+//     as a `cd '<t>' && …` clause, so a missing directory failed INSIDE the remote shell and
+//     surfaced as an ordinary remote command failure; applying it natively must not re-class it as
+//     cexec's own setup family.
 //   - exitTransport (125): the socket transport failed. Distinguished from a remote non-zero by a
 //     cexec-injected stderr line, not the code alone.
 //   - exitSetup (255): cexec's own setup / usage error (bad args, the A3 mutual-exclusion violations,
@@ -81,7 +80,7 @@ type TermState struct {
 type ExecPlan struct {
 	Container string   // the target sibling container (named in diagnostics)
 	Socket    string   // the target's exec socket, resolved from the activation channel
-	Command   []string // always [<shell>,"-lc", <assembled body>] — <shell> is the tool's per-tool login shell (default "bash"); there is no [<shell>,"-l"] variant
+	Command   []string // always ["bash","-lc", <assembled body>]; there is no ["bash","-l"] variant
 	// Dir is the mirrored working directory, applied NATIVELY by the daemon (the retired transport
 	// carried it as a `cd '<t>' && …` clause inside the body).
 	Dir string
@@ -97,9 +96,9 @@ type ExecPlan struct {
 
 // ProbeRequest is the fully-resolved on-connect preflight probe the Probe seam runs: ONE non-TTY,
 // no-stdin round-trip in the target container whose captured stdout the pure interpreter reads
-// (slice 055 / WK-04). Command is always [<shell>,"-lc", <probe body>], under the same per-tool
-// login shell as the real command; Env carries HOME alone. It runs in the container's own working
-// directory — the probe checks the environment, not the caller's cwd.
+// (slice 055 / WK-04). Command is always ["bash","-lc", <probe body>], under the same login shell as
+// the real command; Env carries HOME alone. It runs in the container's own working directory — the
+// probe checks the environment, not the caller's cwd.
 type ProbeRequest struct {
 	Socket  string
 	Command []string
@@ -126,7 +125,7 @@ type Deps struct {
 
 	// Activation delivers the per-tool activation map (the controller-projected
 	// KUBECODER_TOOL_ACTIVATION_JSON file, D117/IC-02). Each per-tool value is the object
-	// {execSocket, shell, skipParityChecks, activationWrapper} the controller writes for every tool.
+	// {execSocket, skipParityChecks, activationWrapper} the controller writes for every tool.
 	// ok=false => the file is absent or unreadable, so no container has a known socket and every
 	// target is unreachable (255). ok=true => return the raw JSON bytes to parse; a parse failure
 	// (including an empty/0-byte file, or an old array-form value) is a setup error (255). It is a
@@ -175,10 +174,9 @@ func Run(d Deps, argv []string) int {
 		return exitSetup
 	}
 
-	// Resolve the target's activation — its exec socket, the per-tool login shell, the skip-parity
-	// flag, and the activation wrapper (D117/IC-02). A malformed activation file is a setup error
-	// (255) — an unambiguous controller bug — surfaced before anything runs (A4), and so is a target
-	// with no exec socket; an empty/zero-value shell normalizes to bash.
+	// Resolve the target's activation — its exec socket, the skip-parity flag, and the activation
+	// wrapper (D117/IC-02). A malformed activation file is a setup error (255) — an unambiguous
+	// controller bug — surfaced before anything runs (A4), and so is a target with no exec socket.
 	act, err := resolveActivation(d, inv.Container)
 	if err != nil {
 		fmt.Fprintln(d.Err, "cexec:", err)
@@ -222,8 +220,8 @@ func watchTerminatingSignal(sigCh <-chan os.Signal, done <-chan struct{}, cleanu
 
 // buildPlan assembles the ExecPlan from a parsed Invocation + the resolved activation: it decides
 // the PTY, mirrors the cwd (warning to stderr on a dev-only path), reads the -s script when present,
-// assembles the `<shell> -lc` body (prepending the resolved activation wrapper, if any) under the
-// tool's per-tool login shell, and filters the env denylist. Pure but for the -s stdin read.
+// assembles the `bash -lc` body (prepending the resolved activation wrapper, if any), and filters
+// the env denylist. Pure but for the -s stdin read.
 //
 // The cwd and the mirrored environment do NOT enter the body: they are request fields the daemon
 // applies natively, which is what keeps every mirrored value off the tool process's argv.
@@ -243,7 +241,7 @@ func buildPlan(d Deps, inv Invocation, act toolActivation) (ExecPlan, error) {
 	return ExecPlan{
 		Container: inv.Container,
 		Socket:    act.Socket,
-		Command:   []string{act.Shell, "-lc", body},
+		Command:   []string{loginShell, "-lc", body},
 		Dir:       dir,
 		Env:       forwardEnv(d.Env),
 		Stdin:     attachStdin,
@@ -257,22 +255,21 @@ func buildPlan(d Deps, inv Invocation, act toolActivation) (ExecPlan, error) {
 // the token is chosen unlikely enough to make that effectively impossible.
 const heredocSentinel = "__CEXEC_ACTIVATION_HEREDOC__"
 
-// assembleBody builds the `<shell> -lc` body and reports whether the caller's own stdin must be
-// attached. act carries the resolved per-tool login shell and the activation-wrapper argv (nil when
-// none is declared). The body carries the command and nothing else: the working directory and the
-// mirrored environment are request fields the daemon applies before the shell starts, so the login
-// profile and the wrapper's activation still run ahead of the command.
+// assembleBody builds the `bash -lc` body and reports whether the caller's own stdin must be
+// attached. act carries the activation-wrapper argv (nil when none is declared). The body carries
+// the command and nothing else: the working directory and the mirrored environment are request
+// fields the daemon applies before the shell starts, so the login profile and the wrapper's
+// activation still run ahead of the command.
 //
 //   - Command form: `<wrapper…> <quoted argv…>` — each RemoteArgv element is single-quote-escaped
 //     then joined (quoteArgv), so the remote shell re-parses the clause back to exactly the caller's
 //     argv (D191).
 //   - -s script form, no wrapper: the script verbatim.
-//   - -s script form, wrapper: `<wrapper…> <shell> -s <<'SENTINEL'\n<script>\nSENTINEL` — the wrapper
-//     wraps an inner `<shell> -s` (non-login) fed the script through a quoted heredoc, so stdin stays
+//   - -s script form, wrapper: `<wrapper…> bash -s <<'SENTINEL'\n<script>\nSENTINEL` — the wrapper
+//     wraps an inner `bash -s` (non-login) fed the script through a quoted heredoc, so stdin stays
 //     unattached and the script is passed verbatim; the trailing `\n<sentinel>` always puts the
 //     terminator on its own line regardless of whether the script ends in a newline. The inner shell
-//     token is act.Shell written LITERALLY/UNQUOTED (the login property is delivered by the outer
-//     `<shell> -lc`).
+//     token is written LITERALLY/UNQUOTED (the login property is delivered by the outer `bash -lc`).
 //
 // Each wrapper argv element is single-quote-escaped then joined (A5/V28), so an element carrying a
 // space or a metacharacter keeps its argv boundary and cannot inject shell across the
@@ -287,7 +284,7 @@ func assembleBody(d Deps, inv Invocation, act toolActivation) (body string, atta
 		if wp == "" {
 			return string(script), false, nil
 		}
-		return wp + act.Shell + " -s <<'" + heredocSentinel + "'\n" + string(script) + "\n" + heredocSentinel, false, nil
+		return wp + loginShell + " -s <<'" + heredocSentinel + "'\n" + string(script) + "\n" + heredocSentinel, false, nil
 	}
 	return wp + quoteArgv(inv.RemoteArgv), true, nil
 }
@@ -320,35 +317,34 @@ func wrapperPrefix(wrapper []string) string {
 	return strings.Join(quoted, " ") + " "
 }
 
-// defaultShell is the per-tool login shell every tool defaults to (IC-02). An entry with an
-// empty/zero-value shell normalizes to it, so every existing tool stays byte-for-byte unchanged.
-const defaultShell = "bash"
+// loginShell is the login shell EVERY tool container's command runs under. It is not negotiable and
+// not per-tool: a toolchain image that cannot supply `bash` is not a cexec target (a container with
+// no `bash` fails to start the command, exitStart).
+const loginShell = "bash"
 
-// activationEntry is the RAW per-tool object parsed from the widened tool-activation channel value
-// (IC-02) — the controller writes exactly these key spellings (`execSocket` / `shell` /
-// `skipParityChecks` / `activationWrapper`) for EVERY tool it composes a daemon into. It is NOT a
-// wire type (no codegen). Its zero value (an absent container key) carries no socket, which is what
-// makes an unknown or daemon-less container an unreachable target.
+// activationEntry is the RAW per-tool object parsed from the tool-activation channel value (IC-02) —
+// the controller writes exactly these key spellings (`execSocket` / `skipParityChecks` /
+// `activationWrapper`) for EVERY tool it composes a daemon into. It is NOT a wire type (no codegen).
+// Its zero value (an absent container key) carries no socket, which is what makes an unknown or
+// daemon-less container an unreachable target. The parse is non-strict, so a key an older composer
+// still writes is ignored rather than an error.
 type activationEntry struct {
 	ExecSocket        string   `json:"execSocket"`
-	Shell             string   `json:"shell"`
 	SkipParityChecks  bool     `json:"skipParityChecks"`
 	ActivationWrapper []string `json:"activationWrapper,omitempty"`
 }
 
-// toolActivation is the RESOLVED, defaulted per-tool activation the rest of cexec consumes: the exec
-// socket to dial, the login shell (never empty — normalized to defaultShell), the skip-parity flag,
-// and the wrapper argv (nil when none is declared).
+// toolActivation is the RESOLVED per-tool activation the rest of cexec consumes: the exec socket to
+// dial, the skip-parity flag, and the wrapper argv (nil when none is declared).
 type toolActivation struct {
 	Socket           string
-	Shell            string
 	SkipParityChecks bool
 	Wrapper          []string
 }
 
 // resolveActivation reads the activation seam and resolves the target container's activation into a
-// normalized toolActivation (D117/IC-02). A malformed activation file → a non-nil error the caller
-// maps to a setup exit (255); an empty/zero-value shell normalizes to bash.
+// toolActivation (D117/IC-02). A malformed activation file → a non-nil error the caller maps to a
+// setup exit (255).
 //
 // Three cases mean the same thing and share one message: an absent or unreadable file (ok=false), a
 // map without the container's key, and an entry carrying no exec socket. The socket IS reachability
@@ -363,11 +359,15 @@ func resolveActivation(d Deps, container string) (toolActivation, error) {
 	if err != nil {
 		return toolActivation{}, err
 	}
-	act := normalizeActivation(m[container])
-	if act.Socket == "" {
+	e := m[container]
+	if e.ExecSocket == "" {
 		return toolActivation{}, unreachableTarget(container)
 	}
-	return act, nil
+	return toolActivation{
+		Socket:           e.ExecSocket,
+		SkipParityChecks: e.SkipParityChecks,
+		Wrapper:          e.ActivationWrapper,
+	}, nil
 }
 
 // Containers lists the exec-reachable container names in this pod — the keys of the same
@@ -400,25 +400,9 @@ func unreachableTarget(container string) error {
 	return fmt.Errorf("container %q has no exec socket in this pod (only tool containers are reachable)", container)
 }
 
-// normalizeActivation applies the single, uniform defaulting to a raw activationEntry: an empty
-// shell becomes defaultShell; the socket, the skip-parity flag and the wrapper argv carry through
-// as-is (a nil wrapper stays nil).
-func normalizeActivation(e activationEntry) toolActivation {
-	shell := e.Shell
-	if shell == "" {
-		shell = defaultShell
-	}
-	return toolActivation{
-		Socket:           e.ExecSocket,
-		Shell:            shell,
-		SkipParityChecks: e.SkipParityChecks,
-		Wrapper:          e.ActivationWrapper,
-	}
-}
-
 // parseActivation parses the controller-projected activation JSON into the in-process
 // {"<container>": <activationEntry>} map (IC-02; NOT a wire type — no codegen). The per-tool value is
-// the object {execSocket, shell, skipParityChecks, activationWrapper} the controller writes for every
+// the object {execSocket, skipParityChecks, activationWrapper} the controller writes for every
 // tool. It is a pure helper so the parse/error behaviour is fakeable. An empty or 0-byte input is
 // malformed JSON and returns an error (fail loud): the controller always writes at least `{}`, so a
 // present-but-empty file is only ever a controller/mount bug (A4 / plan-review Minor-5). This is a
@@ -582,10 +566,10 @@ type preflightResult struct {
 	wrapperChecked, wrapperOK bool
 }
 
-// probeBody builds the single preflight probe body (WK-04), run under the same per-tool login shell
-// as the real command via `<shell> -lc`. It carries no environment of its own: the probe's request
-// carries HOME ALONE (not the real command's full mirror), which is all the three signals need and
-// keeps every secret-bearing mirrored value out of the diagnostic round-trip. The body emits one
+// probeBody builds the single preflight probe body (WK-04), run under the same `bash -lc` as the
+// real command. It carries no environment of its own: the probe's request carries HOME ALONE (not
+// the real command's full mirror), which is all the three signals need and keeps every
+// secret-bearing mirrored value out of the diagnostic round-trip. The body emits one
 // `CEXEC_PF <name> <status>` sentinel line per signal so cexec ignores any profile.d noise:
 //   - passwd: `getent passwd "$(id -u)"` — the env-independent shell proxy for getpwuid (the
 //     `I have no name!` case); needs no mirrored var;
@@ -684,7 +668,7 @@ func preflight(ctx context.Context, d Deps, plan ExecPlan, act toolActivation) (
 
 	out, err := d.Probe(probeCtx, ProbeRequest{
 		Socket:  plan.Socket,
-		Command: []string{act.Shell, "-lc", probeBody(argv0)},
+		Command: []string{loginShell, "-lc", probeBody(argv0)},
 		Env:     homeEnv(plan.Env),
 	})
 	if err != nil {

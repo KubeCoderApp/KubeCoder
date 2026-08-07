@@ -41,7 +41,7 @@ import (
 )
 
 // Request is the one message a client sends after connecting. Argv is the command to run (cexec
-// always assembles `<shell> -lc <body>`), Dir the working directory it starts in, and Env the
+// always assembles `bash -lc <body>`), Dir the working directory it starts in, and Env the
 // "K=V" pairs applied NATIVELY over the daemon's own container environment — never rendered into
 // shell text, which is the whole point of the transport: no mirrored value reaches the tool
 // process's argv or /proc/<pid>/cmdline.

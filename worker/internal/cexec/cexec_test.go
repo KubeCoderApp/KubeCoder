@@ -66,7 +66,7 @@ func absentActivation() ([]byte, bool) { return nil, false }
 func socketFor(container string) string { return "/run/kubecoder/exec/" + container + ".sock" }
 
 // defaultActivation is the default Activation seam: the two containers the tests target are
-// reachable tool sidecars at every other default (bash shell, no skip, no wrapper).
+// reachable tool sidecars at every other default (no skip, no wrapper).
 func defaultActivation() ([]byte, bool) {
 	return activation(map[string]activationEntry{"esp-idf": {}, "kaniko": {}})()
 }
@@ -92,7 +92,7 @@ func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 }
 
 // activation is a test helper Activation seam returning the given object-form JSON map bytes with
-// ok=true — the IC-02 per-tool object form ({execSocket, shell, skipParityChecks,
+// ok=true — the IC-02 per-tool object form ({execSocket, skipParityChecks,
 // activationWrapper}). An entry that declares no socket gets the one its container would carry, so a
 // test only spells the socket out when reachability is what it is about. Well-formed cases marshal
 // through activationEntry; the exact controller key spelling is anchored separately by
@@ -112,8 +112,7 @@ func activation(m map[string]activationEntry) func() ([]byte, bool) {
 }
 
 // wrapperActivation is a convenience for the wrapper-only tests: a single-container object entry
-// declaring just the activation-wrapper argv (shell left empty → normalizes to bash, skip-parity
-// off) — so the migrated wrapper tests keep their byte-for-byte bash bodies.
+// declaring just the activation-wrapper argv (skip-parity off).
 func wrapperActivation(container string, argv ...string) func() ([]byte, bool) {
 	return activation(map[string]activationEntry{container: {ActivationWrapper: argv}})
 }
@@ -717,7 +716,7 @@ func TestUnreachableContainerIsASetupError(t *testing.T) {
 		{"absent activation file", absentActivation},
 		{"container not in the map", activation(map[string]activationEntry{"kaniko": {}})},
 		{"entry with no exec socket", func() ([]byte, bool) {
-			return []byte(`{"esp-idf":{"shell":"bash","skipParityChecks":false}}`), true
+			return []byte(`{"esp-idf":{"skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
 		}},
 	}
 	for _, c := range cases {
@@ -858,13 +857,13 @@ func TestWatchTerminatingSignalDonePathSkipsCleanup(t *testing.T) {
 // --- TS-02: activation-map read + parse (Activation seam, parseActivation, resolveActivation) ---
 
 func TestParseActivation(t *testing.T) {
-	// present object value carrying all four fields
-	m, err := parseActivation([]byte(`{"esp-idf":{"execSocket":"/run/kubecoder/exec/esp-idf.sock","shell":"bash","skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh","--x"]}}`))
+	// present object value carrying all three fields
+	m, err := parseActivation([]byte(`{"esp-idf":{"execSocket":"/run/kubecoder/exec/esp-idf.sock","skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh","--x"]}}`))
 	if err != nil {
 		t.Fatalf("parseActivation(present) err = %v", err)
 	}
 	got := m["esp-idf"]
-	if got.ExecSocket != "/run/kubecoder/exec/esp-idf.sock" || got.Shell != "bash" || got.SkipParityChecks ||
+	if got.ExecSocket != "/run/kubecoder/exec/esp-idf.sock" || got.SkipParityChecks ||
 		!reflect.DeepEqual(got.ActivationWrapper, []string{"/opt/esp/entrypoint.sh", "--x"}) {
 		t.Errorf("parseActivation = %+v, want the esp-idf object", got)
 	}
@@ -886,29 +885,29 @@ func TestParseActivation(t *testing.T) {
 	}
 }
 
-// TS-02: resolveActivation reads the widened per-tool object value and normalizes it to a defaulted
-// toolActivation (socket/shell/skip/wrapper), with an error on every unreachable-target shape and on
-// a malformed/array value.
+// TS-02: resolveActivation reads the per-tool object value into a toolActivation
+// (socket/skip/wrapper), with an error on every unreachable-target shape and on a malformed/array
+// value.
 func TestResolveActivation(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 
-	// TS-02-01: present object with socket/shell/skip/wrapper → resolved verbatim.
+	// TS-02-01: present object with socket/skip/wrapper → resolved verbatim.
 	d.Activation = activation(map[string]activationEntry{
-		"kaniko": {ExecSocket: "/kubecoderenvtools/var/exec.sock", Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/w"}},
+		"kaniko": {ExecSocket: "/kubecoderenvtools/var/exec.sock", SkipParityChecks: true, ActivationWrapper: []string{"/w"}},
 	})
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Socket != "/kubecoderenvtools/var/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks ||
+		act.Socket != "/kubecoderenvtools/var/exec.sock" || !act.SkipParityChecks ||
 		!reflect.DeepEqual(act.Wrapper, []string{"/w"}) {
-		t.Errorf("resolveActivation(present) = (%+v, %v), want {…var/exec.sock sh true [/w]}", act, err)
+		t.Errorf("resolveActivation(present) = (%+v, %v), want {…var/exec.sock true [/w]}", act, err)
 	}
 
-	// TS-02-02: present object with an empty/zero-value shell → shell normalizes to bash (socket,
-	// skip and the nil wrapper kept).
+	// TS-02-02: an entry declaring nothing but a socket resolves to that socket, skip off and a nil
+	// wrapper — there is nothing left to default.
 	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true}})
 	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Socket != socketFor("kaniko") || act.Shell != "bash" || !act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(empty shell) = (%+v, %v), want {…kaniko.sock bash true nil}", act, err)
+		act.Socket != socketFor("kaniko") || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(socket only) = (%+v, %v), want {…kaniko.sock true nil}", act, err)
 	}
 
 	// TS-02-03: present map without the target container key → unreachable, not defaults.
@@ -1396,102 +1395,70 @@ func TestPreflightTimeoutIsAdvisory(t *testing.T) {
 	}
 }
 
-// --- TS-01: per-tool shell threading at all three sites ---
+// --- the login shell at all three assembly sites (V36) ---
 
-// TS-01-01: with an empty shell field the command form stays `bash -lc` byte-for-byte (an explicit
-// entry is present for the container, so this also proves a present entry defaults the shell to bash).
-func TestShellThreadingDefaultBash(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, _ := baseDeps(rec)
-	d.Pwd = "/work/proj"
-	d.Activation = activation(map[string]activationEntry{"esp-idf": {}})
-	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
-		t.Fatalf("Run = %d, want 0", code)
+// Every tool container's command runs under `bash -lc`, whatever the activation channel says: the
+// real command, the inner `-s` shell of the wrapper heredoc, and the preflight probe. The fixture
+// feeds a raw entry still carrying the retired `shell` key an older composer writes — the parse is
+// non-strict, so a stale key is ignored rather than honoured or rejected, which is what lets the
+// worker and composer halves of the removal land in either order.
+func TestLoginShellIsAlwaysBash(t *testing.T) {
+	staleEntry := func() ([]byte, bool) {
+		return []byte(`{"kaniko":{"execSocket":"/kubecoderenvtools/var/exec.sock","shell":"sh"}}`), true
 	}
-	want := []string{"bash", "-lc", "'idf.py' 'build'"}
-	if !reflect.DeepEqual(rec.plan.Command, want) {
-		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
-	}
-}
 
-// TS-01-02: a tool declaring shell "sh" runs the command form under `sh -lc`; the body (exports/cd/
-// command) is otherwise byte-for-byte unchanged (the shell token is literal, only Command[0] differs).
-func TestShellThreadingCommandFormSh(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, _ := baseDeps(rec)
-	d.Pwd = "/work/proj"
-	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh"}})
-	if code := Run(d, []string{"kaniko", "build.sh", "--context=/work/x"}); code != 0 {
-		t.Fatalf("Run = %d, want 0", code)
-	}
-	want := []string{"sh", "-lc", "'build.sh' '--context=/work/x'"}
-	if !reflect.DeepEqual(rec.plan.Command, want) {
-		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
-	}
-}
+	t.Run("command form", func(t *testing.T) {
+		rec := &recordedExec{}
+		d, _, _ := baseDeps(rec)
+		d.Pwd = "/work/proj"
+		d.Activation = staleEntry
+		if code := Run(d, []string{"kaniko", "build.sh", "--context=/work/x"}); code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		want := []string{"bash", "-lc", "'build.sh' '--context=/work/x'"}
+		if !reflect.DeepEqual(rec.plan.Command, want) {
+			t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
+		}
+	})
 
-// TS-01-03 / TS-01-04: the inner -s+wrapper shell token is the resolved shell, written literally and
-// unquoted (non-login). `sh` when declared; `bash` (byte-for-byte with today) by default.
-func TestShellThreadingInnerScriptShell(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		entry activationEntry
-		shell string
-	}{
-		{"sh declared", activationEntry{Shell: "sh", ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}, "sh"},
-		{"bash default", activationEntry{ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}, "bash"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			rec := &recordedExec{}
-			d, _, _ := baseDeps(rec)
-			d.Pwd = "/work/proj"
-			d.Stdin = strings.NewReader("echo hi\nidf.py build\n")
-			d.Activation = activation(map[string]activationEntry{"esp-idf": c.entry})
-			if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
-				t.Fatalf("Run = %d, want 0", code)
-			}
-			body := bodyOfShell(t, rec.plan, c.shell)
-			want := "'/opt/esp/entrypoint.sh' " + c.shell + " -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
-			if body != want {
-				t.Errorf("body = %q\nwant %q", body, want)
-			}
-		})
-	}
-}
+	// The inner `-s` shell of the wrapper heredoc is `bash` too, written literally and unquoted
+	// (non-login — the login property is the outer `bash -lc`).
+	t.Run("inner script shell", func(t *testing.T) {
+		rec := &recordedExec{}
+		d, _, _ := baseDeps(rec)
+		d.Pwd = "/work/proj"
+		d.Stdin = strings.NewReader("echo hi\nidf.py build\n")
+		d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
+		if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		want := "'/opt/esp/entrypoint.sh' bash -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
+		if body := bodyOf(t, rec.plan); body != want {
+			t.Errorf("body = %q\nwant %q", body, want)
+		}
+	})
 
-// TS-01-05 / TS-01-06: the preflight probe runs under the resolved shell too — `sh` when declared,
-// `bash` by default; the probe body content is unchanged.
-func TestShellThreadingProbeCommand(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		entry activationEntry
-		shell string
-	}{
-		{"sh declared", activationEntry{Shell: "sh"}, "sh"},
-		{"bash default", activationEntry{}, "bash"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\n"}
-			rec := &recordedExec{}
-			d, _, _ := baseDeps(rec)
-			d.Probe = rp.run
-			d.Activation = activation(map[string]activationEntry{"kaniko": c.entry})
-			if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
-				t.Fatalf("Run = %d, want 0", code)
-			}
-			if !rp.called {
-				t.Fatal("probe seam was not called")
-			}
-			if len(rp.req.Command) != 3 || rp.req.Command[0] != c.shell || rp.req.Command[1] != "-lc" {
-				t.Errorf("probe Command = %v, want [%s -lc <body>]", rp.req.Command, c.shell)
-			}
-			// probe body is unchanged (the passwd + home sentinels are still emitted).
-			body := rp.req.Command[2]
-			if !strings.Contains(body, "CEXEC_PF passwd") || !strings.Contains(body, "CEXEC_PF home") {
-				t.Errorf("probe body = %q, want the unchanged passwd + home checks", body)
-			}
-		})
-	}
+	t.Run("preflight probe", func(t *testing.T) {
+		rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\n"}
+		rec := &recordedExec{}
+		d, _, _ := baseDeps(rec)
+		d.Probe = rp.run
+		d.Activation = staleEntry
+		if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		if !rp.called {
+			t.Fatal("probe seam was not called")
+		}
+		if len(rp.req.Command) != 3 || rp.req.Command[0] != "bash" || rp.req.Command[1] != "-lc" {
+			t.Errorf("probe Command = %v, want [bash -lc <body>]", rp.req.Command)
+		}
+		// The probe body itself is unchanged (the passwd + home sentinels are still emitted).
+		body := rp.req.Command[2]
+		if !strings.Contains(body, "CEXEC_PF passwd") || !strings.Contains(body, "CEXEC_PF home") {
+			t.Errorf("probe body = %q, want the unchanged passwd + home checks", body)
+		}
+	})
 }
 
 // --- TS-03: skip-parity via Run (Probe seam integration) ---
@@ -1503,7 +1470,7 @@ func TestRunSkipParitySuppressesWarnings(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, errb := baseDeps(rec)
 	d.Probe = rp.run
-	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true}})
+	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true}})
 	if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -1526,7 +1493,7 @@ func TestRunNonSkipParityStillWarns(t *testing.T) {
 	d.Probe = func(context.Context, ProbeRequest) (string, error) {
 		return "CEXEC_PF passwd missing\nCEXEC_PF home bad\n", nil
 	}
-	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: false}})
+	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: false}})
 	if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -1539,7 +1506,7 @@ func TestRunNonSkipParityStillWarns(t *testing.T) {
 func TestRunSkipParityProbeFailureStillAdvises(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, errb := baseDeps(rec)
-	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
+	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
 	d.Probe = func(context.Context, ProbeRequest) (string, error) {
 		return "", fmt.Errorf("dial tcp: connection refused")
 	}
@@ -1559,7 +1526,7 @@ func TestRunSkipParityProbeFailureStillAdvises(t *testing.T) {
 func TestRunSkipParityWrapperHardErrorFires(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, errb := baseDeps(rec)
-	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
+	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
 	d.Probe = func(context.Context, ProbeRequest) (string, error) {
 		return "CEXEC_PF passwd missing\nCEXEC_PF home bad\nCEXEC_PF wrapper missing\n", nil
 	}
@@ -1579,8 +1546,8 @@ func TestRunSkipParityWrapperHardErrorFires(t *testing.T) {
 
 // --- TS-04: IC-02 exact-key-spelling anchor (verbatim JSON literals) ---
 
-// TS-04-01/02: cexec reads the EXACT controller key spellings execSocket / shell / skipParityChecks
-// / activationWrapper — proven by feeding resolveActivation raw JSON literals (NOT a Go-struct
+// TS-04-01/02: cexec reads the EXACT controller key spellings execSocket / skipParityChecks /
+// activationWrapper — proven by feeding resolveActivation raw JSON literals (NOT a Go-struct
 // marshal, which would hide a key-spelling drift). This is the joined-contract anchor for the
 // off-wire IC-02 pair whose producer (controller) lives in a different module, and `execSocket` is
 // the load-bearing member: misspell it and every container is unreachable.
@@ -1588,45 +1555,38 @@ func TestActivationKeySpellingAnchor(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 
-	// TS-04-01: the `execSocket` + `shell` + `skipParityChecks` keys — the isolated build tool's
-	// shape. Its socket value is the DEV-side client path (the controller mounts that tool's own
-	// emptyDir at /kubecoderenvtools/var in the tool and here in the client), which is what the
-	// channel carries; the path itself is opaque to cexec.
+	// TS-04-01: the `execSocket` + `skipParityChecks` keys, on a tool whose socket value is the
+	// DEV-side client path (the controller mounts that tool's own emptyDir at /kubecoderenvtools/var
+	// in the tool and here in the client), which is what the channel carries; the path itself is
+	// opaque to cexec.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"kaniko":{"execSocket":"/run/kubecoder-exec/kaniko/exec.sock","shell":"sh","skipParityChecks":true}}`), true
+		return []byte(`{"builder":{"execSocket":"/run/kubecoder-exec/builder/exec.sock","skipParityChecks":true}}`), true
 	}
-	if act, err := resolveActivation(d, "kaniko"); err != nil ||
-		act.Socket != "/run/kubecoder-exec/kaniko/exec.sock" || act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
-		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {…kaniko/exec.sock sh true nil} — exact keys execSocket/shell/skipParityChecks", act, err)
+	if act, err := resolveActivation(d, "builder"); err != nil ||
+		act.Socket != "/run/kubecoder-exec/builder/exec.sock" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(builder literal) = (%+v, %v), want {…builder/exec.sock true nil} — exact keys execSocket/skipParityChecks", act, err)
 	}
 
 	// TS-04-02: the `activationWrapper` key, on a parity sidecar's socket path — the shared
 	// /run/user/<uid> runtime emptyDir both ends mount at the same path, so one string serves both.
 	d.Activation = func() ([]byte, bool) {
-		return []byte(`{"esp-idf":{"execSocket":"/run/user/1000/cexec-esp-idf.sock","shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
+		return []byte(`{"esp-idf":{"execSocket":"/run/user/1000/cexec-esp-idf.sock","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
 	}
 	if act, err := resolveActivation(d, "esp-idf"); err != nil ||
-		act.Socket != "/run/user/1000/cexec-esp-idf.sock" || act.Shell != "bash" || act.SkipParityChecks ||
+		act.Socket != "/run/user/1000/cexec-esp-idf.sock" || act.SkipParityChecks ||
 		!reflect.DeepEqual(act.Wrapper, []string{"/opt/esp/entrypoint.sh"}) {
-		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {…esp-idf.sock bash false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
+		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {…esp-idf.sock false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
 	}
 }
 
 // --- helpers ---
 
-// bodyOf extracts the `bash -lc` body (the third Command element) from a plan, asserting the default
-// bash shell — the byte-for-byte parity guard every existing no-wrapper/bash test relies on.
+// bodyOf extracts the `bash -lc` body (the third Command element) from a plan, asserting the
+// invariable `bash -lc` form every test relies on.
 func bodyOf(t *testing.T, plan ExecPlan) string {
 	t.Helper()
-	return bodyOfShell(t, plan, "bash")
-}
-
-// bodyOfShell extracts the `<shell> -lc` body (the third Command element) from a plan, asserting the
-// resolved per-tool login shell and the -lc form.
-func bodyOfShell(t *testing.T, plan ExecPlan, shell string) string {
-	t.Helper()
-	if len(plan.Command) != 3 || plan.Command[0] != shell || plan.Command[1] != "-lc" {
-		t.Fatalf("plan.Command = %v, want [%s -lc <body>]", plan.Command, shell)
+	if len(plan.Command) != 3 || plan.Command[0] != "bash" || plan.Command[1] != "-lc" {
+		t.Fatalf("plan.Command = %v, want [bash -lc <body>]", plan.Command)
 	}
 	return plan.Command[2]
 }

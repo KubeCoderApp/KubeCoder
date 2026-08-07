@@ -269,7 +269,7 @@ func TestCompletionAgainstHungDaemonIsBoundedAndSilent(t *testing.T) {
 // The cexec completion fixture: three tool sidecars, deliberately NOT in sorted order in the file, so
 // the assertion pins the sort rather than the JSON's key order. `postgres` is absent on purpose — a
 // service sidecar has no activation entry and is therefore never offered.
-const cexecActivationFixture = `{"kaniko":{"execSocket":"/run/kaniko.sock","shell":"sh"},` +
+const cexecActivationFixture = `{"kaniko":{"execSocket":"/run/kaniko.sock"},` +
 	`"frontend":{"execSocket":"/run/frontend.sock"},"go":{"execSocket":"/run/go.sock"}}`
 
 // stubActivation points cexecDeps at a fixture activation file (ok=false is the absent/unreadable

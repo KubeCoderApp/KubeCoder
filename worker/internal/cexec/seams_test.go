@@ -90,9 +90,9 @@ func (p *pipedTransport) exec(t *testing.T) func(ExecPlan) (execsock.Status, err
 	}
 }
 
-// realDeps wires Run onto a real daemon: the target is reachable through the socket, runs `sh`, and
-// declares skip-parity so the REAL preflight probe (also a real round-trip over the same socket)
-// stays quiet about the sandbox's own passwd/HOME shape. Pwd/Home default to a real temp dir rather
+// realDeps wires Run onto a real daemon: the target is reachable through the socket and declares
+// skip-parity so the REAL preflight probe (also a real round-trip over the same socket) stays quiet
+// about the sandbox's own passwd/HOME shape. Pwd/Home default to a real temp dir rather
 // than an assumed-to-exist absolute path, so a caller that forgets to override them still gets a
 // directory the exec daemon can actually chdir into; callers that need a specific (or deliberately
 // missing) directory still set d.Pwd/d.Home themselves afterward.
@@ -111,7 +111,7 @@ func realDeps(t *testing.T, socket string, exec func(ExecPlan) (execsock.Status,
 		Env:        map[string]string{},
 		Pwd:        dir,
 		Home:       dir,
-		Activation: activation(map[string]activationEntry{"tool": {ExecSocket: socket, Shell: "sh", SkipParityChecks: true}}),
+		Activation: activation(map[string]activationEntry{"tool": {ExecSocket: socket, SkipParityChecks: true}}),
 		Probe:      probeExec,
 		Exec:       exec,
 	}, &errb
@@ -430,5 +430,117 @@ func TestProbeExecDeadlineKillsTheProbe(t *testing.T) {
 		killed = true
 	case <-time.After(probeWedgeBound):
 		t.Fatalf("the wedged command still held its fifo open %s after the deadline — closing the session must kill its process group", probeWedgeBound)
+	}
+}
+
+// --- the assembled `bash -lc` body against a REAL login shell ---
+//
+// These drive Run over the real transport onto a real `bash -lc`, so the body assembleBody produces
+// is re-parsed by the shell it is written for rather than only compared as a string. Quoting and
+// heredoc grammar are the class of bug a string comparison cannot catch: an expectation and the
+// builder can agree on a body no shell reads the way either of them meant.
+
+// D191, against a real login shell: an argument carrying a space, a single quote, shell
+// metacharacters and a `$VAR` reference is re-parsed back into ONE literal argv word — no
+// re-splitting, no expansion. `printf %s` echoes its argument, so what lands on stdout IS the argv
+// word the remote command received.
+func TestRealShellArgvRoundTrip(t *testing.T) {
+	const hostile = `a b'c && rm $(id) $HOME`
+
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
+
+	if code := Run(d, []string{"tool", "printf", "%s", hostile}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if tr.stdout.String() != hostile {
+		t.Errorf("stdout = %q, want the hostile argument as ONE literal argv word: %q", tr.stdout.String(), hostile)
+	}
+}
+
+// The -s form's body is the script VERBATIM, and a real login shell runs it as such: multiple lines,
+// the request's working directory in place before the first one.
+func TestRealShellScriptForm(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
+	d.Pwd, d.Home = dir, dir
+	d.Stdin = strings.NewReader("echo S_LINE_OK pwd=$(pwd)\necho SECOND_LINE\n")
+
+	if code := Run(d, []string{"tool", "-s"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if want := "S_LINE_OK pwd=" + dir + "\nSECOND_LINE\n"; tr.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", tr.stdout.String(), want)
+	}
+}
+
+// The wrapper + -s heredoc form, run for real: the wrapper executes first, then the inner
+// non-login `bash -s` reads the quoted heredoc and runs the script. The single-quoted heredoc is
+// what keeps the script verbatim — the `$(id)` below would otherwise be expanded on the way in.
+func TestRealShellWrapperScriptForm(t *testing.T) {
+	wrapper := filepath.Join(t.TempDir(), "wrap.sh")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\necho WRAP_PRE\nexec \"$@\"\n"), 0o755); err != nil {
+		t.Fatalf("writing the wrapper: %v", err)
+	}
+
+	socket := daemonOn(t)
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, socket, tr.exec(t))
+	d.Activation = activation(map[string]activationEntry{
+		"tool": {ExecSocket: socket, SkipParityChecks: true, ActivationWrapper: []string{wrapper}},
+	})
+	d.Stdin = strings.NewReader("echo HEREDOC_OK '$(id)'\n")
+
+	if code := Run(d, []string{"tool", "-s"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if want := "WRAP_PRE\nHEREDOC_OK $(id)\n"; tr.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q — the wrapper first, then the verbatim heredoc script", tr.stdout.String(), want)
+	}
+}
+
+// `-lc` is load-bearing, and this is the half no string comparison can reach: the login profile is
+// sourced OVER the natively-applied environment, so the PATH the profile establishes resolves the
+// command and a name the profile assigns beats the mirror's value for it. That ordering is the
+// outcome PATH's place on the mirror's denylist exists for — the tool image's own login-shell PATH
+// must win. The staged .profile RESETS PATH first (mirroring a Debian /etc/profile) and then
+// prepends the stub's directory, which is on no ambient PATH, so the stub is resolvable ONLY
+// through the profile.
+func TestRealShellLoginProfileWinsOverTheNativeEnvironment(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\necho \"STUB_OK layer=$CEXEC_LAYER mirrored=$CEXEC_MIRRORED\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "stub-tool"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("writing the stub tool: %v", err)
+	}
+	// binDir is single-quoted so a TMPDIR carrying a space or a metacharacter cannot misparse the
+	// line; $PATH stays outside the quotes so it still expands.
+	profile := "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n" +
+		"PATH='" + binDir + "':$PATH\nexport PATH\n" +
+		"CEXEC_LAYER=profile\nexport CEXEC_LAYER\n"
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte(profile), 0o644); err != nil {
+		t.Fatalf("writing .profile: %v", err)
+	}
+
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, daemonOn(t), tr.exec(t))
+	d.Pwd, d.Home = home, home
+	// HOME points the login shell at the staged profile. CEXEC_LAYER is the contested name — the
+	// profile assigns it too — and CEXEC_MIRRORED is the uncontested one the profile never mentions.
+	d.Env = map[string]string{"HOME": home, "CEXEC_LAYER": "mirror", "CEXEC_MIRRORED": "crossed"}
+
+	if code := Run(d, []string{"tool", "stub-tool"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 — the profile's PATH must resolve the command (stderr %q)", code, errb.String())
+	}
+	if want := "STUB_OK layer=profile mirrored=crossed\n"; tr.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q — the profile wins the name it assigns, the mirror keeps the rest", tr.stdout.String(), want)
 	}
 }

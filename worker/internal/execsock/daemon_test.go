@@ -117,7 +117,7 @@ func run(t *testing.T, path string, cmd Command, stdin string) result {
 	return result{stdout: string(out), stderr: string(errOut), status: st}
 }
 
-// shell runs a shell body through the daemon. cexec assembles `<shell> -lc <body>`; the tests use
+// shell runs a shell body through the daemon. cexec assembles `bash -lc <body>`; the tests use
 // `-c` so a login profile cannot colour what is being asserted.
 func shell(t *testing.T, path, body string) result {
 	t.Helper()
