@@ -30,7 +30,6 @@ from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService, open_response_stream
-from .shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .sync_service import SyncService
@@ -76,8 +75,6 @@ class ControllerContext:
     recovery_loop: RecoveryLoop
     upgrade_roll: UpgradeRollService
     repo_cleanup_service: RepoCleanupService
-    shared_repo_gc: SharedRepoGCService
-    shared_repo_gc_loop: SharedRepoGCLoop
     tunnel_reservations: TunnelReservationService
     tunnel_reservation_loop: TunnelReservationLoop
     env_service: EnvironmentService | None = None
@@ -295,16 +292,13 @@ def build_context(
         deployment_id=settings.deployment_id,
     )
 
-    # 058 — the operator-driven dead-weight cleanup action (EP-01) + the weekly shared-repo GC
-    # (due-based, wired as a startup kick + periodic daemon in the app lifespan, like recovery).
+    # 058 — the operator-driven dead-weight cleanup action (EP-01).
     repo_cleanup_service = RepoCleanupService(
         metadata_store=metadata_store,
         store=store,
         storage=storage,
         detector=detector,
     )
-    shared_repo_gc = SharedRepoGCService(storage, git)
-    shared_repo_gc_loop = SharedRepoGCLoop(shared_repo_gc)
 
     return ControllerContext(
         settings=settings,
@@ -323,8 +317,6 @@ def build_context(
         recovery_loop=recovery_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
-        shared_repo_gc=shared_repo_gc,
-        shared_repo_gc_loop=shared_repo_gc_loop,
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
         env_service=env_service,

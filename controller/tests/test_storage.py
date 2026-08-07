@@ -478,24 +478,6 @@ def test_remove_env_leaves_shared_clone_parent_and_sibling(tmp_path: Path) -> No
     assert (tmp_path / "proj" / "envs" / "b4c5d6").is_dir()  # the sibling env survives
 
 
-def test_iter_all_shared_clones(tmp_path: Path) -> None:
-    # TS-03-05: yields each <slug>/repos/<repo-slug> holding .git across projects; skips system/
-    # and a repos/ child without .git.
-    mgr = _manager(tmp_path)
-    a = mgr.shared_repo_dir("proja-a1b2c3", "repo-one")
-    b = mgr.shared_repo_dir("projb-b4c5d6", "repo-two")
-    (a / ".git").mkdir(parents=True)
-    (b / ".git").mkdir(parents=True)
-    # a repos/ child that is NOT a git checkout → skipped
-    (mgr.shared_repos_root("proja-a1b2c3") / "not-a-clone").mkdir(parents=True)
-    # a system/ dir must never be walked
-    (tmp_path / "system" / "home").mkdir(parents=True)
-
-    clones = set(mgr.iter_all_shared_clones())
-
-    assert clones == {a, b}
-
-
 def test_remove_shadowed_copy_deletes_only_the_target(tmp_path: Path) -> None:
     # TS-03-06 (shadowed): remove_shadowed_copy deletes only work/<location>, leaving siblings.
     mgr = _manager(tmp_path)

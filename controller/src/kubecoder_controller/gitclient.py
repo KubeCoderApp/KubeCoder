@@ -136,23 +136,6 @@ class GitClient:
         logger.info("cloned %s into %s", url, dest)
         return True
 
-    def disable_auto_gc(self, dest: Path) -> None:
-        """Set the clone's LOCAL ``gc.auto=0`` (``git -C <dest> config gc.auto 0``) so in-pod git
-        never auto-GCs a shared clone under concurrent multi-env access (CT-14). Run once at clone
-        time; the controller GCs the shared clones weekly instead (:mod:`shared_repo_gc`)."""
-        self._run(["git", "-C", str(dest), "config", "gc.auto", "0"])
-        logger.info("disabled auto-gc on shared clone %s", dest)
-
-    def gc(self, dest: Path) -> None:
-        """Run ``git gc`` on a shared clone (``dest`` is an absolute path).
-
-        The controller runs as root over a ``home_uid``-owned clone, so a bare ``git gc`` fails
-        with 'detected dubious ownership' (probe-confirmed). ``-c safe.directory=<abs clone path>``
-        — scoped to the EXACT path, NOT ``'*'`` — suppresses that refusal (REQ-GC-OWN)."""
-        abs_dest = str(dest)
-        self._run(["git", "-c", f"safe.directory={abs_dest}", "-C", abs_dest, "gc"])
-        logger.info("ran git gc on shared clone %s", abs_dest)
-
     def checkout(self, dest: Path, ref: str) -> None:
         """Switch an existing clone to ``ref`` (no fetch/pull — D045). Used to follow a
         default-branch *redirection* manifest (``ref:``) to the repo's real working branch:

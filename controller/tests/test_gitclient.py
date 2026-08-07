@@ -86,30 +86,6 @@ def test_repo_slug_dedups_by_url_independent_of_mount_path() -> None:
     )
 
 
-# --- shared-repo gc helpers (slice 058, Task 7 / REQ-GC-OWN) ----------------------------
-
-
-def test_disable_auto_gc_sets_local_gc_auto_zero(tmp_path: Path) -> None:
-    # TS-02-04: argv 'git -C <dest> config gc.auto 0' (probe-verified to set local gc.auto=0).
-    rec = Recorder()
-    dest = tmp_path / "clone"
-    GitClient("tok", run=rec).disable_auto_gc(dest)
-    assert rec.cmds == [["git", "-C", str(dest), "config", "gc.auto", "0"]]
-
-
-def test_gc_scopes_safe_directory_to_the_exact_clone_path(tmp_path: Path) -> None:
-    # TS-02-05: argv 'git -c safe.directory=<abs dest> -C <dest> gc' — the dubious-ownership
-    # mitigation is scoped to the EXACT path, NOT '*' (probe-verified).
-    rec = Recorder()
-    dest = tmp_path / "clone"
-    GitClient("tok", run=rec).gc(dest)
-    assert rec.cmds == [
-        ["git", "-c", f"safe.directory={dest}", "-C", str(dest), "gc"]
-    ]
-    # never the wildcard scope
-    assert "safe.directory=*" not in rec.cmds[0]
-
-
 def test_clone_injects_token_then_resets_remote(tmp_path: Path) -> None:
     rec = Recorder()
     git = GitClient("secret-token", run=rec)

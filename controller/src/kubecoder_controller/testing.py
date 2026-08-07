@@ -718,16 +718,12 @@ class DeferredExecutor:
 
 
 class RecordingGit:
-    """A :class:`GitClient`-shaped stub that records clone/checkout/sync/gc requests without
+    """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
     touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
     last-segment is in ``absent`` is treated as a missing checkout → cloned (recorded in
     ``syncs``, returns True); every other target is a present checkout, left untouched and
     returning False (no record). With no ``absent`` set every target is present, so a plain
     sync clones nothing — the present-primary-plus-extras common case.
-
-    ``disable_auto_gc``/``gc`` record their targets (in ``gc_disabled``/``gcs``) so a test can
-    assert the shared-repo lifecycle (gc.auto=0 at clone; weekly ``git gc``) at the runner seam
-    without shelling real git (slice 058).
 
     ``materialize=True`` makes ``clone_if_absent`` model true clone-if-absent semantics — it
     creates ``dest/.git`` and returns False when the checkout is already present (used by the
@@ -741,9 +737,6 @@ class RecordingGit:
         self.checkouts: list[tuple[str, str]] = []
         # The (url, dest, ref) of every sync_repo target that was cloned (absent on disk).
         self.syncs: list[tuple[str, str, str | None]] = []
-        # The dests passed to disable_auto_gc / gc (slice 058, shared-repo GC).
-        self.gc_disabled: list[str] = []
-        self.gcs: list[str] = []
         self._absent = absent or set()
         self._materialize = materialize
 
@@ -764,12 +757,6 @@ class RecordingGit:
             return False  # present checkout — light touch, never pulled (D045/D090)
         self.syncs.append((url, str(dest), ref))
         return True
-
-    def disable_auto_gc(self, dest: Any) -> None:
-        self.gc_disabled.append(str(dest))
-
-    def gc(self, dest: Any) -> None:
-        self.gcs.append(str(dest))
 
 
 class RecordingReclaimClient:
@@ -845,7 +832,6 @@ def make_context(
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService, open_response_stream
-    from kubecoder_controller.shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
@@ -1014,15 +1000,13 @@ def make_context(
         deployment_id=settings.deployment_id,
     )
 
-    # 058 — the dead-weight cleanup action (EP-01) + the weekly shared-repo GC.
+    # 058 — the dead-weight cleanup action (EP-01).
     repo_cleanup_service = RepoCleanupService(
         metadata_store=metadata_store,
         store=store,
         storage=storage,
         detector=detector,
     )
-    shared_repo_gc = SharedRepoGCService(storage, git_client)
-    shared_repo_gc_loop = SharedRepoGCLoop(shared_repo_gc)
 
     return ControllerContext(
         settings=settings,
@@ -1041,8 +1025,6 @@ def make_context(
         recovery_loop=recovery_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
-        shared_repo_gc=shared_repo_gc,
-        shared_repo_gc_loop=shared_repo_gc_loop,
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
         env_service=env_service,

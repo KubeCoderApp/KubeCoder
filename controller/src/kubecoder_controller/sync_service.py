@@ -245,8 +245,8 @@ class SyncService:
 
         A ``shared`` extra clones ONCE into the project pool ``<slug>/repos/<repo-slug>`` (NOT
         work/) — deduped by the url-derived slug (D122) — reported keyed by its ``/work`` MOUNT path
-        (D7, exactly like a non-shared extra); a fresh shared clone gets gc.auto=0 + a recursive
-        chown to the env uid (it lives outside work/, so chown_env_work never reaches it, m3)."""
+        (D7, exactly like a non-shared extra); a fresh shared clone gets a recursive chown to the
+        env uid (it lives outside work/, so chown_env_work never reaches it, m3)."""
         work_root = self._storage.work_dir(env_id)
         primary_path = repo_checkout_dir(work_root, repo).name
         # primary + non-shared extras land under work/<path>; shared extras route to the pool below.
@@ -270,7 +270,6 @@ class SyncService:
             slug = repo_slug(extra.url)
             dest = self._storage.shared_repo_dir(env_id, slug)
             if self._git.sync_repo(extra.url, dest, extra.ref):
-                self._git.disable_auto_gc(dest)
                 self._storage.chown_shared_repo(env_id, slug)
                 # Keyed by the /work mount path (D7), like a non-shared extra; a present clone is
                 # omitted (light touch).

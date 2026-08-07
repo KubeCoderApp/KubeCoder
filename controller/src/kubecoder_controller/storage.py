@@ -41,11 +41,10 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from collections.abc import Iterator
 from pathlib import Path
 
 from . import layout
-from .config import SYSTEM_SUBDIR, ControllerConfig
+from .config import ControllerConfig
 from .metadata import METADATA_FILENAME
 from .podcomposer import SIDECARS_SUBDIR
 
@@ -107,22 +106,6 @@ class StorageManager:
             logger.warning(
                 "chown of shared clone %s to uid %d failed: %s", clone, uid, exc
             )
-
-    def iter_all_shared_clones(self) -> Iterator[Path]:
-        """Every shared clone on the share: for each non-``system`` pool-root ``<slug>/`` dir, each
-        ``repos/<repo-slug>`` child holding a ``.git`` dir. Skips ``system/`` and any ``repos/``
-        child that is not a git checkout. The GC pass iterates this (slice 058, Task 7)."""
-        if not self._root.is_dir():
-            return
-        for project in sorted(self._root.iterdir()):
-            if not project.is_dir() or project.name == SYSTEM_SUBDIR:
-                continue
-            repos = project / layout.REPOS_SUBDIR
-            if not repos.is_dir():
-                continue
-            for clone in sorted(repos.iterdir()):
-                if clone.is_dir() and (clone / ".git").is_dir():
-                    yield clone
 
     def remove_shadowed_copy(self, env_id: str, location: str) -> None:
         """Delete a shadowed checkout at ``<slug>/envs/<hash>/work/<location>`` (EP-01).

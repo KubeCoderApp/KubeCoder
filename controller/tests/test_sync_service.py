@@ -1085,21 +1085,24 @@ def test_sync_clones_absent_shared_repo_into_pool(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-07-01 (sync side): a shared repo present in both running + on-disk (no delta) but whose
-    # clone is absent → cloned into <slug>/repos/<repo-slug> with disable_auto_gc, reported keyed by
-    # its /work MOUNT path (D7).
+    # clone is absent → cloned into <slug>/repos/<repo-slug> and chowned to the env uid, reported
+    # keyed by its /work MOUNT path (D7).
     both = copy.deepcopy(SAMPLE_MANIFEST)
     both["repos"] = [_SHARED]
     git = RecordingGit(absent={"netide-thing"})  # the shared clone dir is missing → cloned
     context, core = _make_running(
         config, settings, metadata_store, on_disk=both, running_manifest=both, git=git
     )
-    shared_dest = str(context.sync_service._storage.shared_repo_dir(ENV_ID, "netide-thing"))
+    storage = context.sync_service._storage
+    shared_dest = str(storage.shared_repo_dir(ENV_ID, "netide-thing"))
+    chowned: list[str] = []
+    storage.chown_shared_repo = lambda _env_id, slug: chowned.append(slug)  # type: ignore[method-assign]
 
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
     assert result.restart_reason is None  # same shared set on both sides → no restart
     assert shared_dest in [d for _u, d, _r in git.syncs]  # cloned into the pool
-    assert git.gc_disabled == [shared_dest]  # gc.auto=0 on the fresh shared clone
+    assert chowned == ["netide-thing"]  # the fresh shared clone was handed to the env uid
     # reported keyed by the /work mount path, not the repo-slug
     assert [r.path for r in result.repos if r.outcome == RepoSyncOutcome.cloned] == ["libs/thing"]
 

@@ -116,11 +116,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         # pre-warm pass can't mass-error healthy running envs.
         await anyio.to_thread.run_sync(context.recovery.recover_stuck)
         context.recovery_loop.start()
-        # 058 — the weekly shared-repo GC: a one-shot startup due-check kick (after the watch warms,
-        # so the share is mounted) then the periodic daemon, mirroring recovery. The due-based
-        # marker makes the kick a no-op for any clone GC'd within the week (Q6).
-        await anyio.to_thread.run_sync(context.shared_repo_gc.run_gc_pass)
-        context.shared_repo_gc_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
@@ -155,7 +150,6 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.watch.stop()
             context.recovery_loop.stop()
             context.tunnel_reservation_loop.stop()
-            context.shared_repo_gc_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
             if context.emitter is not None:

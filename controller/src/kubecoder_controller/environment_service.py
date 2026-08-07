@@ -420,13 +420,12 @@ class EnvironmentService:
                         # A shared repo clones ONCE into the project pool at
                         # <slug>/repos/<repo-slug> (NOT this env's work/), deduped by the
                         # url-derived slug (D122). Clone-if-absent is preserved, so a second env of
-                        # the project (or a re-bring-up) is a no-op. A fresh clone gets gc.auto=0
-                        # (in-pod auto-gc off) + a recursive chown to the env uid (it lives outside
-                        # work/, so chown_env_work never reaches it).
+                        # the project (or a re-bring-up) is a no-op. A fresh clone gets a recursive
+                        # chown to the env uid (it lives outside work/, so chown_env_work never
+                        # reaches it).
                         slug = repo_slug(extra.url)
                         dest = self._storage.shared_repo_dir(env_id, slug)
                         if self._git.clone_if_absent(extra.url, dest, ref=extra.ref):
-                            self._git.disable_auto_gc(dest)
                             self._storage.chown_shared_repo(env_id, slug)
                     else:
                         self._git.clone_if_absent(

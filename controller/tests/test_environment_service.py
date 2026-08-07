@@ -95,9 +95,6 @@ class WritingGit:
     ) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
-        # The dests passed to disable_auto_gc / gc (slice 058 shared-repo lifecycle).
-        self.gc_disabled: list[str] = []
-        self.gcs: list[str] = []
         self._manifest = primary_manifest
         self._checkout_manifest = checkout_manifest
         self._fail = fail
@@ -123,12 +120,6 @@ class WritingGit:
         self.checkouts.append((str(dest), ref))
         if self._checkout_manifest is not None:
             _write_manifest(dest, self._checkout_manifest)
-
-    def disable_auto_gc(self, dest: Any) -> None:
-        self.gc_disabled.append(str(dest))
-
-    def gc(self, dest: Any) -> None:
-        self.gcs.append(str(dest))
 
 
 class Harness:
@@ -2014,10 +2005,12 @@ _ORDINARY_EXTRA = {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}
 
 def test_bring_up_routes_shared_to_repos_and_ordinary_to_work(tmp_path: Path) -> None:
     # TS-07-01 (CT-01/CT-06/RE-01): a shared extra clones into <slug>/repos/<repo-slug> (NOT work/)
-    # with disable_auto_gc; an ordinary extra still clones into work/<path>.
+    # and is chowned to the env uid; an ordinary extra still clones into work/<path>.
     manifest = {"cwd": "DesignAssistant", "repos": [_SHARED_EXTRA, _ORDINARY_EXTRA]}
     git = WritingGit(manifest)
     h = _harness(tmp_path, git=git)
+    chowned: list[str] = []
+    h.storage.chown_shared_repo = lambda _env_id, slug: chowned.append(slug)  # type: ignore[method-assign]
 
     env = h.service.create(REPO)
     env_id = env.env_id
@@ -2030,8 +2023,8 @@ def test_bring_up_routes_shared_to_repos_and_ordinary_to_work(tmp_path: Path) ->
     assert ordinary_dest in cloned_dests  # ordinary → work/
     # the shared clone is NOT under this env's work/
     assert str(storage.work_dir(env_id)) not in shared_dest
-    # gc.auto=0 was set on the fresh shared clone (CT-14), never on the ordinary work clone
-    assert git.gc_disabled == [shared_dest]
+    # the fresh shared clone was handed to the env uid (chown_env_work never reaches repos/)
+    assert chowned == ["netide-thing"]
     # no error recorded
     assert h.store.get(env_id).status != EnvStatus.error
 
