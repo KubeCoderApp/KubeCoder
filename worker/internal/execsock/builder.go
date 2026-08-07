@@ -26,11 +26,14 @@ const (
 	// defaultDockerfile is kaniko's own default for --dockerfile: a BARE name, resolved against the
 	// process cwd, which is exactly why the rewrite below is unconditional.
 	defaultDockerfile = "Dockerfile"
-	// kanikoDirEnv relocates kaniko's whole working directory: checkKanikoDir copies kanikoRoot to the
-	// named path and then removes kanikoRoot (cmd/executor/cmd/root.go:298-320). A build that set it
-	// would leave its residue outside the swept root and take the executor with it, so it is the one
-	// variable a request may not carry.
-	kanikoDirEnv = "KANIKO_DIR"
+	// kanikoDirEnv and kanikoDirFlag are the two spellings of one relocation: checkKanikoDir copies
+	// kanikoRoot to the named path and then removes kanikoRoot (cmd/executor/cmd/root.go:298-320), so a
+	// build that asks for it leaves its residue outside the swept root and takes the executor with it —
+	// every later build on this daemon then finds neither. The flag takes precedence over the variable,
+	// and the client passes flags through byte-identical by design, so refusing one spelling and not
+	// the other would leave the sweep's guarantee resting on client goodwill.
+	kanikoDirEnv  = "KANIKO_DIR"
+	kanikoDirFlag = "--kaniko-dir"
 )
 
 // Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
@@ -92,6 +95,11 @@ func (b *Builder) prepare(req *Request) *failure {
 	for _, kv := range req.Env {
 		if name, _, ok := strings.Cut(kv, "="); ok && name == kanikoDirEnv {
 			return failf(FailSetup, "a build request cannot set %s: it moves kaniko's directory out from under the sweep", kanikoDirEnv)
+		}
+	}
+	for _, arg := range req.Argv {
+		if arg == kanikoDirFlag || strings.HasPrefix(arg, kanikoDirFlag+"=") {
+			return failf(FailSetup, "a build request cannot pass %s: it moves kaniko's directory out from under the sweep", kanikoDirFlag)
 		}
 	}
 	argv, fail := buildArgv(b.root, b.flags, req.Argv)

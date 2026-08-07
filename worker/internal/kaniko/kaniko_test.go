@@ -92,8 +92,12 @@ func newBuilder(t *testing.T, script string) (socket, spool string) {
 // outcome is one client run: its exit code, what the client itself said, and what the build wrote to
 // the caller's own descriptors.
 type outcome struct {
-	code   int
+	code int
+	// client is what the client wrote to Err — the transfer report and every diagnostic — and out what
+	// it wrote to Out, which is only ever help. They are collected SEPARATELY because that split is
+	// the whole of "a caller redirecting stdout gets only what the executor wrote".
 	client string
+	out    string
 	stdout string
 	stderr string
 }
@@ -133,9 +137,9 @@ func newStreams(t *testing.T) streams {
 
 // run drives one client invocation over s and returns everything it produced.
 func (s streams) run(socket, pwd string, argv ...string) outcome {
-	var client bytes.Buffer
+	var client, out bytes.Buffer
 	code := Run(Deps{
-		Out:    &client,
+		Out:    &out,
 		Err:    &client,
 		Stdout: s.stdout,
 		Stderr: s.stderr,
@@ -143,7 +147,7 @@ func (s streams) run(socket, pwd string, argv ...string) outcome {
 		Pwd:    pwd,
 	}, argv)
 	stdout, stderr := s.collect()
-	return outcome{code: code, client: client.String(), stdout: stdout, stderr: stderr}
+	return outcome{code: code, client: client.String(), out: out.String(), stdout: stdout, stderr: stderr}
 }
 
 // runClient is the whole of the above for a test that runs one client on its own goroutine.
@@ -340,12 +344,18 @@ func contains(haystack []string, needle string) bool {
 }
 
 // TestOutputFileFlagsAreRefused: they write in the builder, which this container cannot read and the
-// pre-exec sweep empties. Refused with a message naming the flag, before anything is dialled.
+// pre-exec sweep empties. Refused with a message naming the flag, before anything is dialled. The
+// table is the executor's whole output-file family, --tarPath included: it is the still-accepted
+// deprecated alias of --tar-path, so a refusal that missed it would be bypassable by spelling.
 func TestOutputFileFlagsAreRefused(t *testing.T) {
 	socket, spool := newBuilder(t, standInExecutor(0))
 	ctx := fixture(t, map[string]string{"Dockerfile": "FROM scratch\n"})
 
-	for _, arg := range []string{"--tar-path", "--tar-path=/tmp/x.tar", "--digest-file", "--image-name-with-digest-file=/tmp/d"} {
+	for _, arg := range []string{
+		"--tar-path", "--tar-path=/tmp/x.tar", "--tarPath", "--tarPath=/tmp/x.tar",
+		"--digest-file", "--image-name-with-digest-file=/tmp/d",
+		"--image-name-tag-with-digest-file", "--oci-layout-path=/tmp/layout",
+	} {
 		got := runClient(t, socket, ctx, arg, "/tmp/out")
 		if got.code != exitSetup {
 			t.Errorf("%s: exit code = %d, want %d", arg, got.code, exitSetup)
@@ -357,6 +367,46 @@ func TestOutputFileFlagsAreRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(spool, "context.tar.gz")); err == nil {
 		t.Errorf("a refused invocation reached the builder anyway")
+	}
+}
+
+// TestABuildTheDaemonRefusesIsReportedAsSuch: --kaniko-dir moves kaniko's directory out from under the
+// daemon's sweep, so the daemon refuses it — the client passes flags through byte-identical, which is
+// exactly why that refusal is the daemon's to make. What the client owes is carrying the builder's own
+// reason back, at the setup exit code, without a byte of context crossing.
+func TestABuildTheDaemonRefusesIsReportedAsSuch(t *testing.T) {
+	socket, spool := newBuilder(t, standInExecutor(0))
+	ctx := fixture(t, map[string]string{"Dockerfile": "FROM scratch\n"})
+
+	got := runClient(t, socket, ctx, "--no-push", "--kaniko-dir", "/tmp/relocated")
+	if got.code != exitSetup {
+		t.Fatalf("exit code = %d, want %d (client said %q)", got.code, exitSetup, got.client)
+	}
+	if !strings.Contains(got.client, "refused the build") || !strings.Contains(got.client, "--kaniko-dir") {
+		t.Errorf("the message does not carry the builder's own reason: %q", got.client)
+	}
+	if _, err := os.Stat(filepath.Join(spool, "context.tar.gz")); err == nil {
+		t.Errorf("a refused build streamed its context anyway")
+	}
+}
+
+// TestAnExecutorThatCannotSpawnIsNotARefusal: the daemon took the request and failed to start the
+// executor. That is a different exit code because it is a different thing to fix — no change to the
+// invocation would help — and it is the shape a bricked builder reports through.
+func TestAnExecutorThatCannotSpawnIsNotARefusal(t *testing.T) {
+	socket, spool := newBuilder(t, standInExecutor(0))
+	// Still there, so the boot snapshot keeps it and the sweep is not what fails; just not executable.
+	if err := os.Chmod(filepath.Join(spool, "kaniko", "executor"), 0o644); err != nil {
+		t.Fatalf("chmod the stand-in executor: %v", err)
+	}
+	ctx := fixture(t, map[string]string{"Dockerfile": "FROM scratch\n"})
+
+	got := runClient(t, socket, ctx, "--no-push")
+	if got.code != exitStart {
+		t.Fatalf("exit code = %d, want %d (client said %q)", got.code, exitStart, got.client)
+	}
+	if !strings.Contains(got.client, "could not start the executor") {
+		t.Errorf("the message does not say the executor never started: %q", got.client)
 	}
 }
 
@@ -372,6 +422,9 @@ func TestWithoutABuilderSaysHowToGetOne(t *testing.T) {
 		if !strings.Contains(got.client, want) {
 			t.Errorf("the not-enabled message is missing %q: %q", want, got.client)
 		}
+	}
+	if got.out != "" {
+		t.Errorf("a diagnostic landed on the client's stdout: %q", got.out)
 	}
 }
 
@@ -473,9 +526,14 @@ func TestTheTransferReportBracketsTheStream(t *testing.T) {
 	if !strings.Contains(got.client, "KiB of context") {
 		t.Errorf("the headline is not the uncompressed size: %q", got.client)
 	}
-	// Both lines go to the client's own stream, never to the descriptors the build writes through.
+	// Both lines go to the client's own STDERR: never to the descriptors the build writes through, and
+	// never to the client's stdout — `kaniko … > image.log` has to hold what the executor wrote and
+	// nothing else.
 	if strings.Contains(got.stdout, "Sending context") || strings.Contains(got.stderr, "Sending context") {
 		t.Errorf("the transfer report leaked into the build's streams")
+	}
+	if got.out != "" {
+		t.Errorf("the client wrote to its own stdout: %q", got.out)
 	}
 }
 
@@ -641,17 +699,21 @@ func TestBadTimeoutIsAUsageError(t *testing.T) {
 }
 
 // TestHelpIsTheClientsOwn: the executor's help would cost a queue slot and a whole streamed context to
-// print, and it does not describe the three flags this client owns or the three it refuses.
+// print, and it does not describe the flags this client owns or the ones it refuses. Help is the ONE
+// thing the client puts on stdout — everything else it says goes to stderr.
 func TestHelpIsTheClientsOwn(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		got := runClient(t, "/nonexistent.sock", t.TempDir(), arg)
 		if got.code != 0 {
 			t.Errorf("%s: exit code = %d, want 0", arg, got.code)
 		}
-		for _, want := range []string{"--context", "--dockerfile", "--timeout", "--tar-path", "kubecoder.home"} {
-			if !strings.Contains(got.client, want) {
+		for _, want := range []string{"--context", "--dockerfile", "--timeout", "--tar-path", "--tarPath", "kubecoder.home"} {
+			if !strings.Contains(got.out, want) {
 				t.Errorf("%s: the help does not mention %q", arg, want)
 			}
+		}
+		if got.client != "" {
+			t.Errorf("%s: help wrote to the diagnostic stream: %q", arg, got.client)
 		}
 	}
 }

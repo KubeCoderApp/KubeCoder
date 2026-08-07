@@ -220,6 +220,25 @@ func TestBuildRefusesARequestThatMovesTheKanikoRoot(t *testing.T) {
 	assertFailure(t, err, FailSetup)
 }
 
+// --kaniko-dir is the same relocation in flag form, and strictly stronger: it takes precedence over
+// the variable. The client passes every flag it does not own through byte-identical, so a refusal
+// that lived only there would be goodwill; this one is the daemon's own, in both pflag spellings.
+func TestBuildRefusesTheFlagThatMovesTheKanikoRoot(t *testing.T) {
+	sock := newBuildDaemon(t, newFakeKaniko(t), nil)
+	for _, args := range [][]string{
+		{"--no-push", "--kaniko-dir", "/kubecoderenvtools/var/elsewhere"},
+		{"--no-push", "--kaniko-dir=/kubecoderenvtools/var/elsewhere"},
+	} {
+		_, err := Start(sock, Command{
+			Argv:   args,
+			Stdin:  devNull(t),
+			Stdout: devNull(t),
+			Stderr: devNull(t),
+		})
+		assertFailure(t, err, FailSetup)
+	}
+}
+
 // kaniko unpacks the stdin tar into one fixed directory, so two executors at once would build each
 // other's context. The gate holds for the whole build, not just its setup.
 func TestBuildRunsOneBuildAtATime(t *testing.T) {

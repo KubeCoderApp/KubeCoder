@@ -75,7 +75,16 @@ const (
 // refusedFlags write files in the builder's own filesystem, which this container cannot read and the
 // daemon's pre-exec sweep deletes. Passing them through would silently produce nothing, so they are
 // refused with a message that says why (R7). The capability regression is accepted.
-var refusedFlags = []string{"--tar-path", "--digest-file", "--image-name-with-digest-file"}
+//
+// This is the executor's WHOLE output-file family, deprecated aliases included: --tarPath is
+// --tar-path under another spelling, so refusing one and not the other would make the refusal a
+// matter of how the caller typed it.
+var refusedFlags = []string{
+	"--tar-path", "--tarPath",
+	"--digest-file",
+	"--image-name-with-digest-file", "--image-name-tag-with-digest-file",
+	"--oci-layout-path",
+}
 
 // Deps are the client's injectable seams. Everything that touches this process's environment lives
 // here, so the whole flow runs against a real in-process builder daemon in tests.
@@ -113,8 +122,7 @@ func NewDeps() Deps {
 	}
 }
 
-// pwd returns the working directory, or empty — which resolve turns into an error naming it rather
-// than silently building the wrong tree.
+// pwd returns the process working directory, or empty when the kernel cannot name it.
 func pwd() string {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -442,8 +450,9 @@ Flags the client owns:
       --timeout <seconds>   how long to wait for the builder, which runs one build at a
                             time (default: ` + strconv.Itoa(int(DefaultTimeout.Seconds())) + `; 0 waits forever)
 
-Every other flag goes to /kaniko/executor unchanged, except --tar-path, --digest-file and
---image-name-with-digest-file, which are refused: they write files in the builder that
-this container cannot read.
+Every other flag goes to /kaniko/executor unchanged, except the ones that write a file
+in the builder — --tar-path, --tarPath, --digest-file, --image-name-with-digest-file,
+--image-name-tag-with-digest-file and --oci-layout-path — which are refused: this
+container cannot read what they write, and the builder deletes it before the next build.
 `
 }
