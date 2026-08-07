@@ -98,6 +98,22 @@ func TestDispatchExecDaemonKeepsSlog(t *testing.T) {
 	}
 }
 
+// The build daemon is a DAEMON too (D155): `kanikod` serves a socket and logs what it sweeps, starts
+// and how each build ended, on the same channel the other two daemons take.
+func TestDispatchBuildDaemonKeepsSlog(t *testing.T) {
+	origBuildd := runBuildDaemon
+	t.Cleanup(func() { runBuildDaemon = origBuildd })
+	runBuildDaemon = func([]string) error { return nil }
+
+	_, _, logger := runDispatch(t, []string{"kanikod", "/kubecoderenvtools/var/exec.sock"})
+	if !logger.Enabled(context.Background(), slog.LevelInfo) {
+		t.Error("dispatch(kanikod) left slog disabled at Info; the build daemon is a daemon and logs")
+	}
+	if _, ok := logger.Handler().(*slog.TextHandler); !ok {
+		t.Errorf("dispatch(kanikod) installed a %T; a daemon logs through a text handler", logger.Handler())
+	}
+}
+
 // The daemon channel's SINK: a record actually lands, in the text format, at Info.
 func TestModeHandlerDaemonWritesTextRecords(t *testing.T) {
 	var buf bytes.Buffer

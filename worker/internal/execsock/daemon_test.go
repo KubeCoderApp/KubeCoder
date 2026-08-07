@@ -579,6 +579,62 @@ func TestRunDaemonRequiresExactlyOneSocketPath(t *testing.T) {
 	}
 }
 
+// The wait for the started reply is the QUEUE wait in front of a serialized daemon, so a caller must
+// be able to give up on it. Expiry surfaces os.ErrDeadlineExceeded — distinguishable from a transport
+// failure — and closes the connection, which is what the daemon reads as the client going away.
+func TestStartDeadlineBoundsTheWaitForStarted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exec.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listen %s: %v", path, err)
+	}
+	// A listener that accepts and never replies is the daemon with a build already running.
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- c
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		select {
+		case c := <-accepted:
+			_ = c.Close()
+		default:
+		}
+	})
+
+	stdio := devNull(t)
+	_, err = Start(path, Command{
+		Argv:          []string{"true"},
+		Stdin:         stdio,
+		Stdout:        stdio,
+		Stderr:        stdio,
+		StartDeadline: time.Now().Add(100 * time.Millisecond),
+	})
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Start error = %v, want it to wrap os.ErrDeadlineExceeded", err)
+	}
+}
+
+// The deadline covers the queue wait and nothing else: once the command is running it is cleared, so
+// a command that outlives it still reports its own status. There is deliberately no build timeout —
+// the client's own lifetime is what bounds a build.
+func TestStartDeadlineDoesNotBoundTheCommand(t *testing.T) {
+	got := run(t, newDaemon(t), Command{
+		Argv:          []string{"sh", "-c", "sleep 0.3; echo done"},
+		StartDeadline: time.Now().Add(100 * time.Millisecond),
+	}, "")
+	if got.stdout != "done\n" {
+		t.Errorf("stdout = %q, want the command to have run to completion", got.stdout)
+	}
+	if got.status != (Status{}) {
+		t.Errorf("status = %+v, want a clean exit", got.status)
+	}
+}
+
 // assertFailure asserts err is the daemon's typed failure with the expected reason.
 func assertFailure(t *testing.T, err error, want FailReason) {
 	t.Helper()

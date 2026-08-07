@@ -42,6 +42,14 @@ func RunDaemon(args []string) error {
 		return err
 	}
 
+	slog.Info("exec daemon serving", "socket", args[0])
+	return serveUntilSignal(srv)
+}
+
+// serveUntilSignal serves srv until SIGTERM/SIGINT closes it, which is how both daemon arms end:
+// closing the listener stops the accept loop and Serve returns once every in-flight command has
+// finished.
+func serveUntilSignal(srv *Server) error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sig)
@@ -55,7 +63,6 @@ func RunDaemon(args []string) error {
 		}
 	}()
 
-	slog.Info("exec daemon serving", "socket", args[0])
 	return srv.Serve()
 }
 
@@ -63,7 +70,13 @@ func RunDaemon(args []string) error {
 type Server struct {
 	ln *net.UnixListener
 	wg sync.WaitGroup
+	// builder is nil for the `cexecd` daemon every tool sidecar runs, and set for the `kanikod`
+	// builder: the one mode in which a request is not a command of the client's choosing.
+	builder *Builder
 }
+
+// Option configures a Server at bind time.
+type Option func(*Server)
 
 // Listen binds the exec socket at path. Binding is unlink-then-bind: a container restart leaves the
 // previous socket file behind in a volume that outlives it, so the daemon has to claim its path
@@ -73,7 +86,7 @@ type Server struct {
 // That window is at daemon startup, before the container is running anything a client can reach it
 // through, and the alternative (a process-wide umask) would follow every command the daemon later
 // spawns.
-func Listen(path string) (*Server, error) {
+func Listen(path string, opts ...Option) (*Server, error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("remove stale exec socket %s: %w", path, err)
 	}
@@ -85,7 +98,11 @@ func Listen(path string) (*Server, error) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("set exec socket mode: %w", err)
 	}
-	return &Server{ln: ln.(*net.UnixListener)}, nil
+	srv := &Server{ln: ln.(*net.UnixListener)}
+	for _, opt := range opts {
+		opt(srv)
+	}
+	return srv, nil
 }
 
 // Serve accepts connections until Close, serving each on its own goroutine, and returns once every
@@ -102,7 +119,7 @@ func (s *Server) Serve() error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			serveConn(c)
+			s.serveConn(c)
 		}()
 	}
 	s.wg.Wait()
@@ -113,7 +130,7 @@ func (s *Server) Serve() error {
 func (s *Server) Close() error { return s.ln.Close() }
 
 // serveConn runs the one command a connection carries, from the request through to the final status.
-func serveConn(c *net.UnixConn) {
+func (s *Server) serveConn(c *net.UnixConn) {
 	defer func() { _ = c.Close() }()
 
 	var req Request
@@ -123,6 +140,21 @@ func serveConn(c *net.UnixConn) {
 		// tell about a read failure, and nothing was started.
 		slog.Warn("exec request could not be read", "error", err)
 		return
+	}
+
+	if s.builder != nil {
+		// The build slot is held for the whole build, not just its setup: the sweep and the executor
+		// share one directory, so the next build cannot begin until this one has ended.
+		s.builder.acquire()
+		defer s.builder.release()
+		if fail := s.builder.prepare(&req); fail != nil {
+			closeFDs(fds)
+			slog.Warn("build request refused", "reason", fail.Reason, "error", fail.Message)
+			if err := writeFrame(c, Reply{Kind: ReplyFailed, Reason: fail.Reason, Error: fail.Message}, nil); err != nil {
+				slog.Warn("exec failure reply could not be sent", "error", err)
+			}
+			return
+		}
 	}
 
 	proc, fail := startProcess(req, fds)

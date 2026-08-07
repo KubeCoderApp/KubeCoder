@@ -1,0 +1,201 @@
+package execsock
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// kanikoRoot is kaniko's own directory in the builder container, and the only path in this file that
+// is not derived from it. It is the executor's home AND its blanket self-exclusion: `/kaniko` is
+// `defaultIgnoreList`'s first entry, so kaniko's own `--cleanup` never deletes anything under it —
+// which is what the sweep below exists to do instead. Nothing of OURS lives here: `kanikod` runs off
+// the worker ImageVolume and its socket is in the emptyDir, both under /kubecoderenvtools.
+const kanikoRoot = "/kaniko"
+
+const (
+	// executorName and buildContextName are kaniko's, under kanikoRoot: the binary every request runs
+	// and the directory the stdin tar unpacks into.
+	executorName     = "executor"
+	buildContextName = "buildcontext"
+	// stdinContext is the only context this daemon ever builds from — kaniko reads it as a gzipped
+	// tar off the descriptor the client passed as stdin.
+	stdinContext = "tar://stdin"
+	// defaultDockerfile is kaniko's own default for --dockerfile: a BARE name, resolved against the
+	// process cwd, which is exactly why the rewrite below is unconditional.
+	defaultDockerfile = "Dockerfile"
+)
+
+// Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
+// same server the tool sidecars run as `cexecd`. Two properties define it.
+//
+//   - **Every request runs the executor and nothing else.** The client's argv is not a command, it is
+//     the executor's ARGUMENTS: the daemon prepends /kaniko/executor and the chart-supplied flag list
+//     it carries on its own command line, and appends the two flags it owns. That is what turns the
+//     0666 socket from an arbitrary root shell in a container into "run a build".
+//   - **One build at a time.** kaniko is a one-build-per-process design that unpacks into a fixed
+//     directory, so two concurrent executors would build each other's context. The gate is FIFO and
+//     the wait is the client's to bound (R9); the daemon deliberately imposes no build timeout at all
+//     — a client that goes away has its build killed by the existing disconnect path, which is the
+//     only bound a build has.
+type Builder struct {
+	root  string
+	flags []string
+	// keep is the boot snapshot: the entries kanikoRoot held when this daemon started. A container
+	// restart always gives a fresh writable layer, so at boot that is exactly what the stock kaniko
+	// image shipped — the keep-set cannot be got wrong by hand and cannot drift when the image
+	// changes. Everything else is a previous build's residue.
+	keep map[string]bool
+	gate chan struct{}
+}
+
+// NewBuilder takes the boot snapshot of root and returns the builder mode for a Server, carrying the
+// executor flags the composer passed through from the chart (so a flag change is a chart change and
+// never a worker release). root is a parameter, not the constant, so the whole sweep is exercised
+// against a real directory in tests.
+func NewBuilder(root string, executorFlags []string) (*Builder, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot %s at startup: %w", root, err)
+	}
+	keep := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		keep[e.Name()] = true
+	}
+	return &Builder{root: root, flags: executorFlags, keep: keep, gate: make(chan struct{}, 1)}, nil
+}
+
+// WithBuilder makes the server serve builds instead of commands.
+func WithBuilder(b *Builder) Option { return func(s *Server) { s.builder = b } }
+
+// acquire takes the single build slot, blocking until the build ahead of it has ended. A connection
+// queued here holds its descriptors, which arrived close-on-exec and sit inert until they reach a
+// child; a client that gives up meanwhile is caught by the existing started-reply EPIPE path.
+func (b *Builder) acquire() { b.gate <- struct{}{} }
+
+// release hands the build slot to the next waiter.
+func (b *Builder) release() { <-b.gate }
+
+// prepare validates one request and rewrites it into the build it is allowed to be. It runs inside
+// the build slot, because the sweep it performs would otherwise delete a running build's context.
+func (b *Builder) prepare(req *Request) *failure {
+	if req.TTY {
+		return failf(FailSetup, "a build request passes stdin, stdout and stderr; it cannot ask for a terminal")
+	}
+	argv, fail := buildArgv(b.root, b.flags, req.Argv)
+	if fail != nil {
+		return fail
+	}
+	if err := b.sweep(); err != nil {
+		return failf(FailSetup, "%s", err)
+	}
+	req.Argv = argv
+	// The build inherits the daemon's own working directory — the composer pins it to a mount that
+	// survives kaniko's --cleanup — rather than taking one from the request. Nothing the executor
+	// resolves is relative to it (the context is stdin and the dockerfile is absolute), and a cwd the
+	// client could choose is a cwd a stale file could be shadowed from.
+	req.Dir = ""
+	return nil
+}
+
+// sweep deletes every entry under the builder's kaniko root that was not there at boot. It runs
+// before EVERY exec, whether or not the build ahead of it reached its own exit path, because
+// `--cleanup` cannot reach any of what it reclaims: the unpacked context (tar extraction is
+// additive, so a file deleted from the repo between two builds would otherwise resurrect into the
+// second image), the numeric per-stage scratch directories, and the Dockerfile /
+// Dockerfile.dockerignore pair the executor copies in on every build — the second of which silently
+// imposes the previous build's exclusions on the next build's `COPY .`.
+func (b *Builder) sweep() error {
+	entries, err := os.ReadDir(b.root)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", b.root, err)
+	}
+	for _, e := range entries {
+		if b.keep[e.Name()] {
+			continue
+		}
+		path := filepath.Join(b.root, e.Name())
+		slog.Info("sweeping what the last build left behind", "path", path)
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("sweep %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// buildArgv is the whole of "the daemon owns executor argv": the executor, then the chart-supplied
+// flags, then the client's arguments, then the two flags the daemon owns.
+//
+// Those two come LAST because kaniko parses with pflag, where the last occurrence of a flag wins:
+// whatever the client wrote for --context or --dockerfile is overridden without the daemon having to
+// strip it out of an argv it does not otherwise interpret.
+//
+//   - --context is always tar://stdin. There is no other context: the builder mounts no work dataset.
+//   - --dockerfile is always an absolute path under the unpacked context, INCLUDING when the client
+//     sent none — kaniko's own default is the bare "Dockerfile" resolved against the process cwd, and
+//     kaniko itself writes a Dockerfile into /kaniko on every build, so the default is precisely the
+//     case that would otherwise resolve against whatever is lying around.
+func buildArgv(root string, flags, args []string) ([]string, *failure) {
+	rel := dockerfileArg(args)
+	if rel == "" {
+		rel = defaultDockerfile
+	}
+	// The dockerfile is a path INSIDE the streamed context, so a value that is absolute or climbs out
+	// of it is refused here rather than silently rewritten into a path kaniko cannot resolve — its
+	// own error for that case ("please provide a valid path to a Dockerfile within the build context
+	// with --dockerfile") carries no path at all.
+	if !filepath.IsLocal(rel) {
+		return nil, failf(FailSetup, "--dockerfile %q is not a path inside the build context", rel)
+	}
+	argv := make([]string, 0, len(flags)+len(args)+3)
+	argv = append(argv, filepath.Join(root, executorName))
+	argv = append(argv, flags...)
+	argv = append(argv, args...)
+	return append(argv,
+		"--context="+stdinContext,
+		"--dockerfile="+filepath.Join(root, buildContextName, rel),
+	), nil
+}
+
+// dockerfileArg reads the dockerfile the client asked for out of arguments the daemon otherwise
+// passes through byte-identical, in every form pflag accepts for kaniko's `--dockerfile` / `-f`. The
+// last occurrence wins, which is the same rule the executor itself would apply. An empty result means
+// the client named none.
+func dockerfileArg(args []string) string {
+	rel := ""
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--dockerfile", arg == "-f":
+			if i+1 < len(args) {
+				rel = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(arg, "--dockerfile="):
+			rel = strings.TrimPrefix(arg, "--dockerfile=")
+		case strings.HasPrefix(arg, "-f"):
+			rel = strings.TrimPrefix(strings.TrimPrefix(arg, "-f"), "=")
+		}
+	}
+	return rel
+}
+
+// RunBuildDaemon is the `kanikod` invocation name's arm: it binds the exec socket named by its first
+// argument and serves builds on it until SIGTERM/SIGINT, taking every remaining argument as an
+// executor flag to prepend to each build. Serving is what holds the builder container open.
+func RunBuildDaemon(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: kanikod <socket-path> [executor flag…]")
+	}
+	builder, err := NewBuilder(kanikoRoot, args[1:])
+	if err != nil {
+		return err
+	}
+	srv, err := Listen(args[0], WithBuilder(builder))
+	if err != nil {
+		return err
+	}
+	slog.Info("build daemon serving", "socket", args[0], "executorFlags", strings.Join(args[1:], " "))
+	return serveUntilSignal(srv)
+}

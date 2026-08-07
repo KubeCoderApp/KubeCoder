@@ -1,8 +1,9 @@
 // Command worker is the single static Go binary that selects its mode from its argv[0] basename
 // (D125): invoked as `worker` it runs the env server (the daemon); invoked as `cexecd` it runs the
 // tool-sidecar exec daemon, serving the exec socket named by its single argument; invoked as
-// `cexec` it is the cexec short-circuit; invoked under any other name (canonically `kc`) it is the
-// user-facing connect/exec CLI. dispatch (below) owns that selection.
+// `kanikod` it runs the image builder's daemon, serving that same socket in the mode where every
+// request is a build; invoked as `cexec` it is the cexec short-circuit; invoked under any other name
+// (canonically `kc`) it is the user-facing connect/exec CLI. dispatch (below) owns that selection.
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
 // control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
@@ -25,9 +26,9 @@
 // worker itself writes no tasks file.
 //
 // slog is the DAEMON's channel (D155): dispatch installs a text handler at Info on stderr for the
-// two daemon names (`worker` and `cexecd`) and a fully silent handler for every other arm, so the
-// `kc` CLI (cobra tree and cexec symlink alike) emits no log records and speaks to the user on
-// stdout/stderr only.
+// three daemon names (`worker`, `cexecd` and `kanikod`) and a fully silent handler for every other
+// arm, so the `kc` CLI (cobra tree and cexec symlink alike) emits no log records and speaks to the
+// user on stdout/stderr only.
 package main
 
 import (
@@ -84,7 +85,8 @@ func main() {
 func dispatch(argv []string) {
 	daemon := isDaemonInvocation(argv)
 	execDaemon := isExecDaemonInvocation(argv)
-	slog.SetDefault(slog.New(modeHandler(daemon || execDaemon, os.Stderr)))
+	buildDaemon := isBuildDaemonInvocation(argv)
+	slog.SetDefault(slog.New(modeHandler(daemon || execDaemon || buildDaemon, os.Stderr)))
 
 	// cexec symlink short-circuit (D079): checked BEFORE the basename switch and cobra, because the
 	// symlink argv carries the container as the first arg after argv[0] with no command token, so
@@ -117,6 +119,19 @@ func dispatch(argv []string) {
 	if execDaemon {
 		if err := runExecDaemon(argv[1:]); err != nil {
 			slog.Error("exec daemon failed", "error", err)
+			exit(1)
+			return
+		}
+		exit(0)
+		return
+	}
+
+	// The `kanikod` invocation name is the image builder's daemon: the same exec socket the tool
+	// sidecars serve, in the one mode where a request is not a command of the client's choosing but a
+	// build. Like the other two daemon arms it builds no cobra tree and maps a failure to exit 1.
+	if buildDaemon {
+		if err := runBuildDaemon(argv[1:]); err != nil {
+			slog.Error("build daemon failed", "error", err)
 			exit(1)
 			return
 		}
@@ -172,9 +187,10 @@ func isDaemonInvocation(argv []string) bool {
 
 // modeHandler returns the logging channel for the selected mode (D155): a daemon logs — a text
 // handler at Info, on w (os.Stderr in production, unchanged in level, destination, and format) — and
-// every other mode gets the silent channel. BOTH daemons take the live channel: the env daemon and
-// the `cexecd` exec daemon are servers, while `cexec` and `kc` keep the dead handler. w is a
-// parameter so a test can assert what each channel actually writes to its sink.
+// every other mode gets the silent channel. ALL THREE daemons take the live channel: the env daemon,
+// the `cexecd` exec daemon and the `kanikod` build daemon are servers, while `cexec` and `kc` keep
+// the dead handler. w is a parameter so a test can assert what each channel actually writes to its
+// sink.
 func modeHandler(daemon bool, w io.Writer) slog.Handler {
 	if daemon {
 		return slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})

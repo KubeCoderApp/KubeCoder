@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 )
 
 // Command is one command to run in a daemon-bearing container. Stdin, Stdout and Stderr are the
@@ -22,6 +23,16 @@ type Command struct {
 	Stdin  *os.File
 	Stdout *os.File
 	Stderr *os.File
+
+	// StartDeadline bounds the wait for the daemon's started reply and nothing else. In front of a
+	// serialized daemon that wait is a QUEUE wait, which a caller must be able to give up on; the
+	// deadline is cleared the moment the command is running, so the command itself is never bounded
+	// by it. The zero value waits forever, which is what every `cexec` call does.
+	//
+	// Expiry closes the connection, which is what the daemon reads as the client going away. The
+	// error it surfaces wraps os.ErrDeadlineExceeded, so a caller can tell the queue wait apart from
+	// a transport failure.
+	StartDeadline time.Time
 }
 
 // Session is one running command: the connection that owns it plus, for a terminal command, the pty
@@ -58,6 +69,12 @@ func Start(path string, cmd Command) (*Session, error) {
 		return nil, err
 	}
 
+	if !cmd.StartDeadline.IsZero() {
+		if err := conn.SetReadDeadline(cmd.StartDeadline); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	var rep Reply
 	got, err := readFrame(conn, &rep)
 	if err != nil {
@@ -70,6 +87,12 @@ func Start(path string, cmd Command) (*Session, error) {
 			closeFDs(got)
 			_ = conn.Close()
 			return nil, fmt.Errorf("exec daemon sent %d descriptors with the started reply, want %d", len(got), ptyCount(cmd.TTY))
+		}
+		// Clearing the deadline is what keeps Wait unbounded: a running command has no timeout, and a
+		// build deliberately has none either — the client's own lifetime is what bounds it.
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			_ = conn.Close()
+			return nil, err
 		}
 		s := &Session{conn: conn}
 		if cmd.TTY {

@@ -37,6 +37,9 @@ var (
 	// runExecDaemon is the `cexecd` arm's seam (slice 125): the in-pod exec daemon a tool sidecar
 	// runs as its container command, binding the socket path passed as its single argument.
 	runExecDaemon = execsock.RunDaemon
+	// runBuildDaemon is the `kanikod` arm's seam: the image builder's daemon, binding the socket path
+	// passed as its first argument and taking every remaining one as an executor flag.
+	runBuildDaemon = execsock.RunBuildDaemon
 	// connectSession is the ONE interactive connect entrypoint: bare `kc session` plus its
 	// --new/--ui modes, which the RunE resolves into the sessioncli.ConnectMode it passes here.
 	connectSession = sessioncli.Connect
@@ -104,6 +107,20 @@ func isExecDaemonInvocation(argv []string) bool {
 		return false
 	}
 	return filepath.Base(argv[0]) == execDaemonName
+}
+
+// buildDaemonName is the invocation name that selects the image builder's daemon. The composer
+// authors it as the builder container's command, off the worker ImageVolume the dev container's
+// client comes from, with the socket path to bind and the chart's executor flags as its arguments.
+const buildDaemonName = "kanikod"
+
+// isBuildDaemonInvocation reports whether argv selects the build daemon: basename(argv[0]) is EXACTLY
+// `kanikod`, on the same terms as the other two daemon matches.
+func isBuildDaemonInvocation(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return filepath.Base(argv[0]) == buildDaemonName
 }
 
 // newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached
