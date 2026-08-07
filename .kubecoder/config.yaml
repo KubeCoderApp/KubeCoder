@@ -3,7 +3,8 @@
 # Nothing in this repo serves a port in development and no suite talks to a real
 # database, object store or broker — the controller, bot and mcp-server all test
 # against fakes and in-process seams — so there are no `ports:` and no `services:`.
-# What the repo does need is four separate toolchains, one per build unit.
+# What the repo does need is three separate toolchains, one per build unit, plus
+# the image builder.
 #
 # Build and test commands live in .kubecoder/project.yaml; `setup:` below is the
 # single bridge between the two files.
@@ -48,10 +49,12 @@ tools:
   - use: go
   # The VS Code session-restore extension: `node --test` and `vsce package`.
   - use: frontend
-  # The six images CI builds. There is no Docker daemon in the pod, and no local
-  # docker-build chain in this repo to replace — this is here so a Dockerfile can
-  # be built and proven from inside the environment rather than only in CI.
-  - use: kaniko
+
+# The seven images CI builds. There is no Docker daemon in the pod, and no local
+# docker-build chain in this repo to replace — this opt-in gives the environment a
+# builder sidecar and the `kaniko` client, so a Dockerfile can be built and proven
+# from inside the environment rather than only in CI.
+imageBuilder: true
 
 secrets:
   # tools/ai_workflow/track_build.py reads this to follow a build after a push,
@@ -71,7 +74,7 @@ preamble:
     KubeCoder's own development environment — the control plane that runs
     environments like this one.
 
-    Four toolchain sidecars, one per build unit; there are no service sidecars,
+    Three toolchain sidecars, one per build unit; there are no service sidecars,
     because every suite here runs against fakes rather than a live backend:
 
       cexec python    the uv workspace (controller, bot, mcp-server, contracts,
@@ -79,7 +82,11 @@ preamble:
                       the dev container — every Python command goes through here.
       cexec go        the worker module (worker/), outside the uv workspace.
       cexec frontend  the VS Code extension (vscode-extension/).
-      cexec kaniko    container image builds; it sees /work and nothing else.
+
+    Container images build with `kaniko`, which is not a `cexec` target: the
+    context directory is tarred here and streamed to a builder container that
+    mounts nothing else, so every path a Dockerfile reads must live under
+    --context. Builds run one at a time; `kaniko -h` has the rest.
 
     Prefer `kc project build|test|lint` over invoking those directly — the
     curated entry points are in .kubecoder/project.yaml.

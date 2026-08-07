@@ -16,8 +16,10 @@
 # Not wired up on purpose: the seven container images. CI builds them with
 # `helmCharts.kaniko(...)`, there is no local docker-build chain to port, and seven
 # kaniko builds in the default `kc project build` sweep would make the sweep too
-# slow to be a per-task gate. Build one by hand when a Dockerfile changes:
-#   cexec kaniko build.sh --context=/work/KubeCoder --dockerfile=worker/Dockerfile \
+# slow to be a per-task gate. Build one by hand when a Dockerfile changes — the
+# context is the repository root, as it is in CI, and `kaniko` streams it to the
+# builder sidecar this environment opts into in .kubecoder/config.yaml:
+#   kaniko --context=/work/KubeCoder --dockerfile=worker/Dockerfile \
 #     --destination=registry:5000/kubecoder-worker:local
 # Never target a `dev-*` or `prd-*` tag from here — those are the deployed ones.
 
@@ -37,8 +39,9 @@ projects:
 
   worker:
     description: >-
-      The in-pod agent: a standalone Go module holding the daemon plus the `kc` and
-      `cexec` CLIs (one binary, dispatching on argv[0]). Outside the uv workspace.
+      The in-pod agent: a standalone Go module holding two daemons plus the `kc`,
+      `cexec` and `kaniko` CLIs (one binary, dispatching on argv[0]). Outside the
+      uv workspace.
     setup: cexec go go mod download
     build: cexec go go build ./...
     # gofmt exits 0 even when files need formatting, so non-empty output is the
