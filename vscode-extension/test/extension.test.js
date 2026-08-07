@@ -1,0 +1,657 @@
+'use strict';
+
+// Wiring coverage over extension.js (slice 131, R4). The real activate() runs against
+// the fake VS Code host and real localhost servers (test/support/harness.js), so what
+// is asserted here is what the extension WIRED — what it registered, what it asked the
+// host for, what it disposed, and which branch each failure took.
+//
+// It is not host coverage and must never be read as any: whether a real terminal
+// exposes its injected env back, whether a tab closes when its process exits, whether
+// a task panel outlives its command — all of that stays in docs/live-verification.md
+// and none of it is reachable from here.
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { withHarness, environmentBody, waitFor, sleep, TOKEN } = require('./support/harness');
+const manifest = require('../package.json');
+
+const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
+const SPINNER_TEXT = '$(sync~spin) KubeCoder: syncing';
+
+// One warning, so the item's warning presentation is a single stable string.
+const ISSUES = [
+  { severity: 'warning', title: 'catalog service "postgres" is not in the catalog' },
+];
+const WARNING_TEXT = '$(warning) KubeCoder: 1 warning';
+
+function withIssues() {
+  return [{ status: 200, body: environmentBody(ISSUES) }];
+}
+
+function runningSession(name, cwd) {
+  return { name, cwd, state: 'running', mode: 'interactive' };
+}
+
+// ---------------------------------------------------------------------------
+// Activation never throws (EX-08)
+// ---------------------------------------------------------------------------
+
+test('activation resolves with every wired-up read failing', async () => {
+  await withHarness(
+    {
+      sessions: { status: 500, body: { error: 'worker is unwell' } },
+      environmentResponses: [
+        { status: 503, body: { type: 'service-unavailable', title: 'Unavailable' } },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await harness.settle();
+
+      assert.deepStrictEqual(harness.host.liveTerminals, []);
+      assert.strictEqual(harness.host.item, null);
+      assert.strictEqual(harness.host.notifications.length, 0);
+      assert.strictEqual(harness.host.outputChannels.length, 1);
+      assert.strictEqual(
+        harness.host.logMatching('warning surface not built, issues read failed:').length,
+        1
+      );
+      // The failure is named, and the credential that was sent is not in the naming.
+      for (const line of harness.host.logLines) {
+        assert.ok(!line.includes(TOKEN), line);
+      }
+    }
+  );
+});
+
+test('activation resolves and reads nothing when the controller is unconfigured', async () => {
+  await withHarness({ env: { KUBECODER_ENV_TOKEN: undefined } }, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    assert.strictEqual(harness.controller.environmentReads, 0);
+    assert.strictEqual(harness.host.item, null);
+    assert.strictEqual(
+      harness.host.logMatching(
+        'warning surface not built: the controller is not configured for this pod: KUBECODER_ENV_TOKEN unset'
+      ).length,
+      1
+    );
+  });
+});
+
+test('a failed window-id injection leaves activation intact and this window fail-open', async () => {
+  await withHarness({ injectionError: new Error('collection unavailable') }, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    assert.strictEqual(harness.windowId, '');
+    assert.strictEqual(harness.host.logMatching('window id mint/injection failed').length, 1);
+
+    // A window with no id declares nothing — the base path, byte-identical to the
+    // pre-routing request — and opens every signal, whoever it is addressed to.
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+    assert.strictEqual(harness.worker.eventRequests[0], '/local/sessions/events');
+
+    harness.pushSignal({ name: 'elsewhere', cwd: '/work/repo', windowId: 'WIN-OTHER' });
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+  });
+});
+
+test('activation resolves when the startup notification thenable rejects', async () => {
+  await withHarness({ environmentResponses: withIssues() }, async (harness) => {
+    harness.host.notificationResponses = [{ reject: new Error('host went away') }];
+
+    await harness.activate();
+    await waitFor(() => harness.host.logMatching('warning notification failed:').length === 1);
+
+    // The rejection was owned in lib/, so the surface it was reporting still stands.
+    assert.ok(harness.host.item);
+    assert.strictEqual(harness.host.item.disposed, false);
+  });
+});
+
+test('the title-variable registration is the one failure that fails activation', async () => {
+  await withHarness({}, async (harness) => {
+    harness.host.executeCommandErrors.set(
+      'registerWindowTitleVariable',
+      new Error('command not found')
+    );
+
+    await assert.rejects(() => harness.activate(), /command not found/);
+    await harness.settle();
+
+    // Everything else was already wired by the time it could fail: it runs last.
+    const registered = harness.host.commandRegistrations.map((entry) => entry.id);
+    for (const contributed of manifest.contributes.commands) {
+      assert.ok(registered.includes(contributed.command), contributed.command);
+    }
+    assert.strictEqual(harness.consumerOptions.length, 1);
+    assert.strictEqual(harness.worker.sessionReads, 1);
+  });
+});
+
+test('the title context key is set before the variable is registered', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+
+    assert.deepStrictEqual(
+      harness.host.executedCommands.map((entry) => entry.command),
+      ['setContext', 'registerWindowTitleVariable']
+    );
+    assert.strictEqual(harness.host.executedCommands[0].args[0], 'kubecoder.rootName');
+    assert.deepStrictEqual(harness.host.executedCommands[1].args, [
+      'kubecoderRootName',
+      'kubecoder.rootName',
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registration and teardown
+// ---------------------------------------------------------------------------
+
+test('every contributed command is registered, and only the warning entry is not contributed', async () => {
+  await withHarness({ environmentResponses: withIssues() }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.item !== null);
+
+    const registered = harness.host.commandRegistrations.map((entry) => entry.id);
+    const contributed = new Set(manifest.contributes.commands.map((entry) => entry.command));
+    for (const id of contributed) {
+      assert.ok(registered.includes(id), id + ' is contributed but not registered');
+    }
+    // The warning surface's command is deliberately NOT in the manifest, so the
+    // palette offers no manual entry point into the sync flow.
+    assert.deepStrictEqual(
+      registered.filter((id) => !contributed.has(id)),
+      [WARNINGS_COMMAND]
+    );
+  });
+});
+
+test('teardown disposes what activation created and stops the SSE consumer', async () => {
+  await withHarness({ environmentResponses: withIssues() }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.item !== null);
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+
+    // Drop the stream so the consumer is mid-reconnect-loop when it is disposed —
+    // a stopped consumer that only looked stopped would dial again below.
+    harness.endStreams();
+    await waitFor(() => harness.worker.eventRequests.length >= 2);
+
+    harness.disposeExtension();
+    const dialsAtTeardown = harness.worker.eventRequests.length;
+    await sleep(700);
+
+    assert.strictEqual(harness.worker.eventRequests.length, dialsAtTeardown);
+    assert.strictEqual(harness.host.outputChannels[0].disposed, true);
+    assert.strictEqual(harness.host.item.disposed, true);
+    assert.ok(harness.host.commandRegistrations.every((entry) => entry.disposed));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The restore loop and the SSE open path
+// ---------------------------------------------------------------------------
+
+test('the reads are wired to the worker localhost surface', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    // The harness redirects the port; these are the values extension.js passed, so
+    // the production endpoint is pinned rather than bypassed.
+    assert.deepStrictEqual(harness.sessionOptions[0], {
+      host: '127.0.0.1',
+      port: 44556,
+      path: '/local/sessions',
+      timeoutMs: 1500,
+    });
+    assert.strictEqual(harness.consumerOptions[0].host, '127.0.0.1');
+    assert.strictEqual(harness.consumerOptions[0].port, 44556);
+
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+    assert.strictEqual(
+      harness.worker.eventRequests[0],
+      '/local/sessions/events?windowId=' + harness.windowId
+    );
+  });
+});
+
+test('the restore opens one panel per live session and a re-run opens no second', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [
+        runningSession('claude', '/work/repo'),
+        runningSession('claude-2', '/work/repo'),
+        { name: 'programmatic', cwd: '/work/repo', state: 'running', mode: 'headless' },
+        { name: 'gone', cwd: '/work/repo', state: 'exited', mode: 'interactive' },
+        runningSession('outside', '/work/elsewhere'),
+      ],
+    },
+  };
+  // The folder set crosses the seam as fsPath strings; a session outside every folder
+  // is what fails if that projection is ever mis-wired.
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/repo' } }];
+  await withHarness({ sessions, workspaceFolders }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.liveTerminals.length === 2);
+
+    const [first, second] = harness.host.liveTerminals;
+    assert.strictEqual(first.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, 'claude');
+    assert.strictEqual(first.creationOptions.shellPath, 'kc');
+    assert.deepStrictEqual(first.creationOptions.shellArgs, ['session', 'attach', 'claude']);
+    assert.strictEqual(first.creationOptions.isTransient, true);
+    assert.strictEqual(first.creationOptions.iconPath.id, 'sparkle');
+    // show(!takeFocus): the first panel takes focus, the rest do not.
+    assert.deepStrictEqual(first.shown, [false]);
+    assert.strictEqual(second.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
+    assert.deepStrictEqual(second.shown, [true]);
+    // Nothing is typed into a session panel — the attach is the panel's own process.
+    assert.deepStrictEqual(first.sentText, []);
+
+    await harness.host.runCommand('kubecoder.restoreSessions');
+    assert.strictEqual(harness.worker.sessionReads, 2);
+    assert.strictEqual(harness.host.liveTerminals.length, 2);
+  });
+});
+
+test('an open-session signal opens here, is routed away, or dedupes', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+
+    harness.pushSignal({
+      name: 'from-telegram',
+      cwd: '/work/repo',
+      windowId: harness.windowId,
+    });
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+    // Never index 0's focus rule on this path: an async open reveals without stealing.
+    assert.deepStrictEqual(harness.host.liveTerminals[0].shown, [true]);
+
+    harness.pushSignal({ name: 'elsewhere', cwd: '/work/repo', windowId: 'WIN-OTHER' });
+    await waitFor(
+      () => harness.host.logMatching('signal is routed to window WIN-OTHER').length === 1
+    );
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
+
+    // A repeat of an open session is dropped. Frames on one stream are ordered, so a
+    // following distinct signal opening second is what proves the repeat opened
+    // nothing rather than merely not having arrived yet.
+    harness.pushSignal({
+      name: 'from-telegram',
+      cwd: '/work/repo',
+      windowId: harness.windowId,
+    });
+    harness.pushSignal({ name: 'second', cwd: '/work/repo', windowId: harness.windowId });
+    await waitFor(() => harness.host.liveTerminals.length === 2);
+    assert.deepStrictEqual(
+      harness.host.liveTerminals.map(
+        (terminal) => terminal.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME
+      ),
+      ['from-telegram', 'second']
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The warning surface
+// ---------------------------------------------------------------------------
+
+test('an environment with no issues builds no surface at all', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.controller.environmentReads === 1);
+    await sleep(25);
+
+    assert.strictEqual(harness.host.item, null);
+    assert.strictEqual(harness.host.notifications.length, 0);
+    assert.strictEqual(
+      harness.host.commandRegistrations.some((entry) => entry.id === WARNINGS_COMMAND),
+      false
+    );
+  });
+});
+
+test('issues stand the item up and fire the startup notification once', async () => {
+  await withHarness({ environmentResponses: withIssues() }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.item !== null);
+
+    const item = harness.host.item;
+    assert.strictEqual(item.text, WARNING_TEXT);
+    assert.strictEqual(item.command, WARNINGS_COMMAND);
+    assert.strictEqual(item.name, 'KubeCoder Environment Warnings');
+    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+    assert.strictEqual(item.shown, 1);
+    assert.strictEqual(harness.host.notifications.length, 1);
+    assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Sync']);
+    assert.strictEqual(harness.controller.authorizations[0], 'Bearer ' + TOKEN);
+  });
+});
+
+test("the notification's Sync button reaches the sync flow", async () => {
+  await withHarness({ environmentResponses: withIssues() }, async (harness) => {
+    harness.host.notificationResponses = ['Sync'];
+    harness.host.modalResponses = [undefined];
+
+    await harness.activate();
+    await waitFor(() => harness.host.modals.length === 1);
+
+    // Dismissed at the first dialog: the press reached the flow and issued nothing.
+    assert.strictEqual(harness.controller.syncRequests.length, 0);
+  });
+});
+
+// Every terminating branch of the sync flow leaves the item on a warning presentation
+// or retires it — the spinner is never what the operator is left looking at. The
+// sequence of assigned texts is what carries that: a final read alone cannot express
+// "it spun exactly once and stopped".
+const SYNC_FLOW_BRANCHES = [
+  {
+    label: 'a dismissed first dialog issues nothing',
+    modalResponses: [undefined],
+    syncModes: [],
+    reads: 1,
+    retired: false,
+    errors: 0,
+  },
+  {
+    label: 'a safe-sync that succeeds re-reads and keeps the item standing',
+    modalResponses: ['Sync'],
+    syncResponses: [{ status: 200, body: {} }],
+    syncModes: ['safe-sync'],
+    reads: 2,
+    retired: false,
+    errors: 0,
+  },
+  {
+    label: 'a re-read that returns no issues retires the item',
+    environmentResponses: [
+      { status: 200, body: environmentBody(ISSUES) },
+      { status: 200, body: environmentBody([]) },
+    ],
+    modalResponses: ['Sync'],
+    syncResponses: [{ status: 200, body: {} }],
+    syncModes: ['safe-sync'],
+    reads: 2,
+    retired: true,
+    errors: 0,
+  },
+  {
+    label: 'a re-read that fails is silent and keeps the standing presentation',
+    environmentResponses: [
+      { status: 200, body: environmentBody(ISSUES) },
+      { status: 503, body: { type: 'service-unavailable', title: 'Unavailable' } },
+    ],
+    modalResponses: ['Sync'],
+    syncResponses: [{ status: 200, body: {} }],
+    syncModes: ['safe-sync'],
+    reads: 2,
+    retired: false,
+    errors: 0,
+    log: 'post-sync re-read failed:',
+  },
+  {
+    label: 'a refused safe-sync whose second dialog is cancelled ends the flow',
+    modalResponses: ['Sync', undefined],
+    syncResponses: [
+      {
+        status: 409,
+        body: {
+          type: 'restart-required',
+          title: 'Restart required',
+          restartReason: 'the exposed ports and the secret mappings changed',
+        },
+      },
+    ],
+    syncModes: ['safe-sync'],
+    reads: 1,
+    retired: false,
+    errors: 0,
+    modals: 2,
+  },
+  {
+    label: 'a refused safe-sync followed by Sync Without Restart issues a partial-sync',
+    modalResponses: ['Sync', 'Sync Without Restart'],
+    syncResponses: [
+      {
+        status: 409,
+        body: {
+          type: 'restart-required',
+          title: 'Restart required',
+          restartReason: 'the exposed ports and the secret mappings changed',
+        },
+      },
+      { status: 200, body: {} },
+    ],
+    syncModes: ['safe-sync', 'partial-sync'],
+    reads: 2,
+    retired: false,
+    errors: 0,
+    modals: 2,
+  },
+  {
+    label: 'Sync & Restart issues a full-sync from the first dialog',
+    modalResponses: ['Sync & Restart'],
+    syncResponses: [{ status: 200, body: {} }],
+    syncModes: ['full-sync'],
+    reads: 2,
+    retired: false,
+    errors: 0,
+    modals: 1,
+  },
+  {
+    label: 'a failed sync is reported and ends the flow',
+    modalResponses: ['Sync'],
+    syncResponses: [{ status: 500, body: { type: 'internal-error', title: 'Internal error' } }],
+    syncModes: ['safe-sync'],
+    reads: 1,
+    retired: false,
+    errors: 1,
+  },
+];
+
+for (const branch of SYNC_FLOW_BRANCHES) {
+  test('the spinner never stands: ' + branch.label, async () => {
+    await withHarness(
+      {
+        environmentResponses: branch.environmentResponses || withIssues(),
+        syncResponses: branch.syncResponses || [],
+      },
+      async (harness) => {
+        harness.host.notificationResponses = [undefined];
+        harness.host.modalResponses = branch.modalResponses.slice();
+
+        await harness.activate();
+        await waitFor(() => harness.host.item !== null);
+        const item = harness.host.item;
+
+        await harness.host.runCommand(WARNINGS_COMMAND);
+
+        assert.deepStrictEqual(
+          harness.controller.syncRequests.map((body) => body.mode),
+          branch.syncModes
+        );
+        assert.strictEqual(harness.controller.environmentReads, branch.reads);
+        assert.strictEqual(item.disposed, branch.retired);
+        assert.strictEqual(harness.host.errorMessages.length, branch.errors);
+        if (branch.modals !== undefined) {
+          assert.strictEqual(harness.host.modals.length, branch.modals);
+        }
+        if (branch.log) {
+          assert.strictEqual(harness.host.logMatching(branch.log).length, 1);
+        }
+
+        // The spinner showed once per sync issued, and never last.
+        assert.strictEqual(
+          item.textHistory.filter((text) => text === SPINNER_TEXT).length,
+          branch.syncModes.length
+        );
+        assert.strictEqual(item.textHistory[item.textHistory.length - 1], WARNING_TEXT);
+
+        // The one-shot notification fired at activation and nowhere in the flow.
+        assert.strictEqual(harness.host.notifications.length, 1);
+      }
+    );
+  });
+}
+
+test('the post-sync re-read is the second and last read the extension schedules', async () => {
+  await withHarness(
+    { environmentResponses: withIssues(), syncResponses: [{ status: 200, body: {} }] },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Sync'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      assert.strictEqual(harness.controller.environmentReads, 1);
+
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.controller.environmentReads, 2);
+
+      // Nothing re-reads on its own: no timer, no poll, no watcher.
+      await sleep(300);
+      assert.strictEqual(harness.controller.environmentReads, 2);
+      assert.strictEqual(harness.host.notifications.length, 1);
+    }
+  );
+});
+
+test('a retired item cannot be resurrected by a later Sync press', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(ISSUES) },
+        { status: 200, body: environmentBody([]) },
+      ],
+      syncResponses: [{ status: 200, body: {} }],
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Sync'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.host.item.disposed, true);
+
+      // The startup notification may still be on screen; its button must find the
+      // surface gone rather than rebuild it.
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.host.modals.length, 1);
+      assert.strictEqual(harness.controller.syncRequests.length, 1);
+      assert.strictEqual(harness.controller.environmentReads, 2);
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The palette commands' host halves
+// ---------------------------------------------------------------------------
+
+test('Start Claude Session launches its command as the panel own process', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.startSession');
+
+    const terminal = harness.host.liveTerminals[0];
+    assert.strictEqual(terminal.creationOptions.shellPath, 'kc');
+    assert.deepStrictEqual(terminal.creationOptions.shellArgs, [
+      'session',
+      '--ui',
+      '--attach',
+      '--omit-current-folder',
+    ]);
+    assert.strictEqual(terminal.creationOptions.isTransient, true);
+    // A launched panel is not a shell: nothing is typed into it.
+    assert.deepStrictEqual(terminal.sentText, []);
+    assert.strictEqual(terminal.shown.length, 1);
+  });
+});
+
+test('a project verb with no resolvable primary repository reports and runs nothing', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.projectBuild');
+
+    assert.strictEqual(harness.host.errorMessages.length, 1);
+    assert.match(
+      harness.host.errorMessages[0].message,
+      /^KubeCoder: cannot locate this environment's primary repository — /
+    );
+    assert.deepStrictEqual(harness.host.errorMessages[0].buttons, []);
+    assert.strictEqual(harness.host.liveTerminals.length, 0);
+  });
+});
+
+test('a project verb runs in the resolved primary repository', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-ext-'));
+  try {
+    const repo = path.join(root, 'KubeCoderTestRepo');
+    fs.mkdirSync(path.join(repo, '.kubecoder'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.kubecoder', 'project.yaml'), 'components: {}\n');
+    const envJson = path.join(root, 'env.json');
+    fs.writeFileSync(envJson, JSON.stringify({ repoDirs: ['KubeCoderTestRepo'] }));
+
+    await withHarness(
+      { env: { KUBECODER_ENV_JSON: envJson, KUBECODER_WORK_ROOT: root } },
+      async (harness) => {
+        await harness.activate();
+        await harness.settle();
+
+        await harness.host.runCommand('kubecoder.projectBuild');
+
+        const terminal = harness.host.liveTerminals[0];
+        assert.strictEqual(terminal.creationOptions.cwd, repo);
+        assert.deepStrictEqual(terminal.sentText, ['kc project build']);
+        assert.strictEqual(harness.host.errorMessages.length, 0);
+      }
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('accepting the absent-manifest offer writes the starter file and opens it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-ext-'));
+  try {
+    const repo = path.join(root, 'KubeCoderTestRepo');
+    fs.mkdirSync(repo, { recursive: true });
+    const envJson = path.join(root, 'env.json');
+    fs.writeFileSync(envJson, JSON.stringify({ repoDirs: ['KubeCoderTestRepo'] }));
+    const target = path.join(repo, '.kubecoder', 'project.yaml');
+
+    await withHarness(
+      { env: { KUBECODER_ENV_JSON: envJson, KUBECODER_WORK_ROOT: root } },
+      async (harness) => {
+        await harness.activate();
+        await harness.settle();
+
+        harness.host.errorResponses = ['Create project.yaml'];
+        await harness.host.runCommand('kubecoder.projectBuild');
+
+        assert.strictEqual(fs.existsSync(target), true);
+        assert.deepStrictEqual(harness.host.openedDocuments, [target]);
+        assert.strictEqual(harness.host.shownDocuments.length, 1);
+        // The offer replaces the run: no panel was opened for the verb.
+        assert.strictEqual(harness.host.liveTerminals.length, 0);
+      }
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

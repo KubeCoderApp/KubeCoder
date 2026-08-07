@@ -1,0 +1,256 @@
+'use strict';
+
+// The fake VS Code host the extension.js wiring harness drives the real `activate()`
+// against (slice 131, R4). It is a RECORDER, not a simulator: every host call the
+// extension makes is captured as plain data, and every value handed back is scripted
+// by the test.
+//
+// That is the whole boundary, and it is the ruled one — WIRING. What a real terminal,
+// shell or tmux attach then does belongs to the host and stays live-verification only
+// (docs/live-verification.md): nothing recorded here is evidence about it. An
+// assertion over `host.terminals` says what the extension ASKED the host for, never
+// what the host did with it.
+
+class ThemeIcon {
+  constructor(id) {
+    this.id = id;
+  }
+}
+
+class ThemeColor {
+  constructor(id) {
+    this.id = id;
+  }
+}
+
+const StatusBarAlignment = Object.freeze({ Left: 1, Right: 2 });
+
+// One scripted answer off a queue. An exhausted queue answers `undefined`, which every
+// dialog surface reads as a dismissal; an entry of the form { reject } makes the
+// returned thenable REJECT instead — the host failure mode `followNotification` owns
+// and the one an un-awaited chain in extension.js would otherwise leak.
+function answer(queue) {
+  const scripted = queue.length > 0 ? queue.shift() : undefined;
+  if (scripted && typeof scripted === 'object' && 'reject' in scripted) {
+    return Promise.reject(scripted.reject);
+  }
+  return Promise.resolve(scripted);
+}
+
+function createOutputChannel(name) {
+  const channel = {
+    name,
+    lines: [],
+    disposed: false,
+    appendLine(line) {
+      channel.lines.push(line);
+    },
+    dispose() {
+      channel.disposed = true;
+    },
+  };
+  return channel;
+}
+
+function createTerminal(options) {
+  const terminal = {
+    creationOptions: options,
+    // The `preserveFocus` argument of each show() call, in order. extension.js calls
+    // show(!takeFocus), so `false` here is a panel that took focus.
+    shown: [],
+    sentText: [],
+    disposed: false,
+    show(preserveFocus) {
+      terminal.shown.push(preserveFocus);
+    },
+    sendText(text) {
+      terminal.sentText.push(text);
+    },
+    dispose() {
+      terminal.disposed = true;
+    },
+  };
+  return terminal;
+}
+
+function createStatusBarItem(alignment, priority) {
+  const item = {
+    alignment,
+    priority,
+    name: undefined,
+    command: undefined,
+    tooltip: undefined,
+    backgroundColor: undefined,
+    // Every value assigned to `text`, in order. The spinner guarantee is a statement
+    // about this sequence — that no terminating branch leaves the syncing text last —
+    // which a single final read cannot express.
+    textHistory: [],
+    shown: 0,
+    disposed: false,
+    show() {
+      item.shown += 1;
+    },
+    hide() {},
+    dispose() {
+      item.disposed = true;
+    },
+  };
+  let text;
+  Object.defineProperty(item, 'text', {
+    enumerable: true,
+    get: () => text,
+    set: (value) => {
+      text = value;
+      item.textHistory.push(value);
+    },
+  });
+  return item;
+}
+
+function createFakeVscode() {
+  const host = {
+    outputChannels: [],
+    commandRegistrations: [],
+    executedCommands: [],
+    terminals: [],
+    statusBarItems: [],
+    // showWarningMessage serves two surfaces; they are recorded apart by the `modal`
+    // option, because "the notification fires exactly once" is a claim about one of
+    // them and the dialogs of the sync flow go through the other.
+    notifications: [],
+    modals: [],
+    errorMessages: [],
+    openedDocuments: [],
+    shownDocuments: [],
+    workspaceFolders: undefined,
+    workspaceFile: undefined,
+    // Scripted answers, consumed in order.
+    notificationResponses: [],
+    modalResponses: [],
+    errorResponses: [],
+    // executeCommand rejects for the commands named here. The title-variable
+    // registration is the one call activation is deliberately allowed to fail on.
+    executeCommandErrors: new Map(),
+  };
+
+  Object.defineProperties(host, {
+    logLines: {
+      get: () => (host.outputChannels[0] ? host.outputChannels[0].lines : []),
+    },
+    item: {
+      get: () => host.statusBarItems[0] || null,
+    },
+    liveTerminals: {
+      get: () => host.terminals.filter((terminal) => !terminal.disposed),
+    },
+  });
+
+  // Invoke a registered command the way F1 would. A disposed registration is gone:
+  // that is what makes "the handler is unreachable after teardown" assertable.
+  host.runCommand = (id, ...args) => {
+    const registration = host.commandRegistrations.find(
+      (candidate) => candidate.id === id && !candidate.disposed
+    );
+    if (!registration) {
+      throw new Error('no live command registration for ' + id);
+    }
+    return registration.handler(...args);
+  };
+
+  host.logMatching = (fragment) =>
+    host.logLines.filter((line) => line.includes(fragment));
+
+  const vscode = {
+    ThemeIcon,
+    ThemeColor,
+    StatusBarAlignment,
+    commands: {
+      registerCommand(id, handler) {
+        const registration = {
+          id,
+          handler,
+          disposed: false,
+          dispose() {
+            registration.disposed = true;
+          },
+        };
+        host.commandRegistrations.push(registration);
+        return registration;
+      },
+      executeCommand(command, ...args) {
+        host.executedCommands.push({ command, args });
+        const scripted = host.executeCommandErrors.get(command);
+        return scripted ? Promise.reject(scripted) : Promise.resolve();
+      },
+    },
+    window: {
+      get terminals() {
+        return host.liveTerminals;
+      },
+      createOutputChannel(name) {
+        const channel = createOutputChannel(name);
+        host.outputChannels.push(channel);
+        return channel;
+      },
+      createTerminal(options) {
+        const terminal = createTerminal(options);
+        host.terminals.push(terminal);
+        return terminal;
+      },
+      createStatusBarItem(alignment, priority) {
+        const item = createStatusBarItem(alignment, priority);
+        host.statusBarItems.push(item);
+        return item;
+      },
+      showWarningMessage(message, ...rest) {
+        if (rest.length > 0 && rest[0] && rest[0].modal === true) {
+          host.modals.push({ message, detail: rest[0].detail, buttons: rest.slice(1) });
+          return answer(host.modalResponses);
+        }
+        host.notifications.push({ message, buttons: rest.slice() });
+        return answer(host.notificationResponses);
+      },
+      showErrorMessage(message, ...items) {
+        host.errorMessages.push({ message, buttons: items });
+        return answer(host.errorResponses);
+      },
+      showTextDocument(document) {
+        host.shownDocuments.push(document);
+        return Promise.resolve();
+      },
+    },
+    workspace: {
+      get workspaceFolders() {
+        return host.workspaceFolders;
+      },
+      get workspaceFile() {
+        return host.workspaceFile;
+      },
+      openTextDocument(target) {
+        host.openedDocuments.push(target);
+        return Promise.resolve({ path: target });
+      },
+    },
+  };
+
+  return { vscode, host };
+}
+
+// The ExtensionContext activate() is handed. `injectionError` makes
+// environmentVariableCollection.replace throw, which is the window-id failure mode
+// extension.js fails open on.
+function createContext(options) {
+  const collection = {
+    persistent: true,
+    replaced: [],
+    replace(name, value) {
+      if (options && options.injectionError) {
+        throw options.injectionError;
+      }
+      collection.replaced.push({ name, value });
+    },
+  };
+  return { subscriptions: [], environmentVariableCollection: collection };
+}
+
+module.exports = { createFakeVscode, createContext };
