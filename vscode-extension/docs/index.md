@@ -7,7 +7,7 @@ one line per doc — read the entry for the area you are changing.
 
 - [conventions.md](conventions.md) — the remit (carry KubeCoder's state into the window; act back on
   this environment only on an operator's press, never in the background), what the pod's token
-  reaches, the three features under it, why this is a companion to D073 rather than a breach, and
+  reaches, the four features under it, why this is a companion to D073 rather than a breach, and
   why the workspace extension kind is load-bearing.
 - [module-split.md](module-split.md) — the rule that decides where every function lives: only
   `extension.js` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
@@ -26,12 +26,15 @@ one line per doc — read the entry for the area you are changing.
 - [window-routing.md](window-routing.md) — which of several windows opens an incoming panel (D143):
   the mint/inject/declare/decide chain, why both empty cases open, and why the discriminator is an
   extension-minted id rather than the session's cwd.
+- [launch-id-channel.md](launch-id-channel.md) — how the panel opened *before* its session is named
+  gets an identity (D201): the mint/inject/emit/record chain, why the recording cannot outlive its
+  panel, and the two deliberate non-compositions.
 
 ## The command palette
 
-- [palette-commands.md](palette-commands.md) — the eight contributed entries and why they are commands
-  rather than tasks: the two launch models (Start Claude Session closes with its session, the `kc
-  project` verbs' shell outlives theirs) and the double-open guard both are invisible to, the
+- [palette-commands.md](palette-commands.md) — the eight contributed entries and the two execution
+  models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
+  verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the
   session-start argv, and the `kc project` verbs' primary-repo cwd, guard set and absent-manifest
   offer.
 
@@ -56,8 +59,9 @@ one line per doc — read the entry for the area you are changing.
 - [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
   logging, which of the two dialled surfaces carries a credential and why its value never leaves the
   header, the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
-- [testing.md](testing.md) — the `node --test` layout and gate, and the three fixture patterns
-  (pure-module, localhost-http, real-directory) with what each suite actually pins.
+- [testing.md](testing.md) — the `node --test` layout and gate, the three fixture patterns
+  (pure-module, localhost-http, real-directory) with what each suite actually pins, and the
+  fake-host wiring harness over `extension.js` and where its boundary is.
 - [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
   identity and launch, the `kc project` entries, the window title, window-id routing, the warning
   surface), each with the operator check that settles it.

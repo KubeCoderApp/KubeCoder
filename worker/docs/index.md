@@ -73,7 +73,8 @@ the root [`docs/`](../../docs/index.md).
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
-  report route, and the open-session push channel with its window-id routing (D071/D082/D103/D143).
+  report route, and the open-session push channel with its window-id routing and its non-routing
+  launch id (D071/D082/D103/D143/D201).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
@@ -119,7 +120,8 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/picker-frame.md](sessions/picker-frame.md) — the picker's tab bar, full keymap, and the
   frame budget that decides how many rows a short terminal shows.
 - [sessions/open-transport.md](sessions/open-transport.md) — `--attach` / `--no-attach` / auto: where
-  a session opens, routing-aware deliverability, and the two not-deliverable causes (D103).
+  a session opens, routing-aware deliverability, the two not-deliverable causes, and the launch id
+  that turns `--attach`'s emit back on (D103/D201).
 - [sessions/session-list-cli.md](sessions/session-list-cli.md) — the read-only cross-kind
   `kc session list` and why it filters nothing.
 - [sessions/cwd-flag.md](sessions/cwd-flag.md) — `kc session --cwd`: local not persistent, resolved

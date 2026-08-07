@@ -13,7 +13,8 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
 
 - **Pure — imports nothing, performs no I/O.** `lib/plan.js` (`planRestore`, the boot-restore
   scoping/ordering/dedupe pipeline; `planOpen`, the live open-on-event decision; `acceptsSignal`,
-  the window-id routing predicate `planOpen` composes), `lib/terminal.js` (`buildTerminalOptions`,
+  the window-id routing predicate `planOpen` composes; `isOwnLaunch`, the launch-id read that
+  answers a frame before `planOpen` sees it), `lib/terminal.js` (`buildTerminalOptions`,
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
   identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
   value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
@@ -22,9 +23,10 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
   `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
-  command line, the work-root resolution behind their working directories, and the two command-panel
-  `createTerminal` builders, `buildLaunchedCommandOptions` and `buildShellCommandOptions`). Fully
-  unit-assertable against object literals,
+  task fields, the work-root resolution behind their working directories, the launched panel's
+  `createTerminal` builder `buildLaunchedCommandOptions` together with `launchIdOfTerminal`, the
+  read-back of the id it injects, and `projectTask` + `buildProjectTaskPresentation`, the `kc project`
+  task's inputs). Fully unit-assertable against object literals,
   `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
@@ -34,11 +36,13 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   origin's scheme, resolving a decoded body, a controller problem carrying its `type` slug, or a
   named failure).
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
-  per-activation token, and `declaredEventsPath`, the subscribe path that declares it),
+  per-activation token, `mintLaunchId`, the per-press token naming one launched panel, and
+  `declaredEventsPath`, the subscribe path that declares the window id),
   `lib/envname.js` (`node:fs`: `readEnvName`, `watchEnvName`, and the `isEnvNameEvent` filename
   filter the watch applies) and `lib/project.js` (`node:fs`: the `kc project` commands' filesystem
-  half — the env-manifest read behind `resolvePrimaryRepoDir`, the manifest stat, `planProjectCommand`
-  routing one invocation to run/offer/unresolved, and the starter manifest's text and write).
+  half — the env-manifest read behind `resolvePrimaryRepoDir`, the repo-directory stat both it and
+  the write ask, the manifest stat, `planProjectCommand` routing one invocation to
+  run/offer/unresolved, and the starter manifest's text and write).
 
 The two `lib/` modules behind the palette commands do **not** import each other: `extension.js`
 resolves the work root out of `lib/commands.js` and passes it into `lib/project.js`. A `lib/` module
@@ -46,14 +50,21 @@ importing another would make the pure half testable only through the filesystem 
 
 ## What is in `extension.js`
 
-Only the host glue that cannot run under `node --test`: `activate` / `deactivate`, the command
+Only the host glue that cannot run without a `vscode` host: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
 status-bar item, the startup notification, the two modal sync dialogs and the flow's in-flight
 serialization), the palette commands' host halves (`runLaunchedCommand`, which creates the panel the
-session command *is*, `runShellCommand`, which creates a panel and sends a `kc project` line into its
-shell, and `offerProjectManifest`, which shows the offer and opens the written file in an editor),
-and the title-variable registration.
+session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
+it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
+terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over
+`vscode.window.terminals`, and the map the recorded names live in), and the title-variable
+registration.
+
+None of that is untested: the harness in `test/support/` drives the real `activate()` against a
+recording fake host ([testing.md](testing.md)). What it pins is the **wiring** — what was registered,
+asked for and disposed — never what a real host does with any of it. The split above is what keeps
+the decisions themselves out of here, and it is not weakened by the harness existing.
 
 ## The seam for `vscode` *values*
 
@@ -62,9 +73,11 @@ and passed **in** as plain data, rather than the module importing `vscode` to bu
 
 The worked example is the sparkle icon: `extension.js` constructs the `ThemeIcon` and hands it to
 `buildTerminalOptions` as `iconPath`, so the whole terminal-options shape — the persistence opt-out
-included — stays assertable with no host. The window shape is reduced the same way before it
-crosses into `composeWindowTitle`: `folderName` as a string and `workspaceFile` as a plain
-`{scheme, path}` object, never the `Uri`.
+included — stays assertable with no host. The `kc project` task's presentation is built the same way:
+`extension.js` passes the two enum members in and `buildProjectTaskPresentation` returns the object,
+so the ruled presentation is assertable down to which enum member each field got. The window shape is
+reduced the same way before it crosses into `composeWindowTitle`: `folderName` as a string and
+`workspaceFile` as a plain `{scheme, path}` object, never the `Uri`.
 
 The startup notification's `Thenable` crosses the seam as itself: `extension.js` calls
 `showWarningMessage` and hands what comes back to `followNotification`, which owns both of its arms

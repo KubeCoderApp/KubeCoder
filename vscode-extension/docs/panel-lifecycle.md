@@ -6,10 +6,11 @@ path for that kind of panel, and it does three things: the identity-keyed dedup 
 transient `createTerminal`, and the reveal.
 
 A session panel is one of the extension's **two** kinds of terminal. The other is the command panel
-the palette entries open ([palette-commands.md](palette-commands.md)), and it carries no injected
-identity at all, so none of the dedup below applies to it. It splits on the launch topology: **Start
-Claude Session** uses the one described below, so leaving the session closes its tab, while the `kc
-project` verbs deliberately host a shell instead, so a finished build's output stays readable.
+**KubeCoder: Start Claude Session** opens ([palette-commands.md](palette-commands.md)). It uses the
+launch topology described below, so leaving the session closes its tab; what it cannot do is carry
+its session's name at create time, so its identity arrives afterwards instead
+([launch-id-channel.md](launch-id-channel.md)). The `kc project` verbs open no terminal of their own
+at all — they run as VS Code tasks, whose terminal the host owns.
 
 ## The launch topology
 
@@ -38,7 +39,8 @@ Three properties follow, and they are why the design is worth stating:
   (2026-07-25): killing a session's tmux closes its panel immediately. The attestation matters
   because this is what keeps the dedup guard below honest — no dead pane lingers in
   `vscode.window.terminals` to match a later re-open and suppress it forever. A VS Code **task**
-  terminal is a different path with its own close semantics, and is not what the extension creates.
+  terminal is a different path with its own close semantics — outliving its command is the whole
+  point of the one the `kc project` verbs run in — and no session panel is one.
 
 `kc session attach` needs nothing a shell would have set up: it reads **no** environment variables,
 it is cwd-independent, and its failure exits (`2` wrong positional count, `3` the session never
@@ -60,7 +62,8 @@ string, so no word-splitting or quoting layer sits between the planner and tmux.
 Every guard — the per-create re-read and the two dedup steps inside `planRestore` / `planOpen` —
 keys on an **injected identity**, never on the terminal's displayed name. Each panel is created
 carrying `KUBECODER_VSCODE_SESSION_NAME=<session>` in its `env` block (`buildTerminalOptions`), and
-the guards read it straight back off `Terminal.creationOptions` (`sessionNameOfTerminal`).
+the guards read it straight back off `Terminal.creationOptions` (`sessionNameOfTerminal`). All three
+read one list, `openSessionNames`, so no two of them can disagree about what is already open.
 
 The typings describe `creationOptions` as "The object used to initialize the terminal", useful "for
 example to detecting … when the terminal was not launched by this extension" — the options **as
@@ -75,10 +78,11 @@ A terminal carrying no injected name reads as `''`, and a panel descriptor's nam
 non-empty, so `''` can never collide with a real session: no unlabelled terminal is ever mistaken for
 a session panel, nor a session panel for one.
 
-That is a one-way guarantee, and the cost lands on the command panels — they carry no identity
-either, so a session started from the palette is one the guards cannot see. Why the extension has
-nothing to inject there, and what the duplicate costs, are in
-[palette-commands.md](palette-commands.md).
+A panel opened before its session is named cannot take its identity this way, and the Start Claude
+Session panel is that case: it carries a launch id at create time and its session's name is recorded
+against that id when the panel's own `kc` reports it, which puts it in the same `openSessionNames`
+list ([launch-id-channel.md](launch-id-channel.md)). One panel, one route — a terminal is never
+identified by both.
 
 The identity is in-memory and per-activation, and needs to be nothing more — panels are transient,
 so after a reload there are none of ours left to recognise.

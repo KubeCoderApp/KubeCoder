@@ -23,12 +23,19 @@ cannot assert**; it is the premise the whole mechanism rests on, and it is check
 2. **`kc` carries it.** A `kc` run in such a terminal reads the variable once per invocation and
    sends it on both the create and the open-existing request; the worker puts it on the
    open-session signal as the optional `windowId` field, **omitted** when empty — so a signal with
-   no originating window is byte-identical to an unrouted frame.
-3. **Each window decides.** `lib/plan.js` `acceptsSignal` is the single statement of the rule on
-   this side, applied by `planOpen` alongside the well-formed and dedup checks:
+   no originating window is byte-identical to an unrouted frame. The frame's other optional id, the
+   [launch id](launch-id-channel.md), rides the same terms and is **not** part of any of this: it is
+   never compared for routing, on either side.
+3. **Each window decides.** `lib/plan.js` `acceptsSignal` is the single statement of the *routing*
+   rule on this side, applied by `planOpen` alongside the well-formed and dedup checks:
 
-   > This window **opens** iff the **signal** carries no window id, **or** this window has no minted
+   > This window **accepts** a signal iff it carries no window id, **or** this window has no minted
    > id, **or** the two are equal — a verbatim compare, since the id is an opaque token.
+
+   One kind of frame never reaches that rule: one carrying a launch id this window minted is
+   answered first and opens nothing, because the panel it names is already open
+   ([launch-id-channel.md](launch-id-channel.md)). For every other frame this predicate is the whole
+   of the decision.
 
    A signal this window declines is logged in the output channel, since a panel that deliberately
    does not appear is otherwise undiagnosable.

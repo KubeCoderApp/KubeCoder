@@ -219,7 +219,8 @@ The starter file is **entirely comments**: an annotated skeleton of the keys on 
 line commented out. That is deliberate — it configures nothing and guesses nothing about your
 toolchain, so `kc project` reads it as a valid manifest with no components until you uncomment and
 edit. And if a `project.yaml` turned up in the meantime, pressing the button **opens** it rather than
-overwriting it.
+overwriting it. If the repository directory itself went away while the notification stood, the press
+says so and writes nothing: the offer writes *inside* a repository, and never creates one.
 
 *KubeCoder: Project Info* never shows the offer: it is the verb that reports the absent manifest
 itself.

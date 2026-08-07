@@ -15,17 +15,21 @@ dependency:
   a blank line dispatches the accumulated payload.
 - It **ignores `:`-prefixed comment lines**. The worker sends a `: keepalive` comment every 20s, and
   a keepalive-only idle stream is a healthy state, not a drop.
-- Each `data:` frame is a JSON object carrying `name`, `cwd`, and an optional `windowId`. A
-  malformed, non-JSON, or missing-`name`/`cwd` frame is dropped quietly with a single
+- Each `data:` frame is a JSON object carrying `name`, `cwd`, and two optional ids, `windowId` and
+  `launchId`. A malformed, non-JSON, or missing-`name`/`cwd` frame is dropped quietly with a single
   `console.warn` and the stream keeps running.
 
 The projection out of `dispatchEvent` is **explicit**, which is the line that would silently drop
-`windowId` if it regressed. A non-string or empty `windowId` is dropped rather than coerced —
-coercing is what would let a stringified `42` match a window that minted `"42"`.
+either id if it regressed. Both are carried on the same terms: a non-string or empty value is dropped
+rather than coerced — coercing is what would let a stringified `42` match a window that minted `"42"`.
 
 ## The decision — `planOpen`
 
-For each well-formed signal, `extension.js` reads the session names the live panels are attached to
+A frame carrying a `launchId` this window minted is answered first and never reaches `planOpen`: it
+is a panel this window already opened reporting which session it landed on, so the name is recorded
+against that panel and nothing is opened ([launch-id-channel.md](launch-id-channel.md)).
+
+For every other signal, `extension.js` reads the session names the live panels are attached to
 and calls the pure `planOpen`, then `openPanel` on its result. `planOpen` reuses the restore flow's
 well-formed check, identity-keyed dedup, and descriptor shape, but deliberately differs on two
 points:
@@ -42,8 +46,8 @@ The [window-id routing](window-routing.md) check **composes** with both rather t
 a malformed signal is still skipped, and an accepted signal is still deduped by name.
 
 The startup restore and this consumer are complementary, and a session present right at boot is
-**not** double-opened: `planOpen` dedupes on the injected identity and `openPanel` re-reads the live
-terminal set before creating.
+**not** double-opened: `planOpen` dedupes on the open panels' identities and `openPanel` re-reads the
+same list before creating.
 
 **No `mode` filter is needed here.** The signal is emitted only by the interactive session manager's
 start/open path — the headless engine emits no open-session signal at all — so a headless session

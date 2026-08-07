@@ -65,7 +65,8 @@ Four scopes meet the rule as written, and their docs are the pattern to copy:
 [contracts](../../packages/kubecoder-contracts/docs/testing.md) fakes nothing at all;
 [mcp-server](../../mcp-server/docs/testing.md) fakes only the network beneath a real client and a real
 MCP server; [vscode-extension](../../vscode-extension/docs/testing.md) drives a real
-`http.createServer()` on an ephemeral port and real temp directories;
+`http.createServer()` on an ephemeral port, real temp directories, and the real `activate()` against
+a recording fake host;
 [bot](../../bot/docs/testing.md) stubs Telegram's transport alone.
 
 Three **standing exceptions** remain, each stated in its own scope's testing doc, each deliberate and

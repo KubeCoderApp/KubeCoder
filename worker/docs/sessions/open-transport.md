@@ -31,10 +31,24 @@ There are **two** ways a signal is not deliverable:
    window declared. The ordinary way in is a **window reload**: terminals restored across one keep
    the previous activation's `KUBECODER_VSCODE_WINDOW_ID`.
 
-- `--attach` forces an in-place attach **and** suppresses the emit entirely (no double-open),
-  regardless of subscriber, with no confirmation. It **needs a terminal**: without one it is a loud
-  non-zero refusal naming what to drop, on the `--ui` precedent — the operator asked for the attach
-  by name, so it is not silently degraded into something else.
+- `--attach` forces an in-place attach, regardless of subscriber and with no confirmation, and
+  suppresses the emit (no double-open) — **unless** the invocation carries a VS Code launch id. It
+  **needs a terminal**: without one it is a loud non-zero refusal naming what to drop, on the `--ui`
+  precedent — the operator asked for the attach by name, so it is not silently degraded into
+  something else.
+
+  The launch id is `KUBECODER_VSCODE_LAUNCH_ID`, read once per invocation into `Deps.VSCodeLaunchId`
+  on the window id's precedent and threaded onto every emitting route beside it; only the `--attach`
+  arms branch on its presence. When it is set, the panel being attached in **is** a panel the
+  extension opened, and the signal is the only way it learns which session the picker landed on
+  ([vscode-extension/docs/launch-id-channel.md](../../../vscode-extension/docs/launch-id-channel.md)),
+  so both of the picker's outcomes emit and the deliverability the emit reports goes unread. Only the
+  extension sets the variable, so an operator's own `kc session --attach` emits nothing at all. The
+  emit is **best-effort on both arms**: creating already calls the daemon, while opening an existing
+  session makes no daemon call otherwise and has to acquire one that can fail (a stale name from the
+  picker's Reconnect tab is a 404). A failed emit is ignored and the attach proceeds, so an attach
+  never fails for carrying a launch id; the whole cost of a failure is that the extension does not
+  learn that session's name.
 - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
   confirmation; not deliverable → a **distinct honest line** (never the false "Opening…" line, never
   silent). That line **branches on the window id `kc` itself sent**, because that is the only

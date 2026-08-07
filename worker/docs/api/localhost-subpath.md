@@ -47,16 +47,19 @@ no second registry/tmux implementation.
   The in-pod VS Code session-restore extension filters the same way for its own restore plan.
 - `POST /local/sessions` — start a fresh session in the request body's **cwd** (the connect CLI's
   resolved launch cwd) and return its identity **plus `deliverable`**. The body is decoded
-  **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd) and
-  `windowId` `""`, never a 4xx — the localhost surface is the CLI's own trusted in-pod client
+  **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd) and both
+  ids `""`, never a 4xx — the localhost surface is the CLI's own trusted in-pod client
   (`StartRequest` is a worker-local, non-contract shape, D082, so carrying these fields needs no wire
   change). The body also carries an optional
-  `suppressEmit` boolean: `true` (the CLI's `--attach` path) creates **without** emitting an
-  open-session signal, so a connected extension does not *also* open a transient terminal — and an
-  optional **`windowId`**, the id of the VS Code window whose terminal ran `kc`
-  (`KUBECODER_VSCODE_WINDOW_ID`, read once per invocation). It is **omitted when empty**, which means
-  "no originating window" and opens in every window. On a
-  normal create the worker emits one open-session signal carrying that window id (see below); the
+  `suppressEmit` boolean: `true` (the CLI's `--attach` path when the invocation carries no launch id)
+  creates **without** emitting an open-session signal, so a connected extension does not *also* open a
+  transient terminal — and two optional ids, each **omitted when empty**: **`windowId`**, the id of
+  the VS Code window whose terminal ran `kc` (`KUBECODER_VSCODE_WINDOW_ID`, read once per
+  invocation), where empty means "no originating window" and opens in every window; and
+  **`launchId`**, the id of the one extension-launched panel whose own process this `kc` is
+  (`KUBECODER_VSCODE_LAUNCH_ID`, read the same way), where empty means the extension did not launch
+  this invocation. On a
+  normal create the worker emits one open-session signal carrying both (see below); the
   response is the worker-local `StartResponse` = the wire `SessionOpResult` fields **plus**
   `deliverable` (a connected subscriber would have **accepted** the emitted signal — see the
   deliverability rule below).
@@ -71,13 +74,13 @@ no second registry/tmux implementation.
   the methods differ.
 - `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,
   **signal-only** (it creates no session, D103). The **name stays in the path**; the body is the
-  worker-local `OpenRequest`, carrying only the optional **`windowId`** on exactly the terms
-  `StartRequest` does, and decoded just as **forgivingly** — an empty/absent/malformed body yields
-  `windowId` `""` and still opens the session, never a 4xx. (The route posted a `nil` body before
+  worker-local `OpenRequest`, carrying only the optional **`windowId`** and **`launchId`** on exactly
+  the terms `StartRequest` does, and decoded just as **forgivingly** — an empty/absent/malformed body
+  yields both `""` and still opens the session, never a 4xx. (The route posted a `nil` body before
   it carries one because it emits the **same** signal a create does, so leaving it bodiless
   would fan every reconnect out to every window.) A known name emits one open-session signal carrying
   the name, the **registry's recorded cwd** (so a cross-folder reconnect opens in the session's own
-  directory) and that window id, and returns the worker-local `OpenResponse` =
+  directory) and both ids, and returns the worker-local `OpenResponse` =
   `{ "deliverable": <bool> }` — deliverability only, with no reason for an undeliverable signal. An
   **unknown name → 404 `not-found`** (mirroring `GET /local/sessions/{name}`'s mapping) and emits
   **no** signal, with or without a window id: adding a body never turns a name error into a body
@@ -85,10 +88,11 @@ no second registry/tmux implementation.
 - `GET /local/sessions/events` — the **open-session SSE stream** the in-pod VS Code session-restore
   extension subscribes to (D103). Response `Content-Type: text/event-stream`, long-lived, with
   `: keepalive` comment lines every 20s (like `/notifications`). Each open-session event is one bare
-  frame `data: {"name":"…","cwd":"…","windowId":"…"}\n\n` — a JSON object with **exactly** the field
-  names `name`, `cwd` and `windowId` (the session name, its resolved absolute cwd, and the VS Code
-  window the request originated in). **`windowId` is omitted when empty**, so a signal with no
-  originating window is byte-identical to the pre-071 frame. One frame shape serves **both**
+  frame `data: {"name":"…","cwd":"…","windowId":"…","launchId":"…"}\n\n` — a JSON object with
+  **exactly** the field names `name`, `cwd`, `windowId` and `launchId` (the session name, its resolved
+  absolute cwd, the VS Code window the request originated in, and the extension-launched panel it ran
+  in). **Both ids are omitted when empty**, so a signal with neither is byte-identical to the pre-071
+  frame. One frame shape serves **both**
   emitters — a create and an open-existing are indistinguishable to the consumer, deliberately.
 
   The subscriber **declares the window it speaks for** with an optional **`?windowId=`** query
@@ -135,9 +139,18 @@ A session **create** (`POST /local/sessions`, and the surface-③ `POST /session
 both funnel through `session.Manager.Start`) and an **open-existing** request emit exactly **one**
 open-session signal so a connected extension opens its terminal panel; relaunch-in-place (`clear`)
 and boot-restore (`RestoreAll`) emit **none** (they are not new sessions). The signal carries the
-session's name, the **recorded** registry cwd (so the terminal opens in the right directory) and the
-**originating window id**. The Telegram path passes **none** — the bot has no VS Code window, so its
-signal is unscoped and opens everywhere, and `contracts.SessionStartRequest` gains no field.
+session's name, the **recorded** registry cwd (so the terminal opens in the right directory), the
+**originating window id** and the **launch id**. The Telegram path passes neither id — the bot has no
+VS Code window and no panel, so its signal is unscoped and opens everywhere, and
+`contracts.SessionStartRequest` gains no field.
+
+The two ids do different jobs and only one of them is routing. The **launch id** names the single
+extension-launched panel whose own process the emitting `kc` is, and it tells the window that minted
+it that the named session is already in a panel it opened rather than one to open — the consumer half
+is
+[vscode-extension/docs/launch-id-channel.md](../../../vscode-extension/docs/launch-id-channel.md).
+`opensession.Accepts` ignores it entirely, so a signal is fanned out, accepted and counted exactly as
+it would be without one; the worker never parses or validates either id.
 
 This channel is a **separate hub instance + dedicated type** from the controller's `/notifications`
 channel (the `opensession` package vs `notify`): an open-session signal is **never** delivered to a

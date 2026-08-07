@@ -96,21 +96,25 @@ The same extension puts the environment's own verbs on the **command palette** �
 | --- | --- |
 | **KubeCoder: Start Claude Session** | opens a terminal panel running the [session picker](sessions.md#the-picker) and attaches the session you choose *in that panel* |
 | **KubeCoder: Restore Session Terminals** | re-runs the startup restore — [what VS Code restores](sessions.md#what-vs-code-restores) |
-| **KubeCoder: Setup Project**, **Build Project**, **Test Project**, **Lint Project** | runs that [`kc project`](../reference/project-yaml.md) verb in a terminal panel |
-| **KubeCoder: List Project Components** | `kc project list`, in a panel likewise |
-| **KubeCoder: Project Info** | `kc project info`, in a panel likewise |
+| **KubeCoder: Setup Project**, **Build Project**, **Test Project**, **Lint Project** | runs that [`kc project`](../reference/project-yaml.md) verb in a terminal |
+| **KubeCoder: List Project Components** | `kc project list`, in a terminal likewise |
+| **KubeCoder: Project Info** | `kc project info`, in a terminal likewise |
 
-These are **commands**, not VS Code *tasks*: they are not under "Tasks: Run Task", and nothing is
-written into your repository's `.vscode/` to provide them. There is nothing to set up and nothing to
-copy from one repository to the next — attach the window and they are there.
+There is nothing to set up and nothing to copy from one repository to the next — attach the window
+and they are there. Nothing is written into your repository's `.vscode/` to provide them, and nothing
+appears under "Tasks: Run Task". The `kc project` entries *do* run their verb as a VS Code task, but
+that task is built when you press the entry and belongs to no task list; pressing the palette entry
+is the only way to reach it.
 
 Two things behave differently from a terminal you opened yourself:
 
 - **The session entry closes its panel; the `kc project` entries keep theirs.** *Start Claude
   Session* has no shell underneath it, the way a [session panel](sessions.md#what-vs-code-restores)
   has none — the session *is* the panel, so leaving it closes the tab instead of dropping you at a
-  prompt, and nothing lands in your shell history. The `kc project` entries do run in a shell, on
-  purpose: cancel a run or watch a build fail and the output is still there to read.
+  prompt, and nothing lands in your shell history. The `kc project` entries run as tasks for the
+  opposite reason: a task's terminal outlives the command in it, so cancel a run or watch a build
+  fail and the output is still there to read. Each verb keeps a terminal of its own — re-running
+  *Build Project* comes back to the same one, while *Test Project* opens its own.
 - **The `kc project` entries always run in the environment's own repository** — the one
   `.kubecoder/config.yaml` was taken from — whatever folder you have open in the editor. They pass no
   component selection either, so they run the whole project, exactly as bare `kc project build` does
@@ -119,9 +123,10 @@ Two things behave differently from a terminal you opened yourself:
 
 *Start Claude Session* runs the picker from `/work` with the *Current folder* row left off, so the
 tab offers the environment's project folders and nothing else — there is no reason to start a session
-in `/work` itself. Because the session attaches **in the panel the command opened**, that panel is
-the session; a later *Restore Session Terminals* does not know that, and will open a second panel on
-it if you ask for one.
+in `/work` itself. The session attaches **in the panel the command opened**, so that panel is the
+session, and the extension is told which session landed in it: a later *Restore Session Terminals*
+recognises it and opens no second panel onto it. Close the panel and the session is still running —
+the next restore reopens it, like any other.
 
 ## Telling two windows apart — the window title
 

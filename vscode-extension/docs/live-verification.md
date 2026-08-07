@@ -23,10 +23,12 @@ specifically is host behaviour, and no fake `Terminal` can establish it.
 panel per session must remain, with no second panel and no second tmux client attached. A regression
 is visible as the duplicate panel, not as an error.
 
-Start the session from **KubeCoder: Start Claude Session** instead and the same re-run legitimately
-yields a second panel: a command panel carries no identity, so there is nothing for the guard to
-match ([palette-commands.md](palette-commands.md)). Run the check on a terminal-started session, or
-it proves nothing either way.
+Run the check a second time on a session started from **KubeCoder: Start Claude Session**, and it
+proves something else: that panel's identity is not in its own creation options — it arrives on the
+open-session frame its `kc` emits ([launch-id-channel.md](launch-id-channel.md)), and every link in
+that chain (the real picker, the real emit, the real attach) exists only in a live pod. Here too
+exactly one panel per session must remain; a second one is the regression this channel closed, not
+the expected outcome. Both legs are worth running — they pin different mechanisms.
 
 The re-run exercises the read-back on its own, so it does not depend on the tab having been
 retitled — but it should be run against a **retitled** tab anyway, since that is simply the normal
@@ -74,10 +76,12 @@ The routing, the guard set, the reports and the starter manifest's text are all 
   host's; the empty window is a state the extension contemplates elsewhere (`establishWindowTitle`,
   `runRestore`), so it is reachable rather than hypothetical. The fake host's `executeTask` resolves
   unconditionally, which is why the suite is green either way;
-- that the command line **reaches the shell intact**. These verbs are the one surface that still
-  types into a panel rather than launching it (`runShellCommand`), so `sendText` hands the line to a
-  shell VS Code has only just started and the host queues it until that shell is ready. Whether the
-  queue holds across a remote tunnel is the host's, and no fake `Terminal` reaches it;
+- that the host **accepts the constructed task and runs its command line**. The suite pins the
+  `Task`, the `ShellExecution` and the presentation the extension hands over, but a task the host
+  declines, or a shell that never starts it, surfaces as a palette entry that does nothing visible
+  rather than as an error. Terminal reuse is host-side for the same reason: `panel: dedicated` keys
+  it on the label, so a second **Build Project** must land in the terminal the first one used while
+  **Test Project** opens its own;
 - that the absent-manifest **notification** renders with its `Create project.yaml` button, and that
   the host hands the press back as that button's own label;
 - that accepting really **lands the file** at `<primary repo>/.kubecoder/project.yaml` and
@@ -89,8 +93,9 @@ The routing, the guard set, the reports and the starter manifest's text are all 
 Project** — the notification must name that repo's path; dismiss it and confirm no file appeared;
 re-run and press the button, and the created file must open in the editor at that path. Then run
 **KubeCoder: Project Info**, which is ungated, and confirm it reports the primary repo rather than
-some other directory — and that its line sits in the panel's scrollback exactly once, whole and
-executed, which is where a dropped or mangled `sendText` would show.
+some other directory — its output must be there, whole, in a terminal of that verb's own. Run it
+twice and then run **Build Project**: the second *Info* reuses the first's terminal, *Build* does
+not.
 
 ## The window title
 

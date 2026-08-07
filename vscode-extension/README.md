@@ -44,7 +44,7 @@ restart does — so an item still standing after a successful sync is the expect
 
 ```bash
 npm ci          # install the two devDependencies from the committed lockfile
-npm test        # run the unit tests (node --test)
+npm test        # run the test suite (node --test)
 npm run package # produce kubecoder-session-restore-<version>.vsix (vsce package)
 ```
 

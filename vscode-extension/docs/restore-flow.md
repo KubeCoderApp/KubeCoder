@@ -44,8 +44,9 @@ terminal for session X" — so the actual double-open guard is the identity-keye
 
 `planRestore(sessions, workspaceFolders, openSessionNames)` is a pure transform from plain data to
 an ordered list of panel descriptors. Its third argument is an **identity list**, not a list of tab
-titles — the caller reads each entry off a terminal's injected env, so terminals this extension did
-not create contribute nothing.
+titles — the caller builds it from the live terminals by either route an identity takes
+([panel-lifecycle.md](panel-lifecycle.md)), so terminals this extension did not create contribute
+nothing.
 
 1. **Running + well-formed + interactive filter.** Keep sessions with `state === "running"` and a
    non-empty `name` + `cwd`; malformed entries are dropped one by one, never fatally. `headless`

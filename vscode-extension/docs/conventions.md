@@ -10,7 +10,8 @@ KubeCoder's state into the window, and it may act back on **its own** environmen
 action the operator initiated, in that window, by pressing something on a surface this extension
 drew. It never acts in the background: no timer, watch, event handler or activation path may change
 state. The rule names no particular action, and no particular mechanism: the sync behind the warning
-surface goes through KubeCoder's own APIs, the palette commands run `kc` in a terminal, and the
+surface goes through KubeCoder's own APIs, the palette commands run `kc` where the operator can read
+it — a panel or a task terminal — and the
 absent-manifest offer writes a file into the operator's own tree — each is an example of an
 operator-initiated action, none is the extent of what is allowed.
 
@@ -44,8 +45,9 @@ it by narrowing the remit above.
 - **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to
   the pod could only reach by opening a terminal and typing them. The extension puts them on F1
   instead: starting a Claude session, and each `kc project` verb in the env's primary repo. Every one
-  runs on an explicit invocation, in a terminal panel the operator can read — and the one that writes
-  (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:
+  runs on an explicit invocation, in a terminal the operator can read — the session command's own
+  panel, or the task terminal a `kc project` verb runs in and leaves standing — and the one that
+  writes (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:
   [palette-commands.md](palette-commands.md).
 
 The sources feeding those features: the worker's unauthenticated localhost surface
@@ -60,7 +62,11 @@ trees. This extension is a companion to that rule rather than a breach of it: it
 **programmatically** into KubeCoder-owned VS Code server infrastructure, honours no VS Code config
 file, and writes no VS Code configuration anywhere. Its palette entries are the sharpest case — they
 are exactly what a per-repo `tasks.json` would have been, delivered as contributed commands with
-nothing on disk behind them. A future reader should not delete any of it as a D073 violation.
+nothing on disk behind them. The six `kc project` entries go further and run their verb as a real
+`vscode.Task`, which is worth stating plainly rather than leaving to be discovered: the task is built
+in memory when the entry is invoked and executed directly, so nothing is contributed to a task list
+and no file lands in a tree for an operator to commit by accident. A future reader should not delete
+any of it as a D073 violation.
 
 The starter `.kubecoder/project.yaml` the absent-manifest offer writes does land in an operator tree,
 and it is still not that rule: it is neither VS Code configuration nor delivered — the operator asked

@@ -38,9 +38,9 @@ failure report. A missing or blank variable is reported by **name** —
 `KUBECODER_ENV_TOKEN unset` — the way `kc`'s own precondition check reports it. The unit tests drive
 the client with a fabricated token, never a real one.
 
-The extension injects only non-secret values into its terminals. Both injected values are labels,
-not credentials: the window token is opaque and authorises nothing, and the session name is the
-worker-chosen name of the session a panel is attached to.
+The extension injects only non-secret values into its terminals. All three injected values are
+labels, not credentials: the window token and the per-panel launch token are opaque and authorise
+nothing, and the session name is the worker-chosen name of the session a panel is attached to.
 
 Env vars this extension injects take the **`KUBECODER_VSCODE_`** prefix. That marks them as the
 extension's own and keeps them clear of the `KUBECODER_`-prefixed names the worker owns and reads —

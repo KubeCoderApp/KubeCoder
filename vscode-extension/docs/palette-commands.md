@@ -14,13 +14,16 @@ Everything the extension puts on F1. Eight entries, each declared in `package.js
 | KubeCoder: List Project Components | `kubecoder.projectList` | `kc project list`, likewise |
 | KubeCoder: Project Info | `kubecoder.projectInfo` | `kc project info`, likewise |
 
-They are **commands, not tasks**: the extension registers no `TaskProvider` and contributes no
+All eight are **contributed commands**: the extension registers no `TaskProvider` and contributes no
 `taskDefinitions`, so none of this is reachable through "Tasks: Run Task" — and nothing is written
 into a repository's `.vscode/` to make it reachable (D073,
-[worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#no-vs-code-tasks)). Each id is stated
-twice, in `package.json` and in `lib/commands.js`, and a mismatch would resolve the palette entry to
-nothing rather than failing loudly, so the test suite asserts the shipped manifest against the
-registered constants — and asserts the absence of the task surface with it.
+[worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#no-vs-code-tasks)). The six `kc
+project` entries do run their verb as a `vscode.Task`, but that task is built in code at invocation
+and handed straight to `vscode.tasks.executeTask`: it is executed, never *provided*, so it lives for
+the length of one run and appears in no task list. Each id is stated twice, in `package.json` and in
+`lib/commands.js`, and a mismatch would resolve the palette entry to nothing rather than failing
+loudly, so the test suite asserts the shipped manifest against the registered constants — and
+asserts the absence of the contributed task surface with it.
 
 Every handler is registered at activation and does its own work at **invocation**. Nothing is cached
 and no precondition is evaluated at startup, which is why there is no `commandPalette` `when`-clause,
@@ -29,46 +32,54 @@ needs no detection. The handlers are also deliberately **unguarded** — the pro
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
 
-## Two launch models, on purpose
+## Two execution models, on purpose
 
-The entries do not all open their panel the same way, and the split is an **operator ruling** rather
-than an inconsistency to tidy up:
+The entries do not all reach `kc` the same way, and the split is an **operator ruling** rather than
+an inconsistency to tidy up:
 
 | | Start Claude Session | the six `kc project` verbs |
 | --- | --- | --- |
-| opened by | `runLaunchedCommand` | `runShellCommand` |
-| options builder | `buildLaunchedCommandOptions` | `buildShellCommandOptions` |
-| descriptor carries | `shellPath` + `shellArgs` | `commandLine` |
-| the panel's process | `kc` itself | a shell the line is sent into |
-| when the command exits | the panel **closes** | the panel **stays**, output readable |
+| host call | `createTerminal` (`runLaunchedCommand`) | `tasks.executeTask` (`runProjectTask`) |
+| built by | `startSessionCommand` + `buildLaunchedCommandOptions` | `projectTask` + `buildProjectTaskPresentation` |
+| descriptor carries | `shellPath` + `shellArgs` | `label`, `type`, `source`, `command`, `cwd` |
+| what runs `kc` | the panel's own process | the task's shell |
+| when the command exits | the panel **closes** | the task terminal **stays**, output readable |
 
 **Start Claude Session takes the terminal.** Its command is the panel's own process, the same model
 `openPanel` uses for a session panel ([panel-lifecycle.md](panel-lifecycle.md)) — no shell, so the
 argv reaches `kc` unsplit and unquoted, nothing lands in `~/.bash_history`, and leaving the session
-closes the tab instead of dropping the operator at a prompt in a panel they never asked for. Slice
-107 shipped this one shell-hosted; the leftover terminal is what the operator ruled against.
+closes the tab instead of dropping the operator at a prompt in a panel they never asked for.
 
-**The `kc project` verbs keep their shell**, because a build's output has to stay readable after the
+**The `kc project` verbs run as a task**, because a build's output has to stay readable after the
 build ends — cancel out of a run or watch one fail, and a launched process would take the panel and
-the output with it. The shell is not the right instrument for that, though: a **VS Code task** is,
-and moving these verbs onto one is a change of its own — Triage #396, which keeps the F1 entry as the
-entry point and adds task presentation and problem matchers behind it. Until that lands, the shell is
-what keeps the output on screen, and it should be read as an interim rather than a settled design.
+the output with it. A task terminal outlives its command, and that alone is why these verbs are
+tasks. Scanning that output is no part of it — the operator reads it — so the task is constructed
+with an **empty problem-matcher list**.
 
-Both panels take focus, since the operator just picked the entry out of the palette. `isTransient:
-true` and the absent `name` hold for both exactly as they do for session panels, and neither injects
-anything into `env` — which has a cost, below.
+It is the operator's `tasks.json` definition built in code, since nothing may be written into a
+repository's `.vscode/`. Every field maps onto the API except `icon`, which `vscode.Task` does not
+carry at all in the pinned API — it was dropped rather than approximated, so this is the one command
+path with no sparkle icon on it. The scope is `TaskScope.Workspace` and the definition is
+`{type: 'shell'}`, the built-in type rather than a contributed one. Two constructor values have no
+`tasks.json` counterpart: `source`, which is `KubeCoder`, and the **label, which is the command line
+itself** (`kc project build`) — `panel: dedicated` keys terminal reuse on the label, so a shared one
+would land a `test` run in the `build` verb's terminal and the six have to differ. The rest is the
+ruled presentation: dedicated panel, always revealed, focused, and `showReuseMessage: false` so the
+"Terminal will be reused" banner stays off the output the operator is reading.
 
-### A session started here is invisible to the double-open guard
+The Start Claude Session panel takes focus for the reason the task is focused — the operator just
+picked the entry out of the palette — and `isTransient: true`, the absent `name` and the sparkle icon
+hold for it exactly as they do for session panels. The `kc project` verbs create no terminal of their
+own, so none of those apply to them.
 
-The panel carries no `KUBECODER_VSCODE_SESSION_NAME`, so the identity every dedup step keys on reads
-as `''`. Running **KubeCoder: Restore Session Terminals** after starting a session this way therefore
-opens a *second* panel onto it, and a second tmux client with it.
+### The Start Claude Session panel's identity
 
-The extension cannot close that today: the picker chooses which session `kc` starts, and `--attach`
-suppresses the open-session emit, so there is no name to inject. The suppressed emit is not what
-leaves the gap — the restore path enumerates `GET /local/sessions` rather than running on signals, so
-it finds the session regardless.
+That panel is opened *before* its session exists: the picker inside it decides which session it lands
+on, so there is no name to inject at create time. It carries a **launch id** instead, and the
+session's name arrives afterwards on the open-session signal its own `kc` emits —
+[launch-id-channel.md](launch-id-channel.md). That is what makes a session started here visible to
+the double-open guard, so running **KubeCoder: Restore Session Terminals** afterwards opens no second
+panel onto it and attaches no second tmux client.
 
 ## Starting a session
 
@@ -78,7 +89,10 @@ resolution the worker applies. The command line carries no `--cwd`, on the opera
 would aim the picker's New tab at the work root and put back the very row `--omit-current-folder`
 drops, since the work root is not a repository anyone starts a session in.
 
-`--attach` makes the panel the session: the emit is suppressed and `kc` attaches in place.
+`--attach` makes the panel the session: `kc` attaches in place rather than asking a window to open a
+second panel for it. It still emits the open-session signal, because this panel's environment carries
+a launch id and that emit is the only way the extension learns which session the picker landed on
+([launch-id-channel.md](launch-id-channel.md)).
 
 ## The `kc project` verbs
 
@@ -89,22 +103,30 @@ optional: unjoined, the commands would resolve against whatever directory the ex
 to sit in. That the first entry is the primary repo holds by construction — the controller composes
 `repo_dirs` as the primary entry plus the manifest's extras. It is **not** `workspaceFolders[0]`.
 
-The command lines carry the bare verb and nothing else: no `--project`, no `-v`. `kc project` resolves
-its manifest against the process working directory with no upward tree-walk
+That directory reaches the host as the task execution's `cwd`, and the command line carries the bare
+verb and nothing else: no `--project`, no `-v`. `kc project` resolves its manifest against the process
+working directory with no upward tree-walk
 ([worker/docs/project.md](../../worker/docs/project.md)), so the cwd *is* the component selection, and
 the palette has no way to ask for a narrower one.
 
 **When there is no primary repo to run in** — an unreadable or malformed `env.json`, a `repoDirs` that
-is absent or empty (both legal), or a first entry naming a directory that is not on disk — the command
-reports that in one notification and runs nothing. It invents no fallback directory: with no primary
-repo there is no directory these commands could honestly run in. The on-disk check is load-bearing
-rather than defensive — it is what keeps the create-offer below from *creating* the repository
-directory it was only meant to write inside, which no later `kc env sync` would heal.
+is absent or empty (both legal), or a first entry that is not a directory on disk — the command
+reports that in one notification and runs nothing. The on-disk question is asked as a stat, not an
+existence check, so the two ways it can fail are told apart in the report: the path *does not exist*,
+or it exists and *is not a directory* (a regular file at `/work/<Repo>` is not a repository, and an
+existence check would have passed it). It invents no fallback directory: with no primary repo there is
+no directory these commands could honestly run in.
+
+That check is load-bearing rather than defensive. A `/work/<Repo>` created by anything but the
+controller's clone is a state no later `kc env sync` heals — the clone is guarded on `dest/.git`
+being a directory, so a non-empty tree without one takes the clone branch, `git clone` refuses it,
+and sync never deletes (D045/D090). Nothing on this path may create that directory, which is why the
+create-offer below asks the same question again at the moment it writes.
 
 **The guard set mirrors the verbs' own exit codes**, and is not a policy choice made here: `setup`,
 `build`, `test`, `lint` and `list` exit 1 on an absent `.kubecoder/project.yaml`, so those five check
 for it first; `info` reports that state itself and exits 0, so it runs ungated and says its own piece.
-The check is a plain existence stat — no YAML parsing.
+The manifest check is a plain existence stat — no YAML parsing.
 
 ### The absent-manifest offer
 
@@ -117,3 +139,9 @@ Accepting writes a starter manifest and opens it in the editor. The file is **en
 which `kc project` reads as a valid manifest with no components, so it configures nothing and claims
 nothing: it is a place to start, and it says so in its own text. It is written with `wx`, so a
 manifest that appeared between the check and the press is *opened, not overwritten*.
+
+Both of the offer's inputs can change while the notification stands, and neither answer is inherited
+from the plan: the repo directory is re-stated at the press for the same reason the manifest is. The
+`mkdir` behind the write is recursive, so a repo directory that went away — or that is no longer a
+directory — would be **created** by the press rather than written inside. The press reports the fault
+instead, through the same failure notification a write error takes.

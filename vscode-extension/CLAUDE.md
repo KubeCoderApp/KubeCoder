@@ -47,7 +47,8 @@ install, and the `kc session attach` subcommand itself. Link to
 
 ## Testing
 
-Every `lib/` module carries full unit coverage; a change without a test is incomplete.
+Every `lib/` module carries full unit coverage, and `extension.js`'s wiring is driven under the
+fake-host harness in `test/support/`; a change without a test is incomplete.
 
 ```bash
 npm test                    # node --test over test/*.test.js

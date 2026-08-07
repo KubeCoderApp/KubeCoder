@@ -1,7 +1,8 @@
 # Testing
 
-A feature without a test is incomplete. Every `lib/` module carries full unit coverage; the
-host-bound wiring is [live-verification only](live-verification.md).
+A feature without a test is incomplete. Every `lib/` module carries full unit coverage, and
+`extension.js`'s wiring is driven under a permanent fake-host harness. What no suite here reaches is
+host **behaviour** — that is [live-verification only](live-verification.md).
 
 ## Running
 
@@ -15,10 +16,11 @@ python3 tools/run_tests.py  # the same thing as a pass/fail gate
 `npm test` and prints `GATE GREEN` / `GATE RED`. **Neither needs an install step** — the tested modules are
 dependency-free, which is the practical payoff of the zero-runtime-dependency rule.
 
-Tests live under `test/` as `*.test.js`, one file per `lib/` module, on Node's built-in runner with
-`node:test` and `node:assert` — no test-framework dependency. `extension.js` has no test file by
-construction: it is the `vscode`-importing half, and everything in it that could be tested has been
-moved into `lib/`.
+Tests live under `test/` as `*.test.js`, on Node's built-in runner with `node:test` and `node:assert`
+— no test-framework dependency. There is one file per `lib/` module, plus `test/extension.test.js`
+over the `vscode`-importing half. `npm test` names `test/*.test.js` rather than the bare directory,
+because the shared fixtures under `test/support/` are not test files and a bare `node --test` would
+run them as two empty ones.
 
 ## Pure modules — object literals in, values out
 
@@ -112,6 +114,50 @@ The end-to-end watch case fires twice, so a one-shot watcher fails.
 makes "did it log the cause" assertable — including the inverse for the one deliberate silence, an
 absent file. The non-`ENOENT` degradation is provoked with an `EISDIR`, which needs no permission
 games.
+
+## The `extension.js` wiring harness
+
+`extension.js` is the half where the guarantees are wiring-shaped: that activation never throws
+whatever its reads return, that the status-bar spinner is never left standing, that the one-shot
+startup notification never re-fires on the post-sync re-read, that a palette entry reaches the host
+call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
+assertions rather than claims. `withHarness` starts two real `http.createServer()` servers — the
+worker's localhost surface and the controller's — loads a fresh copy of `extension.js` and runs the
+real `activate()` against the fake host in `test/support/fake-vscode.js`.
+
+Four properties of it are deliberate:
+
+- **The fake host is a recorder, not a simulator.** Every host call is captured as plain data and
+  every value handed back is scripted by the test, so an assertion says what the extension **asked
+  the host for** — never what the host did with it. Whether a task terminal outlives its command,
+  whether a tab closes when its process exits, whether a real `Terminal` hands the injected `env`
+  back: none of that is reachable from here, and all of it stays in
+  [live-verification.md](live-verification.md). The fake's `executeTask` resolving unconditionally is
+  correct for a recorder, and is exactly why a green gate says nothing about the host states that
+  page names.
+- **`lib/` is not stubbed.** The HTTP-backed reads run their real implementations against the real
+  servers, which is what makes this a wiring harness rather than a second unit suite. The one value
+  rewritten on the way through is the worker's **port**: 44556 is fixed in production and held by the
+  live worker inside a dev pod, so no test can bind it. The options `extension.js` passed are recorded
+  before the rewrite and asserted — host, port, both paths and the timeout — so the production
+  endpoint is pinned rather than bypassed. The controller needs no rewrite; its origin already comes
+  from the environment.
+- **The substitution is scoped to `extension.js`'s own requires.** A `Module._load` hook keyed on the
+  requiring file supplies `vscode` and those two modules to `extension.js` alone, so a `lib/` module
+  requiring the same name still gets the real one — and the suite keeps needing no install step and no
+  dependency.
+- **Each harness owns its copy of the module.** `extension.js` holds activation state at module
+  scope, so the copy is dropped from `require.cache` on close; close also disposes the subscriptions,
+  restores `process.env` and `console.warn`, and closes both servers. A **failed** start closes them
+  too: two listening servers under a runner with no default timeout would otherwise hang the run on a
+  broken `extension.js` rather than reddening it.
+
+The two module-level in-flight guards are pinned by **racing** them — the harness can delay the
+worker's session read and the controller's sync open, which is what puts a second invocation inside a
+running flow. `openPanel`'s own re-read is the one guard that stays unpinnable from here: the planners
+dedupe against the same identity list first and nothing between that snapshot and the create is async,
+so the interleaving it answers cannot be provoked. What the re-run assertions pin is that dedup
+reaching the create path through the real command.
 
 ## What "covered" means
 

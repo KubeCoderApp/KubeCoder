@@ -171,6 +171,9 @@ the extension is a companion to that rather than a breach of it: it is installed
 into KubeCoder-owned server infrastructure, it honours no VS Code config file, and the palette
 entries it offers — including the ones that run `kc project` verbs — are *contributed commands*, so
 what would have been a per-repo task file is now a per-window entry with nothing on disk behind it.
+Those `kc project` entries do execute a `vscode.Task`, and that holds the same line rather than
+excepting it: the task is built in memory when the entry is invoked, is contributed to no task list,
+lives for the length of one run, and puts no file anywhere.
 The one file it can put in an operator tree is a `.kubecoder/project.yaml` the operator pressed a
 button asking for ([vscode-extension/docs/palette-commands.md](../../vscode-extension/docs/palette-commands.md)),
 which is neither VS Code configuration nor unrequested.
