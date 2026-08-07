@@ -27,6 +27,16 @@ const ISSUES = [
 ];
 const WARNING_TEXT = '$(warning) KubeCoder: 1 warning';
 
+// The list a sync resolves back DOWN to ISSUES. A post-sync re-read returning a
+// different, non-empty list is the only shape under which the item's rebuild is
+// observable at all: an unchanged list rewrites the text that is already standing,
+// and an empty one retires the item without rebuilding anything.
+const MORE_ISSUES = [
+  { severity: 'error', title: 'secret "openbao/app/api-key" is not resolvable' },
+  ...ISSUES,
+];
+const MORE_TEXT = '$(error) KubeCoder: 1 error and 1 warning';
+
 function withIssues() {
   return [{ status: 200, body: environmentBody(ISSUES) }];
 }
@@ -256,9 +266,33 @@ test('the restore opens one panel per live session and a re-run opens no second'
     // Nothing is typed into a session panel — the attach is the panel's own process.
     assert.deepStrictEqual(first.sentText, []);
 
+    // What decides the re-run is planRestore's dedup over the identities read back
+    // off the live panels, driven here through the real command. openPanel's own
+    // guard is a second line against an interleaving nothing in this file can
+    // provoke, and is not what this pins.
     await harness.host.runCommand('kubecoder.restoreSessions');
     assert.strictEqual(harness.worker.sessionReads, 2);
     assert.strictEqual(harness.host.liveTerminals.length, 2);
+  });
+});
+
+test('a manual restore during the activation restore joins it and reads once', async () => {
+  const sessions = {
+    status: 200,
+    body: { sessions: [runningSession('claude', '/work/repo')] },
+  };
+  // Hold the session read open so the command lands while the activation restore is
+  // still outstanding.
+  await withHarness({ sessions, sessionDelayMs: 150 }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.sessionReads === 1);
+
+    // Two runs would take two window.terminals snapshots and each find the panel
+    // absent, which is the double-open REQ-18 / EX-06 serializes against.
+    await harness.host.runCommand('kubecoder.restoreSessions');
+
+    assert.strictEqual(harness.worker.sessionReads, 1);
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
   });
 });
 
@@ -522,6 +556,67 @@ test('the post-sync re-read is the second and last read the extension schedules'
       await sleep(300);
       assert.strictEqual(harness.controller.environmentReads, 2);
       assert.strictEqual(harness.host.notifications.length, 1);
+    }
+  );
+});
+
+test('the post-sync re-read rebuilds the standing item from the fresh issues', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(MORE_ISSUES) },
+        { status: 200, body: environmentBody(ISSUES) },
+      ],
+      syncResponses: [{ status: 200, body: {} }],
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Sync'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+      assert.strictEqual(item.text, MORE_TEXT);
+
+      await harness.host.runCommand(WARNINGS_COMMAND);
+
+      // The sync resolved one of the two. Every field the item presents carries the
+      // fresh list — a surface still showing the activation read would be a stale
+      // warning standing for the life of the window.
+      assert.strictEqual(item.disposed, false);
+      assert.strictEqual(item.text, WARNING_TEXT);
+      assert.strictEqual(item.tooltip, 'Warning: ' + ISSUES[0].title);
+      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+    }
+  );
+});
+
+test('a Sync press during a running flow joins it and opens no second dialog', async () => {
+  await withHarness(
+    {
+      environmentResponses: withIssues(),
+      syncResponses: [{ status: 200, body: {} }],
+      // Hold the sync open so the second press lands inside the first flow.
+      syncDelayMs: 150,
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      // Two answers scripted: a second dialog would find one waiting for it.
+      harness.host.modalResponses = ['Sync', 'Sync'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+
+      const first = harness.host.runCommand(WARNINGS_COMMAND);
+      await waitFor(() => harness.controller.syncRequests.length === 1);
+      const second = harness.host.runCommand(WARNINGS_COMMAND);
+      await Promise.all([first, second]);
+
+      // The item can never show two overlapping states because there is only ever
+      // one flow: the second entry point awaits the running one.
+      assert.strictEqual(harness.host.modals.length, 1);
+      assert.strictEqual(harness.controller.syncRequests.length, 1);
+      assert.strictEqual(harness.controller.environmentReads, 2);
     }
   );
 });

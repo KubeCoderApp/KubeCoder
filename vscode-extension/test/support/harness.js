@@ -84,12 +84,23 @@ function nextScripted(queue, fallback) {
   return queue.length === 1 ? queue[0] : queue.shift();
 }
 
-function respond(res, scripted) {
-  const ok = scripted.status >= 200 && scripted.status < 300;
-  res.writeHead(scripted.status, {
-    'content-type': ok ? 'application/json' : 'application/problem+json',
-  });
-  res.end(typeof scripted.body === 'string' ? scripted.body : JSON.stringify(scripted.body));
+// Answer one scripted response, optionally holding it open for delayMs. A held
+// response is the only way a test can be inside a call the extension serializes on:
+// the request has landed, the flow has not returned, and a second entry point can be
+// driven against the guard.
+function respond(res, scripted, delayMs) {
+  const send = () => {
+    const ok = scripted.status >= 200 && scripted.status < 300;
+    res.writeHead(scripted.status, {
+      'content-type': ok ? 'application/json' : 'application/problem+json',
+    });
+    res.end(typeof scripted.body === 'string' ? scripted.body : JSON.stringify(scripted.body));
+  };
+  if (delayMs) {
+    setTimeout(send, delayMs);
+  } else {
+    send();
+  }
 }
 
 // The worker's unauthenticated localhost surface: the one-shot session list and the
@@ -106,7 +117,7 @@ function startWorkerServer(state) {
     }
     if (req.url === '/local/sessions') {
       state.sessionReads += 1;
-      respond(res, state.sessions);
+      respond(res, state.sessions, state.sessionDelayMs);
       return;
     }
     res.writeHead(404);
@@ -126,7 +137,11 @@ function startControllerServer(state) {
       state.authorizations.push(req.headers.authorization);
       if (req.method === 'POST' && req.url.endsWith('/sync')) {
         state.syncRequests.push(JSON.parse(raw));
-        respond(res, nextScripted(state.syncResponses, { status: 200, body: {} }));
+        respond(
+          res,
+          nextScripted(state.syncResponses, { status: 200, body: {} }),
+          state.syncDelayMs
+        );
         return;
       }
       state.environmentReads += 1;
@@ -165,6 +180,7 @@ async function startHarness(options) {
 
   const worker = {
     sessions: opts.sessions || { status: 200, body: { sessions: [] } },
+    sessionDelayMs: opts.sessionDelayMs || 0,
     sessionReads: 0,
     eventRequests: [],
     streams: [],
@@ -172,6 +188,7 @@ async function startHarness(options) {
   const controller = {
     environmentResponses: (opts.environmentResponses || []).slice(),
     syncResponses: (opts.syncResponses || []).slice(),
+    syncDelayMs: opts.syncDelayMs || 0,
     environmentReads: 0,
     syncRequests: [],
     authorizations: [],
@@ -187,24 +204,35 @@ async function startHarness(options) {
   const sessionOptions = [];
   const consumerOptions = [];
 
-  const extension = loadExtension({
-    vscode,
-    './lib/sessions': {
-      fetchSessions(callOptions) {
-        sessionOptions.push(callOptions);
-        return realSessions.fetchSessions({ ...callOptions, port: workerServer.port });
+  // The servers are already listening, and a listening server holds the event loop
+  // open while `node --test` applies no default timeout: an extension.js that throws
+  // at load would hang the whole run instead of reddening it — which is the regression
+  // this harness exists to catch.
+  let extension;
+  try {
+    extension = loadExtension({
+      vscode,
+      './lib/sessions': {
+        fetchSessions(callOptions) {
+          sessionOptions.push(callOptions);
+          return realSessions.fetchSessions({ ...callOptions, port: workerServer.port });
+        },
       },
-    },
-    './lib/events': {
-      startOpenSessionConsumer(callOptions) {
-        consumerOptions.push(callOptions);
-        return realEvents.startOpenSessionConsumer({
-          ...callOptions,
-          port: workerServer.port,
-        });
+      './lib/events': {
+        startOpenSessionConsumer(callOptions) {
+          consumerOptions.push(callOptions);
+          return realEvents.startOpenSessionConsumer({
+            ...callOptions,
+            port: workerServer.port,
+          });
+        },
       },
-    },
-  });
+    });
+  } catch (err) {
+    await workerServer.close();
+    await controllerServer.close();
+    throw err;
+  }
 
   const envPatch = Object.assign(
     {
