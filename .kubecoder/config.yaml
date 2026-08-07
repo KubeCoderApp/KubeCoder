@@ -83,13 +83,7 @@ preamble:
       cexec go        the worker module (worker/), outside the uv workspace.
       cexec frontend  the VS Code extension (vscode-extension/).
 
-    Container images build with `kaniko`, which is not a `cexec` target: the
-    context directory is tarred here and streamed to a builder container that
-    mounts nothing else, so every path a Dockerfile reads must live under
-    --context. Builds run one at a time; `kaniko -h` has the rest.
-
-    Prefer `kc project build|test|lint` over invoking those directly — the
-    curated entry points are in .kubecoder/project.yaml.
+    Container images build with `kaniko`, which is not a `cexec` target.
 
     The specs repo /work/KubeCoderSpecs is a SHARED working tree: several
     sessions commit into it at once. Stage files by name there, never `git add -A`.
