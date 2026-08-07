@@ -68,7 +68,7 @@ func TestManagerStartEmitsOneResolvedSignal(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{""}} // a subscriber is connected -> deliverable
 	m.openSignaler = sig
 
-	out, err := m.Start("/work/DesignAssistant", "", false)
+	out, err := m.Start("/work/DesignAssistant", "", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestManagerStartEmitsNotDeliverableNoSubscriber(t *testing.T) {
 	sig := &fakeOpenSignaler{}
 	m.openSignaler = sig
 
-	out, err := m.Start("", "", false)
+	out, err := m.Start("", "", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestManagerStartSuppressEmitsNoSignal(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{""}} // a subscriber IS connected, but suppress must win
 	m.openSignaler = sig
 
-	out, err := m.Start("", "", true)
+	out, err := m.Start("", "", "", true)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestManagerStartSpawnFailureEmitsNoSignal(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 
-	if _, err := m.Start("", "", false); err == nil {
+	if _, err := m.Start("", "", "", false); err == nil {
 		t.Fatalf("expected Start to error when the tmux spawn fails")
 	}
 	if got := len(sig.snapshot()); got != 0 {
@@ -216,7 +216,7 @@ func TestManagerStartDeathAfterSpawnStillEmits(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 
-	out, err := m.Start("", "", false)
+	out, err := m.Start("", "", "", false)
 	if err != nil {
 		t.Fatalf("Start must succeed on a spawned-then-dying Claude: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestManagerOpenExisting(t *testing.T) {
 		{Name: "claude-2", SessionId: "id", Cwd: "/work/other", Status: contracts.SessionRegistryStatusRunning},
 	}})
 
-	deliverable, err := m.OpenExisting("claude-2", "")
+	deliverable, err := m.OpenExisting("claude-2", "", "")
 	if err != nil {
 		t.Fatalf("OpenExisting: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestManagerOpenExisting(t *testing.T) {
 	}
 
 	// Unknown name: the unknown-session sentinel and NO further emit.
-	_, err = m.OpenExisting("nope", "")
+	_, err = m.OpenExisting("nope", "", "")
 	if !IsUnknownSession(err) {
 		t.Errorf("OpenExisting(unknown) err = %v, want unknown-session sentinel", err)
 	}

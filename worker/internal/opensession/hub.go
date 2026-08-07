@@ -31,12 +31,12 @@ import "sync"
 // stall without blocking a producer; a full channel drops the signal (best-effort).
 const subscriberBuffer = 8
 
-// Signal is one open-session event: a session name, its resolved absolute cwd, and the id of the
-// VS Code window the request originated in. It is the value the hub fans out and the SSE frame
-// serialises — the JSON field names are EXACTLY name, cwd and windowId, the contract the
-// vscode-extension consumer relies on. WindowId is OMITTED when empty, so a signal with no
-// originating window (the bot's surface-③ create, or `kc` run from a plain pod shell) serialises
-// byte-identically to the pre-window-id frame.
+// Signal is one open-session event: a session name, its resolved absolute cwd, the id of the
+// VS Code window the request originated in, and the id of the extension-launched panel it came from.
+// It is the value the hub fans out and the SSE frame serialises — the JSON field names are EXACTLY
+// name, cwd, windowId and launchId, the contract the vscode-extension consumer relies on. Both ids
+// are OMITTED when empty, so a signal with neither (the bot's surface-③ create, or `kc` run from a
+// plain pod shell) serialises byte-identically to the pre-window-id frame.
 type Signal struct {
 	Name string `json:"name"` // the session name
 	Cwd  string `json:"cwd"`  // the session's resolved absolute cwd
@@ -44,6 +44,13 @@ type Signal struct {
 	// (KUBECODER_VSCODE_WINDOW_ID, minted and injected by the extension). Empty means "no
 	// originating window", which every subscriber accepts. The worker never parses or validates it.
 	WindowId string `json:"windowId,omitempty"`
+	// LaunchId is the opaque token identifying the ONE extension-launched panel whose own process is
+	// this `kc` (KUBECODER_VSCODE_LAUNCH_ID, minted per press of Start Claude Session and injected
+	// into that panel's environment). It carries NO routing meaning — Accepts ignores it, so a signal
+	// is delivered and counted exactly as it would be without one. It exists so the window that
+	// minted it recognises the named session as belonging to a panel it already opened instead of
+	// opening a second one. The worker never parses or validates it either.
+	LaunchId string `json:"launchId,omitempty"`
 }
 
 // Accepts reports whether a subscriber that declared subscriberWindowId would act on s. It is the

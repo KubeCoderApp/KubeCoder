@@ -21,6 +21,14 @@ import (
 // signal names the window that asked. Unset is the normal case, not an error.
 const windowIdEnvVar = "KUBECODER_VSCODE_WINDOW_ID"
 
+// launchIdEnvVar is the environment variable the VS Code extension injects into the ONE panel a
+// press of Start Claude Session opens, carrying an id it minted for that panel (KUBECODER_ prefix
+// per D106, like the window id). Its presence is what turns the `--attach` emit back on: `kc` sends
+// the id with the open-session signal so the extension recognises the session as belonging to a
+// panel it already opened. Unset is the normal case — an operator's own `kc session --attach`
+// carries none and emits nothing, exactly as before.
+const launchIdEnvVar = "KUBECODER_VSCODE_LAUNCH_ID"
+
 // NewDeps wires the production seams: the real localhost client, the Bubble Tea program runner
 // over os.Stdin/os.Stdout, the stdout/stderr writers, the tmux-attach exec (replacing the process
 // image), and the TTY detector. The transport (auto/attach/no-attach) is threaded from the cobra
@@ -39,6 +47,9 @@ func NewDeps(transport Transport) Deps {
 		// and every test drives it through the Deps field instead of the real environment. An unset
 		// variable yields "" (no originating window), which is the ordinary plain-shell case.
 		VSCodeWindowId: os.Getenv(windowIdEnvVar),
+		// The launch id is observed on the same terms as the window id beside it: once, here, so the
+		// modes read it off Deps and never the process environment.
+		VSCodeLaunchId: os.Getenv(launchIdEnvVar),
 		Client:         localclient.New(),
 		Transport:      transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {

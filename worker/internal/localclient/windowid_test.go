@@ -33,7 +33,7 @@ func captureBody(t *testing.T, respBody string, status int, call func(c *localcl
 // CT-03 (client half): the create posts the window id alongside the cwd it already posted.
 func TestClientStartPostsWindowId(t *testing.T) {
 	_, body := captureBody(t, `{"name":"claude","state":"running","deliverable":true}`, http.StatusOK, func(c *localclient.HTTPClient) {
-		if _, _, err := c.Start("/work/proj", "win-a", false); err != nil {
+		if _, _, err := c.Start("/work/proj", "win-a", "", false); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 	})
@@ -50,7 +50,7 @@ func TestClientStartPostsWindowId(t *testing.T) {
 // nil body — while the session NAME stays in the path.
 func TestClientOpenExistingPostsWindowIdBody(t *testing.T) {
 	path, body := captureBody(t, `{"deliverable":true}`, http.StatusOK, func(c *localclient.HTTPClient) {
-		if _, err := c.OpenExisting("claude-2", "win-a"); err != nil {
+		if _, err := c.OpenExisting("claude-2", "win-a", ""); err != nil {
 			t.Fatalf("OpenExisting: %v", err)
 		}
 	})
@@ -71,7 +71,7 @@ func TestClientOpenExistingPostsWindowIdBody(t *testing.T) {
 func TestClientOmitsEmptyWindowId(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
 		_, body := captureBody(t, `{"name":"claude","state":"running","deliverable":false}`, http.StatusOK, func(c *localclient.HTTPClient) {
-			if _, _, err := c.Start("/work/proj", "", false); err != nil {
+			if _, _, err := c.Start("/work/proj", "", "", false); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 		})
@@ -81,7 +81,7 @@ func TestClientOmitsEmptyWindowId(t *testing.T) {
 	})
 	t.Run("open-existing", func(t *testing.T) {
 		_, body := captureBody(t, `{"deliverable":false}`, http.StatusOK, func(c *localclient.HTTPClient) {
-			if _, err := c.OpenExisting("claude", ""); err != nil {
+			if _, err := c.OpenExisting("claude", "", ""); err != nil {
 				t.Fatalf("OpenExisting: %v", err)
 			}
 		})
@@ -102,7 +102,7 @@ func TestClientOpenExistingNotFoundSurvivesWindowIdBody(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	if _, err := c.OpenExisting("nope", "win-a"); !errors.Is(err, localclient.ErrNotFound) {
+	if _, err := c.OpenExisting("nope", "win-a", ""); !errors.Is(err, localclient.ErrNotFound) {
 		t.Fatalf("OpenExisting(unknown, win-a) err = %v, want localclient.ErrNotFound", err)
 	}
 }

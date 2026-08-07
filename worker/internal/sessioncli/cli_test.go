@@ -28,13 +28,16 @@ type fakeClient struct {
 	startDeliverable bool
 	startSuppress    []bool
 	// startWindowIds / openWindowIds record the originating VS Code window id each call carried, so a
-	// test asserts ONE env read reaches BOTH emitting routes (index-aligned with startCwds/openCalls).
+	// test asserts ONE env read reaches BOTH emitting routes (index-aligned with startCwds/openCalls);
+	// startLaunchIds / openLaunchIds do the same for the extension-launched panel id.
 	startWindowIds []string
+	startLaunchIds []string
 
 	openDeliverable bool
 	openErr         error
 	openCalls       []string
 	openWindowIds   []string
+	openLaunchIds   []string
 
 	// cwds/cwdsErr script the launch-folder candidate fetch (mirroring listResp/listErr); cwdsCalls
 	// counts the calls so a test can assert Cwds was NOT consulted on a path that builds no New tab.
@@ -53,17 +56,19 @@ func (f *fakeClient) Cwds() ([]string, error) {
 	return f.cwds, f.cwdsErr
 }
 
-func (f *fakeClient) Start(cwd, windowId string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
+func (f *fakeClient) Start(cwd, windowId, launchId string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
 	f.startCalls++
 	f.startCwds = append(f.startCwds, cwd)
 	f.startSuppress = append(f.startSuppress, suppressEmit)
 	f.startWindowIds = append(f.startWindowIds, windowId)
+	f.startLaunchIds = append(f.startLaunchIds, launchId)
 	return f.startResp, f.startDeliverable, f.startErr
 }
 
-func (f *fakeClient) OpenExisting(name, windowId string) (bool, error) {
+func (f *fakeClient) OpenExisting(name, windowId, launchId string) (bool, error) {
 	f.openCalls = append(f.openCalls, name)
 	f.openWindowIds = append(f.openWindowIds, windowId)
+	f.openLaunchIds = append(f.openLaunchIds, launchId)
 	return f.openDeliverable, f.openErr
 }
 

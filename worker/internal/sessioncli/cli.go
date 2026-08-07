@@ -33,9 +33,11 @@ import (
 
 // Transport is where a selected session opens (WK-16): Auto signals the extension and falls back to
 // an in-place attach when no connected window would act on the signal (nothing subscribed, or
-// nothing whose declared window id accepts it); Attach forces an in-place attach AND suppresses
-// the open-session emit (no double-open); NoAttach emits but never falls back to an in-place attach.
-// The cobra --attach/--no-attach flags resolve to these (the zero value is TransportAuto).
+// nothing whose declared window id accepts it); Attach forces an in-place attach and suppresses the
+// open-session emit unless the invocation carries a VS Code launch id, in which case it emits so the
+// launching panel learns the session's name (Deps.VSCodeLaunchId); NoAttach emits but never falls
+// back to an in-place attach. The cobra --attach/--no-attach flags resolve to these (the zero value
+// is TransportAuto).
 //
 // Both attaching transports need a TERMINAL to attach in, and neither pretends otherwise: without
 // one Attach refuses up front (in Connect, before any client call) and Auto prints instead of
@@ -44,7 +46,7 @@ type Transport int
 
 const (
 	TransportAuto     Transport = iota // default: signal if deliverable, else in-place attach
-	TransportAttach                    // --attach: in-place attach, suppress the emit, no confirmation
+	TransportAttach                    // --attach: in-place attach, emit only with a launch id, no confirmation
 	TransportNoAttach                  // --no-attach: emit, never attach in place
 )
 
@@ -87,6 +89,18 @@ type Deps struct {
 	// tell "nothing is listening" from "a window is listening but declined" — but it always knows
 	// whether it sent an id, and that is enough to keep the line true either way.
 	VSCodeWindowId string
+	// VSCodeLaunchId identifies the ONE VS Code panel the extension launched this invocation in, read
+	// ONCE per invocation from KUBECODER_VSCODE_LAUNCH_ID in NewDeps (the VSCodeWindowId precedent).
+	// The extension mints it per press of Start Claude Session and injects it into that panel's own
+	// environment, so it names a panel rather than a window.
+	//
+	// It rides every emitting route beside the window id, and on the `--attach` transport its
+	// PRESENCE is what makes the emit happen at all: the panel's own `kc` cannot tell the extension
+	// which session the picker landed on any other way, so with a launch id both picker outcomes emit
+	// and the extension records the name against that panel. Empty — every invocation the extension
+	// did not launch — keeps `--attach` emitting nothing, which is what leaves an operator's own
+	// `kc session --attach` in their own terminal exactly as it was.
+	VSCodeLaunchId string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
 	// Transport is where a selected session opens (auto/attach/no-attach), resolved from the cobra
@@ -430,19 +444,22 @@ func applyOutcome(d Deps, o outcome) int {
 
 // startInCwd creates a fresh session in the resolved launch cwd and applies the transport
 // (WK-08/10/16):
-//   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation. It is
+//   - --attach: attach in place, no confirmation, and emit ONLY when the invocation carries a launch
+//     id. Without one the emit is suppressed (no double-open); with one the panel the extension
+//     launched is the thing being attached, so the signal tells it which session landed there rather
+//     than asking for a second panel — and the deliverability it reports is not consulted. It is
 //     reached only on a terminal — Connect refuses `--attach` without one before any create;
 //   - auto/--no-attach: create emitting, then hand the transport decision to finishSignalPath.
 func startInCwd(d Deps, cwd string) int {
 	if d.Transport == TransportAttach {
-		op, _, err := d.Client.Start(cwd, d.VSCodeWindowId, true) // suppress emit (no double-open)
+		op, _, err := d.Client.Start(cwd, d.VSCodeWindowId, d.VSCodeLaunchId, d.VSCodeLaunchId == "")
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to start session:", err)
 			return 1
 		}
 		return attachInPlace(d, op.Name)
 	}
-	op, deliverable, err := d.Client.Start(cwd, d.VSCodeWindowId, false)
+	op, deliverable, err := d.Client.Start(cwd, d.VSCodeWindowId, d.VSCodeLaunchId, false)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to start session:", err)
 		return 1
@@ -451,7 +468,16 @@ func startInCwd(d Deps, cwd string) int {
 }
 
 // openExisting opens an EXISTING session by name and applies the transport (WK-09/10/16):
-//   - --attach: skip the signal entirely and attach in place (no emit, no confirmation);
+//   - --attach with NO launch id: skip the signal entirely and attach in place (no emit, no
+//     confirmation);
+//   - --attach WITH a launch id: emit first so the extension learns which session landed in the panel
+//     it launched, then attach in place exactly as before — no confirmation, and deliverability
+//     unread. Unlike the create arm, this route makes no daemon call at all without the launch id, so
+//     the emit is a round-trip newly acquired here and it can fail (a stale Reconnect row is a 404 →
+//     ErrNotFound; the daemon may not answer). A failed emit is IGNORED and the attach proceeds:
+//     nothing that succeeds today may start failing because the channel was added, and the whole cost
+//     is that the extension does not learn this one session's name — today's behaviour exactly. That
+//     is why the error is dropped here rather than joining the `return 1` arm below it;
 //   - auto/--no-attach: hit the open-existing route, then hand the transport decision to
 //     finishSignalPath (the in-place attach it may choose is cwd-agnostic via tmux).
 //
@@ -459,9 +485,12 @@ func startInCwd(d Deps, cwd string) int {
 // never constructed without one.
 func openExisting(d Deps, name string) int {
 	if d.Transport == TransportAttach {
+		if d.VSCodeLaunchId != "" {
+			_, _ = d.Client.OpenExisting(name, d.VSCodeWindowId, d.VSCodeLaunchId)
+		}
 		return attachInPlace(d, name)
 	}
-	deliverable, err := d.Client.OpenExisting(name, d.VSCodeWindowId)
+	deliverable, err := d.Client.OpenExisting(name, d.VSCodeWindowId, d.VSCodeLaunchId)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to open session:", err)
 		return 1

@@ -148,20 +148,22 @@ type Sessions interface {
 	// the headless engine does not own.
 	Status(name string) (contracts.StatusSnapshot, error)
 	// Start creates a fresh session in cwd. It emits ONE open-session signal on success (unless
-	// suppressEmit is set, the --attach path) carrying the assigned name, the recorded entry cwd and
+	// suppressEmit is set, the --attach path) carrying the assigned name, the recorded entry cwd,
 	// windowId — the VS Code window the request originated in, empty when there is none (the bot's
-	// surface-③ path, or `kc` from a plain pod shell) — and returns the wire result PLUS whether that
-	// signal was deliverable (D103). A non-surviving launch returns a plain error (surface ③ /
+	// surface-③ path, or `kc` from a plain pod shell) — and launchId, the extension-launched panel
+	// this `kc` is the process of, empty when there is none. It returns the wire result PLUS whether
+	// that signal was deliverable (D103). A non-surviving launch returns a plain error (surface ③ /
 	// localhost map it to 500) with no emit.
-	Start(cwd, windowId string, suppressEmit bool) (StartOutcome, error)
+	Start(cwd, windowId, launchId string, suppressEmit bool) (StartOutcome, error)
 	Stop(name string) error
 	Clear(name string) (contracts.SessionOpResult, error)
 	// OpenExisting requests the extension open an EXISTING session by name (signal-only — creates no
-	// session): it emits one open-session signal carrying the name, the registry's recorded cwd and
-	// windowId (the originating VS Code window, empty when there is none) and returns whether the
-	// signal was deliverable. An unknown name returns the unknown-session sentinel
-	// (session.IsUnknownSession) which the server maps to 404, and emits NO signal.
-	OpenExisting(name, windowId string) (deliverable bool, err error)
+	// session): it emits one open-session signal carrying the name, the registry's recorded cwd,
+	// windowId (the originating VS Code window, empty when there is none) and launchId (the
+	// extension-launched panel, empty when there is none) and returns whether the signal was
+	// deliverable. An unknown name returns the unknown-session sentinel (session.IsUnknownSession)
+	// which the server maps to 404, and emits NO signal.
+	OpenExisting(name, windowId, launchId string) (deliverable bool, err error)
 	// ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
 	// registry / report holder under the manager mutex, arrival-order-independently: it stores the
 	// report (incl. resumedFrom for the status derivation) and, if the named registry entry already

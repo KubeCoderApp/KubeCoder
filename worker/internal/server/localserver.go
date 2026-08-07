@@ -43,16 +43,17 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// POST /local/sessions -> start a fresh session (lowest-free name) in the request body's cwd
 	// (the TUI's pwd) and return its identity PLUS deliverability; a non-surviving launch is 500
 	// internal (mirrors surface ③ POST /sessions). The body is decoded forgivingly: an
-	// empty/absent/malformed body yields cwd "" (default to env.cwd) and windowId "" (no originating
-	// window ⇒ every subscriber accepts) — the localhost surface is the TUI's own trusted in-pod
-	// client, so a malformed body is treated as no cwd, never a 4xx (WK-08/WK-09). The create emits
-	// one open-session signal carrying that windowId (the emit lives in Manager.Start);
-	// suppressEmit=true (the --attach path) creates WITHOUT emitting so a connected extension does
-	// not double-open. The response is the worker-local StartResponse (SessionOpResult + deliverable).
+	// empty/absent/malformed body yields cwd "" (default to env.cwd) and windowId/launchId "" (no
+	// originating window ⇒ every subscriber accepts) — the localhost surface is the TUI's own trusted
+	// in-pod client, so a malformed body is treated as no cwd, never a 4xx (WK-08/WK-09). The create
+	// emits one open-session signal carrying that windowId and launchId (the emit lives in
+	// Manager.Start); suppressEmit=true (the --attach path without a launch id) creates WITHOUT
+	// emitting so a connected extension does not double-open. The response is the worker-local
+	// StartResponse (SessionOpResult + deliverable).
 	mux.HandleFunc("POST /local/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var req localclient.StartRequest
-		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd + windowId ""
-		outcome, err := rt.Sessions.Start(req.Cwd, req.WindowId, req.SuppressEmit)
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd + both ids ""
+		outcome, err := rt.Sessions.Start(req.Cwd, req.WindowId, req.LaunchId, req.SuppressEmit)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return
@@ -86,17 +87,17 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 
 	// POST /local/sessions/{name}/open -> ask the extension to open an EXISTING session by name
 	// (signal-only — creates no session, WK-06). The NAME comes from the path; the body is the
-	// worker-local OpenRequest carrying only the originating VS Code window id, decoded as
-	// forgivingly as the create route's — an empty/absent/malformed body yields windowId "" (open in
-	// every window) and still opens the session, never a 4xx. An unknown name is 404 not-found
+	// worker-local OpenRequest carrying only the originating VS Code window id and launch id, decoded
+	// as forgivingly as the create route's — an empty/absent/malformed body yields windowId "" (open
+	// in every window) and still opens the session, never a 4xx. An unknown name is 404 not-found
 	// problem+json (mirrors GET /local/sessions/{name}'s IsUnknownSession mapping) and emits NO
 	// signal, with or without a window id — the body can never turn a name error into a body error.
-	// A known name emits one open-session signal (name + the registry's recorded cwd + windowId) and
+	// A known name emits one open-session signal (name + the registry's recorded cwd + both ids) and
 	// returns deliverability. The lookup + emit happen under the manager lock (Sessions.OpenExisting).
 	mux.HandleFunc("POST /local/sessions/{name}/open", func(w http.ResponseWriter, r *http.Request) {
 		var req localclient.OpenRequest
-		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves windowId ""
-		deliverable, err := rt.Sessions.OpenExisting(r.PathValue("name"), req.WindowId)
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves both ids ""
+		deliverable, err := rt.Sessions.OpenExisting(r.PathValue("name"), req.WindowId, req.LaunchId)
 		if err != nil {
 			if session.IsUnknownSession(err) {
 				problem.Write(w, problem.New(

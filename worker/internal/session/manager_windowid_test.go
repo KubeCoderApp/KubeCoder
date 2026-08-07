@@ -25,7 +25,7 @@ func TestEmitCarriesWindowIdOnBothPaths(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 		m.openSignaler = sig
 
-		if _, err := m.Start("/work/DesignAssistant", "win-a", false); err != nil {
+		if _, err := m.Start("/work/DesignAssistant", "win-a", "", false); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		forwards := sig.snapshot()
@@ -44,7 +44,7 @@ func TestEmitCarriesWindowIdOnBothPaths(t *testing.T) {
 		m.openSignaler = sig
 		seedOpenTarget(t)
 
-		if _, err := m.OpenExisting("claude-2", "win-a"); err != nil {
+		if _, err := m.OpenExisting("claude-2", "win-a", ""); err != nil {
 			t.Fatalf("OpenExisting: %v", err)
 		}
 		forwards := sig.snapshot()
@@ -71,7 +71,7 @@ func TestEmitWithoutWindowIdStaysUnscoped(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-b"}}
 		m.openSignaler = sig
 
-		out, err := m.Start("", "", false)
+		out, err := m.Start("", "", "", false)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -90,7 +90,7 @@ func TestEmitWithoutWindowIdStaysUnscoped(t *testing.T) {
 		m.openSignaler = sig
 		seedOpenTarget(t)
 
-		deliverable, err := m.OpenExisting("claude-2", "")
+		deliverable, err := m.OpenExisting("claude-2", "", "")
 		if err != nil {
 			t.Fatalf("OpenExisting: %v", err)
 		}
@@ -113,7 +113,7 @@ func TestDeliverabilityIsRoutingAware(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-b"}} // connected, but speaks for another window
 		m.openSignaler = sig
 
-		out, err := m.Start("", "win-a", false)
+		out, err := m.Start("", "win-a", "", false)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -135,7 +135,7 @@ func TestDeliverabilityIsRoutingAware(t *testing.T) {
 		m.openSignaler = sig
 		seedOpenTarget(t)
 
-		deliverable, err := m.OpenExisting("claude-2", "win-a")
+		deliverable, err := m.OpenExisting("claude-2", "win-a", "")
 		if err != nil {
 			t.Fatalf("OpenExisting: %v", err)
 		}
@@ -153,7 +153,7 @@ func TestDeliverabilityIsRoutingAware(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-b", "win-a"}}
 		m.openSignaler = sig
 
-		out, err := m.Start("", "win-a", false)
+		out, err := m.Start("", "win-a", "", false)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -171,7 +171,7 @@ func TestOpenExistingUnknownNameEmitsNothingWithWindowId(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 	m.openSignaler = sig
 
-	if _, err := m.OpenExisting("nope", "win-a"); !IsUnknownSession(err) {
+	if _, err := m.OpenExisting("nope", "win-a", ""); !IsUnknownSession(err) {
 		t.Errorf("OpenExisting(unknown, win-a) err = %v, want the unknown-session sentinel", err)
 	}
 	if got := len(sig.snapshot()); got != 0 {
@@ -187,7 +187,7 @@ func TestSuppressEmitWinsOverWindowId(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 	m.openSignaler = sig
 
-	out, err := m.Start("", "win-a", true)
+	out, err := m.Start("", "win-a", "", true)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

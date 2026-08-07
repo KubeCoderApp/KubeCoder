@@ -158,18 +158,21 @@ type FakeSessions struct {
 	// StartSuppress records the suppressEmit flag each Start call received (the --attach path).
 	StartSuppress []bool
 	// StartWindowIds records the originating VS Code window id each Start call received, so a route
-	// test asserts the decoded windowId reached the manager seam (empty = no originating window).
+	// test asserts the decoded windowId reached the manager seam (empty = no originating window);
+	// StartLaunchIds does the same for the extension-launched panel id.
 	StartWindowIds []string
+	StartLaunchIds []string
 	// StartDeliverable is the deliverability the StartOutcome carries (server deliverability tests).
 	StartDeliverable bool
 	// OpenDeliverable is the deliverability OpenExisting returns; OpenErr forces an error (e.g. the
 	// unknown-session sentinel); OpenCalls records the names OpenExisting was asked to open and
-	// OpenWindowIds the window id each call carried (the StartCwds/StartSuppress shape, one slice per
-	// argument, index-aligned).
+	// OpenWindowIds / OpenLaunchIds the window id and launch id each call carried (the
+	// StartCwds/StartSuppress shape, one slice per argument, index-aligned).
 	OpenDeliverable bool
 	OpenErr         error
 	OpenCalls       []string
 	OpenWindowIds   []string
+	OpenLaunchIds   []string
 	// ReportStartedCalls records every started-session report ReportStarted received (so the
 	// localhost report-endpoint test asserts the decoded fields reached the manager seam).
 	ReportStartedCalls []runtime.SessionReport
@@ -185,19 +188,21 @@ func (f *FakeSessions) Status(name string) (contracts.StatusSnapshot, error) {
 	return f.StatusView, nil
 }
 
-func (f *FakeSessions) Start(cwd, windowId string, suppressEmit bool) (runtime.StartOutcome, error) {
+func (f *FakeSessions) Start(cwd, windowId, launchId string, suppressEmit bool) (runtime.StartOutcome, error) {
 	f.StartCwds = append(f.StartCwds, cwd)
 	f.StartSuppress = append(f.StartSuppress, suppressEmit)
 	f.StartWindowIds = append(f.StartWindowIds, windowId)
+	f.StartLaunchIds = append(f.StartLaunchIds, launchId)
 	if f.StartErr != nil {
 		return runtime.StartOutcome{}, f.StartErr
 	}
 	return runtime.StartOutcome{Result: f.OpResult, Deliverable: f.StartDeliverable}, nil
 }
 
-func (f *FakeSessions) OpenExisting(name, windowId string) (bool, error) {
+func (f *FakeSessions) OpenExisting(name, windowId, launchId string) (bool, error) {
 	f.OpenCalls = append(f.OpenCalls, name)
 	f.OpenWindowIds = append(f.OpenWindowIds, windowId)
+	f.OpenLaunchIds = append(f.OpenLaunchIds, launchId)
 	if f.OpenErr != nil {
 		return false, f.OpenErr
 	}

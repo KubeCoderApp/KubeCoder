@@ -17,7 +17,7 @@ func TestManagerStartFiresStatusSignalOnce(t *testing.T) {
 	fires := 0
 	m.statusSignal = func() { fires++ }
 
-	if _, err := m.Start("", "", false); err != nil {
+	if _, err := m.Start("", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if fires != 1 {
@@ -143,7 +143,7 @@ func TestManagerStatusSignalFiresAfterRegistryObservable(t *testing.T) {
 	// under m.mu — is safe (the mutex is non-reentrant; m.List()/Get() would deadlock).
 	m.statusSignal = func() { atFire = ReadRegistry() }
 
-	if _, err := m.Start("", "", false); err != nil {
+	if _, err := m.Start("", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(atFire.Sessions) != 1 || atFire.Sessions[0].Status != contracts.SessionRegistryStatusRunning {
@@ -171,7 +171,7 @@ func TestManagerCreateFiresDistinctHubs(t *testing.T) {
 	openCh := openHub.Subscribe("")
 	defer openHub.Unsubscribe(openCh)
 
-	if _, err := m.Start("", "", false); err != nil {
+	if _, err := m.Start("", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

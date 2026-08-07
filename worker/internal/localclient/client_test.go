@@ -121,7 +121,7 @@ func TestClientStart(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	op, deliverable, err := c.Start("/work/DesignAssistant", "", false)
+	op, deliverable, err := c.Start("/work/DesignAssistant", "", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestClientStartSuppressEmit(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	if _, _, err := c.Start("/work/x", "", true); err != nil {
+	if _, _, err := c.Start("/work/x", "", "", true); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 }
@@ -170,7 +170,7 @@ func TestClientStartEmptyCwd(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	if _, _, err := c.Start("", "", false); err != nil {
+	if _, _, err := c.Start("", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 }
@@ -185,7 +185,7 @@ func TestClientStartError(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	if _, _, err := c.Start("/work/x", "", false); err == nil {
+	if _, _, err := c.Start("/work/x", "", "", false); err == nil {
 		t.Fatal("Start against 500 returned nil error, want non-nil")
 	}
 }
@@ -202,7 +202,7 @@ func TestClientOpenExistingDecodesDeliverable(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	deliverable, err := c.OpenExisting("claude-2", "")
+	deliverable, err := c.OpenExisting("claude-2", "", "")
 	if err != nil {
 		t.Fatalf("OpenExisting: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestClientOpenExistingNotFound(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	_, err := c.OpenExisting("nope", "")
+	_, err := c.OpenExisting("nope", "", "")
 	if !errors.Is(err, localclient.ErrNotFound) {
 		t.Fatalf("OpenExisting(unknown) err = %v, want localclient.ErrNotFound", err)
 	}
