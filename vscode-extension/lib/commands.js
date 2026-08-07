@@ -38,8 +38,11 @@ const START_SESSION_COMMAND = 'kubecoder.startSession';
 // use outside the one place that owns it (docs/panel-lifecycle.md).
 const KC_EXECUTABLE = 'kc';
 
-// `--attach` suppresses the open-session emit and attaches in place, so the panel this
-// command opens IS the session. `--omit-current-folder` leaves the work root itself off
+// `--attach` attaches in place instead of asking a window to open a panel, so the panel
+// this command opens IS the session. It no longer suppresses the open-session emit here:
+// the launch id injected below (slice 131, R2) turns that emit back on, and the frame it
+// carries is how this panel reports which session its picker landed on.
+// `--omit-current-folder` leaves the work root itself off
 // the New tab — the panel runs standing in it, and the work root is not a repo anyone
 // starts a session in. The working directory is the terminal's, never `--cwd` (the R4
 // ruling): the flag would put a picker row back that the command deliberately drops.
