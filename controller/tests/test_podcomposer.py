@@ -3528,25 +3528,40 @@ def test_validate_shared_repos_rejects_duplicate_slug() -> None:
         validate_shared_repos(dup_slug, config)
 
 
-def test_validate_primary_repo_path_rejects_the_primary_checkout_dir() -> None:
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {**_SHARED, "path": "DesignAssistant"},
+        {**_SHARED, "path": "DesignAssistant", "shared": False},
+        {**_SHARED, "path": "DesignAssistant/"},
+        {"url": "https://github.com/netide/DesignAssistant.git"},
+    ],
+    ids=["shared", "ordinary", "trailing-slash", "derived-path"],
+)
+def test_validate_primary_repo_path_rejects_the_primary_checkout_dir(extra: dict) -> None:
     # slice 130: an extra landing in the primary repo's own checkout dir is refused whether it is
     # shared (it would overmount the primary with another repo's clone) or ordinary (it would never
-    # clone — clone-if-absent finds the primary's .git). The contract PARSES both manifests and the
-    # neighbouring shared-repo guard passes them: its dedup compares the extras with each other.
+    # clone — clone-if-absent finds the primary's .git), whether the path is authored or derived
+    # from the url, and whichever spelling names that directory ('DesignAssistant/' joins onto
+    # /work/DesignAssistant just the same). The contract PARSES all of these — it validates `path`
+    # as authored and never normalizes it — and the neighbouring shared-repo guard passes them: its
+    # dedup compares the extras with each other.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    colliding = {**_SHARED, "path": "DesignAssistant"}
-    for extra in (colliding, {**colliding, "shared": False}):
-        manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [extra]})
-        assert validate_shared_repos(manifest, config) is None
-        with pytest.raises(ManifestInvalid, match="primary repo's checkout directory"):
-            validate_primary_repo_path(manifest, "pvginkel/DesignAssistant")
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [extra]})
+    assert validate_shared_repos(manifest, config) is None
+    with pytest.raises(ManifestInvalid, match="primary repo's checkout directory"):
+        validate_primary_repo_path(manifest, "pvginkel/DesignAssistant")
 
 
 def test_validate_primary_repo_path_allows_a_distinct_path() -> None:
-    # slice 130: the comparison is exact and case-sensitive — a neighbouring path is not a
-    # collision, and neither is a different casing of the primary's dir name (Linux paths).
-    other = {"url": "https://github.com/pvginkel/Alpha.git", "path": "designassistant"}
-    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [_SHARED, other]})
+    # slice 130: only the primary's OWN directory collides. A neighbouring path is not one; nor is
+    # a different casing of its dir name (Linux paths are case-sensitive); nor is a nested checkout
+    # under it, which is an explicitly supported authoring form.
+    others = [
+        {"url": "https://github.com/pvginkel/Alpha.git", "path": "designassistant"},
+        {"url": "https://github.com/pvginkel/Beta.git", "path": "DesignAssistant/vendor"},
+    ]
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [_SHARED, *others]})
     assert validate_primary_repo_path(manifest, "pvginkel/DesignAssistant") is None
 
 

@@ -64,8 +64,11 @@ def test_primary_checkout_never_shadowed(tmp_path: Path) -> None:
     # `.kubecoder/config.yaml` to the bot's Delete / EP-01. The detector is handed the raw on-disk
     # manifest by both callers, so an in-pod edit reaches it past no admission guard at all.
     detector, meta, storage = _setup(tmp_path)
+    # Both spellings of that directory: the contract validates `path` as authored and never
+    # normalizes it, so 'Repo' and 'Repo/' parse as two distinct entries naming the one dir.
     collide = {"url": "https://github.com/pvginkel/Alpha.git", "path": "Repo", "shared": True}
-    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [collide, _SHARED]})
+    slashed = {"url": "https://github.com/pvginkel/Beta.git", "path": "Repo/", "shared": True}
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [collide, slashed, _SHARED]})
     (storage.work_dir("proj-a1b2c3") / "Repo" / ".git").mkdir(parents=True)
     (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
 

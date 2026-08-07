@@ -34,7 +34,7 @@ from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, Manifest
 
 from . import naming
 from .gitclient import parse_github_repo, repo_slug
-from .manifest_reader import load_manifest_or_none, repo_dir_name
+from .manifest_reader import is_primary_checkout_dir, load_manifest_or_none
 from .metadata import EnvMetadata, MetadataStore
 from .storage import StorageManager
 
@@ -127,10 +127,9 @@ class DeadWeightDetector:
         # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT syncing (and every env created
         # before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
-        primary_dir = repo_dir_name(repo)
         if manifest is not None:
             for extra in manifest.repos:
-                if extra.path == primary_dir:
+                if is_primary_checkout_dir(extra.path, repo):
                     continue
                 if extra.shared and (work_root / extra.path / ".git").is_dir():
                     copies.append(

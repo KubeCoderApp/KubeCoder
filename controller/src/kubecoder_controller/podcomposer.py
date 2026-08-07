@@ -104,7 +104,7 @@ from .config import ControllerConfig, ProfileConfig, ServiceConfig, ToolchainCon
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
 from .gitclient import repo_slug
 from .k8s import K8sClient
-from .manifest_reader import ManifestInvalid, repo_dir_name
+from .manifest_reader import ManifestInvalid, is_primary_checkout_dir, repo_dir_name
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
@@ -554,11 +554,10 @@ def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
     anything is cloned or provisioned, and the compose seam the sync path drives — but from
     :meth:`PodComposer.compose` rather than from ``_pod``, because only the former has the env's
     ``repo`` in scope. Compared on the EFFECTIVE path (the contract materializes a derived path at
-    parse, so authored and derived participate alike), exact and case-sensitive, over EVERY extra,
-    shared or not."""
-    primary = repo_dir_name(repo)
+    parse, so authored and derived participate alike) over EVERY extra, shared or not;
+    :func:`manifest_reader.is_primary_checkout_dir` settles what counts as the same directory."""
     for extra in manifest.repos:
-        if extra.path == primary:
+        if is_primary_checkout_dir(extra.path, repo):
             raise ManifestInvalid(
                 f"repo path {extra.path!r} is the primary repo's checkout directory (the env's "
                 f"own {repo!r} is cloned there) — give the extra repo a different path"

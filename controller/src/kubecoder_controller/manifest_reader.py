@@ -11,7 +11,7 @@ bring-up the controller surfaces that asynchronously as ``environment.error`` (n
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 from pydantic import ValidationError
@@ -59,6 +59,18 @@ def repo_checkout_dir(work_root: Path, repo: str) -> Path:
     """Where the primary repo is cloned: ``<work>/<RepoName>`` (the worker test pod's
     convention — the repo name is the last segment of ``owner/Name``)."""
     return work_root / repo_dir_name(repo)
+
+
+def is_primary_checkout_dir(path: str, repo: str) -> bool:
+    """Does a manifest ``repos[].path`` land an extra repo IN the primary repo's checkout dir?
+
+    Compared as a posix path, not as a string: the contract validates ``repos[].path`` as authored
+    and never normalizes it, so ``'Repo/'`` and ``'Repo'`` are two distinct strings naming the one
+    directory that holds the env's ``.kubecoder/config.yaml``. Case-sensitive, like the filesystem
+    it decides about. The single source both slice-130 guards compare with — the admission refusal
+    (:func:`podcomposer.validate_primary_repo_path`) and the dead-weight skip — so no spelling can
+    walk past one of them."""
+    return PurePosixPath(path) == PurePosixPath(repo_dir_name(repo))
 
 
 def _format_loc(loc: tuple[int | str, ...]) -> str:
