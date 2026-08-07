@@ -13,6 +13,7 @@ from kubecoder_controller.config import (
     DEPLOYMENT_ID_ENV,
     ConfigError,
     ControllerConfig,
+    ImageBuilderConfig,
     SambaConfig,
     ServicePort,
     ToolchainConfig,
@@ -22,6 +23,7 @@ from kubecoder_controller.config import (
 )
 
 from .conftest import (
+    IMAGE_BUILDER_CONFIG_BLOCK,
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
     SECRET_SERVICE_BLOCK,
@@ -421,6 +423,63 @@ def test_samba_extra_key_rejected() -> None:
     # block — the block is strict, like every other config model.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["samba"] = {**copy.deepcopy(SAMBA_CONFIG_BLOCK), "bogus": 1}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
+# --- slice 140: ImageBuilderConfig + its assert_memory_limits guard ---------------------
+
+
+def test_image_builder_block_parses(tmp_path: Path) -> None:
+    # The chart's three keys map onto the model (executorFlags → executor_flags off the camel
+    # generator) and both raw structures ride through verbatim — the flag list in ORDER, because it
+    # becomes the daemon's trailing argv and kaniko's own last-wins rules read it positionally.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
+    config = load_config(_write(tmp_path, data))
+    assert isinstance(config.kaniko, ImageBuilderConfig)
+    assert config.kaniko.image == IMAGE_BUILDER_CONFIG_BLOCK["image"]
+    assert config.kaniko.resources == {"limits": {"memory": "4Gi"}}
+    assert config.kaniko.executor_flags == IMAGE_BUILDER_CONFIG_BLOCK["executorFlags"]
+
+
+def test_image_builder_block_absent_is_none() -> None:
+    # The deployment half defaults absent, so a config without the block parses unchanged and no
+    # environment gets a builder however its manifest is written.
+    assert ControllerConfig.model_validate(SAMPLE_CONFIG).kaniko is None
+
+
+def test_missing_image_builder_memory_limit_refuses_start(tmp_path: Path) -> None:
+    # Same fail-loud posture as the samba guard: the block carries no raw container dict, so the
+    # composer books its request at 0 off a limit that has to be there.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kaniko"] = {**copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK), "resources": {}}
+    with pytest.raises(ConfigError, match="memory limits are mandatory") as exc:
+        load_config(_write(tmp_path, data))
+    assert "kaniko container" in str(exc.value)
+
+
+def test_image_builder_executor_flags_are_required(tmp_path: Path) -> None:
+    # REQUIRED, not default-empty: the shipped list carries homelab registry policy
+    # (--insecure-registry=registry:5000), so a chart that forgot the key must refuse startup rather
+    # than compose a builder that silently cannot reach the registry. An empty list is still legal —
+    # that is a deployment stating it wants no flags, which is a different thing from omitting them.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kaniko"] = {
+        k: v for k, v in IMAGE_BUILDER_CONFIG_BLOCK.items() if k != "executorFlags"
+    }
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+    data["kaniko"]["executorFlags"] = []
+    assert load_config(_write(tmp_path, data)).kaniko.executor_flags == []
+
+
+def test_image_builder_extra_key_rejected() -> None:
+    # extra=forbid, like every other config model — the block is strict.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kaniko"] = {**copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK), "bogus": 1}
     with pytest.raises(ValidationError):
         ControllerConfig.model_validate(data)
 

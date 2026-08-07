@@ -4,14 +4,14 @@ The running side is a hand-built pod/Service dict (the shapes ``PodComposer`` ap
 test can write the running resource strings verbatim, which is what makes the D2
 canonicalisation-equivalence trap expressible). The candidate side is a real
 ``PodComposer.compose`` against a constructed ``Manifest``. The extractor reduces both to the
-same eleven-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
-— slice 058, D122 — ``env`` — slice 102, D167 — and ``home_overlays`` / ``kube_access`` — slice
-064) and ``compute_restart_reason`` names the differing members in prose. Every assertion here
-therefore reads the reason string: the members are controller-internal, so the phrase is the only
-thing an operator (and a test) sees them through. The count is load-bearing, not incidental: a
-controller-internal pod annotation the composer adds (the slice-083 deployment stamp) is inert only
-because the fingerprint reads exactly these eleven and nothing else, so
-``test_fingerprint_has_exactly_eleven_members`` pins it.
+same twelve-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
+— slice 058, D122 — ``env`` — slice 102, D167 — ``home_overlays`` / ``kube_access`` — slice 064 —
+and ``image_builder`` — slice 140) and ``compute_restart_reason`` names the differing members in
+prose. Every assertion here therefore reads the reason string: the members are controller-internal,
+so the phrase is the only thing an operator (and a test) sees them through. The count is
+load-bearing, not incidental: a controller-internal pod annotation the composer adds (the slice-083
+deployment stamp) is inert only because the fingerprint reads exactly these twelve and nothing else,
+so ``test_fingerprint_has_exactly_twelve_members`` pins it.
 """
 
 from __future__ import annotations
@@ -1003,10 +1003,10 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
     assert _reason(running, candidate) is None
 
 
-def test_fingerprint_has_exactly_eleven_members() -> None:
+def test_fingerprint_has_exactly_twelve_members() -> None:
     # TS-09-05 (CT-06): the stamp added no member — the fingerprint is the eight of D6/D122, plus
-    # slice 102's `env` (D167) and slice 064's two mount-carried members — so a controller-internal
-    # annotation the composer adds stays inert by construction.
+    # slice 102's `env` (D167), slice 064's two mount-carried members and slice 140's image
+    # builder — so a controller-internal annotation the composer adds stays inert by construction.
     assert [f.name for f in fields(RestartFingerprint)] == [
         "profile",
         "memory",
@@ -1019,6 +1019,7 @@ def test_fingerprint_has_exactly_eleven_members() -> None:
         "env",
         "home_overlays",
         "kube_access",
+        "image_builder",
     ]
 
 
@@ -1056,7 +1057,7 @@ def test_longest_reason_is_the_whole_vocabulary_and_stays_short() -> None:
     assert longest.endswith(" changed")
     for phrase in RESTART_REASON_PHRASES.values():
         assert phrase in longest
-    assert len(longest) == 234
+    assert len(longest) == 253
 
 
 # --- slice 102: the merged plain-`env` member (R5, D167) --------------------------------

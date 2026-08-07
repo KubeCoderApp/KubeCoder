@@ -370,6 +370,34 @@ class SambaConfig(ConfigModel):
     resources: dict[str, Any]
 
 
+class ImageBuilderConfig(ConfigModel):
+    """The image-builder (kaniko) sidecar — optional env-pod infrastructure the controller composes
+    into an env pod when this block is present AND the environment's manifest opts in. Unlike
+    :class:`SambaConfig`, whose presence is the whole switch, this block is only the **deployment**
+    half: it says the deployment *can* build. The manifest's ``imageBuilder`` key says this
+    environment *does*. Either half alone composes no builder.
+
+    The chart delivers all three values. ``executor_flags`` is the trailing argv the composer hands
+    the daemon's own command line (``--insecure``, ``--cleanup``, … ): it lives here rather than in
+    the worker precisely so changing a flag is a chart change, never a worker release — which is
+    also why the restart fingerprint reads it back off the pod spec (a flag is read once, at
+    container start). The ``limits.memory`` presence is enforced at startup by
+    :func:`assert_memory_limits`."""
+
+    # The builder image ref — the stock upstream kaniko reference in the shipped chart. Like every
+    # other ``controllerConfig`` image it floats on a mutable tag; the composer sets the sidecar's
+    # ``imagePullPolicy: Always`` (D145 as amended by slice 100).
+    image: str
+    # Raw k8s resources dict (D029/D030 convention); limits-only — the composer books the memory
+    # request at 0 when it composes the sidecar (D124), so the chart declares no requests.
+    resources: dict[str, Any]
+    # The executor flags the daemon prepends to every build's argv, authoring key executorFlags.
+    # REQUIRED rather than default-empty: the shipped list carries homelab registry policy
+    # (``--insecure-registry=registry:5000``), so a chart that forgot the key must refuse startup
+    # rather than compose a builder that silently cannot reach the registry.
+    executor_flags: list[str]
+
+
 class DefaultManifestConfig(ConfigModel):
     # When a repo has no `.kubecoder/config.yaml`, the controller drops a default one in so
     # any whitelisted repo onboards without authoring a manifest first (a missing manifest is
@@ -448,6 +476,12 @@ class ControllerConfig(ConfigModel):
     # sidecar + a 445/TCP Service port; absent (default None) ⇒ no samba anywhere and composition
     # is byte-for-byte unchanged. The presence is the deployment-wide on/off switch.
     samba: SambaConfig | None = None
+    # The optional image builder (slice 140). The DEPLOYMENT half of a two-key switch: present ⇒
+    # every env whose manifest sets ``imageBuilder`` gets the builder sidecar; absent (default None)
+    # ⇒ no env gets one, whatever its manifest says. Authoring key ``kaniko`` — the chart names the
+    # block after the executor it carries, while everything the operator and the agent touch (the
+    # manifest key, the worker flag, the socket env var) is spelled ``imageBuilder``.
+    kaniko: ImageBuilderConfig | None = None
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
     # Global write-grant defaults (D085). The chart always renders controllerConfig.kubeAccess, so
@@ -601,6 +635,14 @@ def assert_memory_limits(config: ControllerConfig) -> None:
         and container_memory_limit({"resources": config.samba.resources}) is None
     ):
         missing_memory.append("samba container")
+    # The image builder's resources (slice 140), same wrap as samba: the block carries no raw
+    # container dict, so the composer books its memory request at 0 off a limit that must be there.
+    # Only checked when the block is present (absent ⇒ no builder to admit in any env).
+    if (
+        config.kaniko is not None
+        and container_memory_limit({"resources": config.kaniko.resources}) is None
+    ):
+        missing_memory.append("kaniko container")
     problems: list[str] = []
     if missing_memory:
         problems.append(

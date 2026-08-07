@@ -7,16 +7,26 @@ per member over the closed :data:`RESTART_REASON_PHRASES` vocabulary — and the
 never leave this module.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
-yielding exactly eleven members (the only fields a manifest edit can change that require a pod
+yielding exactly twelve members (the only fields a manifest edit can change that require a pod
 restart) — the original six, a ``tools`` member for manifest tool sidecars (slice 023, D6), a
 ``shared_repos`` member for the shared-repo mount set (slice 058, D122), an ``env`` member for
-the merged profile+manifest plain env set (slice 102, D167), and — slice 064 — a ``home_overlays``
-member for the home overlay stack and a ``kube_access`` member for the projected kubeconfig set.
+the merged profile+manifest plain env set (slice 102, D167), — slice 064 — a ``home_overlays``
+member for the home overlay stack and a ``kube_access`` member for the projected kubeconfig set,
+and an ``image_builder`` member for the builder sidecar's chart-supplied content (slice 140).
 Everything else — repo content, ``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary*
 extra-repo list, ``packages`` — is **not** read, so a non-composition edit (incl. an ordinary
 extra add/remove) yields an empty delta by construction (CT-05/RE-01).
 
-**Noise discipline (D1):** only the eleven explicit scalar/sorted members are compared — never a
+**The image builder (slice 140):** the builder is a controller-emitted, unannotated sidecar, so its
+*presence* already lands in ``services`` — which compares name and ports only, and the builder has
+no ports. That is enough for the manifest opt-in (an add/remove is a membership change) but not for
+what the chart supplies: the builder's image and, more importantly, the executor flag list that
+rides as trailing argv on its container command. Those flags are chart-tunable precisely so a flag
+change never ships a worker release, and they are read once at container start — without a member
+of their own, an edited flag would reach only the environments that happened to restart for some
+other reason. So the builder's ``(image, command)`` is its own member.
+
+**Noise discipline (D1):** only the twelve explicit scalar/sorted members are compared — never a
 deep pod-dict diff. k8s-applied defaults outside the eleven fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
@@ -77,6 +87,7 @@ from .live import _get
 from .podcomposer import (
     CONTROL_PORT,
     HOME_VOLUME_NAME,
+    IMAGE_BUILDER_CONTAINER_NAME,
     KUBECONFIG_BASE_KEY,
     KUBECONFIG_DEV_WRITE_KEY,
     KUBECONFIG_PRD_WRITE_KEY,
@@ -118,11 +129,12 @@ _ToolContent = tuple[
 
 @dataclass(frozen=True)
 class RestartFingerprint:
-    """The eleven restart-needed members of a pod (+Service), value-normalized + sorted: the
+    """The twelve restart-needed members of a pod (+Service), value-normalized + sorted: the
     original six, ``tools`` for manifest tool sidecars (slice 023, D6), ``shared_repos`` for
     the shared-repo mount set (slice 058, D122), ``env`` for the merged profile+manifest
-    plain env set (slice 102, D167), and ``home_overlays`` / ``kube_access`` for the two
-    mount-carried classes (slice 064, R5/R6)."""
+    plain env set (slice 102, D167), ``home_overlays`` / ``kube_access`` for the two
+    mount-carried classes (slice 064, R5/R6), and ``image_builder`` for the builder sidecar's
+    chart-supplied image + executor flags (slice 140)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -135,6 +147,7 @@ class RestartFingerprint:
     env: tuple[tuple[str, str], ...]
     home_overlays: frozenset[str]
     kube_access: frozenset[str]
+    image_builder: tuple[str | None, tuple[str, ...]] | None
 
 
 def _as_dict(obj: Any) -> Any:
@@ -428,6 +441,25 @@ def _services(
     return tuple(sorted(out))
 
 
+def _image_builder(
+    pod: Any, tool_names: frozenset[str]
+) -> tuple[str | None, tuple[str, ...]] | None:
+    """The image-builder sidecar's ``(image, command)`` (slice 140), or ``None`` for a pod that
+    composes no builder. The command is the whole point: its tail is the chart-supplied executor
+    flag list, which the daemon reads once at container start.
+
+    Tool-named init containers are excluded for the same reason :func:`_services` excludes them —
+    ``kaniko`` is a reserved container name ONLY in an environment that composes the builder, so an
+    env that did not opt in may legitimately carry a tool of that name, and reading its image here
+    would report an image-builder delta for an environment that has none."""
+    if IMAGE_BUILDER_CONTAINER_NAME in tool_names:
+        return None
+    for init in _init_containers(pod):
+        if _get(init, "name") == IMAGE_BUILDER_CONTAINER_NAME:
+            return (_get(init, "image"), tuple(_get(init, "command") or ()))
+    return None
+
+
 def _normalize_resource_value(key: str, raw: Any) -> int | str:
     """Value-normalize one resource quantity: cpu → millicores, every other quantity → parsed
     bytes, an unparseable extended key kept by raw value."""
@@ -516,7 +548,7 @@ def fingerprint(
     catalog_secret_name: str,
     dev_container_name: str | None = None,
 ) -> RestartFingerprint:
-    """Reduce a ``(pod, service)`` pair to its eleven-member restart fingerprint."""
+    """Reduce a ``(pod, service)`` pair to its twelve-member restart fingerprint."""
     pod = _as_dict(pod)
     service = _as_dict(service)
     container = _dev_container(pod, dev_container_name)
@@ -536,6 +568,7 @@ def fingerprint(
         env=_env(container),
         home_overlays=_home_overlays(container),
         kube_access=_kube_access(container),
+        image_builder=_image_builder(pod, tool_names),
     )
 
 
@@ -568,6 +601,7 @@ RESTART_REASON_PHRASES: dict[str, str] = {
     "env": "the environment variables",
     "home_overlays": "the home overlays",
     "kube_access": "the Kubernetes access",
+    "image_builder": "the image builder",
 }
 
 

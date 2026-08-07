@@ -100,7 +100,13 @@ from kubecoder_contracts import (
 )
 
 from . import layout, naming
-from .config import ControllerConfig, ProfileConfig, ServiceConfig, ToolchainConfig
+from .config import (
+    ControllerConfig,
+    ImageBuilderConfig,
+    ProfileConfig,
+    ServiceConfig,
+    ToolchainConfig,
+)
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
 from .gitclient import repo_slug
 from .k8s import K8sClient
@@ -317,6 +323,22 @@ SAMBA_INIT_DIR = "/docker-entrypoint-init.d"
 # script **executable** — load-bearing, because the samba image entrypoint execs ``$f`` directly
 # under ``set -e``, so a non-executable script aborts the entrypoint before ``smbd`` binds 445.
 SAMBA_CONFIG_MODE = 0o755
+
+# The image builder (slice 140): controller-composed env-pod infrastructure in the samba style,
+# gated on BOTH the optional ``config.kaniko`` block (the deployment can build) and the manifest's
+# ``imageBuilder`` key (this environment does). A native sidecar (init container,
+# ``restartPolicy: Always``) running the worker's ``kanikod`` build daemon off the ImageVolume; the
+# dev container's ``kaniko`` client dials it over the shared socket emptyDir and streams the build
+# context in. It runs as **root** (``runAsUser: 0``, overriding the pod-level env uid) because
+# kaniko's executor unpacks image layers, and its whole mount set is the TWO
+# ``/kubecoderenvtools`` mounts below — no ``/work`` at any path, which is what makes a ``RUN`` step
+# reaching the environment's work dataset structurally impossible rather than merely unlikely.
+IMAGE_BUILDER_CONTAINER_NAME = "kaniko"
+BUILD_TOOL_BUILD_DAEMON_BINARY = f"{BUILD_TOOL_WORKER_MOUNT_PATH}/kanikod"
+# Where the client finds the socket, projected onto the dev container. Its ABSENCE is the signal
+# the client reads for "this environment has no image builder" (worker ``internal/kaniko``), so it
+# is composed on exactly the envs that get a builder and never stat-inferred in the pod.
+IMAGE_BUILDER_SOCKET_ENV_VAR = "KUBECODER_IMAGE_BUILDER_SOCKET"
 
 
 @dataclass(frozen=True)
@@ -1024,6 +1046,10 @@ class PodComposer:
             setup=manifest.setup,
             kube_dev_write=effective_dev,
             kube_prd_write=effective_prd,
+            # The same two-key gate the pod shape reads (slice 140), so the flag the worker's
+            # rendered CLAUDE.md keys its builder guidance off is true exactly where a builder
+            # container exists — never off the manifest key alone.
+            image_builder=self._image_builder(manifest) is not None,
             control_port=CONTROL_PORT,
         )
 
@@ -1254,6 +1280,11 @@ class PodComposer:
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
             init_containers.append(self._samba_sidecar(manifest))
+        # The image builder (slice 140), gated on the chart block AND the manifest opt-in: appended
+        # after samba and, like it, before home-seed — which stays the last init container.
+        builder = self._image_builder(manifest)
+        if builder is not None:
+            init_containers.append(self._image_builder_sidecar(builder))
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
         # M2 (D122): EVERY controller-internal pod annotation goes into ONE merged dict — the two
@@ -1347,6 +1378,12 @@ class PodComposer:
         # init containers named ``samba`` — rejected opaquely at apply, not as ManifestInvalid.
         if self._config.samba is not None:
             reserved.add(SAMBA_CONTAINER_NAME)
+        # ``kaniko`` is reserved on the same conditional footing (slice 140): only where this
+        # environment actually composes the builder, so a tool named ``kaniko`` still composes in an
+        # env that did not opt in — including one still carrying the retired ``- use: kaniko``
+        # selector, which now names nothing.
+        if self._image_builder(manifest) is not None:
+            reserved.add(IMAGE_BUILDER_CONTAINER_NAME)
         # Walks the COMPOSED tool list: a selector dropped for naming no catalog toolchain emits no
         # container, so it has no name to collide with one the composer does emit. "Dropped" means
         # it disappears (A9) — it must not be able to fail the environment it is no longer part of.
@@ -1426,6 +1463,18 @@ class PodComposer:
             ),
             {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
         ]
+        # Where the ``kaniko`` client finds the builder's socket (slice 140). OMITTED entirely when
+        # the environment composes no builder — the client reads its ABSENCE as "this environment
+        # has no image builder" and says so, rather than statting a path and guessing.
+        if self._image_builder(manifest) is not None:
+            env.append(
+                {
+                    "name": IMAGE_BUILDER_SOCKET_ENV_VAR,
+                    "value": _exec_socket_paths(
+                        IMAGE_BUILDER_CONTAINER_NAME, self._config.storage.home_uid, isolated=True
+                    )[1],
+                }
+            )
         # The optional display name, delivered as a plain value var paralleling
         # KUBECODER_ENVIRONMENT_ID (slice 052, A2a). OMITTED entirely when unset — never an
         # empty-string value — so the worker leaves the runtime name file absent (CT-06).
@@ -1495,7 +1544,22 @@ class PodComposer:
             + self._home_stack_mounts(manifest)
             + self._shared_runtime_mounts()
             + self._shared_repo_mounts(manifest)
+            + self._image_builder_socket_mount(manifest)
         )
+
+    def _image_builder_socket_mount(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """The image builder's socket emptyDir on the DEV container (slice 140) — the same volume
+        the builder mounts at ``/kubecoderenvtools/var``, here at an ordinary ``/run`` literal of
+        its own, which is what gates the nonstandard prefix to the builder. Without it the
+        ``kaniko`` client cannot reach the daemon at all. Empty when the env composes no builder."""
+        if self._image_builder(manifest) is None:
+            return []
+        return [
+            {
+                "name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME),
+                "mountPath": _build_tool_socket_dev_dir(IMAGE_BUILDER_CONTAINER_NAME),
+            }
+        ]
 
     def _normalized_shared_repos(
         self, manifest: Manifest
@@ -1637,6 +1701,14 @@ class PodComposer:
                         "defaultMode": SAMBA_CONFIG_MODE,
                     },
                 }
+            )
+        # The image builder's exec socket (slice 140). A dedicated emptyDir holding nothing else:
+        # handing the builder the SHARED runtime emptyDir to get a socket would undo the mount-set
+        # confinement that is this container's whole point. Reaches exactly two containers — the
+        # builder that binds and the dev container that dials.
+        if self._image_builder(manifest) is not None:
+            volumes.append(
+                {"name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME), "emptyDir": {}}
             )
         # Each enabled service with a data path hostPath-mounts its env subfolder so the
         # service's data outlives a pod restart/stop-start (R9 layout; D029). The host-side
@@ -1833,6 +1905,71 @@ class PodComposer:
                 },
             ],
             "resources": samba.resources,
+        }
+
+    def _image_builder(self, manifest: Manifest) -> ImageBuilderConfig | None:
+        """The builder config for this environment, or ``None`` when it composes no builder — the
+        ONE gate every image-builder site reads (the sidecar, the socket volume, the dev-container
+        mount + env var, the reserved name, the worker's guidance flag). Both halves must hold: the
+        chart block says the deployment can build, the manifest key says this environment does.
+        Either alone is the same "no image builder" story as neither."""
+        return self._config.kaniko if manifest.image_builder else None
+
+    def _image_builder_sidecar(self, builder: ImageBuilderConfig) -> dict[str, Any]:
+        """The image-builder sidecar (slice 140) — a native sidecar (init container with
+        ``restartPolicy: Always``) composed only when :meth:`_image_builder` resolves (the caller
+        gates it), running the worker's ``kanikod`` build daemon out of the read-only ImageVolume.
+
+        Runs as **root** (``runAsUser: 0`` overrides the pod-level env uid: kaniko's executor
+        unpacks image layers into its own root filesystem). Its mount set is closed at TWO volumes —
+        the worker ImageVolume, where the daemon binary comes from, and the dedicated socket
+        emptyDir the dev container also mounts — and the absence of everything else is the
+        requirement, not an omission: NO ``/work`` at any path, no home stack, no kubeconfig, no
+        catalog secret, no shared ``/tmp``//run/user, no ``/dev/shm``, no ``env`` list. Nothing of
+        the environment is in this container's mount namespace, so no ``RUN`` step can reach it.
+
+        ``workingDir`` is pinned to the socket mount, and that is not cosmetic: unpinned, the daemon
+        inherits the kaniko image's WORKDIR on the ephemeral root filesystem, which the executor's
+        ``--cleanup`` deletes between builds — after which every later spawn fails. A mount path
+        survives that pass (kaniko ignore-lists every path it reads out of ``/proc/self/mountinfo``)
+        and ``/kaniko`` deliberately does not serve: kaniko writes its own ``Dockerfile`` there on
+        every build.
+
+        The executor flags ride as trailing argv on the daemon's own command line (R12), so no flag
+        name lives in Go and a flag change is a chart change. ``resources`` comes straight from
+        config (limits-only; startup-guarded) — the pod-level :func:`_zero_memory_request` pass then
+        books its memory request at 0, like every other composed container (D124)."""
+        return {
+            "name": IMAGE_BUILDER_CONTAINER_NAME,
+            "image": builder.image,
+            # ``config.kaniko`` carries no raw container dict, so the policy is declared here.
+            "imagePullPolicy": CONFIG_IMAGE_PULL_POLICY,
+            "restartPolicy": "Always",  # native sidecar
+            "securityContext": {"runAsUser": 0},
+            "command": [
+                *_exec_daemon_command(
+                    BUILD_TOOL_BUILD_DAEMON_BINARY,
+                    _exec_socket_paths(
+                        IMAGE_BUILDER_CONTAINER_NAME,
+                        self._config.storage.home_uid,
+                        isolated=True,
+                    )[0],
+                ),
+                *builder.executor_flags,
+            ],
+            "workingDir": BUILD_TOOL_SOCKET_DIR,
+            "volumeMounts": [
+                {
+                    "name": WORKER_VOLUME_NAME,
+                    "mountPath": BUILD_TOOL_WORKER_MOUNT_PATH,
+                    "readOnly": True,
+                },
+                {
+                    "name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME),
+                    "mountPath": BUILD_TOOL_SOCKET_DIR,
+                },
+            ],
+            "resources": builder.resources,
         }
 
     def _sidecar_parity_mounts(
@@ -2305,8 +2442,10 @@ def _build_tool_socket_dev_dir(name: str) -> str:
 
 
 def _exec_daemon_command(binary: str, socket: str) -> list[str]:
-    """The container command every tool sidecar runs: the exec daemon, bound to its own socket. It
-    replaces the keep-alive outright — serving the socket is what holds the container open."""
+    """The container command a socket-serving daemon runs: the binary, bound to its own socket. It
+    replaces the keep-alive outright — serving the socket is what holds the container open. Both
+    daemons take the socket path as ``argv[1]``: every tool sidecar's ``cexecd``, and the image
+    builder's ``kanikod``, which appends the chart's executor flags after it."""
     return [binary, socket]
 
 

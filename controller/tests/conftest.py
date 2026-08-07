@@ -251,6 +251,26 @@ SECRET_SERVICE_BLOCK: dict[str, Any] = {
     "secrets": {"GITHUB_TOKEN": "github-rw"},
 }
 
+# The optional image-builder config block (slice 140). Kept OUT of SAMPLE_CONFIG for the same reason
+# as SAMBA_CONFIG_BLOCK — but note the switch is TWO keys here, so this block alone changes no
+# composed pod: a manifest must also set ``imageBuilder: true``. Tests opt in by merging
+# {**SAMPLE_CONFIG, "kaniko": IMAGE_BUILDER_CONFIG_BLOCK} AND setting the manifest key. The flag
+# list is the production seven the chart delivers, so the composed daemon argv is assertable at the
+# literals two other repos must agree on; resources is limits-only (D124).
+IMAGE_BUILDER_CONFIG_BLOCK: dict[str, Any] = {
+    "image": "registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug",
+    "resources": {"limits": {"memory": "4Gi"}},
+    "executorFlags": [
+        "--insecure",
+        "--insecure-registry=registry:5000",
+        "--skip-tls-verify",
+        "--cleanup",
+        "--snapshot-mode=redo",
+        "--use-new-run",
+        "--compressed-caching=false",
+    ],
+}
+
 
 @pytest.fixture
 def config() -> ControllerConfig:

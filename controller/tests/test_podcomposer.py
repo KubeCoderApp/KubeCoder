@@ -24,6 +24,8 @@ from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CONTROL_PORT,
     EXEC_DAEMON_BINARY,
+    IMAGE_BUILDER_CONTAINER_NAME,
+    IMAGE_BUILDER_SOCKET_ENV_VAR,
     REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
     SHARED_REPOS_ANNOTATION,
@@ -53,6 +55,7 @@ from kubecoder_controller.worker_client import CONTROL_PORT as DIALED_CONTROL_PO
 
 from .conftest import (
     CATALOG_SECRET_NAME,
+    IMAGE_BUILDER_CONFIG_BLOCK,
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
@@ -3381,6 +3384,258 @@ def test_samba_env_fingerprint_stable() -> None:
     assert compute_restart_reason(running, candidate) is None
 
 
+# --- slice 140: the image builder (R1-R4, R16, R32) --------------------------------------
+#
+# The two-key switch: the chart block says the deployment CAN build, the manifest key says this
+# environment DOES. Every assertion below is written against one half or the other so neither can
+# quietly become the whole gate.
+
+_BUILDER_MANIFEST = {**SAMPLE_MANIFEST, "imageBuilder": True}
+_BUILDER_SOCKET_VOLUME = f"execsock-{IMAGE_BUILDER_CONTAINER_NAME}"
+
+
+def _builder_config_dict() -> dict:
+    return {**SAMPLE_CONFIG, "kaniko": IMAGE_BUILDER_CONFIG_BLOCK}
+
+
+def _compose_builder(manifest_dict=None):
+    """Compose an environment that gets a builder: SAMPLE_CONFIG + the chart block, against a
+    manifest that opts in. Both halves, because either alone composes nothing."""
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else _BUILDER_MANIFEST,
+        config_dict=_builder_config_dict(),
+    )
+
+
+def test_image_builder_sidecar_native_root_image_and_daemon_argv() -> None:
+    # R1/R2a/R12/R53: a native sidecar (restartPolicy: Always) named 'kaniko', running as root,
+    # carrying the chart's image and declaring imagePullPolicy Always (there is no raw container
+    # dict for the chart to write it into). Its command is kanikod out of the worker ImageVolume,
+    # the socket it binds, then the chart's executor flags VERBATIM and in order — the literals
+    # HelmCharts and the worker both have to agree on.
+    sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
+    assert sidecar["image"] == IMAGE_BUILDER_CONFIG_BLOCK["image"]
+    assert sidecar["restartPolicy"] == "Always"
+    assert sidecar["securityContext"] == {"runAsUser": 0}
+    assert sidecar["imagePullPolicy"] == "Always"
+    assert sidecar["command"] == [
+        "/kubecoderenvtools/bin/kanikod",
+        "/kubecoderenvtools/var/exec.sock",
+        *IMAGE_BUILDER_CONFIG_BLOCK["executorFlags"],
+    ]
+
+
+def test_image_builder_is_not_a_tool_and_not_reachable_by_cexec() -> None:
+    # R1/V01/V50: the builder is controller-composed infrastructure in the samba style — in neither
+    # catalog. It carries no tool-sidecars annotation entry and no tool-activation entry, and
+    # ``cexec`` refuses a target with no socket on that channel, so `cexec kaniko` names no
+    # reachable container. The interface card #433 reported against ceased to exist.
+    composed = _compose_builder()
+    assert IMAGE_BUILDER_CONTAINER_NAME not in _activation_map(composed)
+    assert TOOL_SIDECARS_ANNOTATION not in composed.pod["metadata"]["annotations"]
+
+
+def test_image_builder_mount_set_is_exactly_two_and_holds_no_work() -> None:
+    # R2, the crux: the builder's mount-name set is EXACTLY {worker, execsock-kaniko} — and the
+    # absence of everything else is the requirement, not an omission. Re-asserted with a shared repo
+    # declared, so the exact set cannot pass vacuously against a manifest composing no overmount.
+    # No /work at ANY path is what makes card #438 structurally impossible: the work dataset is not
+    # in this container's mount namespace, so no RUN step can reach it.
+    sidecar = _sidecar(
+        _compose_builder({**_BUILDER_MANIFEST, "repos": [_SHARED]}),
+        IMAGE_BUILDER_CONTAINER_NAME,
+    )
+    mounts = _mounts_map(sidecar)
+    assert set(mounts) == {WORKER_VOLUME_NAME, _BUILDER_SOCKET_VOLUME}
+    assert mounts[WORKER_VOLUME_NAME] == "/kubecoderenvtools/bin"
+    assert mounts[_BUILDER_SOCKET_VOLUME] == "/kubecoderenvtools/var"
+    assert not any(path == "/work" or path.startswith("/work/") for path in mounts.values())
+    assert not any(name.startswith("home") for name in mounts)  # no home base, no home-* overlay
+    assert set(mounts).isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
+    assert set(mounts).isdisjoint(_DEV_ONLY_MOUNTS)  # no env-config/state/etc-claude-code/vsix
+    assert "kubeconfig" not in mounts
+    # the ImageVolume is read-only; the socket emptyDir is not (the daemon binds into it)
+    worker_mount = next(m for m in sidecar["volumeMounts"] if m["name"] == WORKER_VOLUME_NAME)
+    socket_mount = next(m for m in sidecar["volumeMounts"] if m["name"] == _BUILDER_SOCKET_VOLUME)
+    assert worker_mount["readOnly"] is True
+    assert "readOnly" not in socket_mount
+
+
+def test_image_builder_working_dir_is_one_of_its_own_mounts_and_not_kaniko() -> None:
+    # R3: unpinned, the executor's --cleanup deletes the daemon's inherited cwd and every later
+    # spawn fails. The pin must therefore be a MOUNT path (kaniko ignore-lists what it reads out of
+    # /proc/self/mountinfo), and deliberately NOT /kaniko — kaniko writes its own Dockerfile there
+    # on every build. Asserted as a property of the composed mounts, not as a second literal.
+    sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
+    assert sidecar["workingDir"] in set(_mounts_map(sidecar).values())
+    assert not sidecar["workingDir"].startswith("/kaniko")
+
+
+def test_image_builder_socket_volume_is_dedicated_and_reaches_the_dev_container() -> None:
+    # R2/R16: the socket rides a DEDICATED emptyDir holding nothing else — mounted at
+    # /kubecoderenvtools/var in the builder and at an ordinary /run literal in the dev container,
+    # which is what gates the nonstandard prefix to the builder. The two mounts are the same volume,
+    # so the bind path and the client path name ONE file, and exactly two containers hold it.
+    composed = _compose_builder()
+    assert _vols(composed)[_BUILDER_SOCKET_VOLUME] == {
+        "name": _BUILDER_SOCKET_VOLUME,
+        "emptyDir": {},
+    }
+    assert _dev_mounts(composed)[_BUILDER_SOCKET_VOLUME] == "/run/kubecoder-exec/kaniko"
+    bind = _sidecar(composed, IMAGE_BUILDER_CONTAINER_NAME)["command"][1]
+    assert bind == "/kubecoderenvtools/var/exec.sock"
+    holders = {
+        c["name"]
+        for c in composed.pod["spec"]["initContainers"] + composed.pod["spec"]["containers"]
+        if any(m["name"] == _BUILDER_SOCKET_VOLUME for m in c.get("volumeMounts", []))
+    }
+    assert holders == {IMAGE_BUILDER_CONTAINER_NAME, "dev"}
+
+
+def test_image_builder_socket_env_var_names_the_dev_side_path() -> None:
+    # R16: the client's discovery variable is COMPOSED, not inferred — it carries the socket as the
+    # DEV container sees it (under its own /run mount), not the builder's bind path.
+    composed = _compose_builder()
+    env = {e["name"]: e.get("value") for e in composed.pod["spec"]["containers"][0]["env"]}
+    dev_dir = _dev_mounts(composed)[_BUILDER_SOCKET_VOLUME]
+    assert env[IMAGE_BUILDER_SOCKET_ENV_VAR] == f"{dev_dir}/exec.sock"
+
+
+def test_image_builder_resources_from_config_with_zeroed_request() -> None:
+    # The config's limits pass through verbatim and the composer books the memory request at 0 like
+    # every other composed container (D124) — the block is limits-only, so it takes that branch.
+    sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
+    assert sidecar["resources"] == {
+        **IMAGE_BUILDER_CONFIG_BLOCK["resources"],
+        "requests": {"memory": "0"},
+    }
+
+
+def test_image_builder_appended_before_home_seed() -> None:
+    # home-seed stays the last init container; the builder lands after the service/tool sidecars.
+    init_names = [c["name"] for c in _compose_builder().pod["spec"]["initContainers"]]
+    assert init_names[-1] == "home-seed"
+    assert init_names[-2] == IMAGE_BUILDER_CONTAINER_NAME
+    assert set(init_names) == {"minio", "postgres", IMAGE_BUILDER_CONTAINER_NAME, "home-seed"}
+
+
+@pytest.mark.parametrize(
+    ("config_dict", "manifest_dict", "why"),
+    [
+        (SAMPLE_CONFIG, _BUILDER_MANIFEST, "manifest opts in, deployment cannot build"),
+        (None, SAMPLE_MANIFEST, "deployment can build, manifest did not opt in"),
+        (SAMPLE_CONFIG, SAMPLE_MANIFEST, "neither half"),
+    ],
+)
+def test_no_image_builder_unless_both_halves_are_present(
+    config_dict, manifest_dict, why: str
+) -> None:
+    # R4/V32: either half alone is the same "no image builder" story as neither — no container, no
+    # socket volume, no dev mount and no discovery variable, so the client says the environment has
+    # none rather than dialing a socket nothing binds.
+    composed = _compose_manifest(
+        manifest_dict,
+        config_dict=config_dict if config_dict is not None else _builder_config_dict(),
+    )
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert IMAGE_BUILDER_CONTAINER_NAME not in init_names, why
+    assert not any(v["name"].startswith("execsock-") for v in composed.pod["spec"]["volumes"]), why
+    assert not any(name.startswith("execsock-") for name in _dev_mounts(composed)), why
+    assert IMAGE_BUILDER_SOCKET_ENV_VAR not in _dev_env_names(composed), why
+    assert json.loads(composed.config_map["data"]["env.json"]).get("imageBuilder") is not True, why
+
+
+def test_image_builder_worker_flag_follows_the_composed_builder() -> None:
+    # R25's plumbing: the worker gates its rendered CLAUDE.md guidance off this flag, so it must be
+    # true exactly where a builder container exists — never off the manifest key alone (the
+    # negative half of that is the parametrized test above).
+    env = json.loads(_compose_builder().config_map["data"]["env.json"])
+    assert env["imageBuilder"] is True
+
+
+def test_image_builder_tool_name_collision_rejected_when_enabled() -> None:
+    # CT-04, on samba's conditional footing: an inline tool named 'kaniko' in an environment that
+    # composes the builder collides with the controller-emitted name — ManifestInvalid, rather than
+    # two init containers named 'kaniko' rejected opaquely at apply.
+    with pytest.raises(ManifestInvalid):
+        _compose_builder({**_BUILDER_MANIFEST, "tools": [{**_TOOL, "name": "kaniko"}]})
+
+
+def test_image_builder_tool_name_accepted_when_the_env_did_not_opt_in() -> None:
+    # No over-reject: 'kaniko' is reserved only where the builder is composed. An env that did not
+    # opt in — including one still carrying the retired selector, which now names nothing — may
+    # still declare a tool of that name.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "kaniko"}]},
+        config_dict=_builder_config_dict(),
+    )
+    assert IMAGE_BUILDER_CONTAINER_NAME in {
+        c["name"] for c in composed.pod["spec"]["initContainers"]
+    }
+
+
+def _builder_fingerprint(composed):
+    return fingerprint(
+        composed.pod,
+        composed.service,
+        catalog_secret_name=CATALOG_SECRET_NAME,
+        dev_container_name="dev",
+    )
+
+
+def test_image_builder_env_fingerprint_stable_and_lands_in_services() -> None:
+    # R32: the builder is a controller-emitted, unannotated sidecar, so its PRESENCE lands in the
+    # `services` member (name + ports only; it has no ports) — asserted directly, since the two
+    # sides of a self-comparison are one derivation run twice. No permanent restart loop.
+    composed = _compose_builder()
+    running = _builder_fingerprint(composed)
+    assert dict(running.services)[IMAGE_BUILDER_CONTAINER_NAME] == ()
+    candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET_NAME)
+    assert compute_restart_reason(running, candidate) is None
+
+
+def test_image_builder_image_and_executor_flags_fingerprint() -> None:
+    # R32, settled as "add a member": `services` compares name and ports only, so without a member
+    # of its own a chart-side change to the builder would reach only environments that happened to
+    # restart for another reason — and R12's whole premise is that a flag change is chart-side.
+    # Both halves of the block's content therefore report a restart, in the closed vocabulary.
+    running = _builder_fingerprint(_compose_builder())
+    bumped = copy.deepcopy(_builder_config_dict())
+    bumped["kaniko"]["image"] = "registry:5000/kaniko:next"
+    reflagged = copy.deepcopy(_builder_config_dict())
+    reflagged["kaniko"]["executorFlags"] = ["--cleanup"]
+    for config_dict in (bumped, reflagged):
+        candidate = fingerprint_from_composed(
+            _compose_manifest(_BUILDER_MANIFEST, config_dict=config_dict),
+            catalog_secret_name=CATALOG_SECRET_NAME,
+        )
+        assert compute_restart_reason(running, candidate) == "the image builder changed"
+
+
+def test_toggling_the_opt_in_restarts() -> None:
+    # The other half of R32: the manifest key is a membership change in `services` AND populates the
+    # new member, so an environment that opts in (or out) restarts.
+    running = _builder_fingerprint(
+        _compose_manifest(SAMPLE_MANIFEST, config_dict=_builder_config_dict())
+    )
+    candidate = fingerprint_from_composed(
+        _compose_builder(), catalog_secret_name=CATALOG_SECRET_NAME
+    )
+    assert compute_restart_reason(running, candidate) is not None
+    assert running.image_builder is None
+
+
+def test_a_tool_named_kaniko_does_not_populate_the_image_builder_member() -> None:
+    # The classification guard: 'kaniko' is only a reserved container name where the builder is
+    # composed, so an env that did not opt in may carry a TOOL of that name. Reading its image into
+    # the member would report an image-builder delta for an environment that has no builder.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "kaniko"}]},
+        config_dict=_builder_config_dict(),
+    )
+    assert _builder_fingerprint(composed).image_builder is None
+
+
 # --- slice 058: shared-repo overmount + annotation + admission guard (TS-05, D122) -------
 
 _SHARED = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
@@ -4249,7 +4504,7 @@ def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
 
 # --- slice 100 / R3: the interim Always-pull invariant (D145 as amended) -----------------------
 #     Every container whose image comes from ``controllerConfig`` declares
-#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the two
+#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the three
 #     composers that build their dict from scratch declare it from CONFIG_IMAGE_PULL_POLICY.
 
 
@@ -4266,16 +4521,19 @@ def _config_sourced_images(config: ControllerConfig) -> set[str]:
     images |= {toolchain.container["image"] for toolchain in config.toolchains.values()}
     if config.samba is not None:
         images.add(config.samba.image)
+    if config.kaniko is not None:
+        images.add(config.kaniko.image)
     return images
 
 
 def _always_pull_config_dict() -> dict:
-    """SAMPLE_CONFIG + the samba block, with ``imagePullPolicy: Always`` written INSIDE every raw
-    ``container``/``mainContainer`` dict — i.e. the deployed shape, since that is where the chart
-    declares it (slice 100 task 03). The from-scratch composers get no such help, which is exactly
-    what the invariant test below isolates."""
+    """SAMPLE_CONFIG + the samba and image-builder blocks, with ``imagePullPolicy: Always`` written
+    INSIDE every raw ``container``/``mainContainer`` dict — i.e. the deployed shape, since that is
+    where the chart declares it (slice 100 task 03). The from-scratch composers get no such help,
+    which is exactly what the invariant test below isolates."""
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
+    config_dict["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
     for profile in config_dict["profiles"].values():
         profile["mainContainer"]["imagePullPolicy"] = "Always"
     for entry in (*config_dict["services"].values(), *config_dict["toolchains"].values()):
@@ -4290,7 +4548,7 @@ def test_every_config_sourced_container_declares_always_pull() -> None:
     # later fails this the moment it forgets the key.
     config_dict = _always_pull_config_dict()
     composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]},
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "imageBuilder": True},
         config_dict=config_dict,
     )
     catalog_images = _config_sourced_images(ControllerConfig.model_validate(config_dict))
@@ -4303,12 +4561,15 @@ def test_every_config_sourced_container_declares_always_pull() -> None:
         checked.add(container["name"])
         assert container.get("imagePullPolicy") == "Always", container["name"]
 
-    # ...and the walk is not vacuous: it must have reached the two containers built FROM SCRATCH
-    # (home-seed and samba — the ones the chart cannot reach) as well as the raw-dict passthroughs.
+    # ...and the walk is not vacuous: it must have reached the three containers built FROM SCRATCH
+    # (home-seed, samba and the image builder — the ones the chart cannot reach) as well as the
+    # raw-dict passthroughs. The builder is here on the 2026-08-06 ruling: ruling 2's own rationale
+    # for per-env opt-in — not paying that pull check on every env start — presumes it declares one.
     assert checked == {
         "dev",
         "home-seed",
         "samba",
+        "kaniko",
         "esp-idf",
         "postgres",
         "minio",
@@ -4317,14 +4578,16 @@ def test_every_config_sourced_container_declares_always_pull() -> None:
 
 def test_from_scratch_composers_declare_always_pull_without_chart_help() -> None:
     # The complement of the test above: with a config that declares NOTHING (stock SAMPLE_CONFIG +
-    # samba, no imagePullPolicy anywhere), the from-scratch containers still carry the policy —
-    # proving it comes from the composer, not from a raw dict the fixture supplied.
+    # the two optional blocks, no imagePullPolicy anywhere), the from-scratch containers still carry
+    # the policy — proving it comes from the composer, not from a raw dict the fixture supplied.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
+    config_dict["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
     composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "imageBuilder": True},
+        config_dict=config_dict,
     )
-    for name in ("home-seed", "samba"):
+    for name in ("home-seed", "samba", "kaniko"):
         assert _sidecar(composed, name)["imagePullPolicy"] == "Always", name
     # the raw-dict containers get nothing injected — the chart owns those (task 03)
     assert "imagePullPolicy" not in composed.pod["spec"]["containers"][0]  # dev

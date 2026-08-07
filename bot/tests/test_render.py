@@ -2635,7 +2635,7 @@ def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 
     # widest (`'` → `&#x27;`, 6×), escaped unclamped. An env id (≤ 63 plain chars) is the smaller
     # case, so measuring one would understate the maximum by ~250 chars.
     reason = longest_restart_reason()
-    assert len(reason) == 234  # the closed vocabulary joined, every member changed at once
+    assert len(reason) == 253  # the closed vocabulary joined, every member changed at once
     msg = render.sync_result_view(
         "e-1",
         "'" * 64,  # a legal display name at MAX_NAME_LENGTH, every char escaping 6× wide
@@ -2649,7 +2649,7 @@ def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 
     assert reason in msg.text  # the whole reason renders — unclamped, which is the claim
     # Exact, not merely `< 4096`: this IS the maximum, so a regression eating the headroom
     # stays visible rather than silently drawing it down.
-    assert len(msg.text) == 2150
+    assert len(msg.text) == 2169
     assert len(msg.text) < 4096
 
 
