@@ -86,5 +86,7 @@ agents or fixing code, stop; that work belongs in a phase the loop executes.
   build on the latest state.
 - **The suite is green before every slice.** A failure during the run is the slice's regression —
   never accept "flaky" or "pre-existing" from anyone.
-- **prd stays operator-gated.** The loop's devlock hold pre-authorizes dev only; promotion to prd
-  is the operator's separate, explicit decision (`docs/operations/deploy-operations.md`).
+- **prd's image stays operator-gated.** The loop's devlock hold pre-authorizes the pushes the slice
+  needs — including a HelmCharts push, which reconciles prd's chart as well as dev's; promoting
+  prd's image is the operator's separate, explicit decision
+  (`docs/operations/deploy-operations.md`).

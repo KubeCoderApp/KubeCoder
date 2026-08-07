@@ -8,8 +8,14 @@ here, not in the dispatch prompt.
 **Why a slice validates on `kubecoder@dev`.** The sandbox suites prove the code against faked and
 in-process seams; the only place the full controller→worker→bot→cluster stack runs for real is a
 live KubeCoder, and `kubecoder@dev` is a full parallel instance with its own env pods that a push
-to `main` rolls. **prd is never touched by this plan** — it moves only through the gated
+to `main` rolls. **prd's image never moves under this plan** — it advances only through the gated
 `Deploy-PRD` promotion (§5).
+
+That is not the same as prd being untouched. A slice whose `Target:` list includes **HelmCharts**
+does reach prd: `IaC/HelmCharts` reconciles *every* stage of the release, so the chart half you push
+for dev's sake re-renders prd's ConfigMap and restarts prd's controller against the image
+`Deploy-PRD` last promoted ([deploy-operations.md](deploy-operations.md) Path 3). §2 step 4 is where
+that lands, and it is where to think about it.
 
 ## 1. Coordination — the driver-held devlock, no permission gate
 
@@ -21,9 +27,11 @@ there is no operator ask and no permission gate in this plan.** Parallel session
 same flock (`scripts/devlock.sh` in the spec repo; `devlock.sh status` names the holder), so two
 sessions can never validate on dev at once ([deploy-hazards.md](deploy-hazards.md)).
 
-What stays outside the pre-authorization: anything touching **prd**, OpenBao/ESO secret changes,
+What stays outside the pre-authorization: **promoting prd's image**, OpenBao/ESO secret changes,
 and standalone `terraform`/`ansible-playbook` runs — operator territory, per
-[deploy-operations.md](deploy-operations.md).
+[deploy-operations.md](deploy-operations.md). A HelmCharts push is *inside* the pre-authorization
+even though it reconciles prd — the plan requires that push — so prd exposure there is a sequencing
+question (§2 step 4), never a permission one.
 
 ## 2. Fetch, rebase, push, wait for CI
 
@@ -50,6 +58,16 @@ and standalone `terraform`/`ansible-playbook` runs — operator territory, per
    [deploy-operations.md](deploy-operations.md). A reviewed-but-unpushed sibling commit silently
    never reaches the deploy it was meant for — slice 125's HelmCharts commit crash-looped the
    dev controller exactly this way.
+
+   **The HelmCharts push is the one that reaches prd**, per the preamble: prd's controller restarts
+   on it, against the image `Deploy-PRD` last promoted. Where the chart change is coupled to a
+   controller field this slice adds, that restart crashloops prd until the promotion catches up —
+   [config-key-rollout.md](config-key-rollout.md) has the orderings that avoid it where one exists
+   (for a required, no-default key none does; the window is real and accepted). Take that exposure
+   knowingly rather than by surprise: **once the chart deploy lands, look at prd's controller pod
+   the same way you look at dev's**, and if it is down, that is a live prd outage to report, not a
+   dev artefact. This exact shape took prd down on two consecutive days — slices 135 and 140,
+   2026-08-06/07.
 
    **The driver checks this before the doc phase**, over every repo the run recorded as touched
    (`origin/<base>..<base>`, spec repo excluded): a repo left behind comes back to your session
@@ -107,7 +125,8 @@ Your dispatch states the generation bar for this pass. Route every finding throu
 
 ## 5. Promoting a validated build to prd
 
-This plan proves a build on dev; it does **not** roll prd. Advancing prd is the separate, gated
-`Deploy-PRD` promotion, which the operator runs — an explicit green light, decoupled from the
-per-slice cycle, so one promotion can batch several validated slices. Mechanics:
-[deploy-operations.md](deploy-operations.md).
+This plan proves a build on dev; it does **not** promote prd's image. Advancing that image is the
+separate, gated `Deploy-PRD` promotion, which the operator runs — an explicit green light, decoupled
+from the per-slice cycle, so one promotion can batch several validated slices. Mechanics:
+[deploy-operations.md](deploy-operations.md). What the plan *does* move on prd is chart-side config,
+through the §2 step 4 push — never the image.

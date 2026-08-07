@@ -28,7 +28,10 @@ OpenBao/ESO secret changes, and standalone `terraform` / `ansible-playbook` runs
 KubeCoder runs `kubecoder@dev` and `kubecoder@prd` off the single `main` branch. A push to `main`
 builds `dev-*` images and rolls **dev only**. prd advances solely through the manual
 `KubeCoder/Deploy-PRD` job, which promotes an already-validated dev build without rebuilding it.
-That makes the green-light rule *structural*: there is no push path that reaches prd.
+That makes the green-light rule *structural for the image*: no push builds or promotes a prd image.
+It is **not** structural for the chart — a push to `/work/HelmCharts` reconciles every stage of the
+release (Path 3), so config, and the controller roll that comes with it, reach prd with no promotion
+in sight.
 
 Both instances are reconciled **target-state**, not imperatively. Each deploy resolves the stage's
 image tags to digests and applies the committed chart, so a live cluster is a projection of git
