@@ -23,7 +23,35 @@ class ThemeColor {
   }
 }
 
+// The task values the `kc project` entries construct (slice 131, R1). Same recorder
+// boundary as everything else here: `host.executedTasks` says what the extension ASKED
+// the host to run, never that a task terminal outlived its command.
+class ShellExecution {
+  constructor(commandLine, options) {
+    this.commandLine = commandLine;
+    this.options = options;
+  }
+}
+
+class Task {
+  constructor(definition, scope, name, source, execution, problemMatchers) {
+    this.definition = definition;
+    this.scope = scope;
+    this.name = name;
+    this.source = source;
+    this.execution = execution;
+    this.problemMatchers = problemMatchers;
+    this.presentationOptions = undefined;
+  }
+}
+
 const StatusBarAlignment = Object.freeze({ Left: 1, Right: 2 });
+
+// The real API's numeric values, so a test asserting `Dedicated` is asserting the enum
+// member the host would receive rather than a token of this file's invention.
+const TaskScope = Object.freeze({ Global: 1, Workspace: 2 });
+const TaskPanelKind = Object.freeze({ Shared: 1, Dedicated: 2, New: 3 });
+const TaskRevealKind = Object.freeze({ Always: 1, Silent: 2, Never: 3 });
 
 // One scripted answer off a queue. An exhausted queue answers `undefined`, which every
 // dialog surface reads as a dismissal; an entry of the form { reject } makes the
@@ -113,6 +141,7 @@ function createFakeVscode() {
     commandRegistrations: [],
     executedCommands: [],
     terminals: [],
+    executedTasks: [],
     statusBarItems: [],
     // showWarningMessage serves two surfaces; they are recorded apart by the `modal`
     // option, because "the notification fires exactly once" is a claim about one of
@@ -164,6 +193,17 @@ function createFakeVscode() {
     ThemeIcon,
     ThemeColor,
     StatusBarAlignment,
+    Task,
+    ShellExecution,
+    TaskScope,
+    TaskPanelKind,
+    TaskRevealKind,
+    tasks: {
+      executeTask(task) {
+        host.executedTasks.push(task);
+        return Promise.resolve({ task, terminate() {} });
+      },
+    },
     commands: {
       registerCommand(id, handler) {
         const registration = {
@@ -253,4 +293,10 @@ function createContext(options) {
   return { subscriptions: [], environmentVariableCollection: collection };
 }
 
-module.exports = { createFakeVscode, createContext };
+module.exports = {
+  createFakeVscode,
+  createContext,
+  TaskScope,
+  TaskPanelKind,
+  TaskRevealKind,
+};

@@ -1,9 +1,9 @@
 'use strict';
 
 // The vscode-free half of the palette command surface (slice 107, R4 and R5): which
-// command a palette entry runs, the directory it runs in, and the createTerminal
-// options that host it. Plain data in, plain data out — unit-assertable with no VS Code
-// host. The `kc project` verbs' precondition and its create-offer live next door in
+// command a palette entry runs, the directory it runs in, and the createTerminal options
+// or task fields that host it. Plain data in, plain data out — unit-assertable with no VS
+// Code host. The `kc project` verbs' precondition and its create-offer live next door in
 // lib/project.js, which is the half that touches the filesystem.
 //
 // The entries here split across the two launch models, and the split is the operator's
@@ -13,14 +13,15 @@
 //     (shellPath/shellArgs), the same model as a session panel (docs/panel-lifecycle.md),
 //     so leaving the session closes the tab instead of dropping the operator at a prompt
 //     in a panel they did not ask for. That was the whole point of the entry.
-//   - **The `kc project` verbs keep their shell**, because a build's output has to stay
-//     readable after it exits, and a launched process takes its panel and its output with
-//     it. That readability is a real requirement, and a shell is the wrong instrument for
-//     it — a VS Code **task** is the right one. Until that lands, the shell stays.
+//   - **The `kc project` verbs run as a VS Code task** (slice 131, R1), because a build's
+//     output has to stay readable after it exits and a launched process takes its panel
+//     and its output with it. A task terminal outlives its command, which is the whole
+//     reason these verbs are tasks rather than panels.
 //
 // So the two shapes below are deliberately different: a launched descriptor carries
-// shellPath + shellArgs, a shell descriptor carries a commandLine, and each has its own
-// options builder. Neither is a fallback for the other.
+// shellPath + shellArgs and is handed to createTerminal, a task descriptor carries the
+// operator's ruled task fields and is handed to vscode.tasks.executeTask. Neither is a
+// fallback for the other.
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
@@ -88,17 +89,33 @@ const PROJECT_COMMANDS = Object.freeze([
   { id: 'kubecoder.projectInfo', title: 'KubeCoder: Project Info', verb: 'info', guarded: false },
 ].map(Object.freeze));
 
-// The bare verb and nothing else: no `--project` selection (the palette has no way to ask
-// for one) and no `-v`. The working directory is the terminal's, as it is for the session
-// command — `kc project` resolves its manifest relative to the process cwd with no upward
-// tree-walk, so the cwd IS the repo selection.
+// The built-in `shell` task type, never a contributed one: no `taskDefinitions` block is
+// contributed and no TaskProvider is registered, so these tasks exist for the duration of
+// a run and nothing appears under "Tasks: Run Task".
+const PROJECT_TASK_TYPE = 'shell';
+
+// The Task constructor requires a source; it has no `tasks.json` counterpart. It is what
+// the task UI prefixes the label with, so it names the extension rather than the verb.
+const PROJECT_TASK_SOURCE = 'KubeCoder';
+
+// The operator's ruled task definition as plain data, minus the two members that are
+// `vscode` values (the presentation kinds — see the seam below).
 //
-// A command LINE, because this one is typed into a shell — see the header for why these
-// verbs kept theirs when the session entry gave its up.
-function projectCommand(verb, repoDir) {
+// The bare verb and nothing else: no `--project` selection (the palette has no way to ask
+// for one) and no `-v`. The working directory is the task's, as it is the terminal's for
+// the session command — `kc project` resolves its manifest relative to the process cwd
+// with no upward tree-walk, so the cwd IS the repo selection.
+//
+// The label doubles as the identity `panel: dedicated` keys terminal reuse on, so it has
+// to differ per verb or a `test` run would land in the `build` verb's panel.
+function projectTask(verb, repoDir) {
+  const command = 'kc project ' + verb;
   return {
+    label: command,
+    type: PROJECT_TASK_TYPE,
+    source: PROJECT_TASK_SOURCE,
+    command,
     cwd: repoDir,
-    commandLine: 'kc project ' + verb,
   };
 }
 
@@ -113,8 +130,6 @@ function describeCommand(spec) {
 // panel's own process: no shell is created, so nothing is typed anywhere, nothing reaches
 // ~/.bash_history, and the panel closes when the command exits. It is buildTerminalOptions'
 // model (lib/terminal.js), reached from a different descriptor.
-//
-// The three members below hold for both builders:
 //
 // isTransient: true keeps VS Code from reviving the panel as a dead shell across a
 // window reload — the same opt-out session panels take (EX-09).
@@ -143,25 +158,32 @@ function buildLaunchedCommandOptions(spec, iconPath) {
   };
 }
 
-// The shell model, for the `kc project` verbs: no shellPath/shellArgs, so VS Code starts
-// the default shell and the caller sends the line into it. That absence is the whole
-// difference, and it is what keeps a finished build's output on screen.
-function buildShellCommandOptions(spec, iconPath) {
+// The task model's other half, for the `kc project` verbs: the ruled presentation, with
+// the two enum values passed in because only extension.js may construct them (the seam
+// pattern, docs/module-split.md) — which keeps the whole shape assertable with no host.
+//
+// `panel: dedicated` gives each verb a terminal of its own that the next run of that verb
+// reuses; `showReuseMessage: false` keeps the "Terminal will be reused" banner off the
+// output the operator is reading.
+function buildProjectTaskPresentation(panelKind, revealKind) {
   return {
-    cwd: spec.cwd,
-    iconPath,
-    isTransient: true,
+    panel: panelKind,
+    reveal: revealKind,
+    focus: true,
+    showReuseMessage: false,
   };
 }
 
 module.exports = {
   startSessionCommand,
-  projectCommand,
+  projectTask,
   buildLaunchedCommandOptions,
-  buildShellCommandOptions,
+  buildProjectTaskPresentation,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
+  PROJECT_TASK_TYPE,
+  PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
   KC_EXECUTABLE,

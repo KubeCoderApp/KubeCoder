@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { withHarness, environmentBody, waitFor, sleep, TOKEN } = require('./support/harness');
+const { TaskScope, TaskPanelKind, TaskRevealKind } = require('./support/fake-vscode');
 const manifest = require('../package.json');
 
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
@@ -673,6 +674,9 @@ test('Start Claude Session launches its command as the panel own process', async
     // A launched panel is not a shell: nothing is typed into it.
     assert.deepStrictEqual(terminal.sentText, []);
     assert.strictEqual(terminal.shown.length, 1);
+    // The negative that keeps the entry out of the task migration (slice 131, R1): an
+    // attach is not a task, and its tab has to close when the session ends.
+    assert.deepStrictEqual(harness.host.executedTasks, []);
   });
 });
 
@@ -690,10 +694,11 @@ test('a project verb with no resolvable primary repository reports and runs noth
     );
     assert.deepStrictEqual(harness.host.errorMessages[0].buttons, []);
     assert.strictEqual(harness.host.liveTerminals.length, 0);
+    assert.deepStrictEqual(harness.host.executedTasks, []);
   });
 });
 
-test('a project verb runs in the resolved primary repository', async () => {
+test('a project verb runs as the ruled task in the resolved primary repository', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-ext-'));
   try {
     const repo = path.join(root, 'KubeCoderTestRepo');
@@ -710,9 +715,26 @@ test('a project verb runs in the resolved primary repository', async () => {
 
         await harness.host.runCommand('kubecoder.projectBuild');
 
-        const terminal = harness.host.liveTerminals[0];
-        assert.strictEqual(terminal.creationOptions.cwd, repo);
-        assert.deepStrictEqual(terminal.sentText, ['kc project build']);
+        assert.strictEqual(harness.host.executedTasks.length, 1);
+        const task = harness.host.executedTasks[0];
+        assert.deepStrictEqual(task.definition, { type: 'shell' });
+        assert.strictEqual(task.scope, TaskScope.Workspace);
+        assert.strictEqual(task.name, 'kc project build');
+        assert.strictEqual(task.source, 'KubeCoder');
+        assert.strictEqual(task.execution.commandLine, 'kc project build');
+        assert.strictEqual(task.execution.options.cwd, repo);
+        // The ruling, whole: no problem matchers, and the presentation that keeps a
+        // finished build's output standing in the verb's own terminal.
+        assert.deepStrictEqual(task.problemMatchers, []);
+        assert.deepStrictEqual(task.presentationOptions, {
+          panel: TaskPanelKind.Dedicated,
+          reveal: TaskRevealKind.Always,
+          focus: true,
+          showReuseMessage: false,
+        });
+        // The instrument changed: the verb opens no terminal of its own any more, so
+        // nothing is typed into a shell.
+        assert.strictEqual(harness.host.liveTerminals.length, 0);
         assert.strictEqual(harness.host.errorMessages.length, 0);
       }
     );
@@ -742,7 +764,8 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
         assert.strictEqual(fs.existsSync(target), true);
         assert.deepStrictEqual(harness.host.openedDocuments, [target]);
         assert.strictEqual(harness.host.shownDocuments.length, 1);
-        // The offer replaces the run: no panel was opened for the verb.
+        // The offer replaces the run: the verb's task never ran.
+        assert.deepStrictEqual(harness.host.executedTasks, []);
         assert.strictEqual(harness.host.liveTerminals.length, 0);
       }
     );

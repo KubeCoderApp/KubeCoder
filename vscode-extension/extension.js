@@ -25,9 +25,9 @@ const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/pl
 const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
 const {
   startSessionCommand,
-  projectCommand,
+  projectTask,
   buildLaunchedCommandOptions,
-  buildShellCommandOptions,
+  buildProjectTaskPresentation,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -297,19 +297,34 @@ function runLaunchedCommand(spec) {
   terminal.show();
 }
 
-// The `kc project` verbs (slice 107, R5). Deliberately NOT the model above: the line is
-// SENT INTO the panel's shell, because the panel has to outlive the command — a build
-// that fails must leave its output on screen, where a launched process exiting takes the
-// panel and the output with it. A VS Code task is the right instrument for that and this
-// is not one; until tasks land, the shell is what keeps the output readable.
-function runShellCommand(spec) {
-  log('running ' + spec.commandLine + ' in ' + spec.cwd);
-  const terminal = vscode.window.createTerminal(
-    buildShellCommandOptions(spec, new vscode.ThemeIcon('sparkle'))
+// The `kc project` verbs (slice 107 R5; slice 131 R1). Deliberately NOT the model above:
+// the verb runs as a TASK, because its terminal has to outlive the command — a build that
+// fails must leave its output on screen, where a launched process exiting takes the panel
+// and the output with it.
+//
+// The task is the operator's ruled `tasks.json` definition constructed in code, because
+// nothing may be written into a repository's .vscode/ (D073). It is executed directly and
+// never provided: no taskDefinitions is contributed and no TaskProvider is registered, so
+// nothing appears under "Tasks: Run Task".
+function runProjectTask(spec) {
+  log('running ' + spec.command + ' in ' + spec.cwd);
+  const task = new vscode.Task(
+    { type: spec.type },
+    vscode.TaskScope.Workspace,
+    spec.label,
+    spec.source,
+    new vscode.ShellExecution(spec.command, { cwd: spec.cwd }),
+    // No problem matchers, per the ruling — scanning build output is not what the move
+    // to tasks was for.
+    []
   );
-  // The operator picked this entry out of the palette, so the panel takes focus.
-  terminal.show();
-  terminal.sendText(spec.commandLine);
+  // The operator picked this entry out of the palette, so the terminal is revealed and
+  // takes focus.
+  task.presentationOptions = buildProjectTaskPresentation(
+    vscode.TaskPanelKind.Dedicated,
+    vscode.TaskRevealKind.Always
+  );
+  return vscode.tasks.executeTask(task);
 }
 
 // The absent-manifest offer (slice 107, R5). The absent case is the common one — most
@@ -342,7 +357,7 @@ async function offerProjectManifest(repoDir, verb) {
 // F1 → "KubeCoder: Build Project" and its five siblings (slice 107, R5). The routing —
 // run, offer, or report no repo — is planProjectCommand's, taken at invocation over the
 // env's primary repo, so nothing is cached and a manifest written since activation just
-// works. This is the host half: the terminal, the notification and the editor.
+// works. This is the host half: the task, the notification and the editor.
 async function runProjectCommand(spec) {
   const plan = planProjectCommand(spec, process.env, resolveWorkRoot(process.env));
   if (plan.action === 'unresolved') {
@@ -356,7 +371,7 @@ async function runProjectCommand(spec) {
     return;
   }
 
-  runShellCommand(projectCommand(spec.verb, plan.dir));
+  return runProjectTask(projectTask(spec.verb, plan.dir));
 }
 
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is

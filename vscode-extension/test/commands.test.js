@@ -4,12 +4,14 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   startSessionCommand,
-  projectCommand,
+  projectTask,
   buildLaunchedCommandOptions,
-  buildShellCommandOptions,
+  buildProjectTaskPresentation,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
+  PROJECT_TASK_TYPE,
+  PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
   KC_EXECUTABLE,
@@ -93,34 +95,48 @@ test('produces exactly the expected launched-command options shape', () => {
   assert.strictEqual(options.iconPath, icon);
 });
 
-// The shell shape, and the absence that defines it: no `shellPath`/`shellArgs`, so VS
-// Code starts a shell the line is sent into and the panel outlives the command. A
-// `shellPath` appearing here would silently close a failing build's output.
-test('produces exactly the expected shell-command options shape', () => {
-  const icon = { id: 'sparkle' };
-  const options = buildShellCommandOptions({ cwd: '/work/Repo', commandLine: 'kc x' }, icon);
-  assert.deepStrictEqual(options, {
-    cwd: '/work/Repo',
-    iconPath: icon,
-    isTransient: true,
+// Exact shape, because every member is the operator's ruling: the terminal is the verb's
+// own and reused by it (`dedicated`), always revealed, focused because the operator asked
+// for the verb, and unbannered so nothing sits over a finished build's output.
+test('produces exactly the ruled task presentation shape', () => {
+  const panelKind = { id: 'dedicated' };
+  const revealKind = { id: 'always' };
+  assert.deepStrictEqual(buildProjectTaskPresentation(panelKind, revealKind), {
+    panel: panelKind,
+    reveal: revealKind,
+    focus: true,
+    showReuseMessage: false,
   });
+  // Both kinds cross the seam by reference: they are `vscode` enum members, constructed
+  // in extension.js, the only module allowed to import `vscode`.
+  const built = buildProjectTaskPresentation(panelKind, revealKind);
+  assert.strictEqual(built.panel, panelKind);
+  assert.strictEqual(built.reveal, revealKind);
 });
 
 // The split is the operator's ruling, and each half is asserted as itself: the session
-// entry launches (leaving it must close the tab), every project verb runs in a shell
+// entry launches (leaving it must close the tab), every project verb is a task descriptor
 // (its output must survive the command). Drifting either way is a behaviour change.
-test('the session entry launches; every project verb keeps its shell', () => {
+test('the session entry launches; every project verb is a task', () => {
   const session = startSessionCommand({});
   assert.strictEqual(typeof session.shellPath, 'string');
   assert.ok(Array.isArray(session.shellArgs));
-  assert.strictEqual('commandLine' in session, false);
+  assert.strictEqual('command' in session, false);
 
   for (const spec of PROJECT_COMMANDS) {
-    const built = projectCommand(spec.verb, '/work/Repo');
-    assert.strictEqual(typeof built.commandLine, 'string', spec.verb);
+    const built = projectTask(spec.verb, '/work/Repo');
+    assert.strictEqual(built.type, PROJECT_TASK_TYPE, spec.verb);
+    assert.strictEqual(typeof built.command, 'string', spec.verb);
     assert.strictEqual('shellPath' in built, false, spec.verb);
     assert.strictEqual('shellArgs' in built, false, spec.verb);
   }
+});
+
+// `panel: dedicated` keys terminal reuse on the label, so two verbs sharing one would
+// have a `test` run land in the `build` verb's terminal and overwrite its output.
+test('labels every verb distinctly', () => {
+  const labels = PROJECT_COMMANDS.map((spec) => projectTask(spec.verb, '/work/Repo').label);
+  assert.strictEqual(new Set(labels).size, labels.length);
 });
 
 // Display only — it never reaches a shell, which is why it may be a plain join.
@@ -159,18 +175,22 @@ test('guards every verb except info', () => {
   }
 });
 
-// The bare verb, verbatim: the working directory is the terminal's, so there is no
-// `--project` selection to make and no path on the line. `kc project` resolves its
-// manifest relative to its own cwd with no upward tree-walk, so the cwd IS the selection.
+// The bare verb, verbatim, in the ruled task shape: the working directory is the task's,
+// so there is no `--project` selection to make and no path on the line. `kc project`
+// resolves its manifest relative to its own cwd with no upward tree-walk, so the cwd IS
+// the selection.
 test('runs the bare verb in the repo it is handed', () => {
-  assert.deepStrictEqual(projectCommand('build', '/work/KubeCoder'), {
+  assert.deepStrictEqual(projectTask('build', '/work/KubeCoder'), {
+    label: 'kc project build',
+    type: 'shell',
+    source: PROJECT_TASK_SOURCE,
+    command: 'kc project build',
     cwd: '/work/KubeCoder',
-    commandLine: 'kc project build',
   });
   for (const spec of PROJECT_COMMANDS) {
-    const built = projectCommand(spec.verb, '/work/Repo');
-    assert.strictEqual(built.commandLine, 'kc project ' + spec.verb);
-    assert.strictEqual(built.commandLine.includes('--project'), false);
+    const built = projectTask(spec.verb, '/work/Repo');
+    assert.strictEqual(built.command, 'kc project ' + spec.verb);
+    assert.strictEqual(built.command.includes('--project'), false);
   }
 });
 
