@@ -59,10 +59,18 @@ directory name". A blank *string* is not absent, and is rejected.
 ## What the contract cannot see
 
 Some invariants need sources outside the manifest and stay in the controller: the shared-repo
-clone-pool slug collision and unparseable-URL checks, and the emitted Service-port **name** collision
-across sources.
+clone-pool slug collision and unparseable-URL checks, the emitted Service-port **name** collision
+across sources, and the rule that no `repos[].path` may land on the **primary** repo's checkout
+directory.
 
-The last leaves one narrow residual the number/protocol rule here cannot close — two ports from
-**different sources** (a `manifest.ports` entry and a `services[].expose`) landing on the same number
-and protocol under different names still reach the API server. An `expose` number's type comes from
-the controller's catalog, which the contract cannot see, so those entries get the range check only.
+That last one is the sharpest illustration of the boundary. It is a `repos[].path` collision like the
+uniqueness rule above, but the thing it collides *with* — the environment's `owner/Name` create
+reference, which the controller clones into `work/<last segment>` — is not part of the manifest and is
+reachable from no model here. So the check lives in `podcomposer` instead
+([manifest-guards.md](../../../controller/docs/lifecycle/manifest-guards.md), D197).
+
+The Service-port name collision leaves one narrow residual the number/protocol rule here cannot close
+— two ports from **different sources** (a `manifest.ports` entry and a `services[].expose`) landing on
+the same number and protocol under different names still reach the API server. An `expose` number's
+type comes from the controller's catalog, which the contract cannot see, so those entries get the
+range check only.

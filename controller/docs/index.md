@@ -41,8 +41,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, recovery,
-  shared-repo GC, notifications, then the upgrade roll spawned behind the socket bind), the three
-  kinds of concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown order.
+  notifications, then the upgrade roll spawned behind the socket bind), the three kinds of
+  concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown order.
 
 ## Configuration (`config/`)
 
@@ -76,8 +76,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
-  repo's `.kubecoder/config.yaml`: the two seams that must agree, catalog-backed names that degrade
-  rather than refuse, the service dropped whole when the catalog lacks a key its *catalog entry*
+  repo's `.kubecoder/config.yaml`: the two seams that must agree, why an extra repo may not land on
+  the primary checkout (D197), catalog-backed names that degrade rather than refuse, the service
+  dropped whole when the catalog lacks a key its *catalog entry*
   declares, why a decision sits ahead of the dereference it governs, why an unknown `secrets` value
   is omitted (and wedges the pod into `error`), the required catalog keys, and the one catalog
   resolution a bring-up or sync makes.
@@ -141,8 +142,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   and nothing else does, and its binding to the op instance — the invariant recovery and departure
   both rest on.
 - [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
-  into `repos/<repo-slug>/`, what makes a copy dead weight, the project-wide index built once per
-  request that fails safe, bulk cleanup as the only deletion path, and the weekly GC.
+  into `repos/<repo-slug>/`, what makes a copy dead weight and why the primary checkout never is
+  (D197), the project-wide index built once per request that fails safe, bulk cleanup as the only
+  deletion path, and why git in the pod is the collector (D198).
 
 ## Kubernetes (`kubernetes/`)
 

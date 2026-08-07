@@ -24,9 +24,9 @@ which container gets a readiness probe:
   **`startupProbe`** on `/healthz` (`periodSeconds: 10` × `failureThreshold: 12`) giving the boot a
   deliberate **~2 min** budget instead of the ~30 s the k8s probe defaults allow. It needs one: the
   boot passes that scale with the number of envs on the node — the watch baseline, the
-  tunnel-reservation reaper, the recovery kick, the shared-repo GC — all run *before* uvicorn binds
-  `:8080`, so on a full fleet the port is closed for a while (probes get connection-refused, not a
-  `503`) and the default budget would kill the container and crash-loop it mid-boot. A `startupProbe`
+  tunnel-reservation reaper, the recovery kick — all run *before* uvicorn binds `:8080`, so on a full
+  fleet the port is closed for a while (probes get connection-refused, not a `503`) and the default
+  budget would kill the container and crash-loop it mid-boot. A `startupProbe`
   suspends both probes below it until it first succeeds, so it can only ever make the pod join the
   Service **later** than `/readyz` alone would have, never earlier. No other container here has a
   fleet-scaling startup, so none carries one.

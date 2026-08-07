@@ -270,6 +270,16 @@ outside `/work`. This is the **same rule** as [`cwd`](#cwd); neither key is spec
 may land the **same** `path` either — across shared and ordinary repos, whether written or derived —
 and a collision is a parse error too.
 
+**And no entry may land on the primary repository's own folder.** `/work/<RepoName>` is where the
+environment's *own* repository is checked out — the folder [`cwd`](#cwd) defaults to, and the one
+holding the `.kubecoder/config.yaml` you are editing — so a `repos:` entry claiming it is **rejected**,
+`shared: true` or not, whether you wrote the `path` or let it derive from the URL. The reported detail
+names the path; give that entry a different one. (A folder *inside* it, like `MyRepo/vendor`, is a
+different folder and is fine.) This one is checked when the environment is **composed** rather than
+when the file is parsed, because it depends on which repository the environment is for — see
+[validation](#validation-and-where-the-errors-show-up) for what that changes about where the error
+lands.
+
 **What it is cloned with.** An extra repo on **github.com** is cloned with the deployment's own
 read-only GitHub token (the same token the primary repo uses). An extra repo on **any other host**
 is cloned **anonymously** — so a private repository there cannot be cloned and its clone will fail.
@@ -819,8 +829,9 @@ The file is rejected in two places. Start here:
 - A `secrets:` **key** must be a valid environment-variable name (a letter or `_`, then letters,
   digits and `_`).
 
-**When the environment is composed** — these depend on the deployment's catalog and on how names
-collide inside the pod, so a file that parses can still be rejected here:
+**When the environment is composed** — these depend on the deployment's catalog, on which repository
+the environment is *for*, and on how names collide inside the pod, so a file that parses can still be
+rejected here:
 
 - A tool `name` that collides with a **reserved container name** — the profile's dev container, or
   KubeCoder's own `home-seed` init container.
@@ -833,6 +844,9 @@ collide inside the pod, so a file that parses can still be rejected here:
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
   shared repo's. (Two repos landing on the same `path` are caught **earlier**, when the file is
   parsed — see the list above.)
+- A [`repos:`](#repos) entry landing on the **primary repository's own folder** — shared or ordinary,
+  `path` written or derived. The environment's own repository is checked out there, this file
+  included, so nothing else may claim it.
 
 A **[mistyped catalog name](#a-mistyped-catalog-name) is deliberately not on either list.** It is
 resolved when the environment is composed, like the rules just above — but it does not reject

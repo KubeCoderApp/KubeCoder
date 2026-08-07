@@ -3,9 +3,9 @@
 A manifest extra-repo marked `shared: true` is cloned **once per project** and mounted into every env
 of that project, so the project's environments work in one tree instead of one checkout each. That
 makes a shared clone a **project** resource with a lifecycle no single env controls — which is the
-whole subject here: where it lives, when a copy of it becomes dead weight, and what garbage-collects
-it. The pool layout it sits in is [storage-and-metadata.md](storage-and-metadata.md); how the clone
-reaches a pod is [mounts.md](../kubernetes/mounts.md).
+whole subject here: where it lives, when a copy of it becomes dead weight, and who collects it. The
+pool layout it sits in is [storage-and-metadata.md](storage-and-metadata.md); how the clone reaches a
+pod is [mounts.md](../kubernetes/mounts.md).
 
 ## Clone-once into `repos/<repo-slug>/`
 
@@ -35,6 +35,17 @@ Two shapes of leftover are possible, and the controller reports both rather than
 Neither is ever auto-deleted. The report surfaces as a `warning` on the env's
 [issues channel](issues-channel.md) naming the copies, plus `cleanup_pending` alongside it carrying
 the actionability.
+
+**The primary repo's own checkout is never dead weight**, whatever the on-disk manifest says. It is
+where `.kubecoder/config.yaml` lives, so reporting it hands the environment's defining manifest to the
+deletion path below. A manifest landing an extra there is refused at admission
+([manifest-guards.md](../lifecycle/manifest-guards.md)) — but the detector is handed a manifest read
+straight off disk by both its callers, past no admission seam at all, so the guard alone does not
+reach it: an operator who edits `.kubecoder/config.yaml` in the pod and lists **without syncing** gets
+there, as does any environment created before that guard existed. So the detector skips an extra
+landing on the primary's directory before it applies the shadowed test, deciding from the env's own
+create reference in `EnvMetadata` rather than from the manifest it was handed. Orphaned detection
+needs no such skip: it only ever reports pool clones under `repos/`.
 
 ## The index is built once per request, and fails safe
 
@@ -72,19 +83,23 @@ it, and a `.`-like location cannot wipe a whole root. The removals are per copy 
 when one is refused the others are already gone, so the action answers `409` with both counts and
 asserts nothing about a cause.
 
-## The GC runs weekly, due-based
+## Git collects it, in the pod (D198)
 
-A shared clone is mounted read-write into several env pods at once, so its in-pod auto-gc is disabled
-at clone time (`gc.auto=0`) — a `git gc` firing inside an env pod under concurrent multi-env access is
-exactly what nobody wants. The controller does the collecting instead (`shared_repo_gc.py`): a pass
-walks every `repos/<repo-slug>` on the share carrying a `.git` dir and GCs the ones that are due.
+The controller runs no garbage collection over the pool, and a fresh clone is left at git's
+**defaults** — nothing sets `gc.auto` on it. The collector is git's own auto-gc, firing inside an env
+pod off the operator's own git commands.
 
-Due-ness survives restarts because it is stored per clone, not held in the process: a marker at
-`<clone>/.git/kubecoder-gc-stamp` records the last GC as an explicit ISO-8601 timestamp, and a clone is
-due once it is `WEEK` old or has no marker. The marker lives inside `.git` so it is out of the
-operator-visible tree, invisible to `git status`, and removed with the clone when it is cleaned up;
-storing a timestamp rather than reading an mtime is what makes the pass deterministically testable with
-an injected clock. The loop ticks daily and the due check gates the actual work, so frequent deploys
-never exceed the weekly cadence. One clone's failure never aborts the pass, and a pass failure never
-kills the loop. Where the loop sits in the lifespan is
-[startup-and-daemons.md](../architecture/startup-and-daemons.md).
+That placement is the point. The pod runs as the home uid and the clone is chowned to it, so
+everything auto-gc writes stays owned by the identity that has to go on committing. Collecting from
+the controller instead means running as **root** over a home-uid-owned tree: git refuses that outright
+as dubious ownership, and suppressing the refusal only buys root-owned packs, reflogs and
+`.git/logs/HEAD` — after which *every* commit in every pod holding that clone fails with a permission
+denial on the reflog. There is no controller-side substitute for the same reason.
+
+Several env pods of one project can hold the same clone open at once, and that needs nothing designed
+against it: git takes `$GIT_DIR/gc.pid` for the duration of a collection, so a concurrent auto-gc on
+the same clone declines rather than racing.
+
+So the only controller-side **git** write into a shared clone is the initial clone itself, immediately
+followed by the recursive chown above: a present clone is never pulled, fetched or reset (D045), and
+the pool's only other controller-side mutation is EP-01 removing an orphaned clone whole.

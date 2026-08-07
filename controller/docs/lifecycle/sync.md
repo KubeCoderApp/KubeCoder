@@ -19,8 +19,8 @@ in-flight work — is left exactly as it was, and a checkout dropped from the ma
 The only repo mutation a sync makes is **cloning a missing extra repo**, through a thin
 clone-if-absent shim over the same never-pull rule bring-up follows
 ([provisioning.md](provisioning.md)). A fresh work-tree clone is handed to the env uid; a fresh
-shared clone additionally gets `gc.auto=0` and its own recursive chown, because it lives outside
-`work/` where the work-tree chown never reaches.
+shared clone gets its own recursive chown, because it lives outside `work/` where the work-tree chown
+never reaches.
 
 Because cloning is the only mutation, the result reports **only the repos it cloned**. Each
 `RepoSyncResult` carries its checkout `path` — a shared repo keyed by its `/work` mount path, exactly

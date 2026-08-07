@@ -22,13 +22,42 @@ Hence the shape every guard shares: a **pure, free-standing** validator in `podc
 `validate_home_overlays` refuses an overlay entry — manifest or selected-toolchain — whose derived
 volume name is invalid or collides ([home-and-overlays.md](../kubernetes/home-and-overlays.md));
 `validate_shared_repos` refuses a `shared: true` repo whose url won't parse or whose derived clone
-folder collides ([shared-repos.md](../state/shared-repos.md)). `_reject_reserved_tool_names` and
-`_reject_colliding_service_ports` refuse inside composition on the same terms: a tool name shadowing
-a container the composer emits, and a Service port name the API server would reject as a duplicate.
+folder collides ([shared-repos.md](../state/shared-repos.md)); `validate_primary_repo_path` refuses
+any extra repo — shared or not — landing in the primary repo's own checkout directory (below).
+`_reject_reserved_tool_names` and `_reject_colliding_service_ports` refuse inside composition on the
+same terms: a tool name shadowing a container the composer emits, and a Service port name the API
+server would reject as a duplicate.
 
 On the create path the guards run **after the clone** (the manifest comes from the clone) and
 **before** `storage.ensure_env`, so a rejected manifest mkdirs no overlay or service dir and applies
 no pod. `compose()` re-runs them; they are pure, so the second call is free.
+
+## An extra repo may not land on the primary checkout (D197)
+
+`/work/<primary>` is where the environment's own repo — the one its create reference names — is
+cloned, and therefore where the `.kubecoder/config.yaml` that defines it lives. An extra repo
+declaring that same directory is refused, whatever its `shared` flag, because neither spelling of the
+collision is realizable: a `shared` extra hostPath-overmounts the primary's checkout with the other
+repo's clone, and an ordinary extra never clones at all, clone-if-absent finding the primary's `.git`
+already in place.
+
+The contract's own `repos[].path` dedup cannot make this call — it compares the extras against each
+other and never sees the env's create reference, which is not part of the manifest. So the guard is
+controller-side, and it is the one that cannot live in `_pod()` with the other two: only `compose()`
+is handed the `repo`. It runs at the head of `compose()`, right after the catalog-name rebind and
+ahead of every builder, because two builders below would otherwise realize the collision — the
+`repoDirs` the env ConfigMap carries, and the shared-repo overmount itself. The create path calls it
+once more before provisioning, like its neighbours.
+
+Comparison is on the **effective** path, so a derived path counts exactly like an authored one, and
+on the *directory* rather than the string: `manifest_reader.is_primary_checkout_dir` compares as a
+posix path, so a legal trailing slash cannot spell its way past. It stays case-sensitive, like the
+filesystem it decides about, and a nested `Repo/vendor` is a different directory and still allowed.
+
+That guard alone does not close the second half of the collision, which is a *deletion*: the
+dead-weight detector reads its manifest straight off disk, past no admission seam, so it carries its
+own skip of the primary's directory against the same predicate
+([shared-repos.md](../state/shared-repos.md)).
 
 ## The catalog-backed names degrade, they do not refuse
 
@@ -84,11 +113,11 @@ that decide the drop call it rather than re-deriving it — `degrade_catalog_nam
 ## A decision sits ahead of the dereference it governs
 
 The rule not to "tidy" away: **whatever settles a catalog name runs before anything dereferences that
-catalog.** The two validators sit at the top of `_pod()` because nothing upstream of `_pod` touches
-overlays or shared repos. The catalog-name degrade cannot sit there — `compose()` resolves the
-profile on the line after it, and the ConfigMap and Service builders read `config.services[…]` as
-kwargs that evaluate before `_pod`'s — so it runs at the **head of `compose()`**, the only placement
-early enough that both seams reach.
+catalog.** `validate_home_overlays` and `validate_shared_repos` sit at the top of `_pod()` because
+nothing upstream of `_pod` touches overlays or shared repos. The catalog-name degrade cannot sit
+there — `compose()` resolves the profile on the line after it, and the ConfigMap and Service builders
+read `config.services[…]` as kwargs that evaluate before `_pod`'s — so it runs at the **head of
+`compose()`**, the only placement early enough that both seams reach.
 
 Degrading sharpens that hazard rather than removing it: a "drop the unknown service" filter applied
 after those kwargs have dereferenced the catalog still raises a bare `KeyError` out of `compose` — an

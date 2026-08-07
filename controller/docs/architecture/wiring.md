@@ -29,9 +29,9 @@ than memorising the roster:
   `EnvironmentStore` projection over them;
 - **services the routes call** — environment, sync, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity;
-- **background subsystems and their loops** — the watch, recovery, tunnel reservations, shared-repo
-  GC, the upgrade roll, the pod-alive observer, the departure detector, the event emitter and the
-  notification manager;
+- **background subsystems and their loops** — the watch, recovery, tunnel reservations, the upgrade
+  roll, the pod-alive observer, the departure detector, the event emitter and the notification
+  manager;
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
 Everything from the environment service onward defaults to `None`, so a read-only context is
@@ -51,8 +51,8 @@ kill / start / delete / reset), `env_gate.py` (the per-env lifecycle gate, D127)
 `sync_service.py`, `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
-periodic services `recovery.py`, `upgrade_roll.py`, `shared_repo_gc.py`, `tunnel_reservations.py`;
-and the outbound `events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
+periodic services `recovery.py`, `upgrade_roll.py`, `tunnel_reservations.py`; and the outbound
+`events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
 (`notifications.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
 Kubernetes objects the environment service applies.
 

@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings six subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -23,13 +23,10 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 4. **The recovery kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
    warms: a pre-warm pass reads every environment as pod-less and would mass-error healthy running
    ones ([recovery.md](../lifecycle/recovery.md)).
-5. **The shared-repo GC** runs a one-shot due-check pass, then its loop starts. After the watch, so
-   the share is mounted; the due-based marker makes the kick a no-op for any clone collected within
-   the week ([shared-repos.md](../state/shared-repos.md)).
-6. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
+5. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
-7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+6. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
@@ -42,8 +39,8 @@ post-roll world. The two passes act on disjoint sets either way: a teardown reco
 an `op=delete` env, which the roll's gate 2 declines. Its position relative to the notification
 subscribers carries nothing: that set converges through `on_env_changed`.
 
-Steps 2–5 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
-slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
+Steps 2–4 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
+slow initial list never blocks the event loop the server is about to serve on; step 6 does the same
 from inside its task.
 
 `GET /readyz` reports the truth of this sequence rather than a flag: config loaded, the cluster
@@ -63,11 +60,10 @@ wrong one is how the event loop stalls:
   per-env worker proxies resolve their target off-thread and then `await` the async `httpx` call.
   Never call a blocking function directly from an `async def` route.
 - **The periodic subsystems run on plain daemon threads** — the event emitter, the watch (one thread
-  per watched kind plus a staleness watchdog), and the three periodic `*Loop` classes — recovery,
-  tunnel reservations, shared-repo GC. Those three share one shape: a
-  `threading.Event`, a `_stop.wait(tick)` loop, a `_tick_once` that swallows and logs any exception
-  so a bad pass can never kill the loop, and a directly-callable pass for deterministic tests. The
-  ticks are a minute for recovery and the tunnel reaper, a day for the shared-repo GC.
+  per watched kind plus a staleness watchdog), and the two periodic `*Loop` classes, recovery and
+  tunnel reservations. Both share one shape: a `threading.Event`, a `_stop.wait(tick)` loop, a
+  `_tick_once` that swallows and logs any exception so a bad pass can never kill the loop, and a
+  directly-callable pass for deterministic tests. Both tick every minute.
 - **The notification subscribers are `asyncio` tasks** on the lifespan's loop, one per running
   environment. They are the exception because they consume `httpx` streams; the watch thread pokes
   them through `loop.call_soon_threadsafe` rather than touching a task directly.
@@ -90,8 +86,8 @@ issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor and emit through the emitter, both of which the lines below shut
-down. The watch stops next, then the recovery, tunnel-reservation and shared-repo-GC loops. The
-notification subscribers are then cancelled and joined under a bounded wait. The emitter stops next
+down. The watch stops next, then the recovery and tunnel-reservation loops. The notification
+subscribers are then cancelled and joined under a bounded wait. The emitter stops next
 — after every producer, so a final envelope still drains — by queueing a sentinel and joining its
 thread for up to its post timeout. The bring-up executor is then shut down **without waiting**: a
 half-finished bring-up is recoverable on the next boot, and blocking the pod's termination grace on

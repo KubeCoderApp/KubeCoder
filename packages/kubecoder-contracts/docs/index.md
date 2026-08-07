@@ -28,8 +28,9 @@ per doc — read the entry for the area you are changing.
 ## The repo-owned manifests
 
 - [manifest-validation.md](manifest-validation.md) — `.kubecoder/config.yaml` (`manifest.py`): the
-  parse-time rule set (D134), the fail-at-parse principle, and why the landing-path rule and the
-  `homeOverlays` rule deliberately differ.
+  parse-time rule set (D134), the fail-at-parse principle, why the landing-path rule and the
+  `homeOverlays` rule deliberately differ, and what needs sources outside the manifest and therefore
+  stays in the controller.
 - [project-manifest.md](project-manifest.md) — `.kubecoder/project.yaml` (`project.py`, D148): the
   `projects`/`autopatch` schema, its two readers, and why it is kept outside the Go closure.
 

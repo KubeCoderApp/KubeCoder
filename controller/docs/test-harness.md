@@ -100,7 +100,7 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   appends `(method, positional args, kwargs)` to `calls`, so a test can pin the group/version/plural
   asked for and the request deadline carried.
 - **`FakeRepoFetcher`** returns a fixed `list[RepoItem]` for repo-discovery tests.
-- **`RecordingGit`** records clone, checkout, sync and gc requests without touching git. Its
+- **`RecordingGit`** records clone, checkout and sync requests without touching git. Its
   `absent` set names which sync targets count as a missing checkout (everything else is a present
   checkout, left untouched), and `materialize=True` makes clone-if-absent create a real `.git`
   directory so the dedup and no-op paths are exercised.
