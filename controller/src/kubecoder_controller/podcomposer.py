@@ -2127,9 +2127,9 @@ def _catalog_tools(
     ``use`` names no ``config.toolchains`` entry **removed**.
 
     THE single chokepoint for the unknown-``use`` degrade, and the reason it is a filter over the
-    entries rather than a check at each dereference. A toolchain contributes ten-plus artifacts
-    across seven call sites — sidecar, share-init, overlay dirs, Service ports, volumes, activation
-    map, instruction section, annotation member, reserved name — and four of those sites index the
+    entries rather than a check at each dereference. A toolchain contributes artifacts across seven
+    call sites — sidecar, overlay dirs, Service ports, volumes, activation map, instruction section,
+    annotation member — and four of those sites index the
     resolved ``{use: ToolchainConfig}`` map from a loop over the entries. Drop a name from the map
     while a loop still yields it and the result is a raw ``KeyError``, which ``sync_service`` does
     not map: an unhandled 500. Filtering the entry list itself is what makes those two halves
