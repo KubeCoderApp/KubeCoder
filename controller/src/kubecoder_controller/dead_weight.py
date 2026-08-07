@@ -34,7 +34,7 @@ from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, Manifest
 
 from . import naming
 from .gitclient import parse_github_repo, repo_slug
-from .manifest_reader import load_manifest_or_none
+from .manifest_reader import load_manifest_or_none, repo_dir_name
 from .metadata import EnvMetadata, MetadataStore
 from .storage import StorageManager
 
@@ -96,16 +96,21 @@ class DeadWeightDetector:
     ) -> list[DeadWeightCopy]:
         """This env's dead-weight copies, fault-isolated (Q5): any failure degrades to ``[]``.
 
-        ``meta`` is accepted for symmetry with the store's gathered inputs (the detection reads the
-        env's ``work/`` + the project ``repos/`` off disk, not ``meta``)."""
+        ``meta`` supplies the env's create reference, from which the primary checkout's directory
+        derives — the one location that is never dead weight (see :meth:`_detect`). The detection is
+        otherwise off disk (the env's ``work/`` + the project ``repos/``)."""
         try:
-            return self._detect(env_id, manifest, index)
+            return self._detect(env_id, meta.repo, manifest, index)
         except Exception:  # noqa: BLE001 — Q5: one env's failure degrades only its own list
             logger.warning("dead-weight detection failed for env %s; reporting none", env_id)
             return []
 
     def _detect(
-        self, env_id: str, manifest: Manifest | None, index: dict[str, ProjectShare]
+        self,
+        env_id: str,
+        repo: str,
+        manifest: Manifest | None,
+        index: dict[str, ProjectShare],
     ) -> list[DeadWeightCopy]:
         copies: list[DeadWeightCopy] = []
         slug, _hash = naming.split_env_id(env_id)
@@ -114,9 +119,19 @@ class DeadWeightDetector:
         share = index.get(slug) or ProjectShare(complete=False)
 
         # shadowed (per-env, always): a leftover work/<path>/.git for a repo THIS env marks shared.
+        #
+        # The primary repo's own checkout is NEVER dead weight, whatever the on-disk manifest says
+        # (slice 130): it holds `.kubecoder/config.yaml`, so reporting it offers the env's defining
+        # manifest to the bot's Delete / EP-01. The controller refuses a manifest whose extra path
+        # collides with it, but this detector reads the manifest straight off disk — an operator who
+        # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT syncing (and every env created
+        # before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
+        primary_dir = repo_dir_name(repo)
         if manifest is not None:
             for extra in manifest.repos:
+                if extra.path == primary_dir:
+                    continue
                 if extra.shared and (work_root / extra.path / ".git").is_dir():
                     copies.append(
                         DeadWeightCopy(

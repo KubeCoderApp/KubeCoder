@@ -46,6 +46,7 @@ from kubecoder_controller.podcomposer import (
     persistent_overlay_dirs,
     short_tunnel_name,
     validate_home_overlays,
+    validate_primary_repo_path,
     validate_shared_repos,
 )
 from kubecoder_controller.restart_fingerprint import (
@@ -3525,6 +3526,35 @@ def test_validate_shared_repos_rejects_duplicate_slug() -> None:
     )
     with pytest.raises(ManifestInvalid, match="clone folder"):
         validate_shared_repos(dup_slug, config)
+
+
+def test_validate_primary_repo_path_rejects_the_primary_checkout_dir() -> None:
+    # slice 130: an extra landing in the primary repo's own checkout dir is refused whether it is
+    # shared (it would overmount the primary with another repo's clone) or ordinary (it would never
+    # clone — clone-if-absent finds the primary's .git). The contract PARSES both manifests and the
+    # neighbouring shared-repo guard passes them: its dedup compares the extras with each other.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    colliding = {**_SHARED, "path": "DesignAssistant"}
+    for extra in (colliding, {**colliding, "shared": False}):
+        manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [extra]})
+        assert validate_shared_repos(manifest, config) is None
+        with pytest.raises(ManifestInvalid, match="primary repo's checkout directory"):
+            validate_primary_repo_path(manifest, "pvginkel/DesignAssistant")
+
+
+def test_validate_primary_repo_path_allows_a_distinct_path() -> None:
+    # slice 130: the comparison is exact and case-sensitive — a neighbouring path is not a
+    # collision, and neither is a different casing of the primary's dir name (Linux paths).
+    other = {"url": "https://github.com/pvginkel/Alpha.git", "path": "designassistant"}
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "repos": [_SHARED, other]})
+    assert validate_primary_repo_path(manifest, "pvginkel/DesignAssistant") is None
+
+
+def test_compose_rejects_extra_on_the_primary_repo_path() -> None:
+    # slice 130: the same refusal at the compose seam the SYNC path drives (there via a 422). It
+    # fires before any builder, so the collision never reaches repo_dirs or the shared-repo mounts.
+    with pytest.raises(ManifestInvalid, match="primary repo's checkout directory"):
+        _compose_manifest({**SAMPLE_MANIFEST, "repos": [{**_SHARED, "path": "DesignAssistant"}]})
 
 
 def test_shared_repo_and_tool_annotations_coexist() -> None:

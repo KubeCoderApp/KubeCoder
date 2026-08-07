@@ -72,6 +72,7 @@ from .podcomposer import (
     persistent_overlay_dirs,
     unresolvable_service_secrets,
     validate_home_overlays,
+    validate_primary_repo_path,
     validate_shared_repos,
 )
 from .storage import StorageManager
@@ -404,6 +405,7 @@ class EnvironmentService:
                 catalog_names = self._composer.catalog_names()
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
+                validate_primary_repo_path(manifest, repo)
                 # The authoritative state/ reconcile: the last ensure_env before the pod, so its
                 # chown outcome is the one that decides whether the worker inherits a writable
                 # state/ (slice 110 T3). A False here stores a warning below.

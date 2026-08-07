@@ -2073,6 +2073,30 @@ def test_unsafe_shared_url_records_error_before_provision(tmp_path: Path) -> Non
     assert env.env_id not in h.core.pods_named  # no pod applied
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_extra_on_primary_repo_path_records_error_before_provision(
+    tmp_path: Path, shared: bool
+) -> None:
+    # slice 130: an extra whose path IS the primary repo's checkout dir ('DesignAssistant', from
+    # REPO) is refused at the create seam BEFORE any clone/pod — so the shared clone never
+    # overmounts the primary checkout and the ordinary one never silently skips its own clone.
+    extra = {
+        "url": "https://github.com/netide/Thing.git",
+        "path": "DesignAssistant",
+        "shared": shared,
+    }
+    git = WritingGit({"cwd": "DesignAssistant", "repos": [extra]})
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    recorded = _recorded(h, env.env_id)
+    assert h.store.get(env.env_id).status == EnvStatus.error
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
+    assert "primary repo's checkout directory" in recorded.detail
+    assert env.env_id not in h.core.pods_named  # no pod applied
+    assert len(git.clones) == 1  # the primary only — the extra never reached the clone loop
+
+
 # --- slice 103: the stored issue list's three clear rules (CT-29/CT-30) ------------------
 #
 # The list describes THE LAST BRING-UP ATTEMPT: cleared synchronously at the entry point (rule 1),

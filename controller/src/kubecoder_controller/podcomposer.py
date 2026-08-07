@@ -539,6 +539,32 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
         seen_slug[slug] = extra.url
 
 
+def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
+    """Reject an extra repo landing in the PRIMARY repo's checkout directory (slice 130).
+
+    The contract's own ``repos[].path`` dedup compares the extras against each other only: it never
+    sees the env's create reference, so ``work/<repo_dir_name(repo)>`` is out of its reach. Neither
+    collision is realizable. A ``shared`` extra overmounts the primary checkout at ``/work/<path>``
+    with the other repo's clone — which also makes the primary reportable as ``shadowed`` dead
+    weight and therefore EP-01-deletable, ``.kubecoder/config.yaml`` included. An ordinary extra
+    never clones at all: clone-if-absent finds the primary's ``.git`` already in place. Both are
+    refused rather than realized.
+
+    Run at the same two admission seams as :func:`validate_shared_repos` — ``_bring_up`` before
+    anything is cloned or provisioned, and the compose seam the sync path drives — but from
+    :meth:`PodComposer.compose` rather than from ``_pod``, because only the former has the env's
+    ``repo`` in scope. Compared on the EFFECTIVE path (the contract materializes a derived path at
+    parse, so authored and derived participate alike), exact and case-sensitive, over EVERY extra,
+    shared or not."""
+    primary = repo_dir_name(repo)
+    for extra in manifest.repos:
+        if extra.path == primary:
+            raise ManifestInvalid(
+                f"repo path {extra.path!r} is the primary repo's checkout directory (the env's "
+                f"own {repo!r} is cloned there) — give the extra repo a different path"
+            )
+
+
 # The catalog keys the CONTROLLER ITSELF composes with, as opposed to the names an operator's
 # manifest declares. This is the minimal set the deployment requires from ESO (D031), and
 # ALL of it is required regardless of how important any single key is: the demarcation is who
@@ -973,6 +999,12 @@ class PodComposer:
             catalog_secret_name=self._catalog_secret_name,
         )
         manifest = degraded.manifest
+        # The one admission guard that cannot live in ``_pod`` with the other two: the collision it
+        # refuses is defined against the env's ``repo``, which ``_pod`` is not handed. It runs ahead
+        # of every builder below because two of them would otherwise realize the collision —
+        # ``_worker_env``'s ``repo_dirs`` and ``_shared_repo_mounts``' overmount of the primary
+        # checkout. The create path calls it earlier too, before provisioning; it is pure.
+        validate_primary_repo_path(manifest, repo)
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile),

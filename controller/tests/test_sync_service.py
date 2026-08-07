@@ -511,6 +511,33 @@ def test_sync_invalid_home_overlay_is_422(
     assert exc.value.problem.type == "validation-error"
 
 
+def test_sync_extra_on_primary_repo_path_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 130: the running side composes from a clean manifest, but the on-disk one now lands an
+    # extra in the primary repo's own checkout dir (REPO -> 'DesignAssistant'). compose() refuses
+    # the candidate, so the edit comes back as a clean 422 instead of a pod whose shared mount
+    # overmounts the primary checkout.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["repos"] = [
+        {"url": "https://github.com/netide/Thing.git", "path": "DesignAssistant", "shared": True}
+    ]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+    assert "primary repo's checkout directory" in exc.value.problem.detail
+
+
 def test_sync_toolchain_selector_composes_candidate(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

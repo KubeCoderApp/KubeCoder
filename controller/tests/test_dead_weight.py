@@ -58,6 +58,23 @@ def test_shadowed_absent_when_no_checkout(tmp_path: Path) -> None:
     assert copies == []
 
 
+def test_primary_checkout_never_shadowed(tmp_path: Path) -> None:
+    # slice 130: an on-disk manifest whose extra path IS the primary repo's checkout dir ('Repo',
+    # from 'ns/Repo') must NOT report that checkout as shadowed — reporting it offers the env's own
+    # `.kubecoder/config.yaml` to the bot's Delete / EP-01. The detector is handed the raw on-disk
+    # manifest by both callers, so an in-pod edit reaches it past no admission guard at all.
+    detector, meta, storage = _setup(tmp_path)
+    collide = {"url": "https://github.com/pvginkel/Alpha.git", "path": "Repo", "shared": True}
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [collide, _SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "Repo" / ".git").mkdir(parents=True)
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+
+    copies = _detect(detector, meta, storage, "proj-a1b2c3", ["proj-a1b2c3"])
+
+    # only the genuine leftover — the primary checkout is not in the report at all
+    assert [c.location for c in copies] == ["libs/thing"]
+
+
 def test_orphaned_reported_when_no_env_shares_it(tmp_path: Path) -> None:
     # TS-08-02 (CT-11): a repos/<repo-slug> clone that no project env marks shared → orphaned copy.
     detector, meta, storage = _setup(tmp_path)
