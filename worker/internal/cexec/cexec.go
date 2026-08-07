@@ -617,8 +617,8 @@ func parseProbe(stdout string) preflightResult {
 // (non-fatal) on a missing passwd entry and on an unwritable/unset HOME, and hard-errors ONLY when a
 // wrapper is declared and the probe confirmed its argv0 is unresolvable. Every other case (unchecked
 // signals, healthy signals, a wrapper verdict with no declared wrapper) yields nothing. When
-// skipParity is set (a tool that declares its parity gaps are expected — e.g. the near-scratch kaniko
-// toolchain, IC-02) the two parity WARNINGS are muted; the wrapper hard error is NEVER muted (a
+// skipParity is set (a tool that declares its parity gaps are expected — e.g. a near-scratch image we
+// do not control, IC-02) the two parity WARNINGS are muted; the wrapper hard error is NEVER muted (a
 // declared-but-unresolvable wrapper is a real breakage, not a false positive).
 func interpretPreflight(res preflightResult, wrapper []string, container string, skipParity bool) (warnings []string, hardErr string) {
 	if !skipParity {

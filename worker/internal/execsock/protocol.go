@@ -21,8 +21,8 @@
 //     replaces it.** `cexec` sends a deliberate subset (PATH is denylisted precisely so the tool
 //     image's own login-shell PATH wins) and cannot know the whole environment: the KUBECODER_*
 //     block and image/catalog vars reach the container natively. A daemon that handed the child only
-//     the request's variables would strand `cexec kaniko build.sh` with no way to resolve either
-//     build.sh or the kaniko executable, and strip every tool sidecar's self-action token.
+//     the request's variables would strand `cexec frontend npm run build` with no way to resolve
+//     npm at all, and strip every tool sidecar's self-action token.
 //
 // Client and daemon are the same binary from the same mounted image (D121), so a pod can never hold
 // two versions of this protocol and there is nothing to negotiate: a message the receiver does not

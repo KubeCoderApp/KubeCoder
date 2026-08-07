@@ -193,8 +193,8 @@ func TestRequestEnvironmentLayersOverTheContainerEnvironment(t *testing.T) {
 
 // The container's own PATH is what resolves the command, because the request never carries one:
 // PATH is denylisted from the mirror precisely so the tool image's value wins. A daemon that handed
-// the child only the request's variables would leave `cexec kaniko build.sh` with nothing to resolve
-// build.sh against.
+// the child only the request's variables would leave `cexec frontend npm run build` with nothing to
+// resolve npm against.
 func TestContainerPathSurvivesARequestThatCarriesNone(t *testing.T) {
 	got := run(t, newDaemon(t), Command{
 		Argv: []string{"sh", "-c", `echo "$PATH"`},
