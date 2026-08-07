@@ -230,38 +230,10 @@ SAMBA_CONFIG_BLOCK: dict[str, Any] = {
     "resources": {"limits": {"memory": "256Mi"}},
 }
 
-# A fully-configured minimal (isolated build) toolchain (slice 073, D144) — the kaniko catalog
-# entry, declaring ``minimal: true`` the way the chart does (slice 104). Kept
-# OUT of SAMPLE_CONFIG on purpose (plan §1a, mirroring SAMBA_CONFIG_BLOCK): merging it into the
-# shared fixture would grow every composed pod a kaniko sidecar + share-init + volumes and break the
-# byte-for-byte regression tests. Kaniko tests opt in by adding it to the toolchains catalog under a
-# ``kaniko`` key (the ``_compose_kaniko`` helper). camelCase authoring keys match the
-# chart-delivered ToolchainConfig; the raw container carries a memory limit, the root
-# ``securityContext`` (root comes from the raw dict — the composer invents no uid), and the
-# CATALOG-supplied ``PATH`` (the controller does NOT synthesize it, so the composition test can
-# assert it verbatim — CT-04, locked test caveat; the chart's real value carries the relocated
-# ``build.sh`` directory, which is what keeps the bare invocation working). No command/args: the
-# composer authors the exec-daemon argv, and a declared one refuses startup (slice 125).
-# ``busyboxShareImage`` is an UPSTREAM ref, never via registry:5000 (a general base image; see the
-# root platform/cluster-quirks.md).
-KANIKO_TOOLCHAIN_BLOCK: dict[str, Any] = {
-    "container": {
-        "image": "gcr.io/kaniko-project/executor:debug",
-        "env": [{"name": "PATH", "value": "/kubecoderenvtools/tools:/kaniko:/busybox"}],
-        "securityContext": {"runAsUser": 0},
-        "resources": {"limits": {"memory": "2Gi"}},
-    },
-    "shell": "sh",
-    "skipParityChecks": True,
-    "minimal": True,
-    "buildScript": "kubecoder-kaniko-build",
-    "busyboxShareImage": "busybox:musl",
-}
-
 # A catalog service declaring ``secrets`` (slice 135) — the only shape that carries BOTH a secret
 # declaration and a ``dataPath``, which is what makes the drop's two halves (no sidecar, no
 # ``sidecars/<subfolder>``) observable at once. Kept OUT of SAMPLE_CONFIG on purpose, mirroring the
-# two blocks above: tests opt in by adding it to the services catalog and naming it in a manifest.
+# block above: tests opt in by adding it to the services catalog and naming it in a manifest.
 # ``github-rw`` is a SAMPLE_CATALOG_KEYS member, so the entry resolves against the default fake
 # catalog; a test drives the drop by declaring a key the catalog does not hold. The catalog's own
 # ``env`` is present so the composed order (declared env first, injected secretKeyRefs after) is

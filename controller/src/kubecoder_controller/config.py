@@ -196,16 +196,10 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     remote command, and a ``/dev/shm`` ``emptyDir`` sizeLimit. Both default absent (``None``);
     ``ConfigModel`` auto-aliases them to ``activationWrapper`` / ``shmSize``.
 
-    ``shell`` + ``skip_parity_checks`` are operator-curated **run properties** (D144), delivered to
-    the worker's ``cexec`` on the off-wire tool-activation channel (podcomposer
-    ``_tool_activation_map``): the login shell ``cexec`` runs the remote command under (a
-    near-scratch build image may ship only ``sh``), and whether ``cexec`` suppresses its advisory
-    passwd/HOME parity warnings (busybox has no ``getent``). ``minimal`` is the **declared**
-    isolation posture (D144): it — and nothing else — flips the toolchain from the D117 parity
-    shape to the ``/work``-only kaniko shape (a root build tool with a chart-delivered ``build.sh``
-    + a busybox share); ``build_script`` + ``busybox_share_image`` are the two feature fields that
-    posture consumes, required with it and refused without it. See the isolated composition in
-    ``podcomposer`` / ``docs/kubernetes/build-toolchains.md``.
+    ``skip_parity_checks`` is an operator-curated **run property**, delivered to the worker's
+    ``cexec`` on the off-wire tool-activation channel (podcomposer ``_tool_activation_map``):
+    whether ``cexec`` suppresses its advisory passwd/HOME parity warnings for a toolchain image
+    whose passwd database we do not control.
     """
 
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + no command/args
@@ -229,27 +223,10 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     # sidecar's ``/dev/shm`` (Chromium/Playwright outgrow the 64 MB default). Absent (None) is the
     # default (no oversized mount). Mirrors ``ManifestTool.shm_size``.
     shm_size: str | None = None
-    # The login shell ``cexec`` runs this toolchain's remote command under (D144), delivered onward
-    # on the off-wire tool-activation channel. Default ``"bash"``; the literal is kept in LOCKSTEP
-    # with ``podcomposer.DEFAULT_TOOL_SHELL`` (the inline-tool fold default) — same duplication
-    # posture as ``_SHM_QUANTITY``. A blank/whitespace-only value refuses startup (see below).
-    shell: str = "bash"
-    # When true, ``cexec`` omits its advisory passwd/HOME parity warnings for this toolchain (D144)
-    # — a near-scratch build image (busybox) has no ``getent``/passwd entry, so the warning is a
+    # When true, ``cexec`` omits its advisory passwd/HOME parity warnings for this toolchain — a
+    # toolchain image we do not control may carry no ``getent``/passwd entry, so the warning is a
     # false alarm. Default off; delivered onward on the tool-activation channel.
     skip_parity_checks: bool = False
-    # The MINIMAL-TOOL DECLARATION (D144) — the single signal for the ``/work``-only kaniko shape:
-    # no HOME injection, no home stack, no shared ``/tmp``, no kubeconfig, ``/work``-only mounts and
-    # no ``KUBECODER_*`` platform block. Every composer gate reads THIS; nothing infers the posture
-    # from the two fields below, so a future BuildKit landing deletes the flag, its guard and its
-    # gated branches in one sweep. Default off = a normal D117 parity toolchain (RE-01).
-    minimal: bool = False
-    # The two feature fields a minimal tool consumes (D144): a chart ConfigMap name whose
-    # ``build.sh`` key is mounted read-only + executable under ``/kubecoderenvtools/tools``, and the
-    # image whose busybox is copied into the shared ``/busybox`` volume. They carry DATA, not the
-    # signal — ``minimal`` requires both, and neither may be declared without it (see below).
-    build_script: str | None = None
-    busybox_share_image: str | None = None
 
     @model_validator(mode="after")
     def _validate_toolchain(self) -> ToolchainConfig:
@@ -297,37 +274,6 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
                         f"toolchain container.env entry {item!r} must be a mapping carrying a "
                         "non-empty string 'name'"
                     )
-        # A blank/whitespace-only ``shell`` is a config error (not a synonym for the "bash"
-        # default): ``cexec`` would run the remote command under an empty login shell. Fail loud at
-        # startup, like the shmSize/activationWrapper guards.
-        if not self.shell.strip():
-            raise ValueError(
-                "toolchain shell must be a non-empty login-shell name (e.g. 'bash' or 'sh')"
-            )
-        # The isolation posture is DECLARED, never inferred (D144): ``minimal`` alone flips it, so
-        # the two feature fields it consumes must accompany the declaration and must not appear
-        # without it. Both directions refuse startup — a toolchain carrying a buildScript nothing
-        # reads is a mis-declaration, not a parity toolchain.
-        if self.minimal:
-            missing = [
-                key
-                for key, value in (
-                    ("buildScript", self.build_script),
-                    ("busyboxShareImage", self.busybox_share_image),
-                )
-                if value is None
-            ]
-            if missing:
-                raise ValueError(
-                    f"toolchain minimal: true requires {' and '.join(missing)} (a minimal tool "
-                    "composes the /work-only build shape, which needs its build script and the "
-                    "busybox image that fills its only shell)"
-                )
-        elif self.build_script is not None or self.busybox_share_image is not None:
-            raise ValueError(
-                "toolchain buildScript / busyboxShareImage require minimal: true (they are the "
-                "minimal tool's feature fields; nothing reads them on a parity toolchain)"
-            )
         return self
 
 

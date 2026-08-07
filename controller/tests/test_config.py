@@ -22,7 +22,6 @@ from kubecoder_controller.config import (
 )
 
 from .conftest import (
-    KANIKO_TOOLCHAIN_BLOCK,
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
     SECRET_SERVICE_BLOCK,
@@ -338,130 +337,24 @@ def test_toolchain_accepts_well_formed_container_env(tmp_path: Path) -> None:
     assert env[1]["valueFrom"] == {"secretKeyRef": {"name": "s", "key": "k"}}
 
 
-# --- slice 073: shell / skipParityChecks run properties + the minimal-tool declaration --
-#     and its two feature fields (CT-01/CT-02/CT-09; TS-01) ------------------------------
+# --- the skipParityChecks run property (CT-01/CT-02; TS-01) ----------------------------
 
 
 def test_toolchain_run_properties_default(tmp_path: Path) -> None:
-    # TS-01-01 (CT-01/CT-02/RE-01): the stock esp-idf toolchain sets none of the new keys, so
-    # shell defaults to 'bash', skip_parity_checks and minimal to False, and both feature fields to
-    # None — existing configs are unaffected.
+    # TS-01-01 (CT-01/CT-02/RE-01): the stock esp-idf toolchain sets no run property, so
+    # skip_parity_checks defaults to False — existing configs are unaffected.
     config = load_config(_write(tmp_path, SAMPLE_CONFIG))
-    tc = config.toolchains["esp-idf"]
-    assert tc.shell == "bash"
-    assert tc.skip_parity_checks is False
-    assert tc.minimal is False
-    assert tc.build_script is None
-    assert tc.busybox_share_image is None
+    assert config.toolchains["esp-idf"].skip_parity_checks is False
 
 
 def test_toolchain_run_properties_camel_and_snake_aliasing(tmp_path: Path) -> None:
-    # TS-01-02 (CT-01/CT-02): the camelCase authoring keys map to the snake fields (to_camel), and
-    # populate_by_name accepts the snake keys equivalently.
-    camel = _config_with_toolchain_field(
-        shell="sh",
-        skipParityChecks=True,
-        minimal=True,
-        buildScript="kaniko-build",
-        busyboxShareImage="busybox:musl",
-    )
+    # TS-01-02 (CT-01/CT-02): the camelCase authoring key maps to the snake field (to_camel), and
+    # populate_by_name accepts the snake key equivalently.
+    camel = _config_with_toolchain_field(skipParityChecks=True)
     tc = load_config(_write(tmp_path, camel)).toolchains["esp-idf"]
-    assert tc.shell == "sh"
     assert tc.skip_parity_checks is True
-    assert tc.minimal is True
-    assert tc.build_script == "kaniko-build"
-    assert tc.busybox_share_image == "busybox:musl"
-    snake = _config_with_toolchain_field(
-        shell="sh",
-        skip_parity_checks=True,
-        minimal=True,
-        build_script="kaniko-build",
-        busybox_share_image="busybox:musl",
-    )
-    tc_snake = ControllerConfig.model_validate(snake).toolchains["esp-idf"]
-    assert tc_snake.shell == "sh"
-    assert tc_snake.skip_parity_checks is True
-    assert tc_snake.minimal is True
-    assert tc_snake.build_script == "kaniko-build"
-    assert tc_snake.busybox_share_image == "busybox:musl"
-
-
-@pytest.mark.parametrize("blank", ["", "   "])
-def test_toolchain_blank_shell_refuses_start(tmp_path: Path, blank: str) -> None:
-    # TS-01-03 (CT-09): a blank/whitespace-only shell refuses startup — the direct model_validate
-    # raises ValidationError and load_config raises ConfigError, mirroring the shmSize guard.
-    data = _config_with_toolchain_field(shell=blank)
-    with pytest.raises(ValidationError):
-        ControllerConfig.model_validate(data)
-    with pytest.raises(ConfigError, match="shell"):
-        load_config(_write(tmp_path, data))
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"minimal": True},  # neither feature field
-        {"minimal": True, "buildScript": "kaniko-build"},  # no busyboxShareImage
-        {"minimal": True, "busyboxShareImage": "busybox:musl"},  # no buildScript
-    ],
-)
-def test_toolchain_minimal_without_both_feature_fields_refuses_start(
-    tmp_path: Path, fields: dict
-) -> None:
-    # TS-01-04 (CT-09, slice 104): `minimal: true` REQUIRES both feature fields it consumes —
-    # every incomplete declaration refuses startup in BOTH directions (ValidationError +
-    # ConfigError), naming the missing key(s).
-    data = _config_with_toolchain_field(**fields)
-    with pytest.raises(ValidationError):
-        ControllerConfig.model_validate(data)
-    with pytest.raises(ConfigError, match="minimal"):
-        load_config(_write(tmp_path, data))
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"buildScript": "kaniko-build"},
-        {"busyboxShareImage": "busybox:musl"},
-        # The pre-104 shape: both fields, no declaration. It USED to infer the isolated posture;
-        # now nothing reads them without `minimal: true`, so it is a mis-declaration.
-        {"buildScript": "kaniko-build", "busyboxShareImage": "busybox:musl"},
-    ],
-)
-def test_toolchain_feature_fields_without_minimal_refuse_start(
-    tmp_path: Path, fields: dict
-) -> None:
-    # TS-01-04b (CT-09, slice 104): the other direction — neither feature field may be declared
-    # without `minimal: true`, INCLUDING the both-set pair that used to be the signal.
-    data = _config_with_toolchain_field(**fields)
-    with pytest.raises(ValidationError):
-        ControllerConfig.model_validate(data)
-    with pytest.raises(ConfigError, match="minimal"):
-        load_config(_write(tmp_path, data))
-
-
-def test_toolchain_declared_minimal_parses(tmp_path: Path) -> None:
-    # TS-01-05 (CT-09): the complete declared form — `minimal: true` plus both feature fields —
-    # parses cleanly.
-    data = _config_with_toolchain_field(
-        minimal=True, buildScript="kaniko-build", busyboxShareImage="busybox:musl"
-    )
-    tc = load_config(_write(tmp_path, data)).toolchains["esp-idf"]
-    assert tc.minimal is True
-    assert tc.build_script == "kaniko-build"
-    assert tc.busybox_share_image == "busybox:musl"
-
-
-def test_isolated_toolchain_missing_memory_limit_refuses_start(tmp_path: Path) -> None:
-    # TS-01-06 (CT-08): an isolated kaniko toolchain whose container omits resources.limits.memory
-    # still refuses startup — the existing memory guard covers the isolated toolchain CONTAINER
-    # unchanged (it stays in the toolchains loop; no weakening for isolated toolchains).
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    block = copy.deepcopy(KANIKO_TOOLCHAIN_BLOCK)
-    block["container"]["resources"] = {}
-    data["toolchains"]["kaniko"] = block
-    with pytest.raises(ConfigError, match="toolchain 'kaniko'"):
-        load_config(_write(tmp_path, data))
+    snake = _config_with_toolchain_field(skip_parity_checks=True)
+    assert ControllerConfig.model_validate(snake).toolchains["esp-idf"].skip_parity_checks is True
 
 
 # --- slice 069: SambaConfig + assert_memory_limits samba guard (CT-01) ------------------
