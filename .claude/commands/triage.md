@@ -60,9 +60,9 @@ Separate what shouldn't become a slice, and confirm the separation with the oper
 - **Operator-owned work** — infrastructure or tooling outside the dev-agent slice workflow, or an
   action only the operator can take → move the card to **Operator Actions**, with a one-line
   comment saying what is theirs to do.
-- **Solution Known** — small, low-risk, and it passes the litmus in step 5 → write the
-  acceptance criteria into the card, per step 5. These skip filing (step 4) and planning both:
-  step 5 batches them straight into a run-ready slice.
+- **Solution Known** — a senior dev could deliver quality work from the card alone, and it
+  passes the litmus in step 5 → write the acceptance criteria into the card, per step 5. These
+  skip filing (step 4) and planning both: step 5 batches them straight into a run-ready slice.
 
 Group the rest **by subject, on the asks as written**. Favor larger groups — a slice plans into
 3–6 (max 10) project-local, independently testable, PR-sized tasks, and a group that would
@@ -109,12 +109,25 @@ slice folders to the specs repo, staging files by name.
 
 ### 5. Sweep the Solution Known cards
 
-**The litmus (and the risk filter):** a card earns the label only if you can write its acceptance
-criteria — outcome-level, one or a few — from the card text alone. You never open code here, so
-if the criteria would need grounding, the card is not Solution Known and goes the normal route.
-Never label concurrency or timing behaviour, storage-layout or wire-contract changes, or a card
-that leaves anything open ("investigate", "decide", "confirm"): a known-looking solution can
-still be risky work. When a card qualifies, append its criteria to the card description under an
+**The litmus (and the risk filter):** the label means *a senior dev could take the card, as
+written, and deliver quality work with no preparation*. That takes two things, both legible in
+the card text: **what to change** is fully decided — no choice with consequences left to the
+implementer — and **the impact** is plain — what the change touches and what breaks if it goes
+wrong. Moderate size is fine; an open decision is not. Operationally: you can write the card's
+acceptance criteria — outcome-level, one or a few — from its text alone. You never open code
+here, so if the criteria would need grounding, the card goes the normal route.
+
+Never label: concurrency or timing behaviour; storage-layout or wire-contract changes; a card
+that leaves anything open ("investigate", "decide", "confirm"); or a fix that **adds
+behaviour** — a new code path, process, or piece of state — rather than correcting what exists
+in place. Added behaviour carries design surface (failure policy, bounds, collisions with
+documented rulings) that a card cannot prove is settled, however completely it argues its
+diagnosis — a root-caused bug with an empirically verified fix mechanism still leaves the
+*change* undecided. Mechanism-verified is not change-decided. When in doubt, the normal route:
+an over-careful card merely costs a planning session; a mislabelled one ships unadjudicated
+design.
+
+When a card qualifies, append its criteria to the card description under an
 `## Acceptance criteria` heading — that section is the only mark a qualifying card carries, and
 it persists, so a later session sweeps cards this one only qualified. The Solution Known set is
 part of step 3's confirmation with the operator.
