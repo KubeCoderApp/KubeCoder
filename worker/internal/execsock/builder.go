@@ -26,6 +26,11 @@ const (
 	// defaultDockerfile is kaniko's own default for --dockerfile: a BARE name, resolved against the
 	// process cwd, which is exactly why the rewrite below is unconditional.
 	defaultDockerfile = "Dockerfile"
+	// kanikoDirEnv relocates kaniko's whole working directory: checkKanikoDir copies kanikoRoot to the
+	// named path and then removes kanikoRoot (cmd/executor/cmd/root.go:298-320). A build that set it
+	// would leave its residue outside the swept root and take the executor with it, so it is the one
+	// variable a request may not carry.
+	kanikoDirEnv = "KANIKO_DIR"
 )
 
 // Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
@@ -84,6 +89,11 @@ func (b *Builder) prepare(req *Request) *failure {
 	if req.TTY {
 		return failf(FailSetup, "a build request passes stdin, stdout and stderr; it cannot ask for a terminal")
 	}
+	for _, kv := range req.Env {
+		if name, _, ok := strings.Cut(kv, "="); ok && name == kanikoDirEnv {
+			return failf(FailSetup, "a build request cannot set %s: it moves kaniko's directory out from under the sweep", kanikoDirEnv)
+		}
+	}
 	argv, fail := buildArgv(b.root, b.flags, req.Argv)
 	if fail != nil {
 		return fail
@@ -128,9 +138,11 @@ func (b *Builder) sweep() error {
 // buildArgv is the whole of "the daemon owns executor argv": the executor, then the chart-supplied
 // flags, then the client's arguments, then the two flags the daemon owns.
 //
-// Those two come LAST because kaniko parses with pflag, where the last occurrence of a flag wins:
-// whatever the client wrote for --context or --dockerfile is overridden without the daemon having to
-// strip it out of an argv it does not otherwise interpret.
+// Those two come LAST because kaniko parses with pflag, where the last occurrence of a flag wins: a
+// well-formed argv's own --context or --dockerfile is overridden without the daemon having to strip
+// it out of an argv it does not otherwise interpret. An argv ending in a value-taking flag with no
+// value is the shape that defeats that — pflag binds the appended flag as the missing value — and it
+// is a build that fails on kaniko's own error either way.
 //
 //   - --context is always tar://stdin. There is no other context: the builder mounts no work dataset.
 //   - --dockerfile is always an absolute path under the unpacked context, INCLUDING when the client

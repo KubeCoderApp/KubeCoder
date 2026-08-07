@@ -18,6 +18,7 @@ const fakeExecutor = `#!/bin/sh
 root=$(dirname "$0")
 echo "entries $(ls -A "$root" | tr '\n' ' ')"
 echo "argv $*"
+echo "cwd $(pwd -P)"
 echo start >> "$root/../trace"
 sleep "${EXECUTOR_SLEEP:-0}"
 echo end >> "$root/../trace"
@@ -179,6 +180,44 @@ func TestBuildRunsTheExecutorWhateverTheClientSent(t *testing.T) {
 	if slices.Contains(strings.Split(got.stdout, "\n"), "pwned") {
 		t.Error("the request's own argv ran as a command; every request must run the executor")
 	}
+}
+
+// The request's working directory is discarded rather than honoured. The builder's whole mount
+// namespace is the ImageVolume and the socket emptyDir, so a client that sent its own dev-container
+// cwd — which is what the transport's only other client does — would fail every build in chdir; and a
+// cwd the client chooses is a cwd a stale Dockerfile could be shadowed from. The build runs where the
+// composer pinned the daemon.
+func TestBuildIgnoresTheRequestsWorkingDirectory(t *testing.T) {
+	root := newFakeKaniko(t)
+	sock := newBuildDaemon(t, root, nil)
+	daemonCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+
+	got := run(t, sock, Command{Argv: []string{"--no-push"}, Dir: filepath.Join(t.TempDir(), "not-there")}, "")
+
+	if got.status != (Status{}) {
+		t.Errorf("the build reported %+v, want a clean exit; stderr %q", got.status, got.stderr)
+	}
+	if cwd := reported(t, got.stdout, "cwd"); cwd != daemonCwd {
+		t.Errorf("the build ran in %s, want the daemon's own %s", cwd, daemonCwd)
+	}
+}
+
+// KANIKO_DIR is the one variable that would move kaniko's directory out from under the sweep — and
+// take /kaniko/executor with it, breaking every later build on this daemon — so a request carrying it
+// is refused rather than layered over the daemon's own environment.
+func TestBuildRefusesARequestThatMovesTheKanikoRoot(t *testing.T) {
+	sock := newBuildDaemon(t, newFakeKaniko(t), nil)
+	_, err := Start(sock, Command{
+		Argv:   []string{"--no-push"},
+		Env:    []string{"KANIKO_DIR=/kubecoderenvtools/var/elsewhere"},
+		Stdin:  devNull(t),
+		Stdout: devNull(t),
+		Stderr: devNull(t),
+	})
+	assertFailure(t, err, FailSetup)
 }
 
 // kaniko unpacks the stdin tar into one fixed directory, so two executors at once would build each
