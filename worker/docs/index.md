@@ -106,6 +106,10 @@ the root [`docs/`](../../docs/index.md).
   read, one derivation on every surface, off both locks.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip, the reaper's in-lock re-check, and its second caller, the launch-survival watch.
+- [sessions/restore-nudge.md](sessions/restore-nudge.md) — why a restored session that was still
+  working comes back told to carry on: Claude's private status file as the evidence, the
+  `{busy, shell}` allowlist, the two capture points and the sweep that orders them, and the launch
+  paths deliberately left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the replayable on-disk log with its offset stream, the idle reaper,
   pod-restart non-survival and the boot sweep (D149/D150).

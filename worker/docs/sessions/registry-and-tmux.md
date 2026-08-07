@@ -14,9 +14,10 @@ components reach it only through the worker's HTTP surfaces, never by an off-dis
 Two occupants, and only one is durable:
 
 - **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
-  last-activity, status). The **worker is the sole reader and writer**, persisting it atomically with
-  2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the monitor never sees
-  a partial file. Reads are forgiving: a missing or malformed file decodes as "no sessions yet".
+  last-activity, status, and the optional `interrupted` restore-nudge evidence —
+  [restore-nudge.md](restore-nudge.md)). The **worker is the sole reader and writer**, persisting it
+  atomically with 2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the
+  monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no sessions yet".
 - **`headless-logs/`**, a subdirectory holding one append-only condensed log per headless session.
   Those are process-lifetime state, not durable record: the boot sweep deletes every file in that
   subdirectory and only that subdirectory ([headless-engine.md](headless-engine.md)).
@@ -97,7 +98,8 @@ step's record, not a second log of the write, and it stays.
   leaving exactly one fresh session in the slot.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
-  fresh-fallback keeping the slot, force `running`. An empty registry seeds exactly one fresh
+  fresh-fallback keeping the slot, force `running`, and consume the row's restore-nudge evidence
+  ([restore-nudge.md](restore-nudge.md)). An empty registry seeds exactly one fresh
   `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds nothing and the step still
   completes (the env stays Ready with no sessions). Restoring an existing registry is unaffected by
   the gate.

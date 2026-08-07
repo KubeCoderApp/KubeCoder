@@ -318,6 +318,36 @@ Every pod restart — a Stop and Start, a `full-sync`, a node moving the pod —
 | --- | --- | --- |
 | Survives a restart | **Yes.** The environment keeps a durable record of them and relaunches every one on the way back up, resuming where it left off. If a session cannot be resumed, its slot is kept and a fresh session takes its place under the same name. | **No.** They live in the worker's memory, and the restart takes them — the session, and its log with it. |
 
+### A session interrupted mid-task is told to carry on
+
+A restart that lands while Claude is **working** cuts the turn off mid-flight. So an interactive
+session that was busy comes back with more than its transcript: the environment hands the resumed
+Claude one message as its first turn, and Claude answers it like anything you would have typed.
+
+> Automated platform notice: your environment was restarted mid-task — routine infrastructure, not
+> the operator stopping you, and not caused by your work. The cause is already known and handled; do
+> not investigate the restart or check logs or events. Continue your original task from where the
+> transcript leaves off.
+
+You will find it in the transcript, above whatever the session did next. It is worded to send the
+model straight back to the work it was on rather than off diagnosing the restart, which is what a
+model told only "you were interrupted" tends to do instead.
+
+**Only sessions that were genuinely mid-work get it.** That means the model was in the middle of a
+turn, or its turn had finished with a background command it was still tracking — a command that dies
+with the pod, so its result never arrives. Three cases deliberately get nothing:
+
+- a session **sitting idle** at the prompt, which lost nothing to the restart;
+- a session that had finished its turn and was **waiting on you** — a question or a permission
+  prompt is still there when you come back, and answering it is yours to do, not the platform's;
+- a session that **could not be resumed** at all, and so came back as the fresh replacement in the
+  same slot: it has no conversation to carry on.
+
+**When the environment cannot tell, it says nothing** — every way the check can come up short leaves
+the session un-nudged rather than nudged wrongly. And nothing is remembered about the message
+afterwards: it is worked out afresh at every shutdown and every boot, so a session interrupted twice
+is told twice.
+
 What the restart takes from a headless session is the **session**, not the **conversation**. Claude
 keeps the conversation itself under a *session id*, on the shared home — so a new headless session
 can pick it back up:

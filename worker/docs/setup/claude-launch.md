@@ -53,7 +53,10 @@ exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts 
 
 `BuildClaudeCommand` builds the tmux command: it exports `$KUBECODER_SESSION_NAME`, `cd`s to the
 resolved absolute cwd (verbatim — already resolved, see [../cwd-resolution.md](../cwd-resolution.md)),
-and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise.
+and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. A resume the boot
+restore has marked interrupted carries one more token: the restore nudge, as the positional prompt
+Claude submits as that session's next turn
+([../sessions/restore-nudge.md](../sessions/restore-nudge.md)).
 
 It also **configures the session's tmux to pass Claude's terminal title through** (WK-02): the argv
 chains two `;`-delimited tmux commands after the inner `bash -lc` command — `set-option -g set-titles

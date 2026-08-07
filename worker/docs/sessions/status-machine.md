@@ -10,7 +10,9 @@ way to tell the two apart once tmux is gone (D069), and it is what makes restore
   `was-running` and persists, *before* any session is torn down, so the disk reflects pod-shutdown
   intent. This is the SIGTERM transaction body (see
   [../startup-and-lifecycle.md](../startup-and-lifecycle.md)), and it is a `signal.Notify` handler,
-  not a pod preStop hook.
+  not a pod preStop hook. The same locked write stamps each flipped row with whether its session was
+  still working — the authoritative capture of the restore-nudge evidence
+  ([restore-nudge.md](restore-nudge.md)).
 - **The reaper** (`RunMonitor`) — on a 3s tick the monitor samples tmux liveness **lock-free** for
   every tracked session, then for each session found dead does a **re-check-and-delete as one atomic
   critical section** (`reapDead`). Inside the lock it re-checks **both** the persisted status **and**

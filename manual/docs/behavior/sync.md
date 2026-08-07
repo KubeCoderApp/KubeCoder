@@ -163,8 +163,9 @@ A `full-sync` restart is exactly the Stop + Start pair described in
 
 - Your **working tree survives** untouched. Nothing under `/work` is wiped by a restart, and neither
   are the environment's own home caches — [what survives, and what does not](persistence.md).
-- Your **interactive Claude sessions are restored** — the pod comes back and relaunches them (see
-  [sessions](sessions.md)).
+- Your **interactive Claude sessions are restored** — the pod comes back and relaunches them, and a
+  session that was working when the restart hit is
+  [told to carry on](sessions.md#a-session-interrupted-mid-task-is-told-to-carry-on).
 - Your **headless sessions do not survive.** They live in the worker's memory, and the restart takes
   them, along with their logs.
 - Everything the pod builds at start — the setup hooks, package installs — **runs again**.

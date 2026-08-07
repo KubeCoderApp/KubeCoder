@@ -38,6 +38,9 @@ worker is a client here, and a tolerant subset means a controller field addition
 `envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
 kc's view rather than the raw controller document. The catalog subset's json tags double as
 `kc catalog --output=json`'s render shape, deliberately mirroring the controller's projection verbatim.
+Claude Code's own per-process status file is read the same way — a two-field subset that ignores
+everything else, so a `claude` release adding keys cannot break the parse
+([sessions/restore-nudge.md](sessions/restore-nudge.md)).
 
 `projectcli.Manifest` is the one hand-written **mirror** of a contracts model — `.kubecoder/project.yaml`
 — kept outside the codegen closure because its `str | list[str]` union has no faithful Go projection.
