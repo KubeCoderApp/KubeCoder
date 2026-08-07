@@ -53,7 +53,13 @@ Everything downstream of `createTerminal` belongs to the host. Five things are o
       picker, and the tab must close rather than drop you at a prompt in a panel you did not ask
       for — the whole reason the entry launches its command instead of typing it.
     - **A `kc project` panel outlives its command.** Run a failing **KubeCoder: Build Project** and
-      the panel must still be there with the output in it.
+      the panel must still be there with the output in it. Record **which trust state** the window
+      was in, and run it in both: these verbs are `vscode.Task`s, task execution is among the
+      capabilities VS Code disables in Restricted Mode, and
+      `capabilities.untrustedWorkspaces.supported: true` ([conventions.md](conventions.md)) makes a
+      never-trusted folder a supported state rather than a corner. A pass in a trusted window says
+      nothing about the other one, and what it would hide is a verb that does nothing visible at
+      all.
 
 ## The `kc project` palette commands
 
@@ -63,6 +69,11 @@ The routing, the guard set, the reports and the starter manifest's text are all 
 - that the entries **appear** under `F1` as `KubeCoder: …` and reach their handlers — a contributed
   id binds to a registered one only in a running host, and a mismatch shows up as an entry that does
   nothing, not as an error;
+- that a verb **runs at all in a window with no folder open**. The task is executed at
+  `TaskScope.Workspace`, and whether the host honours that scope with no workspace behind it is the
+  host's; the empty window is a state the extension contemplates elsewhere (`establishWindowTitle`,
+  `runRestore`), so it is reachable rather than hypothetical. The fake host's `executeTask` resolves
+  unconditionally, which is why the suite is green either way;
 - that the command line **reaches the shell intact**. These verbs are the one surface that still
   types into a panel rather than launching it (`runShellCommand`), so `sendText` hands the line to a
   shell VS Code has only just started and the host queues it until that shell is ready. Whether the
