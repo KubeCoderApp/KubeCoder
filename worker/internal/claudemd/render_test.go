@@ -154,6 +154,37 @@ func matrixCases() []Context {
 		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true},
 		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", ImageBuilder: true},
+	}
+}
+
+// TestImageBuilderGuidance covers the builder flag the way the kube write-flags are covered — with
+// Contains-style assertions rather than a golden per state (see TestGoldenByteEqual's own note).
+//
+// This preamble is the ONLY place an agent learns the `kaniko` command exists: the builder is in
+// neither the toolchain catalog nor the services catalog, so `kc catalog` and `kc env describe` say
+// nothing about it. That it teaches a capability here rather than through a catalog `instructions`
+// field is a deliberate departure from the D147 split, on the operator's instruction.
+func TestImageBuilderGuidance(t *testing.T) {
+	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", ImageBuilder: true})
+	for _, want := range []string{
+		"**`kaniko`**",
+		"--context",
+		"--destination",
+		// The two properties an agent gets wrong without being told: the builder mounts nothing of
+		// this container, and builds are serialized.
+		"mounts **nothing else**",
+		"one at a time",
+		".dockerignore",
+	} {
+		if !strings.Contains(on, want) {
+			t.Errorf("image-builder guidance missing %q", want)
+		}
+	}
+	// An environment without a builder must not be taught a command it cannot run.
+	off := render(t, baseCtx())
+	if strings.Contains(off, "kaniko") {
+		t.Errorf("kaniko guidance rendered for an environment with no image builder")
 	}
 }
 

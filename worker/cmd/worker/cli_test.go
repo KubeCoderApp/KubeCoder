@@ -13,6 +13,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
+	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -1528,6 +1529,52 @@ func TestDispatchBuildDaemonName(t *testing.T) {
 			}
 			if code != c.wantCode {
 				t.Errorf("dispatch(%v) exit = %d, want %d", c.argv, code, c.wantCode)
+			}
+		})
+	}
+}
+
+// Invoked as `kaniko`, dispatch runs the image builder's CLIENT with argv[1:] verbatim — the
+// executor's arguments, which carry no command token and would be misresolved by cobra. Like `cexec`
+// it short-circuits ahead of the basename switch, and the match is exact, so the `kanikod` daemon
+// name can never reach it.
+func TestDispatchKanikoClientSymlink(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		want []string
+	}{
+		{"bare name", []string{"kaniko", "--no-push", "--context", "/work/DockerImages/x"}, []string{"--no-push", "--context", "/work/DockerImages/x"}},
+		{"full path", []string{"/opt/kubecoder/bin/kaniko", "--destination", "registry:5000/x"}, []string{"--destination", "registry:5000/x"}},
+		{"no arguments", []string{"kaniko"}, []string{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origKaniko, origBuildd, origCexec, origRun := kanikoRun, runBuildDaemon, cexecRun, runServe
+			t.Cleanup(func() {
+				kanikoRun, runBuildDaemon, cexecRun, runServe = origKaniko, origBuildd, origCexec, origRun
+			})
+			var gotArgv []string
+			kanikoRun = func(_ kaniko.Deps, argv []string) int { gotArgv = argv; return 7 }
+			buildd := false
+			runBuildDaemon = func([]string) error { buildd = true; return nil }
+			cexeced := false
+			cexecRun = func(cexec.Deps, []string) int { cexeced = true; return 0 }
+			served := false
+			runServe = func() error { served = true; return nil }
+
+			code, exited, _ := runDispatch(t, c.argv)
+			if !exited {
+				t.Fatalf("dispatch(%v) did not call exit", c.argv)
+			}
+			if buildd || cexeced || served {
+				t.Errorf("dispatch(%v) took another arm; `kaniko` is its own mode", c.argv)
+			}
+			if !equalSlice(gotArgv, c.want) {
+				t.Errorf("dispatch(%v) passed kanikoRun %#v, want %#v (verbatim argv[1:])", c.argv, gotArgv, c.want)
+			}
+			if code != 7 {
+				t.Errorf("dispatch(%v) exit = %d, want 7 (the client's code surfaced verbatim)", c.argv, code)
 			}
 		})
 	}

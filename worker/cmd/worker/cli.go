@@ -13,6 +13,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
+	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -40,6 +41,10 @@ var (
 	// runBuildDaemon is the `kanikod` arm's seam: the image builder's daemon, binding the socket path
 	// passed as its first argument and taking every remaining one as an executor flag.
 	runBuildDaemon = execsock.RunBuildDaemon
+	// kanikoRun / kanikoDeps are the `kaniko` symlink's seams: the image builder's client, taking the
+	// executor arguments verbatim after argv[0].
+	kanikoRun  = kaniko.Run
+	kanikoDeps = kaniko.NewDeps
 	// connectSession is the ONE interactive connect entrypoint: bare `kc session` plus its
 	// --new/--ui modes, which the RunE resolves into the sessioncli.ConnectMode it passes here.
 	connectSession = sessioncli.Connect
@@ -107,6 +112,18 @@ func isExecDaemonInvocation(argv []string) bool {
 		return false
 	}
 	return filepath.Base(argv[0]) == execDaemonName
+}
+
+// kanikoClientName is the invocation name that selects the image builder's CLIENT — the dev
+// container's `kaniko` symlink, the second of the two argv[0] modes this image ships for the builder.
+const kanikoClientName = "kaniko"
+
+// isKanikoSymlink reports whether the binary was invoked through the `kaniko` symlink. Like
+// isCexecSymlink this is checked BEFORE cobra: the symlink argv carries executor flags with no
+// command token, so cobra would misresolve them and an unknown basename would otherwise fall into the
+// `kc` tree. It is an exact `==`, so the `kanikod` daemon name can never fall into the client arm.
+func isKanikoSymlink(argv0 string) bool {
+	return filepath.Base(argv0) == kanikoClientName
 }
 
 // buildDaemonName is the invocation name that selects the image builder's daemon. The composer

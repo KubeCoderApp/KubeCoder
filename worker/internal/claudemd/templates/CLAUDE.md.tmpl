@@ -91,6 +91,13 @@ These commands wrap this environment:
   current directory (e.g. `cexec frontend npm run build`). Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use
   `cexec frontend sh -c 'cd web && npm run build'`.
+{{- if .ImageBuilder }}
+- **`kaniko`** — build a container image: `kaniko --context <dir> --destination <ref>`
+  (`--no-push` builds without pushing). The context directory is tarred here and
+  streamed to a builder container that mounts **nothing else** — so every path the
+  Dockerfile reads must live under `--context`, and a `.dockerignore` is what keeps a
+  fat context from being slow. Builds run one at a time; `kaniko -h` has the rest.
+{{- end }}
 
 **`track_build.py`** is on PATH: it waits for a pushed Jenkins build, and the pipeline
 that build triggers, to finish — `track_build.py <job> --hash <sha>`, needs

@@ -2,7 +2,8 @@
 // (D125): invoked as `worker` it runs the env server (the daemon); invoked as `cexecd` it runs the
 // tool-sidecar exec daemon, serving the exec socket named by its single argument; invoked as
 // `kanikod` it runs the image builder's daemon, serving that same socket in the mode where every
-// request is a build; invoked as `cexec` it is the cexec short-circuit; invoked under any other name
+// request is a build; invoked as `cexec` it is the cexec short-circuit; invoked as `kaniko` it is the
+// image builder's client, streaming a build context to that daemon; invoked under any other name
 // (canonically `kc`) it is the user-facing connect/exec CLI. dispatch (below) owns that selection.
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
@@ -27,8 +28,8 @@
 //
 // slog is the DAEMON's channel (D155): dispatch installs a text handler at Info on stderr for the
 // three daemon names (`worker`, `cexecd` and `kanikod`) and a fully silent handler for every other
-// arm, so the `kc` CLI (cobra tree and cexec symlink alike) emits no log records and speaks to the
-// user on stdout/stderr only.
+// arm, so the `kc` CLI (cobra tree and the `cexec`/`kaniko` symlinks alike) emits no log records and
+// speaks to the user on stdout/stderr only.
 package main
 
 import (
@@ -95,6 +96,15 @@ func dispatch(argv []string) {
 	// whether it was reached through the symlink or as `kc cexec …`.
 	if len(argv) > 0 && isCexecSymlink(argv[0]) {
 		exit(cexecRun(cexecDeps(), argv[1:]))
+		return
+	}
+
+	// The `kaniko` symlink is the image builder's client, checked here for the same reason as cexec:
+	// its argv carries executor flags with no command token, so cobra would misresolve them and an
+	// unrecognised basename would otherwise fall into the `kc` tree. A CLI arm, so it runs on the
+	// silent channel — the builder's own logging is the daemon's, in the builder container.
+	if len(argv) > 0 && isKanikoSymlink(argv[0]) {
+		exit(kanikoRun(kanikoDeps(), argv[1:]))
 		return
 	}
 

@@ -16,6 +16,9 @@
 #             sidecar runs as its container command.
 #   kanikod — a RELATIVE symlink → worker; basename dispatch routes it to the image builder's daemon,
 #             which the builder container runs as its command off this same mount.
+#   kaniko  — a RELATIVE symlink → worker; basename dispatch routes it to the image builder's CLIENT,
+#             the dev container's build command. Client and daemon are the same binary off the same
+#             mounted image, which is why there is nothing to version-negotiate between them.
 #   kc      — a RELATIVE symlink → worker, baked in at build time (basename dispatch routes it to
 #             the connect/exec CLI; the env server runs under the `worker` invocation name only).
 #   track_build.py
@@ -46,12 +49,13 @@ COPY worker/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
     go build -ldflags="-s -w" -o /out/worker ./cmd/worker
 
-# Bake the relative cexec + cexecd + kanikod + kc symlinks beside the binary. Every target is a
-# relative path (not an absolute one), so the links are mount-path-agnostic and a tree COPY into the
+# Bake the relative cexec + cexecd + kaniko + kanikod + kc symlinks beside the binary. Every target is
+# a relative path (not an absolute one), so the links are mount-path-agnostic and a tree COPY into the
 # scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile). `cexecd` is the exec
 # daemon a tool sidecar runs as its container command and `kanikod` the image builder's; the composer
-# launches each by that name because the mode is the argv[0] basename (D125).
-RUN cd /out && ln -s worker cexec && ln -s worker cexecd && ln -s worker kanikod && ln -s worker kc
+# launches each by that name because the mode is the argv[0] basename (D125). `kaniko` is the
+# builder's client, reached from the dev container over the same mount.
+RUN cd /out && ln -s worker cexec && ln -s worker cexecd && ln -s worker kaniko && ln -s worker kanikod && ln -s worker kc
 
 # Staged last: an edit to the script re-runs only this layer, never the Go build above. COPY
 # preserves the source mode, and the file is 100755 in git, so it lands executable.

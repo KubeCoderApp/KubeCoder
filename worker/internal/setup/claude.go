@@ -90,6 +90,7 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 		CodeTunnelAutoStart: autoStart,
 		KubeDevWrite:        cfg.Env.KubeDevWrite,
 		KubePrdWrite:        cfg.Env.KubePrdWrite,
+		ImageBuilder:        cfg.Env.ImageBuilder,
 	}
 }
 
