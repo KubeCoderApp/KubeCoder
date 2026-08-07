@@ -421,11 +421,15 @@
     },
     "SessionEntry": {
       "additionalProperties": false,
-      "description": "One persisted registry row (the worker owns the file path + IO).",
+      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``interrupted`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It is optional because absence is a real\nvalue rather than a compatibility concession \u2014 a row written before the field existed\nand a row whose evidence could not be established both read as \"was not interrupted\",\nwhich is what makes every failure mode degrade to *no* nudge instead of a false one.\nWorker-internal like ``status`` itself: never projected onto ``SessionView`` or any\nother northbound shape.",
       "properties": {
         "cwd": {
           "title": "Cwd",
           "type": "string"
+        },
+        "interrupted": {
+          "title": "Interrupted",
+          "type": "boolean"
         },
         "lastActivityAt": {
           "format": "date-time",

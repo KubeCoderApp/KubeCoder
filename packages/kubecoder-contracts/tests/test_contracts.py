@@ -2223,6 +2223,7 @@ def _sample_runtime_state() -> RuntimeState:
                 cwd="proj",
                 last_activity_at=datetime(2026, 6, 19, 12, 40, 0, tzinfo=UTC),
                 status=SessionRegistryStatus.was_running,
+                interrupted=True,
             ),
         ]
     )
@@ -2237,6 +2238,10 @@ def test_runtime_state_round_trips_camel_case() -> None:
     assert "lastActivityAt" in first
     assert first["status"] == "running"
     assert wire["sessions"][1]["status"] == "was-running"
+    # slice 133: the restore-nudge evidence, present-but-null when unset (D083).
+    assert "interrupted" in first
+    assert first["interrupted"] is None
+    assert wire["sessions"][1]["interrupted"] is True
     assert RuntimeState.model_validate(wire) == state
 
 
@@ -2261,6 +2266,34 @@ def test_runtime_state_empty_registry_is_valid() -> None:
     # TS-01-03
     state = RuntimeState.model_validate({"sessions": []})
     assert state.sessions == []
+
+
+def _pre_133_registry_row() -> dict[str, str]:
+    """A registry row as written before slice 133 — no `interrupted` key at all."""
+    return {
+        "name": "claude",
+        "sessionId": "sess-abc",
+        "cwd": "proj",
+        "lastActivityAt": "2026-06-19T12:34:56Z",
+        "status": "was-running",
+    }
+
+
+def test_session_entry_without_interrupted_reads_as_not_interrupted() -> None:
+    # TS-01-04 (slice 133): a registry file written before the field parses, and its rows read
+    # as no evidence — which is what makes the restore leave them un-nudged.
+    state = RuntimeState.model_validate({"sessions": [_pre_133_registry_row()]})
+    assert state.sessions[0].interrupted is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_session_entry_interrupted_round_trips(value: bool) -> None:
+    # TS-01-05 (slice 133): both explicit verdicts survive the persist/parse hop. `false` must
+    # stay distinguishable from `true` on the wire — the worker rewrites the verdict at every
+    # capture point, so a dropped `false` would leave a stale interruption claim standing.
+    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "interrupted": value})
+    assert entry.interrupted is value
+    assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
 
 
 def _sample_session_view() -> SessionView:

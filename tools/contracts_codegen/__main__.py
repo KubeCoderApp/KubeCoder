@@ -232,12 +232,16 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         status=409,
         detail="the code-tunnel capability is not enabled for this env",
     ),
+    # `interrupted` (slice 133) MUST be True here: a False would be a Go zero leaf the
+    # `_assert_no_zero_values` guard rejects. The absent (no-evidence) shape is the minimal
+    # fixture; the False case lives in the pytest tests (test_contracts.py), never here.
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
         status=SessionRegistryStatus.was_running,
+        interrupted=True,
     ),
     "RuntimeState": RuntimeState(
         sessions=[
@@ -247,6 +251,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
                 status=SessionRegistryStatus.was_running,
+                interrupted=True,
             ),
         ],
     ),
@@ -418,6 +423,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Capability unavailable",
         status=409,
     ),
+    # Required-only (the optional `interrupted` absent ⇒ omitted, the no-evidence row).
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",

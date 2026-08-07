@@ -4,7 +4,8 @@ See KubeCoderSpecs/api/worker-api.md and KubeCoderSpecs/api/controller-api.md.
 
 KubeCoder tracks **many** Claude sessions per env, all restored on the next boot.
 The persisted ``runtime-state.json`` registry (``RuntimeState`` / ``SessionEntry``)
-carries the restore-disambiguating ``status`` ({running, was-running}); the live wire
+carries the restore-disambiguating ``status`` ({running, was-running}) plus the optional
+``interrupted`` restore-nudge evidence (slice 133); the live wire
 view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
 two are deliberately disjoint closed sets (D2): ``was-running`` is the SIGTERM teardown
 marker and must never surface on a live list. The shared ``SessionView`` is reused by both
@@ -85,13 +86,23 @@ class HeadlessStatus(StrEnum):
 
 
 class SessionEntry(CamelModel):
-    """One persisted registry row (the worker owns the file path + IO)."""
+    """One persisted registry row (the worker owns the file path + IO).
+
+    ``interrupted`` is the restore-nudge evidence (slice 133): true when the session was
+    still working at the moment the pod went down. It is optional because absence is a real
+    value rather than a compatibility concession — a row written before the field existed
+    and a row whose evidence could not be established both read as "was not interrupted",
+    which is what makes every failure mode degrade to *no* nudge instead of a false one.
+    Worker-internal like ``status`` itself: never projected onto ``SessionView`` or any
+    other northbound shape.
+    """
 
     name: str  # stable key: claude, claude-2, …
     session_id: str
     cwd: str
     last_activity_at: datetime
     status: SessionRegistryStatus
+    interrupted: bool | None = None  # restore-nudge evidence; absent ⇒ not interrupted
 
 
 class RuntimeState(CamelModel):
