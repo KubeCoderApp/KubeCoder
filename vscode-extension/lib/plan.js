@@ -108,6 +108,32 @@ function acceptsSignal(signal, windowId) {
   return signalId === '' || ownId === '' || signalId === ownId;
 }
 
+// The launch-id rule (slice 131, R2) — the second thing an open-session frame can
+// mean. A frame carrying a launch id THIS window minted is not a session to open: it
+// is the Start Claude Session panel running that `kc` reporting which session its
+// picker landed on, so the caller records the name against that panel and opens
+// nothing. Every other frame is decided by acceptsSignal + planOpen exactly as before.
+//
+// `launchIds` are the ids read off the panels this window launched that are still
+// OPEN, so a frame naming a panel that has since closed is not one of them and takes
+// the ordinary path — which is what keeps a recorded identity from outliving its
+// panel and suppressing a restore forever.
+//
+// Deliberately NOT composed with acceptsSignal: the window that minted the id is the
+// one that recognises it, whatever window id the frame carries. A window whose own
+// window-id mint failed injects none, so its launch's frame is addressed to nobody and
+// every window accepts it — the launching one still records it here, and the fail-open
+// cost of a failed mint (another window may open a panel on that session) is left
+// exactly as it is rather than made worse.
+function isOwnLaunch(signal, launchIds) {
+  if (!signal || !isWellFormed(signal)) {
+    return false;
+  }
+  const id = typeof signal.launchId === 'string' ? signal.launchId : '';
+  const minted = Array.isArray(launchIds) ? launchIds : [];
+  return id !== '' && minted.includes(id);
+}
+
 // A folder F owns cwd when cwd === F or cwd is nested under F. The boundary
 // compare uses F + "/" so a string prefix that is not a path boundary does NOT
 // match (folder "/work/a" must NOT own cwd "/work/ab"). Verbatim string compare,
@@ -253,6 +279,7 @@ module.exports = {
   isWellFormed,
   isHeadless,
   acceptsSignal,
+  isOwnLaunch,
   folderOwns,
   longestOwningFolder,
   compareNames,

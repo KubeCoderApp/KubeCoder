@@ -677,6 +677,99 @@ test('Start Claude Session launches its command as the panel own process', async
     // The negative that keeps the entry out of the task migration (slice 131, R1): an
     // attach is not a task, and its tab has to close when the session ends.
     assert.deepStrictEqual(harness.host.executedTasks, []);
+
+    // The launch id rides this panel's OWN env block (slice 131, R2) and is minted per
+    // press, because it identifies one panel rather than the window.
+    const launchId = terminal.creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID;
+    assert.ok(launchId, 'the panel must carry a launch id');
+    await harness.host.runCommand('kubecoder.startSession');
+    assert.notStrictEqual(
+      harness.host.liveTerminals[1].creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID,
+      launchId
+    );
+
+    // Never the window-wide collection, which VS Code replays into every terminal in
+    // the window: a frame carrying a minted id is trusted as having come from the
+    // panel it was minted for, so no other process may inherit it.
+    assert.deepStrictEqual(
+      harness.windowEnvironment.map((entry) => entry.name),
+      ['KUBECODER_VSCODE_WINDOW_ID']
+    );
+  });
+});
+
+// R2, end to end across the seam: the panel is opened with an id, the frame its own
+// `kc` emits carries that id back, and the restore that opened a second panel and a
+// second tmux client on the same session now dedupes against it.
+test('a session started from the palette is recorded against its panel', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    const launchId = panel.creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID;
+    // The panel carries no session name: the picker inside it decides which session it
+    // lands on, which is the whole reason the identity has to come back on a frame.
+    assert.strictEqual(panel.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, undefined);
+
+    harness.pushSignal({
+      name: 'claude-7',
+      cwd: '/work/repo',
+      windowId: harness.windowId,
+      launchId,
+    });
+    await waitFor(
+      () => harness.host.logMatching('recorded against launched panel').length === 1
+    );
+    // The frame itself opens nothing — the panel it names is the one already on screen.
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
+
+    // The session is live by the time the operator runs the restore, which is exactly
+    // the sequence that used to double-open it.
+    harness.worker.sessions = {
+      status: 200,
+      body: { sessions: [runningSession('claude-7', '/work/repo')] },
+    };
+    await harness.host.runCommand('kubecoder.restoreSessions');
+    assert.strictEqual(harness.worker.sessionReads, 2);
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
+
+    // A recorded identity is only as live as its panel: with the panel gone, the
+    // restore that should legitimately re-open that session does.
+    panel.dispose();
+    await harness.host.runCommand('kubecoder.restoreSessions');
+    assert.deepStrictEqual(
+      harness.host.liveTerminals.map(
+        (terminal) => terminal.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME
+      ),
+      ['claude-7']
+    );
+  });
+});
+
+test('a frame carrying a launch id this window did not mint opens as any other', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+
+    // Another window's Start Claude Session. Its window-id mint failed, so the frame is
+    // addressed to nobody and this window accepts it — the documented fail-open cost of
+    // a failed mint, which the launch id neither creates nor rescues.
+    harness.pushSignal({
+      name: 'another-window',
+      cwd: '/work/repo',
+      launchId: 'launch-minted-elsewhere',
+    });
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+
+    assert.strictEqual(
+      harness.host.liveTerminals[0].creationOptions.env.KUBECODER_VSCODE_SESSION_NAME,
+      'another-window'
+    );
+    assert.strictEqual(harness.host.logMatching('recorded against launched panel').length, 0);
   });
 });
 

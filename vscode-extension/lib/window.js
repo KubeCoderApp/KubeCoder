@@ -9,6 +9,11 @@
 // subscribe URL that declares it; `lib/plan.js` holds the matching rule
 // (acceptsSignal) and `extension.js` does the vscode-bound injection.
 //
+// It mints the other opaque token this window injects too — the per-panel launch id
+// (slice 131, R2). The two are not the same identity and must not be confused: a
+// window id names a window and rides the window-wide environment collection, a launch
+// id names ONE panel and rides that panel's own env block.
+//
 // It is `vscode`-free (node:crypto only) so both halves are unit-testable with no
 // live VS Code host.
 
@@ -24,6 +29,19 @@ const { randomUUID } = require('node:crypto');
 // and both sides compare it verbatim. A UUID is used only because it is collision-
 // free without coordination; nothing reads structure out of it.
 function mintWindowId() {
+  return randomUUID();
+}
+
+// mintLaunchId returns a fresh opaque token identifying ONE panel this window opens
+// for Start Claude Session, minted per press: two presses in one window mint two ids.
+// The panel's picker decides which session it lands on, so there is no name to inject
+// at create time — the id goes in instead, `kc` puts it on the open-session signal,
+// and the frame carrying it back tells this window which session that panel is on
+// (slice 131, R2; the rule for reading such a frame is lib/plan.js isOwnLaunch).
+//
+// Opaque on both sides, like the window id: the worker never parses or validates it,
+// and a UUID is used only because it is collision-free without coordination.
+function mintLaunchId() {
   return randomUUID();
 }
 
@@ -50,4 +68,4 @@ function declaredEventsPath(basePath, windowId) {
   return basePath + '?windowId=' + encodeURIComponent(windowId);
 }
 
-module.exports = { mintWindowId, declaredEventsPath };
+module.exports = { mintWindowId, mintLaunchId, declaredEventsPath };

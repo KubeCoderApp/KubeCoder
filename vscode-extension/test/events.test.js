@@ -716,6 +716,68 @@ test('a malformed windowId is dropped rather than coerced', async () => {
   }
 });
 
+// The launch-id channel (slice 131, R2). Same explicit projection, same terms as
+// windowId: carried only when the worker sent a non-empty string one.
+
+test('carries a frame launchId through to the callback', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write(
+      'data: {"name":"picked","cwd":"/work/r","windowId":"win-a","launchId":"launch-1"}\n\n'
+    );
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 1);
+    assert.deepStrictEqual(signals[0], {
+      name: 'picked',
+      cwd: '/work/r',
+      windowId: 'win-a',
+      launchId: 'launch-1',
+    });
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// A frame with no launchId is every frame the worker emitted before this channel
+// existed — an absent key, never an empty string, so nothing can match a window's
+// minted id by comparing '' to ''. Malformed values degrade to the same absence.
+test('an absent or malformed launchId is dropped rather than coerced', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"name":"plain","cwd":"/work/x"}\n\n');
+    res.write('data: {"name":"numeric","cwd":"/work/x","launchId":42}\n\n');
+    res.write('data: {"name":"nulled","cwd":"/work/x","launchId":null}\n\n');
+    res.write('data: {"name":"blank","cwd":"/work/x","launchId":""}\n\n');
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 4);
+    assert.deepStrictEqual(
+      signals.map((s) => s.name),
+      ['plain', 'numeric', 'nulled', 'blank']
+    );
+    for (const s of signals) {
+      assert.strictEqual('launchId' in s, false, s.name + ' must carry no launchId');
+    }
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
 // TS-04-19 — the declaration reaches the worker on the request URL, and a forced
 // reconnect re-sends it. The declaration rides the `path` option, which connect()
 // rebuilds every attempt, so an indefinitely reconnecting window keeps declaring

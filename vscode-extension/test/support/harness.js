@@ -277,10 +277,17 @@ async function startHarness(options) {
       return extension.activate(context);
     },
 
+    // Everything this activation injected into the WINDOW-WIDE environment
+    // collection, which VS Code replays into every terminal in the window. What is
+    // absent from it is as load-bearing as what is in it.
+    get windowEnvironment() {
+      return context.environmentVariableCollection.replaced;
+    },
+
     // The window id this activation minted and injected, or '' when the injection
     // failed. Read off the collection rather than the log line.
     get windowId() {
-      const injected = context.environmentVariableCollection.replaced.find(
+      const injected = harness.windowEnvironment.find(
         (entry) => entry.name === 'KUBECODER_VSCODE_WINDOW_ID'
       );
       return injected ? injected.value : '';

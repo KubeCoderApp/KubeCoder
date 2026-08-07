@@ -8,6 +8,7 @@ const {
   folderOwns,
   isHeadless,
   acceptsSignal,
+  isOwnLaunch,
 } = require('../lib/plan');
 
 // The fixture carries `mode: 'interactive'` because the worker's list is cross-kind
@@ -530,4 +531,56 @@ test('planOpen keeps no-focus and no-folder-scoping under window-id routing', ()
     shellArgs: ['session', 'attach', 'cross'],
     takeFocus: false,
   });
+});
+
+// isOwnLaunch — the launch-id read (slice 131, R2). A frame carrying an id this
+// window minted is the Start Claude Session panel naming the session its picker
+// landed on, not a session to open.
+
+test('isOwnLaunch recognises a frame from a panel this window launched', () => {
+  const signal = { name: 'claude', cwd: '/work/p', launchId: 'launch-1' };
+  assert.strictEqual(isOwnLaunch(signal, ['launch-1']), true);
+  assert.strictEqual(isOwnLaunch(signal, ['launch-0', 'launch-1']), true);
+});
+
+// The ids are read off the panels that are still OPEN, so a frame naming a closed
+// one is not recognised and takes the ordinary path — which is what stops a
+// recording outliving its panel and suppressing that session's restore forever.
+test('isOwnLaunch rejects a launch id this window did not mint or no longer holds', () => {
+  const signal = { name: 'claude', cwd: '/work/p', launchId: 'launch-1' };
+  assert.strictEqual(isOwnLaunch(signal, []), false);
+  assert.strictEqual(isOwnLaunch(signal, ['launch-2']), false);
+  assert.strictEqual(isOwnLaunch(signal, undefined), false);
+  // Verbatim compare, like the window id's: an opaque token is not normalised.
+  assert.strictEqual(isOwnLaunch(signal, ['LAUNCH-1']), false);
+  assert.strictEqual(isOwnLaunch(signal, [' launch-1']), false);
+});
+
+// Every frame the worker emitted before this channel existed carries no launch id,
+// and an empty one must never match an empty entry: both mean "no panel of mine".
+test('isOwnLaunch rejects a frame carrying no usable launch id', () => {
+  assert.strictEqual(isOwnLaunch({ name: 'claude', cwd: '/work/p' }, ['launch-1']), false);
+  assert.strictEqual(isOwnLaunch({ name: 'claude', cwd: '/work/p', launchId: '' }, ['']), false);
+  assert.strictEqual(isOwnLaunch({ name: 'claude', cwd: '/work/p', launchId: 42 }, [42]), false);
+  assert.strictEqual(isOwnLaunch(null, ['launch-1']), false);
+});
+
+// Well-formedness still gates: a frame with no name has nothing to record, and
+// recording '' would put an identity on the panel that matches no session at all.
+test('isOwnLaunch rejects a malformed frame whatever id it carries', () => {
+  assert.strictEqual(isOwnLaunch({ name: '', cwd: '/work/p', launchId: 'launch-1' }, ['launch-1']), false);
+  assert.strictEqual(isOwnLaunch({ name: 'claude', cwd: '', launchId: 'launch-1' }, ['launch-1']), false);
+});
+
+// NOT composed with the window-id routing: the window that minted the id is the one
+// that recognises it, whatever window the frame is addressed to. A window whose own
+// window-id mint failed injects none, so its launch's frame carries no window id —
+// and it must still recognise its own panel.
+test('isOwnLaunch ignores the window id the frame carries', () => {
+  const base = { name: 'claude', cwd: '/work/p', launchId: 'launch-1' };
+  assert.strictEqual(isOwnLaunch({ ...base, windowId: 'win-b' }, ['launch-1']), true);
+  assert.strictEqual(isOwnLaunch(base, ['launch-1']), true);
+  // And planOpen still decides that same frame the way it decides every other, so a
+  // window holding no such id opens a panel on it exactly as it does today.
+  assert.strictEqual(planOpen({ ...base, windowId: 'win-a' }, [], 'win-a').name, 'claude');
 });

@@ -4,8 +4,8 @@
 // open-session SSE channel GET http://127.0.0.1:44556/local/sessions/events
 // (D071, D103, slice 047). It uses Node's built-in http module only (no global
 // fetch assumption, no SSE dependency), parses the byte stream into
-// {name, cwd, windowId?} signal objects, and invokes a per-signal callback for
-// each well-formed `data:` JSON frame.
+// {name, cwd, windowId?, launchId?} signal objects, and invokes a per-signal
+// callback for each well-formed `data:` JSON frame.
 //
 // The subscribing window DECLARES its own id by dialling a path that carries
 // `?windowId=<id>` (built by lib/window.js, slice 071 R1). Nothing here knows about
@@ -123,6 +123,13 @@ function startOpenSessionConsumer(options) {
         const signal = { name: parsed.name, cwd: parsed.cwd };
         if (typeof parsed.windowId === 'string' && parsed.windowId.length > 0) {
           signal.windowId = parsed.windowId;
+        }
+        // `launchId` is carried on exactly those terms (slice 131, R2): the worker
+        // omits it unless the `kc` that emitted was an extension-launched panel's own
+        // process, and a malformed one degrades to absent, which reads as "no panel of
+        // mine" and leaves the frame to the ordinary open path.
+        if (typeof parsed.launchId === 'string' && parsed.launchId.length > 0) {
+          signal.launchId = parsed.launchId;
         }
         onSignal(signal);
       }

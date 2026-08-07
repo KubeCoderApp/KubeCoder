@@ -53,16 +53,27 @@ const START_SESSION_ARGS = Object.freeze([
   '--omit-current-folder',
 ]);
 
+// The env var carrying this panel's launch id into the `kc` it runs (slice 131, R2),
+// which puts it on the open-session signal it emits. It is lib/terminal.js's
+// KUBECODER_VSCODE_SESSION_NAME mechanism on the panel whose session name is not known
+// until `kc` reports it: injected on create, read straight back off
+// Terminal.creationOptions, and read by nothing else. The shared KUBECODER_VSCODE_
+// prefix marks it as injected-by-this-extension (D106), like the window id's.
+const LAUNCH_ID_ENV_VAR = 'KUBECODER_VSCODE_LAUNCH_ID';
+
 function resolveWorkRoot(env) {
   const root = env ? env[WORK_ROOT_ENV_VAR] : undefined;
   return typeof root === 'string' && root.length > 0 ? root : DEFAULT_WORK_ROOT;
 }
 
-function startSessionCommand(env) {
+// `launchId` is minted per invocation by the caller (lib/window.js mintLaunchId) rather
+// than here, so this stays a pure function of its inputs.
+function startSessionCommand(env, launchId) {
   return {
     cwd: resolveWorkRoot(env),
     shellPath: KC_EXECUTABLE,
     shellArgs: START_SESSION_ARGS.slice(),
+    launchId,
   };
 }
 
@@ -137,13 +148,17 @@ function describeCommand(spec) {
 // No `name`: the tab is free to render the live OSC title once Claude is attached, the
 // same reason buildTerminalOptions passes none.
 //
-// No `env`, and that has a cost: the picker decides which session `kc` starts and
-// `--attach` emits nothing back, so there is no name to inject and a session attached
-// in this panel is invisible to the restore loop's double-open guard. Running
-// `KubeCoder: Restore Session Terminals` afterwards opens a second panel on it, and a
-// second tmux client with it. Closing that needs a mechanism the extension does not
-// have today; the emit suppression does not close it, because the restore path
-// enumerates GET /local/sessions rather than running on signals.
+// `env` carries the launch id and nothing else (slice 131, R2). There is no session
+// name to inject — the picker inside the panel decides which session it lands on — so
+// the id goes in instead, and the frame `kc` emits carrying it back is what gives this
+// panel an identity for the double-open guard. Without it, running
+// `KubeCoder: Restore Session Terminals` afterwards opened a second panel on the same
+// session, and a second tmux client with it.
+//
+// The id is trusted as proof that the emitting `kc` IS this panel's process, so it must
+// not reach one this extension did not launch: it rides the panel's own env block here,
+// never the window-wide EnvironmentVariableCollection the window id uses, which would
+// hand it to every terminal in the window.
 //
 // strictEnv is deliberately NOT set here either — see lib/terminal.js for what setting
 // it would silently undo (the window-id injected through the extension's
@@ -155,7 +170,22 @@ function buildLaunchedCommandOptions(spec, iconPath) {
     shellArgs: spec.shellArgs,
     iconPath,
     isTransient: true,
+    env: { [LAUNCH_ID_ENV_VAR]: spec.launchId },
   };
+}
+
+// The read-back half of the identity above: the launch id of a panel this command
+// opened, or '' for every other terminal — the same '' answer, for the same reason, as
+// lib/terminal.js sessionNameOfTerminal.
+//
+// Reading it off the LIVE terminal set is what keeps a session name recorded through
+// this channel only as live as its panel: a closed panel's id is in no live terminal,
+// so nothing recorded against it is counted and no later frame is recorded against it.
+function launchIdOfTerminal(terminal) {
+  const options = terminal && terminal.creationOptions;
+  const env = options && options.env;
+  const id = env && env[LAUNCH_ID_ENV_VAR];
+  return typeof id === 'string' ? id : '';
 }
 
 // The task model's other half, for the `kc project` verbs: the ruled presentation, with
@@ -179,6 +209,7 @@ module.exports = {
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
+  launchIdOfTerminal,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -186,6 +217,7 @@ module.exports = {
   PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
+  LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
   DEFAULT_WORK_ROOT,

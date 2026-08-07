@@ -21,13 +21,20 @@
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
-const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/plan');
+const {
+  planRestore,
+  planOpen,
+  acceptsSignal,
+  isOwnLaunch,
+  isWellFormed,
+} = require('./lib/plan');
 const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
 const {
   startSessionCommand,
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
+  launchIdOfTerminal,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -40,7 +47,7 @@ const {
   unresolvedReport,
   writeFailureMessage,
 } = require('./lib/project');
-const { mintWindowId, declaredEventsPath } = require('./lib/window');
+const { mintWindowId, mintLaunchId, declaredEventsPath } = require('./lib/window');
 const { composeWindowTitle } = require('./lib/title');
 const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
 const { readControllerConfig, fetchEnvironment, requestSync } = require('./lib/controller');
@@ -90,6 +97,17 @@ let output = null;
 // failed, which is the fail-open state: this window then declares nothing when it
 // subscribes and opens every signal, exactly as it did before R1.
 let windowId = '';
+
+// The session names reported back through the launch-id channel (slice 131, R2),
+// keyed by the launch id of the Start Claude Session panel each belongs to. That panel
+// carries no session name at create time — the picker inside it decides — so its
+// identity arrives on the open-session signal its `kc` emits, and this is where it is
+// held for the double-open guard.
+//
+// Liveness belongs to the live terminal set, not to this map: openSessionNames counts
+// an entry only while its panel is open, so a recording cannot outlive its panel and
+// suppress a restore that should legitimately re-open that session.
+const launchedSessionNames = new Map();
 
 // The long-lived open-session SSE consumer (slice 047). It is stored at module
 // scope so deactivate can stop it even though it is also registered as a
@@ -235,15 +253,41 @@ function establishWindowTitle(context) {
 }
 
 // The session names the panels this extension opened are attached to — the input to
-// the double-open guard at both snapshot sites. The identity is read back off each
-// terminal's injected env rather than off its displayed name, so it survives the tab
-// being retitled (lib/terminal.js sessionNameOfTerminal). Terminals this extension
-// did not create carry no injected name and drop out here, so the operator's own
-// shells can never be mistaken for session panels.
+// the double-open guard at every snapshot site. A panel's identity comes from one of
+// two places, never both:
+//
+//   - the name injected at create time and read back off the terminal's own env, which
+//     survives the tab being retitled (lib/terminal.js sessionNameOfTerminal). That is
+//     every restore/SSE panel, whose session is known before it is opened.
+//   - the name recorded off the frame this panel's own `kc` emitted, keyed by the
+//     launch id injected instead (slice 131, R2). That is the Start Claude Session
+//     panel, whose session the picker inside it decides.
+//
+// Terminals this extension did not create carry neither and drop out here, so the
+// operator's own shells can never be mistaken for session panels. Reading the recorded
+// names off the LIVE terminal set is what retires a recording with its panel.
 function openSessionNames() {
+  const names = [];
+  for (const terminal of vscode.window.terminals) {
+    const injected = sessionNameOfTerminal(terminal);
+    if (injected !== '') {
+      names.push(injected);
+      continue;
+    }
+    const recorded = launchedSessionNames.get(launchIdOfTerminal(terminal));
+    if (recorded) {
+      names.push(recorded);
+    }
+  }
+  return names;
+}
+
+// The launch ids of the panels Start Claude Session opened that are still open — the
+// "did this window launch it, and is it still here" half of the frame read.
+function launchedPanelIds() {
   return vscode.window.terminals
-    .map((t) => sessionNameOfTerminal(t))
-    .filter((name) => name !== '');
+    .map((terminal) => launchIdOfTerminal(terminal))
+    .filter((id) => id !== '');
 }
 
 // The single create/attach/transient + dedup path, shared by the restore loop and
@@ -252,10 +296,11 @@ function openSessionNames() {
 // cheap complement to the restore loop's serialization that also covers any terminal
 // the host opened between snapshot and create.
 function openPanel(panel) {
-  // Keyed on the injected identity, not on t.name. A foreign terminal reads as '',
-  // and a panel descriptor's name is always non-empty, so a terminal this extension
-  // did not create can never match.
-  if (vscode.window.terminals.some((t) => sessionNameOfTerminal(t) === panel.name)) {
+  // Keyed on the panels' identities, not on t.name — the same list the planners
+  // dedupe against, so the two guards can never disagree about what is already open.
+  // A foreign terminal contributes nothing to it and a panel descriptor's name is
+  // always non-empty, so a terminal this extension did not create can never match.
+  if (openSessionNames().includes(panel.name)) {
     log('skipping already-open session panel ' + panel.name);
     return;
   }
@@ -286,8 +331,10 @@ function openPanel(panel) {
 // leaves the session rather than dropping them at a prompt. Nothing is typed into a shell
 // because there is no shell.
 //
-// It dedupes nothing: the panel carries no injected session identity — why, and what
-// that costs, at buildLaunchedCommandOptions in lib/commands.js.
+// The panel carries a freshly minted launch id in place of a session name, because the
+// picker inside it decides which session it lands on (slice 131, R2): its `kc` puts
+// that id on the open-session signal it emits, and the frame coming back is what gives
+// this panel an identity the double-open guard can see.
 function runLaunchedCommand(spec) {
   log('launching ' + describeCommand(spec) + ' in ' + spec.cwd);
   const terminal = vscode.window.createTerminal(
@@ -589,7 +636,9 @@ function activate(context) {
   // operator as the command's own error rather than being swallowed here.
   context.subscriptions.push(
     vscode.commands.registerCommand(START_SESSION_COMMAND, () =>
-      runLaunchedCommand(startSessionCommand(process.env))
+      // A fresh launch id per press: it identifies the ONE panel this invocation opens,
+      // so two presses in this window must not share one.
+      runLaunchedCommand(startSessionCommand(process.env, mintLaunchId()))
     )
   );
 
@@ -629,6 +678,16 @@ function activate(context) {
     path: declaredEventsPath(SESSIONS_EVENTS_PATH, windowId),
     onSignal: (signal) => {
       try {
+        // A frame carrying a launch id this window minted is not a session to open: it
+        // is the Start Claude Session panel running that `kc` naming the session its
+        // picker landed on (slice 131, R2). Record it as that panel's identity — from
+        // here it is one of openSessionNames, so a later restore dedupes against it
+        // instead of opening a second panel and a second tmux client.
+        if (isOwnLaunch(signal, launchedPanelIds())) {
+          launchedSessionNames.set(signal.launchId, signal.name);
+          log('session ' + signal.name + ' recorded against launched panel ' + signal.launchId);
+          return;
+        }
         // Read the live open panels' session names, then decide. planOpen applies
         // the well-formed + window-id + name-dedup checks but NO folder scoping
         // (C4): a cross-folder reconnect opens in the signal's own cwd. takeFocus is

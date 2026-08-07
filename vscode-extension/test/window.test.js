@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { mintWindowId, declaredEventsPath } = require('../lib/window');
+const { mintWindowId, mintLaunchId, declaredEventsPath } = require('../lib/window');
 
 const EVENTS_PATH = '/local/sessions/events';
 
@@ -16,6 +16,22 @@ test('mintWindowId returns a fresh non-empty token every call', () => {
   assert.strictEqual(typeof first, 'string');
   assert.ok(first.length > 0, 'a minted id must be non-empty');
   assert.notStrictEqual(first, second, 'two mints must not collide');
+});
+
+// A launch id identifies ONE panel, not a window (slice 131, R2), so two presses of
+// Start Claude Session in the same window must not share one: the frame read trusts a
+// minted id as proof of which panel emitted the signal, and a repeat would record one
+// session's name against another panel — and suppress that session's restore forever.
+test('mintLaunchId returns a fresh non-empty token per press', () => {
+  const first = mintLaunchId();
+  const second = mintLaunchId();
+
+  assert.strictEqual(typeof first, 'string');
+  assert.ok(first.length > 0, 'a minted launch id must be non-empty');
+  assert.notStrictEqual(first, second, 'two presses must not share a launch id');
+  // The two identities never collide either: a launch id is not a window id, and the
+  // frame read tells them apart by the field they arrive in.
+  assert.notStrictEqual(mintLaunchId(), mintWindowId());
 });
 
 // TS-05-02 — a window WITH an id declares it as the windowId query parameter, which

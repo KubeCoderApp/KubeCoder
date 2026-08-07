@@ -7,6 +7,7 @@ const {
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
+  launchIdOfTerminal,
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
@@ -14,6 +15,7 @@ const {
   PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
+  LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
 } = require('../lib/commands');
@@ -25,12 +27,18 @@ const manifest = require('../package.json');
 // than a signal opening a second one) and `--omit-current-folder` (the work root the
 // panel stands in is not offered as a launch folder).
 test('runs the ruled session argv, verbatim', () => {
-  assert.deepStrictEqual(startSessionCommand({}), {
+  assert.deepStrictEqual(startSessionCommand({}, 'launch-1'), {
     cwd: '/work',
     shellPath: 'kc',
     shellArgs: ['session', '--ui', '--attach', '--omit-current-folder'],
+    launchId: 'launch-1',
   });
-  assert.deepStrictEqual(startSessionCommand({}).shellArgs, [...START_SESSION_ARGS]);
+  assert.deepStrictEqual(startSessionCommand({}, 'launch-1').shellArgs, [
+    ...START_SESSION_ARGS,
+  ]);
+  // The launch id is carried, never argv: `kc` reads it out of the environment the
+  // panel injects, so the flag set is the same one an operator types by hand.
+  assert.strictEqual(START_SESSION_ARGS.some((arg) => arg.includes('launch')), false);
 });
 
 // The executable is a bare name, so PATH resolves it — the same choice lib/plan.js makes
@@ -75,12 +83,12 @@ test('falls back to /work when the env var is unset, empty or not a string', () 
 
 // Exact shape, like buildTerminalOptions. `shellPath`/`shellArgs` are what make the
 // command the panel's own process, so leaving the session closes the tab. Load-bearing
-// by their absence: no `name`, so the tab renders Claude's live OSC title, and no `env`,
-// so nothing here can be mistaken for a session panel's identity.
+// by their absence: no `name`, so the tab renders Claude's live OSC title, and no
+// `strictEnv`, which would drop the window id the extension injects window-wide.
 test('produces exactly the expected launched-command options shape', () => {
   const icon = { id: 'sparkle' };
   const options = buildLaunchedCommandOptions(
-    { cwd: '/work', shellPath: 'kc', shellArgs: ['x'] },
+    { cwd: '/work', shellPath: 'kc', shellArgs: ['x'], launchId: 'launch-1' },
     icon
   );
   assert.deepStrictEqual(options, {
@@ -89,10 +97,50 @@ test('produces exactly the expected launched-command options shape', () => {
     shellArgs: ['x'],
     iconPath: icon,
     isTransient: true,
+    env: { KUBECODER_VSCODE_LAUNCH_ID: 'launch-1' },
   });
   // The icon crosses the seam by reference: it is constructed in extension.js, the
   // only module allowed to import `vscode`.
   assert.strictEqual(options.iconPath, icon);
+});
+
+// The launch id is the ONLY thing injected into this panel: it identifies the panel,
+// and the session name it eventually stands for is not knowable at create time.
+test('injects the launch id and nothing else into the panel environment', () => {
+  const options = buildLaunchedCommandOptions(
+    { cwd: '/work', shellPath: 'kc', shellArgs: [], launchId: 'launch-1' },
+    { id: 'sparkle' }
+  );
+  assert.deepStrictEqual(Object.keys(options.env), [LAUNCH_ID_ENV_VAR]);
+  // Its own env block, not the window-wide EnvironmentVariableCollection: a frame
+  // carrying this id is trusted as THIS panel's, so no other process may inherit it.
+  assert.strictEqual(LAUNCH_ID_ENV_VAR, 'KUBECODER_VSCODE_LAUNCH_ID');
+});
+
+// The read-back the double-open guard rests on: a panel this command opened answers
+// its id, and every other terminal answers '' — the same uniform "not one of ours" the
+// session-name read-back gives, so a foreign shell can never be treated as a panel.
+test('reads the launch id back off a panel this command opened', () => {
+  const options = buildLaunchedCommandOptions(
+    { cwd: '/work', shellPath: 'kc', shellArgs: [], launchId: 'launch-1' },
+    { id: 'sparkle' }
+  );
+  assert.strictEqual(launchIdOfTerminal({ creationOptions: options }), 'launch-1');
+
+  assert.strictEqual(launchIdOfTerminal({ creationOptions: { env: {} } }), '');
+  assert.strictEqual(launchIdOfTerminal({ creationOptions: {} }), '');
+  assert.strictEqual(launchIdOfTerminal({}), '');
+  assert.strictEqual(launchIdOfTerminal(undefined), '');
+  // A restore panel carries the session identity instead, and is not a launched one.
+  assert.strictEqual(
+    launchIdOfTerminal({ creationOptions: { env: { KUBECODER_VSCODE_SESSION_NAME: 'claude' } } }),
+    ''
+  );
+  // A non-string value degrades to absent rather than being coerced into an id.
+  assert.strictEqual(
+    launchIdOfTerminal({ creationOptions: { env: { [LAUNCH_ID_ENV_VAR]: 42 } } }),
+    ''
+  );
 });
 
 // Exact shape, because every member is the operator's ruling: the terminal is the verb's
