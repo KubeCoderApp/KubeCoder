@@ -265,7 +265,7 @@ own *Searching for …* / *Renaming…* line, which stays put.
 
 ## Messages the bot sends on its own
 
-Three kinds of message arrive without you asking:
+Four kinds of message arrive without you asking:
 
 - **Lifecycle updates** — the in-place card edits described above, or a fresh message when there
   is no card to edit.
@@ -279,12 +279,19 @@ Three kinds of message arrive without you asking:
   the message rewrites itself with whatever is still outstanding, or *No outstanding issues.* when
   nothing is. That button lives on this message alone: the environment's card lists the copies
   among its warnings, but acting on them happens here.
+- **An environment that restarted on its own** — when an environment's pod restarts without being
+  asked to and comes back up, the bot posts a message naming the reason Kubernetes gave for it —
+  *Restarted: OOMKilled (exit 137)* — with a single **Open** button that jumps to that
+  environment's card. It arrives once, when it happens; the card itself says only that the
+  environment restarted, and stops saying even that at its next refresh.
 
-**Only a failure buzzes your phone.** A freshly posted lifecycle message is sent *silently* —
-provisioned, ready, started, stopped, restarted all arrive without a notification — with one
-deliberate exception: an environment going to **error** is sent loud. Card *edits* never notify at
-all. So a phone that stays quiet is not a phone that missed something; a phone that buzzes is
-telling you an environment failed.
+**What buzzes your phone.** Lifecycle messages are sent *silently* — provisioned, ready, started,
+stopped, restarted all arrive without a notification — with one exception: an environment going to
+**error** is sent loud. Card *edits* never notify at all. The other three kinds each arrive **loud**,
+because each is something to look at when it happens: an agent pinging you, an environment starting
+with problems, an environment restarting on its own. So a phone that stays quiet is not a phone that
+missed something — it is one that has seen nothing but environments moving through their normal
+states.
 
 Nothing is ever deleted from the chat. A prompt you have finished with is rewritten into a plain
 line with its buttons removed, so the history stays readable and only the live screen has controls

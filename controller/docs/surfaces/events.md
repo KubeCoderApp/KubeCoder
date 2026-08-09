@@ -62,11 +62,14 @@ first seen in a state that cannot emit be swallowed silently.
 - **Involuntary restart** (`_last_restart`) — a `running` env whose pod restart fingerprint
   (`restart_count`, restart reason, exit code) advanced → a `restarted` event, even though the
   status stayed `running`. The fingerprint is taken from `EnvironmentStore.live_pod`, **not** from
-  the projected `Environment`: the reason reaches consumers only as issue-channel prose, which
-  carries no discriminator to branch on, so a trigger that must *decide* reads the structured value
-  at source. The gate is `running` **and** a live pod carrying a restart reason; because the
-  fingerprint advances only on an emit, an advanced fingerprint first seen while the env is not
-  running stays pending, and the later running reconcile fires it exactly once.
+  the projected `Environment`: the projection is derived from exactly that pod, so a trigger that
+  must *decide* reads its inputs at the source rather than round-tripping through a shape it would
+  then have to re-derive. The reason and the exit code ride the envelope's own `Environment` as pod
+  facts (`pod.restartReason`, `pod.restartExitCode`) — this event **is** how a restart is reported,
+  so nothing about it is filed on the [issues channel](../state/issues-channel.md). The gate is
+  `running` **and** a live pod carrying a restart reason; because the fingerprint advances only on an
+  emit, an advanced fingerprint first seen while the env is not running stays pending, and the later
+  running reconcile fires it exactly once.
 - **Detail re-render** (`_last_detail`) — one value-comparison over a per-env tuple of the projected
   env-detail fields: `setup`, `status_reason`, the tunnel state and url, the session state,
   `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying the full
@@ -127,12 +130,11 @@ catalog's and the bot doc's to state, not this one's.
 The detail envelope is emitted **only when no other envelope was emitted for that env on the same
 pass** — neither a status transition nor an involuntary restart. Every envelope carries the same
 full `Environment`, so a second one delivers nothing new — and, carrying a different type, it would
-overwrite the typed event's header word with the plain status word. The restart term is the
-standard path, not a corner: a pod restart writes its `Pod restarted` warning into the very
-`issues` list the tuple compares, off the same `LivePod` the fingerprint reads, so without the rule
-every first restart would drop the card's "Restarted" word on the same pass that earned it. The
-remembered tuple is advanced regardless of the suppression, so the next reconcile stays quiet
-rather than firing the swallowed re-render late.
+overwrite the typed event's header word with the plain status word. The restart term covers the pass
+where some **other** tracked field moved alongside the restart — the tunnel coming back up as the pod
+does. Without it that pass would fire an `updated` behind the `restarted` and drop the card's
+"Restarted" word on the same pass that earned it. The remembered tuple is advanced regardless of the
+suppression, so the next reconcile stays quiet rather than firing the swallowed re-render late.
 
 The three envelopes are enqueued in the order restart → transition → detail, inside the same lock
 the comparisons ran under.

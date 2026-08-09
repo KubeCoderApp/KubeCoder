@@ -113,10 +113,10 @@ capped at `POD_DELETE_WAIT_SECONDS` (60 s).
 ### When the name does not free up: two failures, two sentences
 
 At the cap the name is still taken, so **the create never happens** and `create_pod` raises
-`PodNameStillTaken`. Its `str()` is operator-facing — `_bring_up` records it verbatim as the error
-`detail`, which becomes the env's `status_reason` and the body of the bot's error card — so the two
-cases never share a sentence, because *"did the controller delete that pod?"* is the question the text
-exists to answer:
+`PodNameStillTaken`. Its `str()` is the account of the incident — `_bring_up`'s catch-all arm logs it
+and records a title-only entry, so this text is what whoever diagnoses the failure reads
+([issues-channel.md](../state/issues-channel.md)) — and the two cases never share a sentence, because
+*"did the controller delete that pod?"* is the question it exists to answer:
 
 | Failure outcome | The message says |
 | --- | --- |

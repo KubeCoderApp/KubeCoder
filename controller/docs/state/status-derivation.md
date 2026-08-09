@@ -70,9 +70,12 @@ than flickering through `starting`, and this function learns no new rule.
 
 When the env detail is projected (`store.py`), a curated `status_reason` is attached for the operator:
 
-- the **newest recorded `error`**'s detail always wins (`EnvMetadata.latest_error`). A stored
-  **warning** does not take this branch: it is not a failure, so it neither becomes the env's
-  `status_reason` nor robs a healthily-provisioning env of the phrase below;
+- the **newest recorded `error`**'s detail always wins (`EnvMetadata.latest_error`) — and a
+  **title-only** entry therefore rides no reason at all, which is the designed outcome for a producer
+  with nothing curated to add rather than a hole to backfill from the title
+  ([issues-channel.md](issues-channel.md)). A stored **warning** does not take this branch either: it
+  is not a failure, so it neither becomes the env's `status_reason` nor robs a healthily-provisioning
+  env of the phrase below;
 - otherwise, **only** for a still-coming-up env (the derived pending statuses — not `pod.ready`, so an
   env derived `error` gets no misleading rider), the live pod's raw `waiting` reason and image are
   curated into `Downloading <image>`, `Image pull failed: <image>`, or else `Starting pod`. The raw

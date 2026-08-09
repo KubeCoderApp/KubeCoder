@@ -42,6 +42,16 @@ untouched.
 | the [upgrade roll](../lifecycle/upgrade-roll.md) failing to recreate an env | `error` |
 | the [poison-record repair](metadata-repair.md), whose reseeded record *is* one `error` entry | `error` |
 
+**A `detail` is curated operator prose, or nothing at all** (#268). Both prose fields are read off a
+card by the operator, and a recorded error's `detail` is additionally promoted to the env's
+`status_reason` rider, so whatever a producer passes reaches the chat on two surfaces. A `str(exc)`
+is right only where the exception is one this tree raises and words for the operator — a
+`.kubecoder/config.yaml` whose message names what will not parse, a catalog the deployment could not
+reach. The catch-all arms of bring-up and teardown record the **title alone**: what they catch is an
+httpx/Kubernetes repr, which belongs to the `logger.exception` beside them. A title-only entry is a
+valid entry, and an env whose newest error carries no detail rides no `status_reason` — the designed
+outcome, not a hole to backfill from the title.
+
 ## Live producers
 
 These are re-derived by the projection on every read (`_assemble_issues`, `store.py`) and store
@@ -51,7 +61,6 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | Producer | Severity | Gate |
 |---|---|---|
 | [dead-weight repo copies](shared-repos.md) | `warning` | any status |
-| the live pod's involuntary-restart reason, with its exit code where one exists | `warning` | a pod is present |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
@@ -60,6 +69,16 @@ The two `running`-gated warnings are gated because their prose asserts it. An ab
 supported default and stays quiet; only a present-but-invalid one is named. The stale-worker entry
 names Stop → Start as its remedy, because a bare Start no-ops a `running` env and so cannot swap a
 live pod.
+
+**A transient fact does not file here.** An entry on this channel stands until something clears it —
+a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that
+is already over by the time it is read has no honest home on it. An **involuntary pod restart** is
+the case: the pod is back up and nothing is outstanding, yet the condition an entry would derive
+from lives as long as that pod object does, so only replacing the pod could clear it. The reason and
+exit code are pod **facts** on `PodInfo` (`restartReason` / `restartExitCode`), and the transient
+`environment.restarted` event is what reports them ([../surfaces/events.md](../surfaces/events.md)).
+The advisory/fact line that licenses a field there rather than an entry here is
+[the contracts' conventions](../../../packages/kubecoder-contracts/docs/conventions.md) (D165).
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order — stored entries in append order, then the live ones in the fixed
@@ -83,11 +102,13 @@ pod checks, so a stored error can never double up with a live-filed one.
 
 **The invariant is one-directional — do not "complete" it.** An env that is *not* in `error` may still
 carry an `error` entry, and that is a feature: `derive_status` reads `delete`/`stop` before `errored`,
-so an env holding a recorded error that is then killed derives `stopped` **while keeping its error
-entry**, which is what [the manual promises about
-Kill](../../../manual/docs/behavior/lifecycle.md). Suppressing the entry on a non-`error` env would
-mean *adding* a status-dependent filter to delete a documented behaviour. Stop and kill only record an
-op and never touch the stored list, so the entry survives by construction.
+so a failure recorded on an env already heading down is carried by an env whose status word is
+something else — a teardown that could not finish sits in `deleting` with its entry, and an env the
+[upgrade roll](../lifecycle/upgrade-roll.md) stopped and then could not start again reads `stopped`
+carrying the roll's own recorded failure. Suppressing the entry on a non-`error` env would mean
+*adding* a status-dependent filter that deletes the only record of what went wrong. What a
+**commanded** Stop or Kill drops is a separate matter, and it is clear rule 4 below that does it —
+not a filter on the read.
 
 ## `errored` does not read the projected channel
 
@@ -100,11 +121,11 @@ than a cause of it.
 
 ## Clearing the stored list
 
-The store exposes three primitives, one per clear rule, all under the env lock like every other
-mutator ([metadata-record.md](metadata-record.md)): `append_issue` appends one entry of either
-severity and never overwrites; `clear_issues` drops every entry; `clear_error_issues` drops only the
-`error`-severity ones, so **warnings survive**. The list describes **one attempt**, and three rules
-keep it that way:
+The store exposes three primitives, all under the env lock like every other mutator
+([metadata-record.md](metadata-record.md)): `append_issue` appends one entry of either severity and
+never overwrites; `clear_issues` drops every entry; `clear_error_issues` drops only the
+`error`-severity ones, so **warnings survive**. The list describes **one attempt**, or the operator's
+last command about it, and four rules keep it that way — the last two both run `clear_error_issues`:
 
 1. **Cleared synchronously at the entry point** — `/start` and `/reset` — so the previous attempt's
    entries drop the moment the operator acts rather than when the build works. It runs *after* the
@@ -123,10 +144,24 @@ keep it that way:
    not an oversight: a warning recorded by an attempt that goes on to succeed is exactly what the
    operator must still be told, and an unconditional clear would leave a green env with no record of
    what was dropped.
+4. **A commanded Stop or Kill drops the `error` entries** — same severity scoping, same reasoning as
+   rule 3. An env the operator deliberately shut down reads clean rather than carrying the failure
+   that preceded it, an eviction verdict or a build that would not build, as its `status_reason`
+   rider and a live `error` entry until the next `/start` or `/reset`. The why-it-died account
+   survives in the log. It runs on the metadata the op write just returned, so its `has_error` gate
+   reads the record as of that write and a stop with nothing recorded adds no second write. There is
+   no `/delete` counterpart: both verbs refuse an `op=delete` env with a `409`, and rule 2's teardown
+   half is what bounds that env's list.
 
-An abort at a bring-up's safe point does none of these — a supersede says the operator changed their
-mind, not that the entry was wrong — so what the attempt appended stands until the next attempt
-clears. There is **no dedup and no cap**: the no-error gates on the out-of-band producers already
+A superseded bring-up — one a Stop, Kill or Delete overtook — runs none of these clears, and it does
+not record its failure either. The **warnings** it appended since its own rule-2 clear stand until
+the next attempt clears, deliberately: a supersede says the operator changed their mind, not that a
+degrade the attempt recorded was wrong. Its **failure** it drops, whether it aborts at one of the
+three safe points or raises between them, because an entry appended behind rule 4's clear would leave
+the env the operator just stopped carrying an `error` nothing but a `/start` or `/reset` could drop.
+The generation the safe points compare is what tells a superseded attempt from a live one.
+
+There is **no dedup and no cap**: the no-error gates on the out-of-band producers already
 deliver one-incident-one-message, and rule 2 bounds growth because every async attempt clears first.
 That reasoning is only as good as the clear it rests on — an append on a path with no attempt behind
 it would have no bound at all.

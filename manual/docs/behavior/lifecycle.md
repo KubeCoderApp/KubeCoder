@@ -102,18 +102,21 @@ are all left alone. It is Stop with the grace period set to nothing.
 
 It also **records the same intent as a Stop**, and that intent wins over whatever the environment
 was doing: once the pod is gone, a killed environment reads **`stopped`** — including one that was
-in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry. What
-Kill does *not* do is throw the failure away: what KubeCoder wrote down — a start that failed, or a
-pod it saw go away without being asked — stays on the environment, so you may still see that
-explanation on its card while it sits there stopped. What it can only read off the pod as it stands,
-like the reason for a restart, goes when the pod does.
-[Errors and warnings](#errors-and-warnings) draws that line.
+in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry.
 
-What KubeCoder wrote down is dropped the **moment you Start it** (or Reset it) — up front, not held
-back until the build works. So a Start that fails does not leave the old explanation sitting there:
-you get whatever *that* attempt recorded instead, and a Start that works leaves no failure behind.
-It does not necessarily leave the card empty, though — warnings are their own matter, covered
-below.
+**Stopping an environment clears its failure.** Whether you Stop it or Kill it, the errors KubeCoder
+wrote down about it — a start that failed, a pod it saw go away without being asked — are dropped as
+it goes down, so an environment you deliberately shut down reads clean rather than sitting there
+still showing you what went wrong before it. Its **warnings** are untouched: whatever was merely
+degraded about it is still on the card to read. [Errors and warnings](#errors-and-warnings) draws
+that line.
+
+A Start or a Reset goes further and clears **everything** written down, errors and warnings alike —
+the moment you press it, not held back until the build works. So a Start that fails does not leave
+the old explanation sitting there: you get whatever *that* attempt recorded instead, and a Start
+that works leaves no failure behind. It does not necessarily leave the card empty, though — what
+KubeCoder works out afresh every time it reads the environment comes straight back, and that is its
+own matter, covered below.
 
 Because the pod gets no shutdown, the environment has no chance to shut anything down cleanly on the
 way out. Its VS Code **tunnel reservation** is not a casualty of that, though: KubeCoder reclaims it
@@ -138,12 +141,11 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
   for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there
-  is an error on that list saying why; the status no longer turns up with nothing behind it.
+  is an error on that list accounting for it; the status never turns up with nothing behind it.
 - a **warning** is everything else. The environment is *running*, but something about it is not
   right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
-  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a pod that
-  restarted without being asked to — an out-of-memory kill, say — or a name in
+  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), or a name in
   `.kubecoder/config.yaml` that its catalog did not have, which the environment
   [started without](../reference/config-yaml.md#a-mistyped-catalog-name) — and a catalog service can
   be dropped that way with [no name wrong at
@@ -174,18 +176,32 @@ Three warnings ask something specific of you:
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
 
+**How much an entry tells you varies.** Where KubeCoder knows something you can act on, the entry
+says it — the problem with the `.kubecoder/config.yaml` it could not read, the catalog it could not
+reach. Where the failure is internal to KubeCoder, the entry names the step that failed and stops
+there: *environment bring-up failed*, *environment teardown failed*. The particulars of such a
+failure are in KubeCoder's own logs rather than on your card, because they would tell you nothing
+you could do anything about.
+
+**A pod that restarted on its own is neither an error nor a warning.** When an environment's pod
+restarts without being asked to — an out-of-memory kill, say — and comes back up, KubeCoder sends
+you a message in Telegram naming the reason Kubernetes gave, with an **Open** button onto that
+environment's card ([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
+It is a moment rather than a standing problem: it is reported once, when it happens, and nothing
+about it is left on the card afterwards.
+
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
 turns on where the entry came from rather than on how serious it is.
 
 Most are **written down when they happen** — a start that failed and why, a pod that went away
 without KubeCoder asking, the ownership that did not take — and those carry the time they happened.
-They stay until the next Start or Reset clears them, as [above](#kill); a Kill does not, which is
-why a stopped environment can still tell you what went wrong.
+They stay until you act on the environment: a Start or a Reset clears all of them, and a Stop or a
+Kill clears the errors among them, as [above](#kill).
 
-The rest are **read from the environment as it stands right now** — the leftover copies, a pod
-restart, the unreadable manifest, the outdated worker — and are worked out afresh on every read, so
-they stop being reported the moment they stop being true. Clean the copies up and that warning is
-gone from the next read; the manifest warning goes when the file parses again; a restart warning
+The rest are **read from the environment as it stands right now** — the leftover copies, the
+unreadable manifest, the outdated worker — and are worked out afresh on every read, so they stop
+being reported the moment they stop being true. Clean the copies up and that warning is gone from
+the next read; the manifest warning goes when the file parses again; the outdated-worker warning
 goes when the pod is replaced, on the next Stop and Start, or a Reset.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder works out at

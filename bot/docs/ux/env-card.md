@@ -40,7 +40,7 @@ the `UTC` in the stamp is true whatever offset arrived on the wire.
 
 Two properties are worth stating outright:
 
-- **The section is not gated on `status`.** Dead weight and pod restarts are warnings on a perfectly
+- **The section is not gated on `status`.** Dead weight and a stale worker are warnings on a perfectly
   *running* env, so a healthy env with a warning must show it.
 - **`issues == []` renders nothing** — no section, no header, no empty-state line. That is the normal
   case, not an edge one.
@@ -117,3 +117,24 @@ It carries exactly **one** control, `Clean up`, and only while `cleanup_pending`
 re-render is a terminal, button-less line. When it is posted and why it stays untracked are in
 [../runtime/event-rendering.md](../runtime/event-rendering.md); why it has no confirm dialog is in
 [confirmations.md](confirmations.md).
+
+## The standalone restart broadcast
+
+`restart_notification(env)` is the same `<b>{label}</b>` + body shape, one line long: `Restarted`,
+extended to `Restarted: {reason} (exit {code})` when the snapshot's pod carries them. The reason is
+the **raw Kubernetes token** the controller read off the pod (`OOMKilled`, `Evicted`, `Error`),
+rendered as-is: it is a fact about the pod rather than a producer's curated prose, and it is the word
+the operator would search for. The exit code is appended only when the pod reported one — an
+involuntary termination need not carry one. The reason is escaped and clamped like every other free
+string off the wire ([length-budgets.md](length-budgets.md)), the contract bounding neither field, and
+a snapshot with no reason — or no `pod` at all, which is what a stopped env projects — renders the
+bare word rather than nothing.
+
+It carries exactly **one** control, `Open`, routing to that env's detail with the env id inline —
+`agent_notification`'s shape, not the issues notification's. The hazard that keeps an env-nav button
+off the issues notification is real here too: a tap re-points the env's tracking at this message
+(latest wins per chat), so the env's later lifecycle edits land on the broadcast rather than on the
+original card. It is **accepted** here rather than avoided, exactly as it already is on every agent
+ping — a message the operator tapped to see the env is a reasonable place for that env's card to
+live. When it is posted, and why it is never gated on the reason being present, are in
+[../runtime/event-rendering.md](../runtime/event-rendering.md).

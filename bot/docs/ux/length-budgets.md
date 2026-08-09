@@ -47,6 +47,7 @@ instead of merely sharing a number.
 | Each port link's url                     | 90     |
 | Each sync repo path                      | 80     |
 | A degraded agent notification's body     | 3900   |
+| The restart broadcast's reason           | 200    |
 
 Two lists are additionally capped by **count**, with the remainder summarised as one `… and N more`
 line: at most 3 port links, and at most 15 sync repo outcomes. The sync cap and clamp live in the one

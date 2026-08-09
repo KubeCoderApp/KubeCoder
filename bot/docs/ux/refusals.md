@@ -49,11 +49,19 @@ raised as the three-choice needs-restart dialog ([confirmations.md](confirmation
 to make, not an error to read. The branch is on the slug, never on the status, so every other 409 from
 a sync still refuses normally.
 
-## The bound of the `internal` guarantee — a known gap
+## The bound of the `internal` guarantee — the other path
 
-The suppression above is a property of **this path only**, and the other path is not clean. The env
-card prints whatever the snapshot's `issues` carry, clamped but otherwise verbatim, and the
-controller's `error`-severity producers are not uniform: some are curated operator prose, and at least
-one records a bare `str(exc)` as the detail — for an invalid `config.yaml`, a failed bring-up and a
-failed teardown alike. So the raw-text leak this path closes is **still open on the env card**, merely
-clipped. A reader auditing the leak should not read this page as an all-clear for the card.
+The suppression above is a property of **this path only**. The env card prints whatever the
+snapshot's `issues` carry, clamped but otherwise verbatim, so what protects it is the producers'
+own discipline rather than anything the bot does: a recorded `detail` is
+[curated operator prose or nothing](../../../controller/docs/state/issues-channel.md): the bring-up
+and teardown catch-all arms, whose exception is an httpx/Kubernetes repr, record a title alone and
+leave that text to the log, while the arms that do carry a detail pass the message of an exception
+the controller itself raises and words for the operator — the `.kubecoder/config.yaml` one naming
+what will not parse.
+
+That discipline is per producer, not a property of the channel, and one producer still embeds what it
+caught: the [upgrade roll](../../../controller/docs/lifecycle/upgrade-roll-failures.md) reduces a
+Kubernetes `ApiException` to its status and reason but collapses anything else to its own `str()`,
+capped. So this page is not an all-clear for the card — it is the bot's half of a bound the controller
+holds.

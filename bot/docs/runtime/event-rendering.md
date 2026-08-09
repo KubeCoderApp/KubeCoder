@@ -50,18 +50,22 @@ protect.
 ## Notification loudness (D107)
 
 `disable_notification` is computed here and nowhere else
-([message-path.md](message-path.md)). On the **fresh broadcast** path every event that renders the env
-card — the lifecycle types and the `environment.updated` detail re-render alike — is silent except
-`environment.error`, which is loud. `agent.notification` and the issues notification are loud. Edits
-inherently never notify, so the flag is irrelevant on that path.
+([message-path.md](message-path.md)). Loudness splits by **path**, not by event type. On the **card**
+path a fresh broadcast is silent for every event that renders the env card — the lifecycle types and
+the `environment.updated` detail re-render alike — except `environment.error`, which is loud. Edits
+inherently never notify, so the flag is irrelevant there. The three standalone broadcasts below are
+all **loud**: a standalone message exists because the operator should see the thing now, and none of
+them opts out of `send_or_edit`'s default.
 
 The `EventType` → loudness decision is made in `_render_envelope` and passed down as an opaque bool,
 keeping `_render_event` ignorant of event types.
 
-## The two standalone broadcasts
+## The three standalone broadcasts
 
-Both are **fresh and untracked** on purpose — tracking either would re-point the env's event edits
-at it and orphan the real detail card.
+All three are **fresh and untracked** on purpose — tracking one would re-point the env's event edits
+at it and orphan the real detail card. The last two share one send path (`_broadcast_fresh`), which
+is `send_or_edit`'s fresh send with the same per-chat error isolation as the lifecycle broadcast and
+no degrade branch: a bot-rendered message is already escaped and budgeted.
 
 - **`agent.notification`** carries the agent's own text and is sent **verbatim** so the agent's
   Telegram HTML renders. On a Telegram `BadRequest` — malformed markup, or an over-length body — the
@@ -72,8 +76,16 @@ at it and orphan the real detail card.
 - **The issues notification** fires on `environment.started` when the snapshot has a repo cleanup
   pending. `started` covers every completed resume, manual and auto-start alike, so this gives one
   notification per start without double-firing; the handler-driven `/start` response deliberately
-  does not surface it. There is no degrade path here — a bot-rendered message is already escaped and
-  budgeted. Its content and its single control are in [../ux/env-card.md](../ux/env-card.md).
+  does not surface it. Its content and its single control are in
+  [../ux/env-card.md](../ux/env-card.md).
+- **The restart broadcast** fires on **every** `environment.restarted`, alongside the card render
+  that event already does. An involuntary restart is a *transient* fact: the card can only say that
+  one happened and then keeps saying it until its next re-render, so the reason goes out as its own
+  message, which is over once read. It is deliberately **not** gated on the reason being present —
+  a snapshot that lost it, or a `pod`-less one, degrades to a bare `Restarted` line rather than
+  suppressing the message, since suppressing it would tell the operator nothing at all about a
+  restart the controller thought worth an event. Its content and its single control are in
+  [../ux/env-card.md](../ux/env-card.md).
 
 ## The event-driven header word
 

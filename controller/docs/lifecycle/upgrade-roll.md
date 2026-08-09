@@ -69,11 +69,11 @@ What falls out of them:
   ([status-derivation.md](../state/status-derivation.md)) but a live pod means a live, **stale**
   worker, the exact skew this pass closes — and nothing else would ever replace that pod, since a
   `/start` against a live same-named pod leaves it in place
-  ([imperative-client.md](../kubernetes/imperative-client.md)). `stop()` removes it; `start()`
-  clears the recorded error and re-drives.
+  ([imperative-client.md](../kubernetes/imperative-client.md)). `stop()` removes it — dropping the
+  recorded error with it (clear rule 4) — and `start()` re-drives.
 - **Except when the error is the poison-record repair's own** (gate 5). The bullet above is exactly
   what makes such an env reachable, and re-driving it off a reseeded record would tear down a
-  running pod to clone a `repo` nobody read — with `start()`'s error clear taking the quarantine
+  running pod to clone a `repo` nobody read — with the roll's own `stop()` taking the quarantine
   issue away on the same boot the baseline raised it. It is skipped instead, loudly, and only an
   operator-issued op clears the marker ([metadata-repair.md](../state/metadata-repair.md)).
 - **Gate 3 is the invariant's one exception.** One thing feeds it: the pass runs with the socket

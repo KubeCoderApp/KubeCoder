@@ -29,9 +29,10 @@ every transitional state keeps an escape hatch so a stuck env stays recoverable 
 refused unless the env is `stopped`, so `error` offers Kill as the route there. The controller takes a
 Kill from any env not being deleted; it sets the desired op to *stop* and force-removes the pod, and
 under that op the env reads `stopped` as soon as the pod is gone, with the recorded error not holding
-it back. A failed bring-up left no pod, so Kill lands it on `stopped` at once; an env that errored on
-a dead pod passes briefly through `stopping` while the force-deleted pod goes. Either way it reaches
-`stopped`, where Reset is offered and clears the error.
+it back — and the Kill **drops** that error as it goes, so the env lands on `stopped` reading clean
+rather than still carrying the failure it was killed out of. A failed bring-up left no pod, so Kill
+lands it on `stopped` at once; an env that errored on a dead pod passes briefly through `stopping`
+while the force-deleted pod goes. Either way it reaches `stopped`, where Reset is offered.
 
 The two omissions are as deliberate as the additions. A `stopping` env is already on its way to
 `stopped`, where Delete lives, so offering Delete there would only invite a needless race. A

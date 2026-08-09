@@ -30,8 +30,9 @@ controller.
   Service the surface fits, the health probes, and the four-step `/callbacks` sink.
 - [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
   broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
-  (D107), the two untracked standalone broadcasts, and the event-driven header word — including what
-  `environment.updated`'s absence from the map costs the card.
+  (D107) splitting by path rather than by type, the three untracked standalone broadcasts, and the
+  event-driven header word — including what `environment.updated`'s absence from the map costs the
+  card.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.
@@ -55,7 +56,8 @@ How messages and buttons read to the operator.
   the render-side `%` / `×` capacity ratios with the cases that drop the ratio entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
-  three gates.
+  three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues
+  notification and the restart broadcast.
 - [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
   and its no-escaping sibling `_clamp_plain`, used at the one clamped button label, the per-field
   caps, the two budget-driven sections, and the charging rule that makes failed setup steps give way
