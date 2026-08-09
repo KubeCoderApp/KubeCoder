@@ -40,7 +40,10 @@ no second registry/tmux implementation.
   lock for headless ones). The two halves are each computed under their **own** lock, which is
   released before either returns; the merge + sort then run over the two results **outside both**, so
   the path never holds one lock while taking the other. No headless session and an empty registry
-  still yield `{"sessions": []}`, never `null`.
+  yield a bare **`{}`**: the generated `sessions` field carries `omitempty`, so a zero-length list
+  drops the key entirely — never `null`, but never `[]` either. **Read the absent key as the empty
+  list**; `{"sessions": []}` appears only on surface ①, where the controller re-serializes the
+  proxied read through its own models (D083). The same holds for `GET /local/sessions/cwds` below.
 
   The connect CLI's routing and its Reconnect tab are **interactive-only**, which they keep via a
   **client-side** filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md).

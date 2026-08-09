@@ -28,7 +28,9 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// and the headless driven ones, each view carrying its `mode` and its derived `title`) through
 	// the SAME Drive coordinator surface ③'s GET /sessions uses — one merge, two front doors. It
 	// differs from the ③ list only in order: most-recently-active first (picker order from one
-	// call). No headless session and an empty registry -> { "sessions": [] }.
+	// call). No headless session and an empty registry -> a bare {}: `omitempty` drops the
+	// zero-length list, so the `sessions` key is ABSENT (never `null`, never `[]`) and an in-pod
+	// consumer must read absence as the empty list.
 	mux.HandleFunc("GET /local/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, rt.Drive.ListLocal())
 	})

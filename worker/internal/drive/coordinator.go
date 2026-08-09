@@ -145,7 +145,10 @@ func (c *Coordinator) List() contracts.SessionListResponse {
 // mutex in ListLocal, the engine lock in ListViews) — and the merge + sort run over the two results
 // outside both, so this path never holds one lock while taking the other and never sorts under
 // either. The merged slice is built with make+append, so an empty registry AND no headless sessions
-// still yield a non-nil zero-length slice ({"sessions": []}, never null).
+// still yield a non-nil zero-length slice — but `omitempty` drops a zero-length slice whether or not
+// it is nil, so what goes out is a bare {} with no `sessions` key at all (never `null`). Absence is
+// the empty list on both worker surfaces; { "sessions": [] } appears only on surface ①, where the
+// controller re-serializes the proxied read through its own models (D083).
 func (c *Coordinator) ListLocal() contracts.SessionListResponse {
 	interactiveViews := c.interactive.ListLocal().Sessions
 	headlessViews := c.engine.ListViews()
