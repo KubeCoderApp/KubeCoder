@@ -15,10 +15,11 @@ production serves are exercised, because a dict-only classification would pass e
 misbehave against a ``V1Pod``.
 
 When that same-named pod is still there at the cap the create never happens and ``create_pod``
-raises ``PodNameStillTaken``, whose ``str()`` the operator reads on the error card — so the tests
-below pin what it *says*: the controller's own delete is named where it happened, never claimed
-where it did not, and the word "already exists" (the chained 409's, about a pod the controller had
-just deleted) never reaches the operator.
+raises ``PodNameStillTaken``, whose ``str()`` is the account of the incident — read in the
+controller's log since slice 111 curated the bring-up catch-all down to a title-only entry, not on
+the operator's card. The tests below still pin what it *says*: the controller's own delete is named
+where it happened, never claimed where it did not, and the word "already exists" (the chained 409's,
+about a pod the controller had just deleted) never appears in it.
 """
 
 from __future__ import annotations
@@ -359,10 +360,10 @@ def test_the_dead_or_alive_decision_delegates_to_the_one_predicate(
 
 # --- the corpse was deleted and it did not go (slice 082, CT-27b) -----------------------
 #
-# The one failure the replace path added. `_bring_up` records str(exc) verbatim as the error
-# `detail`, which the store promotes to `status_reason` and the bot renders as the error card's
-# body — so what propagates out of create_pod here IS the operator's sentence, and it has to be
-# true: the controller deleted this pod, so it may not report that the pod "already exists".
+# The one failure the replace path added. What propagates out of create_pod here is the incident's
+# account — logged by `_bring_up`, which records a title-only error rather than putting an
+# exception repr on the wire (slice 111) — and it has to be true: the controller deleted this pod,
+# so it may not report that the pod "already exists".
 
 TERMINATING_POD = {
     "metadata": {"name": "env-pod", "deletion_timestamp": "2026-07-14T10:00:00Z"},
@@ -467,13 +468,14 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
     settings: Settings,
     metadata_store: MetadataStore,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # CT-27c, end to end: the same Retry against a corpse — but this time the delete does not take.
-    # The bring-up fails (as it must: no pod was created), and what the OPERATOR ends up reading —
-    # the recorded error's detail, which becomes the env's status_reason and the bot's error-card
-    # body — says the controller deleted the pod and the pod did not go. It does NOT say the pod
-    # "already exists": the controller had just deleted it, and that sentence is the lie this test
-    # exists to prevent.
+    # The bring-up fails (as it must: no pod was created), and the account of WHY says the
+    # controller deleted the pod and the pod did not go. It does NOT say the pod "already exists":
+    # the controller had just deleted it, and that sentence is the lie this test exists to prevent.
+    # Since slice 111 that account is the log's, not the card's — the catch-all arm records a
+    # title-only entry, so the env explains itself by its title and carries no exception text.
     monkeypatch.setattr(k8s_module, "POD_DELETE_WAIT_SECONDS", 0.0)  # the wait gives up at once
     core = FakeCoreV1(linger_delete_polls=99)  # ...against a delete that never clears
     context = make_context(config, settings, metadata_store, core_v1=core)
@@ -488,14 +490,22 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
         "marker": "corpse",
     }
 
-    context.env_service.start(RETRY_ENV)
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        context.env_service.start(RETRY_ENV)
 
     assert ("pod", name) in core.deleted  # the controller deleted the corpse...
     assert core.pods_named[name]["marker"] == "corpse"  # ...it stayed, so nothing replaced it
-    detail = metadata_store.read(RETRY_ENV).latest_error.detail
-    assert "already exists" not in detail  # the sentence this task removes
-    assert "the controller deleted it" in detail  # the sentence it replaces it with
-    assert "never created" in detail
+    # The logged failure, taken as the exception the arm caught rather than as the whole formatted
+    # record: the chained 409 rides the traceback as deliberate diagnostic context, so it is the
+    # controller's OWN sentence that must not claim the pod still exists.
+    failures = [r for r in caplog.records if r.exc_info is not None]
+    assert len(failures) == 1
+    logged = str(failures[0].exc_info[1])
+    assert "already exists" not in logged  # the sentence this task removes
+    assert "the controller deleted it" in logged  # the sentence it replaces it with
+    assert "never created" in logged
+    recorded = metadata_store.read(RETRY_ENV).latest_error
+    assert recorded.title == "environment bring-up failed" and recorded.detail is None
     assert context.store.get(RETRY_ENV).status is EnvStatus.error  # and the env stays `error`
 
 

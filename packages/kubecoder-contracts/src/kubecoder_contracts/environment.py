@@ -192,7 +192,10 @@ class EnvIssue(CamelModel):
 
     `time` is optional by design: it is set for an issue recorded when it happened, and
     null for one re-derived on every read, where a detection timestamp of "now" would be
-    noise. `detail` omitted is equally normal — a title-only entry is valid.
+    noise. `detail` omitted is equally normal — a title-only entry is valid, and it is what
+    a producer with nothing actionable to add files: both prose fields are **curated
+    operator-facing text**, so an exception repr or a raw Kubernetes token belongs in
+    neither (#268).
 
     This model is deliberately **not wire-only**. It is designed for two homes — the wire
     shape of `Environment.issues`, and the shape the controller persists as an env's

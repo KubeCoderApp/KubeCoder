@@ -774,7 +774,7 @@ def test_an_unrecordable_failure_under_a_stuck_stop_says_stopping_not_running(
     assert "NOTHING in the system will revisit it" in message  # …and nothing will rescue it
 
 
-def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_rescue(
+def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
     settings: Settings,
     metadata_store: MetadataStore,
     caplog: Any,
@@ -782,12 +782,11 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
 ) -> None:
     # CT-10 is an INPUT to this pass: an env in `error` with a live stale pod is rolled (and it is
     # exactly what a previous roll's un-deletable-pod failure leaves behind, so the next deploy
-    # hands the roll this shape). Nothing on the roll's path clears that error — `stop` does not
-    # touch it, `kill` never clears it, `start` raises admission BEFORE `clear_issues` — so when
-    # roll's own record-write fails, the env is left carrying the OLD error and really derives
-    # `error`. The line must say `error`, must say the card is showing an older incident, and must
-    # NOT promise the recovery rescue: `_is_stuck` requires no error entry, so nothing will
-    # ever touch it.
+    # hands the roll this shape). Since slice 111 the roll's own `stop` drops that error — a
+    # commanded stop clears — so when the roll's record-write then fails, the wreckage carries NO
+    # error rather than an older incident's. The loud line is a read-back, not a narration, so it
+    # must follow: `starting`, no stale-card caveat, and the recovery rescue promised — which is
+    # now the truth, since `_is_stuck`'s three inputs (pod-less, bring-up op, no error) all hold.
     capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
     core = FakeCoreV1()
     context = make_context(capped, settings, metadata_store, core_v1=core)
@@ -817,23 +816,22 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
         context.upgrade_roll.roll()
     context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
 
-    # …and it is left carrying that old error, so it really reads `error` — not `starting`.
-    assert metadata_store.read("env-a").latest_error.title == "the environment has no pod"
-    assert context.store.get("env-a").status is EnvStatus.error
+    # …and the arrival error went with the roll's stop, so nothing is left claiming to explain it.
+    left = metadata_store.read("env-a")
+    assert left.issues == []
+    assert context.store.get("env-a").status is EnvStatus.starting  # not `error`, not `stopped`
 
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
     assert len(loud) == 1
     message = loud[0].getMessage()
-    assert "`error`" in message  # the status it REALLY derives…
-    assert "OLDER one, from an earlier incident" in message  # …whose card is about something else
-    assert "`starting`" not in message
-    assert "recovery pass will flag it" not in message  # the promise that would never be kept
-    assert "NOTHING in the system will revisit it" in message
+    assert "`starting`" in message  # the status it REALLY derives…
+    assert "OLDER one, from an earlier incident" not in message  # …with no older card to distrust
+    assert "recovery pass will flag it" in message  # …and the rescue really is coming
+    assert "NOTHING in the system will revisit it" not in message
 
-    # …and that is not rhetoric: the real recovery pass refuses it (it requires no recorded error).
-    context.recovery.recover_stuck()
-    assert metadata_store.read("env-a").latest_error.title == "the environment has no pod"
-    assert context.store.get("env-a").status is EnvStatus.error
+    # …which is not rhetoric: recovery's predicate is exactly these three, and all three hold.
+    assert left.op in {EnvOp.create, EnvOp.start} and not left.has_error
+    assert context.cache.get_pod("env-a") is None
 
 
 def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: Any) -> Any:
@@ -1435,14 +1433,13 @@ def test_an_error_env_is_promised_no_recovery_rescue(tmp_path: Path) -> None:
     assert "NOTHING in the system will revisit it" in line
 
 
-def test_a_roll_failure_appends_beneath_an_older_error_and_wins_the_status_reason(
+def test_a_roll_failure_replaces_an_older_error_the_env_arrived_with(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-35 on a REAL accumulation path, not a synthetic fixture. `_record_failure` is explicitly
-    # not gated on the absence of an error — an env that arrives already carrying one keeps it
-    # through `stop`/`kill`/`start` — and the store now APPENDS rather than overwrites. So the env
-    # ends up holding BOTH, and the card must explain the failure that just happened: the newest.
-    # Under a first-wins reading it would instead show the older, superseded one.
+    # The lifecycle end of CT-35, on a REAL path rather than a synthetic fixture. `_record_failure`
+    # is still not gated on the absence of an error, but since slice 111 the roll's own `stop`
+    # clears what the env arrived with — so the card the operator opens carries ONE entry, the
+    # failure that just happened, and cannot show a superseded incident as the diagnosis.
     capped = _capped_config(1)  # one slot, two running envs → env-a's restart is refused
     core = FakeCoreV1()
     context = make_context(capped, settings, metadata_store, core_v1=core)
@@ -1460,8 +1457,8 @@ def test_a_roll_failure_appends_beneath_an_older_error_and_wins_the_status_reaso
     context.upgrade_roll.roll()
 
     issues = metadata_store.read("env-a").issues
-    assert len(issues) == 2  # appended, not overwritten
-    assert issues[0] == older  # …and the older one is still on the record
-    assert "KubeCoder was deployed" in issues[1].detail
+    assert len(issues) == 1  # the roll's stop took the older one with it
+    assert older not in issues
+    assert "KubeCoder was deployed" in issues[0].detail
     # The card explains THIS failure, not the one it superseded.
-    assert context.store.get("env-a").status_reason == issues[1].detail
+    assert context.store.get("env-a").status_reason == issues[0].detail

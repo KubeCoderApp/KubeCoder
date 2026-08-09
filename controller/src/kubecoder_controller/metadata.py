@@ -600,12 +600,13 @@ class MetadataStore:
     def clear_error_issues(self, env_id: str) -> EnvMetadata:
         """Drop only the ``error``-severity entries; **warnings survive**.
 
-        The on-success clear, and the severity scoping is a **decision, not an oversight**: a
-        successful attempt proves no error is current (a fatal problem fails the attempt, so an
-        error still present at success is necessarily a stale out-of-band one), while a warning the
-        attempt itself recorded is exactly what the operator must still be told about a green
-        environment. Tidying this back into an unconditional clear silently destroys slice 099's
-        compose degrades — the whole reason this list exists."""
+        The on-success and commanded-stop clear (``EnvironmentService``, clear rules 3 and 4), and
+        the severity scoping is a **decision, not an oversight**: a successful attempt proves no
+        error is current (a fatal problem fails the attempt, so an error still present at success is
+        necessarily a stale out-of-band one), while a warning the attempt itself recorded is exactly
+        what the operator must still be told about a green environment. Tidying this back into an
+        unconditional clear silently destroys slice 099's compose degrades — the whole reason this
+        list exists."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:

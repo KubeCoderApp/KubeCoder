@@ -153,12 +153,16 @@ def _curated_status_reason(
 
     A recorded **error**'s detail always wins — the most recently appended one
     (``EnvMetadata.latest_error``), so the newest failure explains the env exactly as it did when
-    recording an error overwrote rather than appended. Otherwise, only for a still-coming-up env
-    (the derived pending statuses ``provisioning``/``starting`` — NOT ``pod.ready``, so a
-    Failed-phase or wedged-Pending pod derived ``error`` gets no rider), the live pod's raw
-    ``waiting`` reason + image is curated into a friendly lifecycle phrase. The raw k8s token
-    is never surfaced; a pull reason with no image falls back to ``Starting pod`` rather than
-    emit ``Downloading None``.
+    recording an error overwrote rather than appended. A **title-only** entry therefore rides no
+    reason at all: the two bare ``except Exception`` arms curate nothing rather than put an
+    exception repr on the wire (#268), and this rider is the second surface that text used to reach.
+    An errored env with no rider is the designed outcome, not a hole to backfill from the title.
+
+    Otherwise, only for a still-coming-up env (the derived pending statuses
+    ``provisioning``/``starting`` — NOT ``pod.ready``, so a Failed-phase or wedged-Pending pod
+    derived ``error`` gets no rider), the live pod's raw ``waiting`` reason + image is curated into
+    a friendly lifecycle phrase. The raw k8s token is never surfaced; a pull reason with no image
+    falls back to ``Starting pod`` rather than emit ``Downloading None``.
 
     **The gate is an error, never merely a stored entry.** A ``warning``-severity entry does not
     take this branch: it is not a failure, so it must neither become the env's ``status_reason``

@@ -227,11 +227,10 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
 
     Every earlier version of this line reconstructed the state from a subset of those arguments and
     was wrong about some cell of it: the op it *meant* to write rather than the one on disk, a pod
-    assumed Ready, an ``errored=False`` that ignored an error the env **arrived** with (CT-10 — an
-    env in ``error`` with a live stale pod is an input the roll rolls, and it is exactly what a
-    previous roll's un-deletable-pod failure leaves behind; nothing on the roll's path clears it —
-    ``stop`` does not touch the stored issues, ``kill`` explicitly never clears them, and ``start``
-    raises admission *before* its ``clear_issues``). Read the record, do not model it.
+    assumed Ready, an ``errored=False`` that ignored an error the env was carrying. Read the record,
+    do not model it — the roll's ``stop``/``kill`` now drop the errors an env arrives with (slice
+    111), but an out-of-band recorder can still append one across the pass, and this line answers
+    from what is on the share either way.
 
     The pod is classified through :func:`pod_liveness`, the tree's one alive/terminating/failed
     predicate (``live.py``) — a delete that reached the API server and *then* failed the client
@@ -636,12 +635,13 @@ class UpgradeRollService:
           ``stopping`` (pod alive), and neither is ever revisited — recovery deliberately never
           re-drives a stuck stop.
 
-        (And an env that arrived **already carrying an error** — CT-10's live-stale-pod-in-
-        ``error``, which the roll rolls — keeps it through all of this: ``stop`` does not touch the
-        stored issues, ``kill`` explicitly never clears them, and ``start`` raises admission
-        *before* its ``clear_issues``. So "no error" is never a safe assumption about the wreckage
-        either — and the store **appends**, so this failure joins the older entry rather than
-        replacing it; ``status_reason`` then shows this one, the newest.)
+        (An env that arrived **already carrying an error** — CT-10's live-stale-pod-in-``error``,
+        which the roll rolls — does **not** carry it past the roll's own ``stop``/``kill``: both
+        drop the ``error`` entries (``EnvironmentService._clear_error_on_stop``, slice 111). What
+        that buys this leg is that the wreckage holds at most the roll's own failure, never an older
+        one masquerading as the diagnosis. It is still not a safe assumption — an out-of-band
+        recorder can append across the roll — and the store **appends**, so a failure joins whatever
+        stands rather than replacing it; ``status_reason`` then shows the newest.)
 
         Which is why the **op is written first**: a landed ``op=start`` is the only thing that lets
         the recovery backstop rescue the common (pod-gone, error-free) leg at all, where an env left

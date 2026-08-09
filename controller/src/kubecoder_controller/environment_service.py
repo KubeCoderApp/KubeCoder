@@ -64,7 +64,7 @@ from .manifest_reader import (
     repo_checkout_dir,
     repo_dir_name,
 )
-from .metadata import EnvOp, MetadataStore, new_metadata
+from .metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 from .podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CatalogUnavailable,
@@ -177,7 +177,8 @@ class EnvironmentService:
         # Supersede any in-flight bring-up (it aborts at its next safe point) BEFORE the op write.
         # stop takes only the gate's short lock — it never waits on the job slot (I4/D111).
         self._gate.supersede(env_id)
-        self._meta.set_op(env_id, EnvOp.stop)
+        stopping = self._meta.set_op(env_id, EnvOp.stop)
+        self._clear_error_on_stop(stopping)
         self._k8s.delete_pod(naming.pod_name(env_id))
         self._events.reconcile(env_id)
         return self._require_env(env_id)
@@ -188,9 +189,9 @@ class EnvironmentService:
         """Force-tear the pod down (immediate, zero-grace) — the recovery escape hatch for an env
         wedged in a transitional state (slice 051). Mirrors ``stop`` exactly except the pod is
         force-deleted: it sets ``op=stop`` so the env converges to ``stopped`` (no new op), touches
-        only the pod (folder/Service/IP/Secret/ConfigMap untouched), and never clears the stored
-        issues. Idempotent: pod-less → ``200``. The route answers ``200`` if it was already stopped,
-        else ``202``."""
+        only the pod (folder/Service/IP/Secret/ConfigMap untouched), and drops the recorded errors
+        the same way (:meth:`_clear_error_on_stop`). Idempotent: pod-less → ``200``. The route
+        answers ``200`` if it was already stopped, else ``202``."""
         meta = self._meta.read(env_id)
         if meta is None:
             raise self._not_found(env_id)
@@ -198,7 +199,8 @@ class EnvironmentService:
             raise self._conflict(env_id, "environment is being deleted")
         # As stop: supersede an in-flight bring-up (short lock only, never the job slot — I4/D111).
         self._gate.supersede(env_id)
-        self._meta.set_op(env_id, EnvOp.stop)
+        stopping = self._meta.set_op(env_id, EnvOp.stop)
+        self._clear_error_on_stop(stopping)
         self._k8s.force_delete_pod(naming.pod_name(env_id))
         self._events.reconcile(env_id)
         return self._require_env(env_id)
@@ -528,9 +530,11 @@ class EnvironmentService:
             except ManifestInvalid as exc:
                 logger.warning("env %s has an invalid manifest: %s", env_id, exc)
                 self._record_error(env_id, ".kubecoder/config.yaml is invalid", str(exc))
-            except Exception as exc:  # noqa: BLE001 — any bring-up failure → recorded error state
+            except Exception:  # noqa: BLE001 — any bring-up failure → recorded error state
                 logger.exception("env %s bring-up failed", env_id)
-                self._record_error(env_id, "environment bring-up failed", str(exc))
+                # Title only: what this arm catches is an httpx/k8s repr, which the log above holds
+                # and the wire must not (#268). The two curated arms keep their details.
+                self._record_error(env_id, "environment bring-up failed", None)
 
     def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
         """The env's (control token, self-action token) for compose — **reused** from a present
@@ -574,6 +578,27 @@ class EnvironmentService:
                 self._meta.clear_error_issues(env_id)
             except KeyError:  # folder raced away — nothing to clear
                 return
+
+    def _clear_error_on_stop(self, meta: EnvMetadata) -> None:
+        """CLEAR RULE 4 — a commanded Stop/Kill drops the ``error``-severity entries, so the env the
+        operator deliberately shut down reads clean instead of carrying the failure that preceded it
+        (an eviction verdict, a failed bring-up) as its ``status_reason`` and a live ``error`` entry
+        until the next ``/start`` (#210). Warnings survive, for the reason
+        :meth:`_clear_error_on_success` gives; the why-it-died record survives in the log.
+
+        Runs on the metadata ``set_op`` just returned, so the ``has_error`` gate reads the record as
+        of the op write rather than the route's earlier snapshot, and a stop with nothing recorded
+        adds no second metadata write.
+
+        It cannot erase what the internal callers record: the upgrade roll's stop → kill escalation
+        and the full-sync restart both record their own failures **after** the op returns
+        (``upgrade_roll._tear_down``, ``sync_service``)."""
+        if not meta.has_error:
+            return
+        try:
+            self._meta.clear_error_issues(meta.env_id)
+        except KeyError:  # folder raced away — nothing to clear
+            return
 
     def job_in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the async job (bring-up | teardown) currently running for ``env_id``, or
@@ -624,8 +649,9 @@ class EnvironmentService:
         the one path that retries itself — a teardown that cannot finish (a pod wedged Terminating,
         R-003) is re-submitted by the recovery pass's delete-resume every tick, forever, and an
         `op=delete` env can reach **no other clear**: `/start` refuses it, `/reset` refuses anything
-        not `stopped`, and stop/kill only record an op. Without the clear each retry appended
-        another identical entry to a durable record no operator action can prune."""
+        not `stopped`, and stop/kill — whose own clear rule 4 would otherwise reach it — refuse it
+        `409`. Without the clear each retry appended another identical entry to a durable record no
+        operator action can prune."""
         with self._gate.job(env_id, JobKind.teardown):
             try:
                 try:
@@ -637,9 +663,10 @@ class EnvironmentService:
                     pass
                 self._teardown_locked(env_id, repo, name)
                 self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
-            except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
+            except Exception:  # noqa: BLE001 — a teardown failure is recorded, not raised
                 logger.exception("env %s teardown failed", env_id)
-                self._record_error(env_id, "environment teardown failed", str(exc))
+                # Title only, as the bring-up arm: the raw text stays in the log (#268).
+                self._record_error(env_id, "environment teardown failed", None)
 
     def _teardown_locked(self, env_id: str, repo: str, name: str | None) -> None:
         """The ordered teardown body, run under the job slot (see :meth:`_teardown`)."""
@@ -733,7 +760,12 @@ class EnvironmentService:
     def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
         """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status
         ``error``). The attempt is over by the time this runs, so it appends to whatever that
-        attempt already recorded rather than replacing it."""
+        attempt already recorded rather than replacing it.
+
+        ``detail`` is **curated operator-facing prose or nothing** — never ``str(exc)``. The card
+        renders it, and the store promotes it to the env's ``status_reason``, so an exception repr
+        passed here reaches the operator's chat verbatim (#268); the raw text belongs to the
+        ``logger.exception`` at each call site."""
         try:
             self._meta.append_issue(
                 env_id,

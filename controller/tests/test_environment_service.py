@@ -2320,7 +2320,12 @@ def test_a_recorded_error_reaches_the_wire_through_the_channel_and_the_rider(
     # and has no such field) rather than by an assertion here. What still needs pinning is where a
     # recorded error actually surfaces: the channel, and the curated `status_reason` rider that was
     # re-sourced onto the stored list rather than removed with the field (CT-33).
-    h = _harness(tmp_path, git=WritingGit(fail=True))
+    #
+    # Driven through a CURATED arm (an invalid manifest), because the catch-all arm now records no
+    # detail at all — against it the rider assertion below would hold vacuously, None == None. That
+    # split is the ruling: the withholding is per exception class, and a detail naming what is wrong
+    # in the operator's own .kubecoder/config.yaml is exactly the kind that stays on both surfaces.
+    h = _harness(tmp_path, git=WritingGit("this: [is not: valid"))
     env = h.service.create(REPO)
 
     projected = h.store.get(env.env_id)
@@ -2328,7 +2333,9 @@ def test_a_recorded_error_reaches_the_wire_through_the_channel_and_the_rider(
     assert h.meta.read(env.env_id).has_error
     # …and it reaches a consumer on the channel, at error severity to match the status
     assert [i.severity for i in projected.issues] == [IssueSeverity.error]
-    assert projected.status_reason == h.meta.read(env.env_id).latest_error.detail
+    detail = h.meta.read(env.env_id).latest_error.detail
+    assert detail is not None
+    assert projected.status_reason == detail
 
 
 def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
@@ -2337,7 +2344,7 @@ def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
     # RULE 2's TEARDOWN HALF. A teardown that cannot finish (a pod wedged Terminating — the R-003
     # case the system is designed to survive) is re-submitted by the recovery pass's delete-resume
     # on EVERY tick, indefinitely. An `op=delete` env reaches no other clear: /start refuses it 409
-    # before its clear, /reset refuses anything not `stopped`, and stop/kill only record an op. So
+    # before its clear, /reset refuses anything not `stopped`, and stop/kill refuse it 409 too. So
     # without the teardown's own clear each retry appended another identical entry to a durable
     # record no operator action can prune — ~60/hour, forever. The overwrite this task replaced held
     # exactly one; the attempt-owns-the-list rule is what keeps that true.
@@ -2352,6 +2359,79 @@ def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
     issues = h.meta.read(env_id).issues
     assert [issue.title for issue in issues] == ["environment teardown failed"]
     assert h.store.get(env_id).status == EnvStatus.deleting  # …and it is still resumable
+
+
+def test_the_bring_up_catch_all_records_a_title_only_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # #268. What the catch-all arm catches is an httpx/k8s/git exception, and its repr names
+    # nothing the operator can act on — yet it reached them on BOTH wire surfaces: the entry's
+    # `detail`, and the `status_reason` rider the store derives from that detail. Neither carries
+    # it now; the raw text is in the log, which is where the diagnosis belongs.
+    h = _harness(tmp_path, git=WritingGit(fail=True))  # the clone raises GitError("clone exploded")
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        env = h.service.create(REPO)
+
+    recorded = _recorded(h, env.env_id)
+    assert recorded.title == "environment bring-up failed"
+    assert recorded.detail is None  # title only — no substitute prose either
+    projected = h.store.get(env.env_id)
+    assert projected.status == EnvStatus.error  # the env is still held for inspection…
+    assert projected.status_reason is None  # …and explains itself by its entry alone
+    assert "clone exploded" not in json.dumps(projected.model_dump(mode="json"))
+    assert "clone exploded" in caplog.text  # the diagnosis is kept, off the wire
+
+
+def test_the_teardown_catch_all_records_a_title_only_error(tmp_path: Path) -> None:
+    # The same arm's teardown half (#268): a pod that will not go raises out of _teardown_locked,
+    # and that sentence is controller-internal too.
+    h = _harness(tmp_path)
+    env_id = h.service.create(REPO).env_id
+    h.k8s.wait_for_pod_gone = lambda _name: False  # type: ignore[method-assign]
+
+    h.service.delete(env_id)
+
+    recorded = _recorded(h, env_id)
+    assert recorded.title == "environment teardown failed"
+    assert recorded.detail is None
+    assert h.store.get(env_id).status_reason is None
+
+
+def test_stop_clears_the_recorded_error_and_keeps_the_warnings(tmp_path: Path) -> None:
+    # CLEAR RULE 4 (#210). An out-of-band verdict — an eviction, say — used to ride an env the
+    # operator DELIBERATELY stopped, as a live `error` entry and as the header's `status_reason`
+    # rider, until the next Start. A commanded Stop drops it; a warning is not a failure and
+    # survives, exactly as it does under the on-success clear.
+    h = _harness(tmp_path)
+    env_id = h.service.create(REPO).env_id
+    _running(h, env_id)
+    h.meta.append_issue(env_id, WARN)
+    h.meta.append_issue(env_id, ERR)
+
+    result = h.service.stop(env_id)
+
+    assert h.meta.read(env_id).issues == [WARN]
+    # The route answers a freshly-read snapshot, so its own response is clean too — not only the
+    # card the reconcile renders.
+    assert [issue.title for issue in result.issues] == [WARN.title]
+    assert result.status_reason is None
+    assert result.status == EnvStatus.stopping  # the status word does not move: op=stop wins first
+
+
+def test_kill_clears_the_recorded_error_too(tmp_path: Path) -> None:
+    # Kill is Stop's escape hatch and shares its whole lifecycle, this clear included — its
+    # docstring used to promise the opposite.
+    h = _harness(tmp_path)
+    env_id = h.service.create(REPO).env_id
+    h.meta.append_issue(env_id, WARN)
+    h.meta.append_issue(env_id, ERR)
+
+    result = h.service.kill(env_id)
+
+    assert h.meta.read(env_id).issues == [WARN]
+    assert result.status_reason is None
+    assert result.status == EnvStatus.stopped  # pod-less → stopped, and it reads clean
 
 
 def test_a_failing_teardown_clears_the_bringups_recorded_error(tmp_path: Path) -> None:
