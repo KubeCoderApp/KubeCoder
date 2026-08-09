@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     TunnelState,
     TunnelStatus,
 )
+from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp
 from kubecoder_controller.testing import SAMPLE_MANIFEST, build_controller_app, write_env
 
@@ -46,17 +47,39 @@ ENV_ID = "pvginkel-da-abc"
 REPO = "pvginkel/DesignAssistant"
 
 
-def _drive(built, body):
+def _drive(built, body, *, statuses: list[int] | None = None):
     """Run ``body(client)`` with the bot's real ControllerClient wrapping the real controller app
-    in-process (httpx ASGITransport). Mirrors the async driving style of test_controller_client."""
+    in-process (httpx ASGITransport). Mirrors the async driving style of test_controller_client.
+
+    ``statuses`` collects each response's HTTP status code: the client returns the parsed body
+    only, so a hook is the one way to pin which code the handler chose (stop/kill answer 200 or
+    202 off the derived status — app.py)."""
 
     async def _main():
+        hooks: dict[str, list] = {}
+        if statuses is not None:
+
+            async def _record(response: httpx.Response) -> None:
+                statuses.append(response.status_code)
+
+            hooks["response"] = [_record]
         transport = httpx.ASGITransport(app=built.app)
-        async with httpx.AsyncClient(transport=transport, base_url=BASE) as http:
+        async with httpx.AsyncClient(
+            transport=transport, base_url=BASE, event_hooks=hooks
+        ) as http:
             client = ControllerClient(http, BASE, TOKEN)
             return await body(client)
 
     return asyncio.run(_main())
+
+
+def _live_pod(built) -> None:
+    """Make the env read as running: the projection takes the pod from the ``LiveCache``, never
+    from k8s (store.py), which is why the derived answer survives the pod delete the route
+    issues — the same seeding the controller's own service tests use."""
+    built.context.cache.set_pod(
+        ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.1")
+    )
 
 
 # --- environments -----------------------------------------------------------------------
@@ -92,16 +115,45 @@ def test_stop_environment_round_trip(tmp_path: Path) -> None:
     # An already-stopped env (op=stop, no pod) → 200 stopped — a clean 2xx with an Environment body.
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    env = _drive(built, lambda c: c.stop_environment(ENV_ID))
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.stop_environment(ENV_ID), statuses=codes)
     assert env.status == EnvStatus.stopped
+    assert codes == [200]
+
+
+def test_stop_environment_running_pod_round_trip(tmp_path: Path) -> None:
+    # The running-pod half: op=stop + a pod still cached → stopping, which earns the 202. This is
+    # the canned answer FakeController.stop_environment gives the bot's handler suite
+    # (bot/tests/conftest.py), asserted here against the real handler.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    _live_pod(built)
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.stop_environment(ENV_ID), statuses=codes)
+    assert env.status == EnvStatus.stopping
+    assert codes == [202]
 
 
 def test_kill_environment_round_trip(tmp_path: Path) -> None:
     # A pod-less env → idempotent 200 no-op (stopped) — a clean 2xx round-trip through the route.
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    env = _drive(built, lambda c: c.kill_environment(ENV_ID))
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.kill_environment(ENV_ID), statuses=codes)
     assert env.status == EnvStatus.stopped
+    assert codes == [200]
+
+
+def test_kill_environment_running_pod_round_trip(tmp_path: Path) -> None:
+    # Kill's running-pod half mirrors stop's: the force-deleted pod is still cached, so the env
+    # reads stopping → 202 — FakeController.kill_environment's canned answer, pinned.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    _live_pod(built)
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.kill_environment(ENV_ID), statuses=codes)
+    assert env.status == EnvStatus.stopping
+    assert codes == [202]
 
 
 def test_start_environment_round_trip(tmp_path: Path) -> None:
