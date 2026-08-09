@@ -3,7 +3,10 @@
 Deploying a new KubeCoder version **restarts all running environments**. That is a hard rule, not a
 best effort: the controller↔worker surface has no backwards compatibility by policy
 ([change discipline](../../../docs/conventions/change-discipline.md)), so an env pod running a stale
-worker against a newer controller is a **broken** env, and leaving it up is a lie. Everything the
+worker against a newer controller is a **broken** env, and leaving it up is a lie. It has two
+bounded exceptions, and both are loud: an env with a job in flight, which gate 3 skips (below), and
+the triple fault where the metadata store itself cannot record the failure
+([upgrade-roll-failures.md](upgrade-roll-failures.md)). Everything the
 worker ships propagates by that one pod recreate
 ([worker-delivery.md](../kubernetes/worker-delivery.md)), so nothing else needs a propagation
 mechanism of its own. What the pass does when an env *cannot* be rolled is
