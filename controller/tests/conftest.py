@@ -132,9 +132,10 @@ class SlowReadStore(MetadataStore):
 
 
 def race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
-    """Start ``slow`` (whose read pauses — seed ``SlowReadStore.read_delay["slow-mutator"]``), let
-    it get inside its read-modify-write, then run ``fast``. Joins with a timeout and asserts both
-    threads finished — a hang is a failure, not a stuck suite."""
+    """Start ``slow`` (whose read pauses or parks — seed ``SlowReadStore.read_delay`` or
+    ``read_hook`` under ``"slow-mutator"``), let it get inside its read-modify-write, then run
+    ``fast``. Joins with a timeout and asserts both threads finished — a hang is a failure, not a
+    stuck suite."""
     a = threading.Thread(target=slow, name="slow-mutator")
     b = threading.Thread(target=fast, name="fast-mutator")
     a.start()
