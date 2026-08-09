@@ -49,7 +49,7 @@ are addressed by name across the whole environment — and when two repositories
 (a `root` each, say), the listing names the repository each one came from, so they stay tellable
 apart.
 
-Two consequences worth knowing:
+Two consequences:
 
 - A component you can only reach by `cd`-ing to its repository from a shell is reachable **by name**
   from the remote surface, across every repository at once.

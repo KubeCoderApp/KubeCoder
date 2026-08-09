@@ -174,7 +174,7 @@ manages them for you.
 **A stopped environment keeps its tunnel for ten minutes.** Stopping or restarting an environment does
 not release its tunnel reservation straight away — it lingers. Start the environment again within that
 window and it comes back on the **same tunnel**: your local VS Code reconnects to the identity it
-already knew, without the cascade of error popups a brand-new tunnel used to trigger on every restart.
+already knew, without the cascade of error popups a brand-new tunnel identity would trigger.
 If the environment is still stopped ten minutes on, the reservation is released.
 
 **A Reset is different here.** The tunnel's identity is one of the environment's own persistent home

@@ -417,8 +417,7 @@ of those three keys is **rejected** as an unknown key — delete them.
 
 #### When a `tools:` edit takes effect
 
-`tools` is split across two of the classes above, and the split is not obvious — so it is worth
-being exact:
+`tools` is split across two of the classes above, and the split is not obvious:
 
 **Forces a restart** (class 2 — a sync detects it and tells you): adding or removing a tool, and any
 edit to an existing tool's `image`, `workingDir`, `env` or `resources`. These are the parts of a tool
@@ -583,10 +582,10 @@ controller startup instead.
 
 #### The `cexec` name caveat: some names never reach a tool
 
-This one has no error message, so it is worth knowing before it bites. When
-[`kc cexec`](cli/kc-cexec.md) runs a command in a tool sidecar, it mirrors the dev container's
-environment into that sidecar — but it **drops a curated set of names on the way**, silently. The
-variable is still perfectly present in the dev container; it just never arrives in the tool.
+This one has no error message. When [`kc cexec`](cli/kc-cexec.md) runs a command in a tool sidecar,
+it mirrors the dev container's environment into that sidecar — but it **drops a curated set of
+names on the way**, silently. The variable is still perfectly present in the dev container; it just
+never arrives in the tool.
 
 Dropped **by pattern**, because they collide with Kubernetes' own service-link variables: any name
 starting **`KUBERNETES_`**, and any name containing **`_SERVICE_`** or **`_PORT`**. That last one
@@ -825,8 +824,7 @@ change. From inside an environment, [`kc catalog`](cli/kc-catalog.md) prints you
 list — the services, toolchains, secret names and profiles you select here (`--output=json` for a
 machine-readable form). That is the list to copy names from when authoring this file.
 
-Where those names *come from* — which matters if you are the one maintaining the deployment — depends
-on which of the four you are after:
+Where those names *come from* depends on which of the four you are after:
 
 - **Profiles, services and toolchains** come from the **controller config** — the chart's
   controller-config values for your deployment, delivered at deploy time.
@@ -927,16 +925,14 @@ It is resolved away, the environment comes up, and a **warning** on its card say
 | a **value** in `secrets:` | that one environment variable is **not set**. Every other one still is |
 
 There is no exception among the four: a mistyped secret name is degraded on the same terms as a
-mistyped profile. The reason for doing it this way is that a running environment is what makes the
-problem fixable at all — correcting the name is far harder from outside an environment that refused
-to start.
+mistyped profile.
 
 **The environment is up, but it is degraded, not fine.** A program that needed the missing variable
 still fails when you run it — then, not at startup. A substituted profile is a different image with
 different limits, not a cosmetic fallback. Read the warnings on the card before concluding the
 environment is healthy.
 
-Two things about those warnings are worth knowing:
+Two things about those warnings:
 
 - **They describe the last startup, not the file as it stands now.** Correcting the name in
   `config.yaml` does not clear the warning, and neither does the catalog gaining the key: the

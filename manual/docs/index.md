@@ -35,8 +35,7 @@ An environment is configured from files in the repository, not from a control pa
 
 ## What this manual covers
 
-The navigation on the left is the complete list of what exists today. As the manual fills in, it is
-organised as:
+The navigation on the left is the complete list of what exists today. It is organised as:
 
 - **Reference** — one page per file you author (`.kubecoder/config.yaml`, `.kubecoder/project.yaml`,
   and the deployment's own `controller.yaml`) and one for the `kc` command line: every key, every

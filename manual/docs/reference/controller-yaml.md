@@ -35,7 +35,7 @@ The controller pod mounts that ConfigMap read-only and reads the file from
 `/etc/kubecoder/controller.yaml`. (The path is overridable with the `KUBECODER_CONFIG` environment
 variable, which the chart sets to that same value.)
 
-Two consequences worth having in mind:
+Two consequences:
 
 - **The chart's own `values.yaml` is the whole story** for a deployment that does not override
   `controllerConfig` in a per-stage values file. There is no second place the catalog is assembled
@@ -78,8 +78,7 @@ profile `mainContainer` and every service and toolchain `container` — includin
 would already imply it, so that the full set is greppable. Add it to any new profile, service or
 toolchain entry. Two exceptions, neither of which is a container spec you write: the
 [`images`](#images) references are image volumes, not containers, and the [`samba`](#samba) and
-[`kaniko`](#kaniko) blocks carry no container spec at all, so KubeCoder sets their pull policy in its
-own code.
+[`kaniko`](#kaniko) blocks carry no container spec at all.
 
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
 start — logging the problem and exiting — when:
@@ -108,16 +107,15 @@ Everything else — including `timezone` — is taken at face value.
 
 ## When an edit takes effect
 
-**A deploy.** That is the short answer, and it is more thorough than you might expect.
+**A deploy.** That is the short answer.
 
 The controller reads this file **once**, at process start. Nothing re-reads it: there is no reload
 signal, and [`kc env sync`](cli/kc-env-sync.md) does not touch it (sync re-reads the *repository's*
 `.kubecoder/config.yaml`, never the deployment's). So an edit reaches the controller only by
 restarting it.
 
-Deploying the chart does exactly that. The chart stamps the controller's pod template with a
-`deployment` annotation regenerated on every render, so every deploy rolls the controller pod, and
-the new pod reads the new file.
+Deploying the chart does exactly that: every deploy rolls the controller pod, and the new pod reads
+the new file.
 
 And because the controller restarted, its **boot upgrade roll** then restarts every running
 environment whose pod carries a different deployment stamp — which, after a deploy, is all of them.
@@ -490,8 +488,7 @@ Four things to know before writing one:
 - **A key the catalog does not hold drops the whole service.** Not just the variable: the
   environment comes up with no sidecar, no data directory and none of that service's ports, and a
   warning on its card names the missing key and points at the catalog. Every *other* service still
-  runs and the environment still starts. The reasoning is that a service started without one of its
-  credentials would look healthy and fail every request instead.
+  runs and the environment still starts.
 - **It is not filtered by a repository's `capabilities`.** A catalog entry is yours, so an
   environment that selects the service gets whatever keys the entry names — including
   `github-rw`, which a repository's own [`capabilities.github`](config-yaml.md#capabilitiesgithub)
@@ -708,9 +705,9 @@ builder with [`imageBuilder: true`](config-yaml.md#imagebuilder); absent, no env
 whatever its manifest says, and the `kaniko` command in those environments says so.
 
 Unlike [`samba`](#samba), the block's presence is **not** the whole switch — it says the deployment
-*can* build, and the repository's key says that environment *does*. The reason it is per-environment
-is cost: the builder is a root container on a floating tag, so an environment that never builds
-should neither host it nor pay its image-pull check on every start.
+*can* build, and the repository's key says that environment *does*. An environment that never builds
+should not turn it on: the builder is a root container on a floating tag, and it pays an image-pull
+check on every start.
 
 | Key | Meaning |
 | --- | --- |
@@ -721,8 +718,7 @@ should neither host it nor pay its image-pull check on every start.
 All three are required when the block is present, and a fourth key refuses startup. `executorFlags`
 is required rather than defaulted because it is where registry policy lives — the shipped list
 carries `--insecure-registry=registry:5000` — so a block that omitted it would compose a builder that
-silently cannot reach the registry. Keeping the flags here rather than in KubeCoder's own code is the
-point of the key: changing one is a chart edit, not a new KubeCoder release.
+silently cannot reach the registry. Changing one is a chart edit, not a new KubeCoder release.
 
 All three values are read **once, when the builder container starts**, so all three are part of the
 [restart check](../behavior/sync.md#the-twelve-changes-that-force-a-restart): editing any of them
@@ -816,7 +812,7 @@ overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment var
 Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
 reads that Secret's key set — and only its keys, never a value — each time it composes an
 environment, so a key added to the catalog is usable by the next bring-up or sync with no edit to
-this file and no controller restart. Two consequences worth knowing:
+this file and no controller restart. Two consequences:
 
 - **The catalog is declared once.** There is no list here to keep in step with it, so a name can no
   longer be admitted-but-absent or present-but-unadmitted.

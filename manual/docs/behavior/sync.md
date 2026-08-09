@@ -17,7 +17,7 @@ your commit into the checkout yourself. Sync never does that for you (see below)
 
 ## What sync does to your working tree: almost nothing
 
-This is the part operators most often assume wrongly. Sync is a **light touch**:
+Sync is a **light touch**:
 
 - It **clones a repository that your configuration declares but that is not on disk yet.** That is
   the only change it ever makes to `/work`.

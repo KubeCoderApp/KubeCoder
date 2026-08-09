@@ -37,7 +37,7 @@ Using another shell? Ask `kc` for its script instead: `kc completion zsh`, `kc c
 | `--output ` on any command that takes it | `human`, `json` |
 | `kc env sync --mode ` | `safe-sync`, `partial-sync`, `full-sync` |
 
-Four of those are worth a sentence each:
+Four of those:
 
 - **Session names are filtered to the verb you typed.** `kc session attach` never offers a headless
   session, because it could not attach to one; `kc session send` and `kc session interrupt` never

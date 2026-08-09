@@ -119,7 +119,7 @@ as errors.
 | `get_session_log` | the condensed activity log, whole or the first/last N lines |
 | `interrupt_session` | stop the in-flight turn; the session stays alive |
 
-Conventions worth knowing before writing a session client:
+Conventions for writing a session client:
 
 - **The `session_id` is the session's name** — `claude`, `claude-2` — the same stable handle every
   `kc session` verb takes. It is *not* Claude's own conversation id.
@@ -248,10 +248,10 @@ card — see [messages the bot sends on its own](telegram.md#messages-the-bot-se
 the right tool for "this long job finished" and "I am blocked and need you", and the wrong one for
 routine progress.
 
-Two failure modes worth knowing, because they are reported back to the agent rather than swallowed:
-an empty message is refused and nothing is sent, and a notification nobody took — nothing was
-listening, or what was listening had fallen too far behind to accept it — is refused with an
-explicit *retry* rather than silently dropped.
+Two failure modes are reported back to the agent rather than swallowed: an empty message is refused
+and nothing is sent, and a notification nobody took — nothing was listening, or what was listening
+had fallen too far behind to accept it — is refused with an explicit *retry* rather than silently
+dropped.
 
 **`clear` starts the calling session's conversation over**, in the same folder, under the same name.
 It only works for a session that can identify itself, which every KubeCoder-launched session can, and

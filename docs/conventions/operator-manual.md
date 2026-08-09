@@ -70,6 +70,29 @@ pathlib globs, so the single `*.md` entry crosses `/` and matches every page at 
 that way. A page not matched by a pattern is absent from both files **silently**: the globs feed only
 this plugin, so the page's HTML still builds and ships and `--strict` stays green.
 
+## What does not belong on a page
+
+The manual restates freely, but it is written for someone *using* KubeCoder, and five kinds of
+sentence fail that reader:
+
+- **Throat-clearing lead-ins.** "Two consequences worth knowing:", "it is worth being exact",
+  "worth reading rather than skimming past". Name the thing and move on — the sentence after the
+  hedge is the content, and the hedge itself instructs nobody.
+- **Implementation rationale.** *Why* the design is as it is, and mechanics the reader cannot
+  observe or act on: locks, caches, in-memory bookkeeping, internal call paths, function and class
+  names. State what happens and what it means for the reader. A *why* clause earns its place only
+  when it changes what the reader should do.
+- **Change narration.** "used to", "any more", "still exists", "is now the only place". A page
+  states current behaviour; what it replaced belongs in git.
+- **`DNNN` citations.** Decision ids are anchors into `docs/`, a different scope with a different
+  reader. None has ever appeared here — keep it that way.
+- **Justification figures.** Benchmark percentages, sample sizes, measurement results cited to
+  defend a design. Every number on a page should be an operative spec the reader acts on — a
+  timeout, a byte limit, a port count.
+
+What is **not** a defect: restating something another page already says. That is the standalone
+rule working, not duplication to clean up.
+
 ## The maintenance rule
 
 **A slice that changes user-visible behaviour updates the manual page that covers it, in the same

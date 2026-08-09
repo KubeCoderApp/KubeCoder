@@ -139,8 +139,8 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
   for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there
   is an error on that list saying why; the status no longer turns up with nothing behind it.
-- a **warning** is everything else. The environment is *running*, and there is something about it
-  worth knowing: leftover repository copies sitting on disk (when an environment *starts* with
+- a **warning** is everything else. The environment is *running*, but something about it is not
+  right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a pod that
   restarted without being asked to — an out-of-memory kill, say — or a name in
@@ -150,11 +150,11 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   all](../reference/config-yaml.md#a-service-dropped-by-the-deployment). Warnings show on a running
   environment, which is the point of having them: the status alone would not.
 
-  That last kind is worth reading rather than skimming past. "Running" is not the same as "doing
-  what you asked for": an environment that came up without a secret, on a substituted profile, or
-  minus a service is running *degraded*, and the warning is the only thing that says so.
+  "Running" is not the same as "doing what you asked for": an environment that came up without a
+  secret, on a substituted profile, or minus a service is running *degraded*, and the warning is
+  the only thing that says so.
 
-Three warnings are worth naming outright, because each one asks something specific of you:
+Three warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — `.kubecoder/config.yaml` is there on disk, but
   KubeCoder cannot read it, so the environment is reported with **no services and no ports** until

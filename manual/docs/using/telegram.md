@@ -109,10 +109,10 @@ There is **no Refresh button on the card** — the only one in the bot is on the
 list. A card keeps itself current for the things it watches, but not for everything on it — a
 rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md), or
 [automation](automation.md)) leaves the old name sitting there. Re-open the environment from
-**Envs** to render it fresh. And because the bot tracks which message is an
-environment's card **in memory**, a bot restart loses that tracking: the next thing that happens to the environment arrives as a *new* card
-lower down the chat, and the one in your scrollback stops updating. The bottom-most card for an
-environment is always the live one.
+**Envs** to render it fresh. And a bot restart loses track of which message is an environment's
+card: the next thing that happens to the environment arrives as a *new* card lower down the chat,
+and the one in your scrollback stops updating. The bottom-most card for an environment is always the
+live one.
 
 ## The controls on the card
 
@@ -291,8 +291,6 @@ line with its buttons removed, so the history stays readable and only the live s
 on it.
 
 ## What the bot does not do
-
-Worth knowing before you go looking for it:
 
 - **There is no conversation with the agent here.** The bot manages sessions — list, start, stop,
   clear — and shows you no transcript, no thinking, no tool use and no output. A session's

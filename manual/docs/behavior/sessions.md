@@ -144,14 +144,13 @@ recently active session in the **whole environment**. Bare `kc session` opens on
 the cursor on the most recently active session in **your** directory.
 
 `←`/`→` switch tabs, `↑`/`↓` move within the selected one, **Enter** chooses, and **Esc cancels**.
-There are no *Start new session* or *Exit* rows to hunt for any more: **New** is how you start one,
-Esc is how you leave.
+**New** is how you start one, Esc is how you leave.
 
-Two things about the **Reconnect** tab are worth knowing. It spans **every folder** in the
-environment, not just the one you are standing in, so it is how you get back to a session you left in
-another repository. And it only ever offers **live** sessions — a **stopped** one never appears
-there, because nothing on that path can bring a dead session back. Stopped sessions are still in
-`kc session list`, which hides nothing; that is where to look for one.
+Two things about the **Reconnect** tab. It spans **every folder** in the environment, not just the
+one you are standing in, so it is how you get back to a session you left in another repository. And
+it only ever offers **live** sessions — a **stopped** one never appears there, because nothing on
+that path can bring a dead session back. Stopped sessions are still in `kc session list`, which
+hides nothing; that is where to look for one.
 
 The picker takes over the terminal while it is open and hands the screen back when it closes —
 whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing of its
@@ -209,9 +208,9 @@ does not follow this rule** — a relative path there is read from `/work`, not 
 standing. The two are spelled the same and mean different things; the headless one is covered in its
 own section below.
 
-The folder list still exists — it is the picker's **New** tab, and that is now the only place it
-appears. With no `--cwd`, the folder you are standing in is always on it: highlighted already when it
-is one of the environment's known project folders (so a single Enter launches where you are), and
+The folder list is the picker's **New** tab, and that is the only place it appears. With no `--cwd`,
+the folder you are standing in is always on it: highlighted already when it is one of the
+environment's known project folders (so a single Enter launches where you are), and
 listed as **Current folder** when it is not. Name a *different* folder with `--cwd` and the tab aims
 there instead — that folder is preselected, and shown as **Requested folder** when it is not one of
 the known ones.
@@ -224,7 +223,7 @@ folder you named with `--cwd` and are not standing in — is left alone, and so 
 **Reconnect** tab. In an environment with no known folders at all it can leave the tab empty, which
 reads `no repositories found`; the flag is never refused or quietly ignored to avoid that.
 
-Two consequences worth knowing before you hit a key there:
+Two consequences before you hit a key there:
 
 - **Esc cancels the create.** Not "launch in the current folder" — the picker closes, having started
   **nothing**. If you dismiss it and then go looking for your session, that is why there isn't one.
@@ -272,8 +271,7 @@ needs a terminal just as `--attach` does, refusing without one.
 wiring to a keybinding — in any environment, from any folder. The picker's **New** tab chooses where
 a fresh session launches and its **Reconnect** tab reaches anything already running, so the command
 does not depend on the directory it was invoked from; `--attach` then puts the result in the terminal
-that ran it. That is what retires the per-project `kc session --attach --cwd .` entries that used to
-be copied into every repository's task file: one global entry does the job of all of them.
+that ran it. One global entry does the job of all of them.
 
 **In VS Code you do not have to wire it at all.** The extension already ships it as *KubeCoder: Start
 Claude Session* on the command palette — [the KubeCoder commands](tunnel.md#the-kubecoder-commands).
@@ -417,7 +415,7 @@ attached with `kc session attach`. That is the whole of what it restores, though
 what it does: it also contributes the window-title variable, puts the environment's errors and
 warnings on a [status-bar indicator](tunnel.md#once-you-are-attached), and adds
 [the KubeCoder commands](tunnel.md#the-kubecoder-commands) to the palette. The three parts of the
-restore are worth being precise about:
+restore are:
 
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
   are the ones the environment itself brought back. If there are none, you get no panels; nothing on
