@@ -309,11 +309,16 @@ function launchedPanelIds() {
 // (docs/panel-lifecycle.md). A launched panel whose picker is still up is not a client
 // yet; reporting its pid costs nothing — the worker matches reports against tmux, which
 // is authoritative — and the heartbeat is what adopts it once it becomes one.
+//
+// Each panel's read is handed over on its own, unjoined: the host owns that thenable and
+// a panel whose process never reported may never settle it, which lib/viewers.js bounds
+// and isolates so one such panel drops out instead of silencing the whole window.
 function collectViewerPids() {
-  const panels = vscode.window.terminals.filter(
-    (terminal) => sessionNameOfTerminal(terminal) !== '' || launchIdOfTerminal(terminal) !== ''
-  );
-  return Promise.all(panels.map((terminal) => terminal.processId));
+  return vscode.window.terminals
+    .filter(
+      (terminal) => sessionNameOfTerminal(terminal) !== '' || launchIdOfTerminal(terminal) !== ''
+    )
+    .map((terminal) => terminal.processId);
 }
 
 // Report now rather than at the next heartbeat, on the two events that change the set.

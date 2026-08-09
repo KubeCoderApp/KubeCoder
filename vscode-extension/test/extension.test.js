@@ -892,6 +892,49 @@ test('the viewer reporter is wired to the worker localhost surface', async () =>
   });
 });
 
+// The production immediacy path: nothing is fired by hand here — opening the panel is
+// what makes the host announce it, which is what claims its pid inside the beat rather
+// than up to five seconds late.
+test('a panel this window opens is claimed as soon as the host announces it', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.viewerReports.length >= 1);
+    assert.deepStrictEqual(harness.worker.viewerReports[0], { pids: [] });
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    await waitFor(() => harness.worker.viewerReports.length >= 2);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [panel.pid] });
+  });
+});
+
+// A panel whose process never reported a pid leaves its read hanging forever, and the
+// window's report must go out without it: a report naming nothing claims nothing, and
+// six of those detach every panel the window has open.
+test('a panel whose pid never answers does not silence the window', async () => {
+  const sessions = {
+    status: 200,
+    body: { sessions: [runningSession('claude', '/work/repo')] },
+  };
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/repo' } }];
+  await withHarness({ sessions, workspaceFolders }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+    const live = harness.host.liveTerminals[0];
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const stuck = harness.host.liveTerminals[1];
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(stuck.pid)));
+    stuck.processId = new Promise(() => {});
+
+    const seen = harness.worker.viewerReports.length;
+    harness.host.openTerminal(stuck);
+    // Bounded by the reporter's own 1500ms read timeout, which is the wiring under test.
+    await waitFor(() => harness.worker.viewerReports.length > seen, 5000);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [live.pid] });
+  });
+});
+
 test('a report claims both kinds of panel, and a closed panel drops out of the next', async () => {
   const sessions = {
     status: 200,
@@ -908,6 +951,9 @@ test('a report claims both kinds of panel, and a closed panel drops out of the n
     // leave it unclaimed, and an unclaimed client is one the reaper never heals.
     await harness.host.runCommand('kubecoder.startSession');
     const launched = harness.host.liveTerminals[1];
+    // Drain the report the host's own open announcement provoked, so the assertions
+    // below read the report the fired event produced and not one still in flight.
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(launched.pid)));
 
     // A terminal this extension did not create carries neither identity, so the
     // operator's own shell is never claimed as a viewer.
@@ -934,6 +980,7 @@ test('a panel whose process has not started yet is left out of the report', asyn
 
     await harness.host.runCommand('kubecoder.startSession');
     const panel = harness.host.liveTerminals[0];
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(panel.pid)));
     // Terminal.processId resolves to undefined until the panel has a process; there is
     // no pid to claim yet, and the heartbeat is what adopts the panel once there is.
     panel.processId = Promise.resolve(undefined);
@@ -952,7 +999,7 @@ test('teardown stops the heartbeat and unsubscribes the terminal events', async 
 
     await harness.host.runCommand('kubecoder.startSession');
     const panel = harness.host.liveTerminals[0];
-    await waitFor(() => harness.worker.viewerReports.length >= 1);
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(panel.pid)));
 
     harness.disposeExtension();
     const reportsAtTeardown = harness.worker.viewerReports.length;

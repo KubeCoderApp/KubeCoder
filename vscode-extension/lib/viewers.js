@@ -17,12 +17,17 @@
 // session from tmux, which is authoritative.
 //
 // It never throws (EX-03/EX-08): the worker may not be serving yet, or may be an older
-// build that 404s the route. Every failure path logs its cause once and the heartbeat
-// keeps running.
+// build that 404s the route. Every failure names its cause once — those two conditions
+// persist, so a cause that repeats across heartbeats is not logged again until it
+// changes — and the heartbeat keeps running.
 
 const http = require('node:http');
 
 const DEFAULT_TIMEOUT_MS = 1500;
+
+function timeoutOf(options) {
+  return options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+}
 
 // The ruled heartbeat: six reports missed before the worker's 30s grace window elapses,
 // which is well past any event-loop stall and still stops a session falsely reporting
@@ -48,6 +53,32 @@ function describe(err) {
   return err && err.message ? err.message : String(err);
 }
 
+// The marker for a panel that would not give its pid up. `Terminal.processId` is
+// host-owned and may reject or never settle at all — a panel whose process failed to
+// launch — so each panel is read on its own and under the same bound as the HTTP leg.
+// One panel that cannot answer must never discard the pids that did: a report naming
+// nothing claims nothing, and six such heartbeats are what the worker detaches every
+// claimed client in this window on.
+const UNREADABLE = Symbol('unreadable panel pid');
+
+function readPid(read, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+
+    function finish(value) {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    }
+
+    const timer = setTimeout(() => finish(UNREADABLE), timeoutMs);
+    Promise.resolve(read).then(finish, () => finish(UNREADABLE));
+  });
+}
+
 // One report. Resolves with the failure cause, or null on the worker's 204 — the caller
 // logs, so this stays a pure statement of what happened. It NEVER rejects.
 //
@@ -62,8 +93,7 @@ function postViewers(options, pids) {
   const host = (options && options.host) || '127.0.0.1';
   const port = (options && options.port) || 44556;
   const path = (options && options.path) || '/local/viewers';
-  const timeoutMs =
-    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const timeoutMs = timeoutOf(options);
   const body = JSON.stringify({ pids });
 
   return new Promise((resolve) => {
@@ -117,8 +147,8 @@ function postViewers(options, pids) {
   });
 }
 
-// startViewerReporter begins the heartbeat and returns { report, stop }. `collect()` is
-// the caller's read of the pids this window is showing — a thenable, because
+// startViewerReporter begins the heartbeat and returns { report, stop }. `collect()`
+// yields the caller's panels as ONE PID READ EACH — thenables, because
 // `Terminal.processId` is one — and it is re-run per report, so nothing here caches a
 // panel set that a close event has already retired.
 //
@@ -129,8 +159,23 @@ function startViewerReporter(options) {
   const collect = options && options.collect;
   const intervalMs =
     options && typeof options.intervalMs === 'number' ? options.intervalMs : DEFAULT_INTERVAL_MS;
+  const timeoutMs = timeoutOf(options);
 
   let stopped = false;
+  // The cause last warned. A clean report clears it, so a cause that returns is named
+  // again; one that simply persists is not repeated every five seconds for the life of
+  // the window.
+  let warned = null;
+
+  function note(reason) {
+    if (reason === warned) {
+      return;
+    }
+    warned = reason;
+    if (reason) {
+      console.warn('[kubecoder-session-restore] viewer report failed: ' + reason);
+    }
+  }
 
   function report() {
     if (stopped) {
@@ -138,18 +183,24 @@ function startViewerReporter(options) {
     }
     return Promise.resolve()
       .then(() => collect())
-      .then((processIds) => {
+      .then((reads) => Promise.all(Array.from(reads || [], (read) => readPid(read, timeoutMs))))
+      .then((values) => {
         if (stopped) {
           return null;
         }
-        return postViewers(options, viewerPids(processIds));
+        const unreadable = values.filter((value) => value === UNREADABLE).length;
+        const dropped =
+          unreadable === 0
+            ? null
+            : 'left ' +
+              unreadable +
+              ' of ' +
+              values.length +
+              ' panels unclaimed: pid read did not answer';
+        return postViewers(options, viewerPids(values)).then((failure) => failure || dropped);
       })
       .catch((err) => 'panel read failed: ' + describe(err))
-      .then((reason) => {
-        if (reason) {
-          console.warn('[kubecoder-session-restore] viewer report failed: ' + reason);
-        }
-      });
+      .then(note);
   }
 
   const timer = setInterval(report, intervalMs);

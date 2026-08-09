@@ -213,24 +213,33 @@ test('stop() halts the heartbeat and makes a later report a no-op', async () => 
   }
 });
 
-// The worker is not serving yet (or is an older build with no such route):
-// the cause is named once and the heartbeat carries on.
-test('a refused connection names its cause and does not stop the heartbeat', async () => {
+// The worker is not serving yet (or is an older build with no such route): the cause is
+// named ONCE, not once per heartbeat — both conditions persist for the life of the
+// window, and a beat that logged each one would be ~17k lines a day.
+test('a refused connection names its cause once and does not stop the heartbeat', async () => {
   // Bind then close to obtain a port that is now free, so the connect is refused.
   const dead = await startServer(() => {});
   const deadPort = dead.port;
   await dead.close();
 
   const warn = captureWarn();
+  let collects = 0;
   const reporter = startViewerReporter({
     host: '127.0.0.1',
     port: deadPort,
     intervalMs: 20,
-    collect: () => Promise.resolve([4102]),
+    collect: () => {
+      collects++;
+      return Promise.resolve([4102]);
+    },
   });
   try {
-    await waitFor(() => warn.lines.length >= 2);
+    // The re-collect is what proves the heartbeat survived the failure, since the
+    // silence after the first warn is now the expected shape.
+    await waitFor(() => collects >= 4);
+    await waitFor(() => warn.lines.length >= 1);
     assert.match(warn.lines[0], /viewer report failed: request error: /);
+    assert.strictEqual(warn.lines.length, 1);
   } finally {
     reporter.stop();
     warn.restore();
@@ -288,9 +297,11 @@ test('a stalled worker times out and names the timeout', async () => {
   }
 });
 
-// The pid read is the caller's, over a host API: a failure there is named and
-// posts nothing, and the next tick tries again.
-test('a failing pid read posts nothing, names the cause and survives', async () => {
+// The panel read itself is the caller's, over a host API: a collect() that fails
+// outright is named and posts nothing, and the next tick tries again. A clean report in
+// between clears the memo, so the same cause returning is named again rather than
+// swallowed by the once-per-cause rule.
+test('a failing collect posts nothing, names the cause and survives', async () => {
   const reports = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
@@ -308,6 +319,61 @@ test('a failing pid read posts nothing, names the cause and survives', async () 
     fail = false;
     await waitFor(() => reports.length >= 1);
     assert.deepStrictEqual(reports[0], { pids: [4102] });
+    fail = true;
+    await waitFor(() => warn.lines.length >= 2);
+    assert.match(warn.lines[1], /viewer report failed: panel read failed: host went away/);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// One panel that cannot answer must not take the window's other pids down with it: the
+// report used to be a single Promise.all over the host's thenables, so a panel whose
+// process never reported a pid — a launch that failed — posted NOTHING at all, and six
+// such heartbeats are a reap of every live panel in the window.
+test('a panel whose pid never answers drops out; the rest of the window still reports', async () => {
+  const reports = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  const reporter = startViewerReporter({
+    host: '127.0.0.1',
+    port: srv.port,
+    timeoutMs: 30,
+    intervalMs: 60000,
+    collect: () => [Promise.resolve(4102), new Promise(() => {})],
+  });
+  try {
+    await waitFor(() => reports.length >= 1);
+    assert.deepStrictEqual(reports[0], { pids: [4102] });
+    // And the silence is not total: the operator meeting a reaped panel can see that a
+    // pid read is what went missing.
+    await waitFor(() => warn.lines.length >= 1);
+    assert.match(warn.lines[0], /left 1 of 2 panels unclaimed: pid read did not answer/);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// Same isolation for the read that fails fast rather than hanging.
+test('a panel whose pid read rejects drops out of the report', async () => {
+  const reports = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  const reporter = startViewerReporter({
+    host: '127.0.0.1',
+    port: srv.port,
+    intervalMs: 60000,
+    collect: () => [Promise.reject(new Error('no process')), Promise.resolve(4103)],
+  });
+  try {
+    await waitFor(() => reports.length >= 1);
+    assert.deepStrictEqual(reports[0], { pids: [4103] });
+    await waitFor(() => warn.lines.length >= 1);
+    assert.match(warn.lines[0], /left 1 of 2 panels unclaimed/);
   } finally {
     reporter.stop();
     warn.restore();

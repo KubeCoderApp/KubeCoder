@@ -286,6 +286,10 @@ function createFakeVscode() {
       createTerminal(options) {
         const terminal = createTerminal(options, host.nextTerminalPid++);
         host.terminals.push(terminal);
+        // The host announces every terminal, "either through the createTerminal API or
+        // commands" (@types/vscode onDidOpenTerminal), so a panel this extension opens
+        // reaches the open handlers exactly as the operator's own shell does.
+        host.openTerminal(terminal);
         return terminal;
       },
       onDidOpenTerminal(handler) {
