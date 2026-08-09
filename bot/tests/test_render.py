@@ -1240,6 +1240,46 @@ def test_issues_notification_stays_under_the_message_limit() -> None:
     assert len(render.issues_notification(env).text) < 4096
 
 
+# --- the involuntary-restart broadcast --------------------------------------------------
+
+
+def test_restart_notification_states_the_reason_with_one_open_button() -> None:
+    msg = render.restart_notification(restarted_env("e-1", reason="OOMKilled", exit_code=137))
+    # the label + the controller's own reason wording, no curation of the k8s token
+    assert msg.text == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
+    # exactly ONE control: the env-detail nav agent_notification already ships (BT-06)
+    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
+    assert _flat_text(msg) == ["Open"]
+
+
+def test_restart_notification_omits_an_absent_exit_code() -> None:
+    # An involuntary termination need not report an exit code — the reason renders alone rather
+    # than with an empty "(exit )".
+    msg = render.restart_notification(restarted_env("e-1", reason="Evicted", exit_code=None))
+    assert msg.text == "<b>e-1</b>\nRestarted: Evicted"
+
+
+def test_restart_notification_without_a_reason_still_renders() -> None:
+    # The controller emits `restarted` only for a pod reporting a reason, but the bot renders what
+    # arrives: a snapshot with no pod at all (a stopped env) must not raise — it states the event.
+    env = make_env("e-1", status=EnvStatus.running, name="My Env")
+    assert env.pod is None
+    msg = render.restart_notification(env)
+    assert msg.text == "<b>My Env</b>\nRestarted"
+    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
+
+
+def test_restart_notification_escapes_and_clamps_the_reason() -> None:
+    # The reason is producer-authored prose off the wire like any other: escaped, and bounded so a
+    # pathological value cannot produce an unsendable message.
+    assert "Restarted: &lt;b&gt;boom" in render.restart_notification(
+        restarted_env("e-1", reason="<b>boom", exit_code=None)
+    ).text
+    long = render.restart_notification(restarted_env("e-1", reason="R" * 5000, exit_code=137))
+    assert len(long.text) < 4096
+    assert long.text.endswith("… (exit 137)")
+
+
 def test_sync_views_head_with_label() -> None:  # TS-02-07
     result = make_sync_result(repos=[synced_repo("DesignAssistant")])
     assert "My Env" in render.sync_result_view("e-1", "My Env", result).text

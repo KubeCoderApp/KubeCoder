@@ -52,6 +52,7 @@ from .conftest import (
     repo_cleanup_conflict_error,
     repo_item,
     restart_required_error,
+    restarted_env,
     scored,
     synced_repo,
 )
@@ -2362,10 +2363,11 @@ _SILENT_BROADCASTS = [
 def test_card_broadcast_is_silent(controller, event_type, status) -> None:  # TS-05-01
     async def body(d) -> None:
         await d.event(event(event_type, make_env("e-1", status=status)))
-        assert d.rec.of("sendMessage")  # it broadcast (untracked env) — never vacuously silent
-        for p in d.rec.of("sendMessage"):
-            # exact True — a routine event broadcast disables notifications
-            assert p["disable_notification"] is True
+        sends = d.rec.of("sendMessage")
+        assert sends  # it broadcast (untracked env) — never vacuously silent
+        # The card is the FIRST send: `restarted` posts its standalone restart broadcast after it,
+        # and that message is loud by ruling (see below) — it is not the card.
+        assert sends[0]["disable_notification"] is True  # exact True — the card disables it
 
     drive(controller, body)
 
@@ -2396,6 +2398,20 @@ def test_agent_notification_broadcast_is_loud(controller) -> None:  # TS-05-03
         assert sends
         for p in sends:
             assert not p.get("disable_notification")  # LOUD: falsy-or-absent
+
+    drive(controller, body)
+
+
+def test_restart_broadcast_is_loud(controller) -> None:
+    # The transient restart message pages: it exists so the operator learns of the restart when it
+    # happens, which a silent send (or the card's in-place edit) would not do. Select on the text
+    # rather than the position so the card can never satisfy it.
+    async def body(d) -> None:
+        await d.event(event(EventType.restarted, restarted_env("e-1")))
+        wanted = "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
+        broadcast = [s for s in d.rec.of("sendMessage") if s["text"] == wanted]
+        assert len(broadcast) == 1
+        assert not broadcast[0].get("disable_notification")  # LOUD: falsy-or-absent
 
     drive(controller, body)
 

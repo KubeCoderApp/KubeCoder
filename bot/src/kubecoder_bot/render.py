@@ -1097,17 +1097,53 @@ def issues_notification(env: Environment) -> RenderedMessage:
     only route to what is wrong and what to do about it.
 
     It carries **one** control, the env-level bulk **Clean up** (:data:`CB_CLEANUP`), and only
-    while ``cleanup_pending`` — so the post-cleanup re-render is a terminal, button-less line.
-    There is deliberately **no env-nav button**: this message is a fresh, UNTRACKED broadcast, and
-    a :data:`CB_ENV` control on it would re-track the env-detail card onto the notification and
-    orphan the real one. That hazard is the reason the retired dead-weight tree carried its own
-    verbs, and it outlives the tree that implemented it."""
+    while ``cleanup_pending`` — so the post-cleanup re-render is a terminal, button-less line. The
+    env id rides inline in that control's callback data, so — unlike the per-copy tree it replaces
+    — nothing is stashed per chat for a tap to resolve, and a stale tap is safe by construction
+    rather than by a token lookup. There is deliberately **no env-nav button**: this message is a
+    fresh, UNTRACKED broadcast, and a :data:`CB_ENV` control on it would re-track the env-detail
+    card onto the notification and orphan the real one. That hazard is the reason the retired
+    dead-weight tree carried its own verbs, and it outlives the tree that implemented it."""
     lines = [f"<b>{esc(display_label(env))}</b>"]
     lines.extend(_issues_section(env.issues) or [_NO_ISSUES_LINE])
     rows: list[list[InlineKeyboardButton]] = []
     if env.cleanup_pending:
         rows.append([button("Clean up", cb(CB_CLEANUP, env.env_id))])
     return RenderedMessage("\n".join(lines), rows)
+
+
+# --- the involuntary-restart broadcast --------------------------------------------------
+
+# The one free string on the restart broadcast. `PodInfo.restart_reason` is a raw Kubernetes token
+# in practice (OOMKilled/Evicted/Error), but the contract bounds neither its length nor its
+# content, so it is clamped like every other producer-authored string off the wire.
+_RESTART_BROADCAST_BUDGET = 200
+
+
+def restart_notification(env: Environment) -> RenderedMessage:
+    """The standalone involuntary-restart broadcast (``events.py``): a pod restart is a
+    **transient** fact, so it arrives as its own message and clears itself by being one, rather
+    than sitting on the card until something restarts the env.
+
+    The shape is :func:`agent_notification`'s — the env's display label, one line, one ``Open``
+    control (:data:`CB_ENV`, BT-06) routing to that env's detail. The line states the reason as the
+    controller reports it (``Restarted: {reason} (exit {code})``, the exit code appended only when
+    the pod reported one — an involuntary termination need not carry one); the Kubernetes tokens
+    get no curation here.
+
+    The controller emits ``environment.restarted`` only for a pod that reports a reason, but
+    neither field is bounded by the contract and a stopped env carries no ``pod`` at all, so a
+    snapshot without one still renders — as the bare ``Restarted`` line."""
+    pod = env.pod
+    line = "Restarted"
+    if pod is not None and pod.restart_reason:
+        line += f": {_clamp_escaped(pod.restart_reason, _RESTART_BROADCAST_BUDGET, keep_end=False)}"
+        if pod.restart_exit_code is not None:
+            line += f" (exit {pod.restart_exit_code})"
+    return RenderedMessage(
+        f"<b>{esc(display_label(env))}</b>\n{line}",
+        [[button("Open", cb(CB_ENV, env.env_id))]],
+    )
 
 
 # --- code-tunnel ------------------------------------------------------------------------

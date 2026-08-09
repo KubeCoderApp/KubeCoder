@@ -128,7 +128,13 @@ class EventRenderer:
         # broadcast — distinct from the detail card edited above — carrying the env's issues and the
         # one Clean up control. Nothing pending → no notification.
         if envelope.type == EventType.started and env.cleanup_pending:
-            await self._broadcast_issues(env)
+            await self._broadcast_fresh(render.issues_notification(env))
+        # An involuntary restart is a TRANSIENT fact: the card above says only that it happened and
+        # keeps saying it until the next re-render, so the reason goes out as its own message, which
+        # is gone from the operator's attention once read. Unconditional on the type — the card is
+        # the lifecycle snapshot, this is the event.
+        elif envelope.type == EventType.restarted:
+            await self._broadcast_fresh(render.restart_notification(env))
 
     async def _render_event(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
@@ -183,20 +189,19 @@ class EventRenderer:
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 
-    async def _broadcast_issues(self, env) -> None:
-        """Post the issues notification (D165) *fresh + untracked* to every allow-listed chat.
+    async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
+        """Post a standalone message *fresh + untracked* to every allow-listed chat — the path both
+        the issues notification (D165) and the restart broadcast take.
 
-        It stays untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking
-        this message would re-point the env's later lifecycle edits at it and orphan the real detail
-        card. Its one Clean up control carries the env id inline, so — unlike the per-copy tree it
-        replaces — nothing has to be stashed per chat for a tap to resolve, and a stale tap is safe
-        by construction rather than by a token lookup.
+        Untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking one of
+        these would re-point the env's later lifecycle edits at it and orphan the real detail card.
 
         Reuses ``send_or_edit``'s fresh send with the same per-chat error isolation as the
-        lifecycle broadcast, never consulting or updating the env's tracked detail snapshot. A
-        bot-rendered message is already escaped + budgeted, so there is no degrade path here —
-        ``agent.notification`` takes its own degrade-aware :meth:`_broadcast_notification`."""
-        rendered = render.issues_notification(env)
+        lifecycle broadcast, never consulting or updating the env's tracked detail snapshot, and
+        **loud** — a standalone message exists because the operator should see it now, where the
+        card path is silent for everything but ``environment.error``. A bot-rendered message is
+        already escaped + budgeted, so there is no degrade path here — ``agent.notification`` takes
+        its own degrade-aware :meth:`_broadcast_notification`."""
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)

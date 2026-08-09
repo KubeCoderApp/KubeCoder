@@ -77,8 +77,8 @@ def test_malformed_body_is_400(controller) -> None:
 
 
 def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  # BT-01
-    # Never-seen env → broadcast to the allow-listed chat, naming the env + stating the reason
-    # with the distinct "Restarted" header word.
+    # Never-seen env → the card broadcasts to the allow-listed chat with the distinct "Restarted"
+    # header word, and the standalone restart message follows it in the same chat.
     env = restarted_env("e-1", reason="OOMKilled", exit_code=137)
     body = event(EventType.restarted, env).model_dump(by_alias=True, mode="json")
     context, rec = make_sink_context(controller)
@@ -86,7 +86,7 @@ def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  
         resp = client.post("/callbacks", json=body, headers=_HEADERS)
     assert resp.status_code == 200
     sends = rec.of("sendMessage")
-    assert [p["chat_id"] for p in sends] == [CHAT_ID]
+    assert [p["chat_id"] for p in sends] == [CHAT_ID, CHAT_ID]
     text = sends[0]["text"]
     assert "Restarted" in text  # distinct header word
     assert "e-1" in text  # names the env
@@ -95,22 +95,27 @@ def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  
     # and no per-event ♻️ glyph is introduced.
     assert render._STATUS_EMOJI[EnvStatus.running] in text
     assert "♻️" not in text
+    assert sends[1]["text"] == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
 
 
-def test_restarted_event_edits_tracked_message_in_place(controller) -> None:  # BT-01
-    # Tracked env → edit the tracked message (no broadcast), still naming the env + reason.
+def test_restarted_event_edits_the_card_and_still_broadcasts_the_reason(controller) -> None:
+    # Tracked env → the card is edited in place, and the restart still reaches the operator as its
+    # own fresh message: the transient fact is the point of the second send (R3).
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 88)
         await d.event(event(EventType.restarted, restarted_env("e-1", reason="Evicted",
                                                                exit_code=None)))
-        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
         edits = d.rec.of("editMessageText")
         assert edits[-1]["message_id"] == 88
-        text = d.rec.last_text()
+        text = edits[-1]["text"]
         assert "Restarted" in text  # distinct header word
         assert "e-1" in text  # names the env
-        assert "<b>Warning:</b> Pod restarted — Evicted" in text  # states the reason (D165)
-        assert "(exit" not in text  # exit code omitted cleanly when absent
+        sends = d.rec.of("sendMessage")
+        assert [p["text"] for p in sends] == ["<b>e-1</b>\nRestarted: Evicted"]
+        assert "(exit" not in sends[0]["text"]  # exit code omitted cleanly when absent
+        # the broadcast is UNTRACKED — the env's card is still the only message lifecycle edits
+        # follow, so the next event does not overwrite this one
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 88)]
 
     drive(controller, body)
 

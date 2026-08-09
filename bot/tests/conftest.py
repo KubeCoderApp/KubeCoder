@@ -447,16 +447,26 @@ def restarted_env(
     reason: str = "OOMKilled",
     exit_code: int | None = 137,
 ) -> Environment:
-    """A running env carrying the involuntary-restart warning (slice 007, folded into the issue
-    channel by D165). Mirrors the controller's producer exactly (``store.py``'s ``_RESTART_TITLE``
-    and its ``{reason} (exit {code})`` detail, the exit code appended only when there is one), and
-    the entry is re-derived per read, so it carries no ``time``."""
+    """A running env that has just restarted involuntarily, as the controller projects it: the
+    reason and exit code on ``PodInfo`` (the structured fields the restart broadcast reads) AND the
+    warning entry the store still derives from the same live pod. The entry mirrors the producer
+    exactly (``store.py``'s ``_RESTART_TITLE`` and its ``{reason} (exit {code})`` detail, the exit
+    code appended only when there is one) and is re-derived per read, so it carries no ``time``."""
     detail = f"{reason} (exit {exit_code})" if exit_code is not None else reason
     return make_env(
         env_id,
         status=EnvStatus.running,
         issues=[env_issue(IssueSeverity.warning, "Pod restarted", detail)],
-    ).model_copy(update={"pod": PodInfo(phase="Running", ready=True)})
+    ).model_copy(
+        update={
+            "pod": PodInfo(
+                phase="Running",
+                ready=True,
+                restart_reason=reason,
+                restart_exit_code=exit_code,
+            )
+        }
+    )
 
 
 def failed_setup_env(
