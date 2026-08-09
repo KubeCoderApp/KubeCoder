@@ -146,6 +146,88 @@ func TestHubShutdownBroadcastIdempotent(t *testing.T) {
 	}
 }
 
+// fill enqueues into ch until its buffer is full, so the next Forward must drop for it. It sends
+// zero values directly rather than through the hub, leaving the hub's own bookkeeping untouched.
+func fill(t *testing.T, ch chan contracts.AgentNotificationForward) {
+	t.Helper()
+	for {
+		select {
+		case ch <- contracts.AgentNotificationForward{}:
+		default:
+			return
+		}
+	}
+}
+
+// V02: Forward returns the number of subscribers that enqueued the value — zero with none
+// connected, and one per subscriber that took it.
+func TestForwardReturnsEnqueuedCount(t *testing.T) {
+	h := New()
+	if n := h.Forward(sampleForward()); n != 0 {
+		t.Errorf("Forward with no subscriber = %d, want 0", n)
+	}
+
+	a := h.Subscribe()
+	defer h.Unsubscribe(a)
+	if n := h.Forward(sampleForward()); n != 1 {
+		t.Errorf("Forward with one subscriber = %d, want 1", n)
+	}
+
+	b := h.Subscribe()
+	defer h.Unsubscribe(b)
+	if n := h.Forward(sampleForward()); n != 2 {
+		t.Errorf("Forward with two subscribers = %d, want 2", n)
+	}
+}
+
+// V01/V05: a connected subscriber whose buffer is full takes nothing, so Forward returns 0 even
+// though SubscriberCount is 1 — the drop route that used to read as a delivery. Delivery itself is
+// unchanged: the send stays non-blocking, so Forward still returns promptly.
+func TestForwardFullSubscriberCountsZero(t *testing.T) {
+	h := New()
+	sub := h.Subscribe()
+	defer h.Unsubscribe(sub)
+	fill(t, sub)
+
+	done := make(chan int, 1)
+	go func() { done <- h.Forward(sampleForward()) }()
+	select {
+	case n := <-done:
+		if n != 0 {
+			t.Errorf("Forward into a full subscriber = %d, want 0", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Forward blocked on a full subscriber")
+	}
+	if h.SubscriberCount() != 1 {
+		t.Errorf("SubscriberCount = %d, want 1 — the subscriber is connected, it just took nothing", h.SubscriberCount())
+	}
+}
+
+// V01: a mixed fan-out counts only the takers — one full subscriber and one with room yields 1, and
+// the one with room receives the value.
+func TestForwardMixedFanOutCountsTakers(t *testing.T) {
+	h := New()
+	full := h.Subscribe()
+	open := h.Subscribe()
+	defer h.Unsubscribe(full)
+	defer h.Unsubscribe(open)
+	fill(t, full)
+
+	f := sampleForward()
+	if n := h.Forward(f); n != 1 {
+		t.Errorf("Forward across one full and one open subscriber = %d, want 1", n)
+	}
+	select {
+	case got := <-open:
+		if got.Kind != f.Kind {
+			t.Errorf("open subscriber got kind %q, want %q", got.Kind, f.Kind)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the subscriber with room received nothing")
+	}
+}
+
 // TS-04-05: concurrent Subscribe/Unsubscribe/Forward is race-clean (run under -race).
 func TestHubConcurrentRaceClean(t *testing.T) {
 	h := New()

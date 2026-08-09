@@ -216,6 +216,63 @@ func TestNotificationUndeliveredNoSubscriber(t *testing.T) {
 	}
 }
 
+// fillSubscriber enqueues into ch until its buffer is full, so the next fan-out must drop for it.
+// It writes straight to the channel rather than through the fake, leaving the recorded Forwards
+// (and so the "the forward was still attempted" assertions) untouched.
+func fillSubscriber(t *testing.T, ch chan contracts.AgentNotificationForward) {
+	t.Helper()
+	for {
+		select {
+		case ch <- contracts.AgentNotificationForward{}:
+		default:
+			return
+		}
+	}
+}
+
+// V01/V03: a LONE subscriber whose buffer is full is undelivered too — notification returns the
+// same honest "…retry" tool error as no subscriber at all, because the answer is the fan-out's own
+// count and not a subscriber-count read that a connected-but-full subscriber satisfies. The forward
+// is still attempted best-effort.
+func TestNotificationUndeliveredFullSubscriberBuffer(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	fillSubscriber(t, fn.Subscribe())
+	cs := connect(t, rt, nil)
+
+	res := callTool(t, cs, "notification", map[string]any{"message": "into a full buffer"})
+	if !res.IsError {
+		t.Fatalf("notification into a full subscriber buffer returned success, want IsError (undelivered)")
+	}
+	if !strings.Contains(resultText(res), "retry") {
+		t.Errorf("undelivered result should tell the agent to retry: %q", resultText(res))
+	}
+	if got := len(fn.ForwardsSnapshot()); got != 1 {
+		t.Errorf("forwards = %d, want 1 (forward still attempted best-effort even undelivered)", got)
+	}
+}
+
+// V01: a MIXED fan-out is a delivery — one subscriber's buffer is full, another has room, and
+// notification reports success because the value reached someone.
+func TestNotificationDeliveredMixedFanOut(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	fillSubscriber(t, fn.Subscribe())
+	open := fn.Subscribe()
+	cs := connect(t, rt, nil)
+
+	res := callTool(t, cs, "notification", map[string]any{"message": "one taker is enough"})
+	if res.IsError {
+		t.Fatalf("notification returned IsError, want success (one subscriber had room): %+v", res)
+	}
+	select {
+	case got := <-open:
+		if got.Message == nil || *got.Message != "one taker is enough" {
+			t.Errorf("subscriber with room got %+v, want the forwarded message", got)
+		}
+	default:
+		t.Error("the subscriber with room received nothing")
+	}
+}
+
 // TS-02-03: notification does not require the session header — it succeeds without it (a subscriber
 // is connected so the delivered path returns success; the point is the missing header is not an error).
 func TestNotificationDoesNotRequireSessionHeader(t *testing.T) {
@@ -312,6 +369,48 @@ func TestClearUndeliveredNoSubscriber(t *testing.T) {
 	}
 	if forwards[0].Kind != contracts.NotificationKindClear || forwards[0].SessionName == nil || *forwards[0].SessionName != "claude-2" {
 		t.Errorf("forward = %+v, want a clear carrying session claude-2", forwards[0])
+	}
+}
+
+// V01/V03: clear answers the full-buffer drop exactly as notification does — a lone subscriber that
+// takes nothing is undelivered ("…retry"), and the clear forward is still attempted.
+func TestClearUndeliveredFullSubscriberBuffer(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	fillSubscriber(t, fn.Subscribe())
+	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
+	cs := connect(t, rt, headers)
+
+	res := callTool(t, cs, "clear", map[string]any{})
+	if !res.IsError {
+		t.Fatalf("clear into a full subscriber buffer returned success, want IsError (undelivered)")
+	}
+	if !strings.Contains(resultText(res), "retry") {
+		t.Errorf("undelivered clear result should tell the agent to retry: %q", resultText(res))
+	}
+	if got := len(fn.ForwardsSnapshot()); got != 1 {
+		t.Errorf("forwards = %d, want 1 (clear forward still attempted best-effort)", got)
+	}
+}
+
+// V01: clear's mixed fan-out reports success — one full subscriber, one with room.
+func TestClearDeliveredMixedFanOut(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	fillSubscriber(t, fn.Subscribe())
+	open := fn.Subscribe()
+	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
+	cs := connect(t, rt, headers)
+
+	res := callTool(t, cs, "clear", map[string]any{})
+	if res.IsError {
+		t.Fatalf("clear returned IsError, want success (one subscriber had room): %+v", res)
+	}
+	select {
+	case got := <-open:
+		if got.SessionName == nil || *got.SessionName != "claude-2" {
+			t.Errorf("subscriber with room got %+v, want the clear carrying session claude-2", got)
+		}
+	default:
+		t.Error("the subscriber with room received nothing")
 	}
 }
 

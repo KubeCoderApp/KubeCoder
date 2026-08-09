@@ -353,9 +353,10 @@ func (f *FakeDrive) ListLocal() contracts.SessionListResponse { return f.ListLoc
 // FakeNotifier is a scripted runtime.Notifier for server/MCP/SSE tests. It records every
 // forwarded value (Forwards) and maintains an in-memory subscriber registry like the real hub:
 // Subscribe returns a buffered channel registered on the fake, Forward fans out to connected
-// subscribers with a non-blocking send (best-effort drop on a full/absent subscriber), and
-// Unsubscribe removes it. Tests inspect Forwards for the produced shapes and read a subscribed
-// channel to assert delivery. Safe for concurrent use.
+// subscribers with a non-blocking send (best-effort drop on a full/absent subscriber) and returns
+// how many took it, and Unsubscribe removes it. Its subscriber channels are buffered like the
+// hub's, so a test can fill one and drive the dropped-forward path. Tests inspect Forwards for
+// the produced shapes and read a subscribed channel to assert delivery. Safe for concurrent use.
 type FakeNotifier struct {
 	mu          sync.Mutex
 	Forwards    []contracts.AgentNotificationForward
@@ -367,16 +368,19 @@ func NewFakeNotifier() *FakeNotifier {
 	return &FakeNotifier{subscribers: map[chan contracts.AgentNotificationForward]struct{}{}}
 }
 
-func (f *FakeNotifier) Forward(v contracts.AgentNotificationForward) {
+func (f *FakeNotifier) Forward(v contracts.AgentNotificationForward) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Forwards = append(f.Forwards, v)
+	n := 0
 	for ch := range f.subscribers {
 		select {
 		case ch <- v:
+			n++
 		default:
 		}
 	}
+	return n
 }
 
 func (f *FakeNotifier) Subscribe() chan contracts.AgentNotificationForward {

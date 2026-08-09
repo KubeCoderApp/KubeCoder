@@ -6,8 +6,10 @@
 //
 // Delivery is best-effort with no buffering or replay (slice 004): Forward fans a value out
 // to every currently-connected subscriber and drops it when none is connected (or when a
-// subscriber's channel is full). The registry is mutex-guarded so Subscribe/Unsubscribe (from
-// SSE handler goroutines) and Forward (from MCP tool-handler goroutines) are safe concurrently.
+// subscriber's channel is full). It reports how many subscribers took the value, which is how
+// a producer answers honestly for a drop it cannot prevent. The registry is mutex-guarded so
+// Subscribe/Unsubscribe (from SSE handler goroutines) and Forward (from MCP tool-handler
+// goroutines) are safe concurrently.
 package notify
 
 import (
@@ -60,23 +62,30 @@ func (h *Hub) Unsubscribe(ch chan contracts.AgentNotificationForward) {
 	h.mu.Unlock()
 }
 
-// Forward fans f out to every currently-connected subscriber with a non-blocking send. With no
-// subscriber (or a full subscriber channel) the forward is dropped — there is no buffering or
-// replay, and Forward never blocks a producer (a tool call) on a slow/absent consumer.
-func (h *Hub) Forward(f contracts.AgentNotificationForward) {
+// Forward fans f out to every currently-connected subscriber with a non-blocking send and returns
+// how many of them enqueued it. With no subscriber (or a full subscriber channel) the forward is
+// dropped — there is no buffering or replay, and Forward never blocks a producer (a tool call) on
+// a slow/absent consumer — so a zero return means the value reached nobody, whichever way it was
+// dropped. Because the count comes out of the fan-out itself it cannot disagree with what actually
+// happened, the way a separate SubscriberCount read taken before or after can.
+func (h *Hub) Forward(f contracts.AgentNotificationForward) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	n := 0
 	for ch := range h.subscribers {
 		select {
 		case ch <- f:
+			n++
 		default:
 			// Best-effort: a full subscriber channel drops this forward rather than blocking.
 		}
 	}
+	return n
 }
 
 // SubscriberCount reports the number of currently-connected subscribers (for logging / the
-// LV-01 "feature works" signal).
+// LV-01 "feature works" signal). It is an OBSERVABILITY read only: a connected subscriber is not
+// proof its buffer had room, so deliverability comes from Forward's return and never from this.
 func (h *Hub) SubscriberCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

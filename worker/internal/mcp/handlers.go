@@ -38,12 +38,13 @@ func toolOK(msg string) *mcpsdk.CallToolResult {
 // local action and sends no Telegram message — the controller acts on the forward. It unmarshals
 // and validates message itself (the served schema is not auto-enforced on this path); a
 // missing/empty/whitespace-only message returns a tool error and forwards nothing. It does NOT
-// require the session header. After validation it reads whether a subscriber is connected on the
-// NOTIFY hub (SubscriberCount() > 0 at emit time — the same accepted non-atomic timing as
-// session.emitOpenSignal, though not the same rule: that one counts only subscribers whose declared
-// window accepts the signal, D103), forwards best-effort regardless, then returns toolOK when
-// delivered / toolError("…retry")
-// when the forward could not be delivered (no controller subscriber) so the agent knows to retry.
+// require the session header. After validation it forwards best-effort on the NOTIFY hub and
+// answers from the FAN-OUT'S OWN count: toolOK when some subscriber enqueued the value,
+// toolError("…retry") when none did, so the agent knows to retry. Taking the count out of the
+// fan-out rather than sampling SubscriberCount beforehand is what makes both drop routes honest —
+// a live subscriber whose buffer is full, and a subscriber that leaves between the two calls.
+// Contrast session.emitOpenSignal on the open-session hub, which reads deliverability separately
+// and by routing rule (D103).
 func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		var args notificationArgs
@@ -57,14 +58,13 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("message is required"), nil
 		}
 
-		delivered := rt.Notifier.SubscriberCount() > 0
-		rt.Notifier.Forward(contracts.AgentNotificationForward{
+		delivered := rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:   rt.Config.Env.EnvId,
 			Kind:    contracts.NotificationKindNotification,
 			Message: &message,
 		})
-		if !delivered {
-			return toolError("notification not delivered: no controller subscriber connected; retry"), nil
+		if delivered == 0 {
+			return toolError("notification not delivered: no controller subscriber took it; retry"), nil
 		}
 		return toolOK("notification forwarded"), nil
 	}
@@ -76,9 +76,9 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 // header under the shared HeaderSessionName constant (Claude expands ${KUBECODER_SESSION_NAME:-}
 // into it). The clear tool takes no arguments. A clear with no resolvable session name (header
 // absent/empty/whitespace) returns a tool error and forwards nothing — never a clear with an
-// empty target. After validation it reads whether a subscriber is connected (mirroring the
-// notification tool / emitOpenSignal), forwards best-effort regardless, then returns toolOK when
-// delivered / toolError("…retry") when no controller subscriber is connected so the agent retries.
+// empty target. After validation it forwards best-effort and answers from the fan-out's own count
+// exactly as the notification tool does: toolOK when some subscriber enqueued the clear,
+// toolError("…retry") when none did so the agent retries.
 func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		name := ""
@@ -89,14 +89,13 @@ func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("no resolvable calling session"), nil
 		}
 
-		delivered := rt.Notifier.SubscriberCount() > 0
-		rt.Notifier.Forward(contracts.AgentNotificationForward{
+		delivered := rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:       rt.Config.Env.EnvId,
 			Kind:        contracts.NotificationKindClear,
 			SessionName: &name,
 		})
-		if !delivered {
-			return toolError("clear not delivered: no controller subscriber connected; retry"), nil
+		if delivered == 0 {
+			return toolError("clear not delivered: no controller subscriber took it; retry"), nil
 		}
 		return toolOK("clear forwarded"), nil
 	}
