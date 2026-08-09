@@ -292,6 +292,10 @@ func run() error {
 	// out over the config's repo dirs for the surface-③ GET /projects + POST /projects/{verb} routes.
 	// A public field like Drive (it composes projectcli seams runtime.New does not receive).
 	rt.Projects = projects.New(cfg)
+	// The VS Code viewer-presence claim table (slice 108): which tmux client PIDs the connected
+	// windows report they are showing, fed by the localhost POST /local/viewers route. A public field
+	// like Drive and Projects. Until reports arrive it stays empty, so nothing is ever adopted.
+	rt.Viewers = session.NewViewerPresence()
 	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
 	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
 	rt.SetupStatus.SetSignal(sig)

@@ -1,0 +1,74 @@
+package session
+
+import (
+	"sort"
+	"sync"
+	"time"
+)
+
+// ViewerGrace is how long a tmux client a VS Code window once claimed may go unclaimed before it
+// counts as abandoned: six missed heartbeats from the extension's 5 s reporter, well past any GC
+// pause or event-loop stall, and short enough that a session stops falsely reporting Connected
+// within half a minute of a real disconnect. A fixed constant, deliberately not a config key —
+// nothing here needs per-env tuning.
+const ViewerGrace = 30 * time.Second
+
+// ViewerPresence is the claim table behind the phantom-attach reaper: per tmux client PID, when a
+// connected VS Code window last said it was showing that client. A window POSTs the client PIDs of
+// the session panels it has open (POST /local/viewers) on a heartbeat and on panel open/close, each
+// report being that window's FULL snapshot of its own panels; several windows report independently,
+// so claims UNION — a PID any window names is claimed, and a panel that closes simply stops being
+// named until it ages out. The report carries no window identity and needs none: the worker resolves
+// the client and its session from tmux, which is authoritative.
+//
+// Membership IS adoption, the distinction the reaper gates on. A PID in the table was claimed at
+// least once, which is the precondition for ever detaching it; a client no window ever named — the
+// extension absent or outdated, a hand-run `kc session attach` in a VS Code terminal, a `kubectl
+// exec` shell — never enters the table and so stays out of the reaper's reach permanently. With no
+// reports arriving nothing is ever adopted, which is what makes the worker half shippable ahead of
+// the extension.
+//
+// Safe for concurrent use: the localhost handler writes it while the reaper's tick reads it.
+type ViewerPresence struct {
+	mu sync.Mutex
+	// lastClaimed maps a tmux client PID to the instant a window last named it.
+	lastClaimed map[int]time.Time
+	// now is the clock seam (the manager's `now` idiom) so the grace window is asserted exactly
+	// rather than slept through; in-package tests set it directly.
+	now func() time.Time
+}
+
+// NewViewerPresence builds an empty claim table on the wall clock.
+func NewViewerPresence() *ViewerPresence {
+	return &ViewerPresence{lastClaimed: map[int]time.Time{}, now: time.Now}
+}
+
+// Claim records one window's snapshot of the client PIDs it is showing, each claimed as of now.
+// An empty snapshot (a window with no session panel open) claims nothing and clears nothing — a
+// window can only ever add to the union, never speak for another window's panels.
+func (p *ViewerPresence) Claim(pids []int) {
+	at := p.now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, pid := range pids {
+		p.lastClaimed[pid] = at
+	}
+}
+
+// Unclaimed returns the adopted client PIDs — ascending, so the reaper's order is deterministic —
+// that no window has claimed for at least ViewerGrace. It names candidates and nothing more: the
+// jurisdiction fence (is this client a VS Code ptyHost descendant?) and the detach itself are the
+// reaper's, which is this read's only caller.
+func (p *ViewerPresence) Unclaimed() []int {
+	cutoff := p.now().Add(-ViewerGrace)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []int
+	for pid, at := range p.lastClaimed {
+		if !at.After(cutoff) {
+			out = append(out, pid)
+		}
+	}
+	sort.Ints(out)
+	return out
+}

@@ -266,6 +266,7 @@ func TestLocalRoutesUnauthenticated(t *testing.T) {
 		{"GET", "/local/sessions"},
 		{"POST", "/local/sessions"},
 		{"GET", "/local/sessions/claude"},
+		{"POST", "/local/viewers"},
 	} {
 		rec := do(t, h, tc.method, tc.path, "") // no token
 		if rec.Code == http.StatusUnauthorized {

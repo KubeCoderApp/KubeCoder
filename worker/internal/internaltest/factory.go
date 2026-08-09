@@ -540,6 +540,18 @@ func (f *FakeProjects) Run(verb string, project *string) (contracts.ProjectComma
 	return f.RunResult, nil
 }
 
+// FakeViewers is a scripted runtime.Viewers: it records every snapshot Claim received (one entry per
+// report, in arrival order), so the localhost viewer-report route test asserts the decoded PIDs
+// reached the presence seam. The factory defaults one, so every MakeRuntime* call site keeps
+// compiling and the route is drivable; a test that wants to inspect the claims injects its own
+// (rt.Viewers is a public field). The claim table's own semantics — union, adoption, the grace
+// window — are unit-tested against the real session.ViewerPresence, not this fake.
+type FakeViewers struct {
+	Claims [][]int
+}
+
+func (f *FakeViewers) Claim(pids []int) { f.Claims = append(f.Claims, pids) }
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
@@ -580,6 +592,9 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// route-inventory probe). A test that needs scripted behaviour overrides rt.Projects with a
 	// FakeProjects.
 	rt.Projects = projects.New(cfg)
+	// Default the viewer-presence seam so the localhost POST /local/viewers route is drivable from
+	// every existing call site; a test that inspects the claims injects its own FakeViewers.
+	rt.Viewers = &FakeViewers{}
 	return rt
 }
 

@@ -106,6 +106,17 @@ type CwdLister interface {
 	Cwds() contracts.SessionCwdsResponse
 }
 
+// Viewers is the VS Code viewer-presence surface (slice 108): the seam the localhost
+// POST /local/viewers handler records claims through. A connected window reports the tmux client
+// PIDs of the session panels it currently has open; the worker keeps, per PID, when it was last
+// claimed. Only the write side is an interface — the phantom-attach reaper reads the table the other
+// way round (which adopted clients have gone silent) off the concrete session.ViewerPresence, so
+// this carries exactly what the HTTP layer needs and tests inject a fake.
+type Viewers interface {
+	// Claim records one window's snapshot of the client PIDs it is showing, each claimed as of now.
+	Claim(pids []int)
+}
+
 // StartOutcome is the worker-internal result of a session create (Sessions.Start): the wire
 // SessionOpResult the surface-③ POST /sessions returns verbatim, PLUS whether the open-session
 // signal was deliverable (a connected subscriber would have ACCEPTED it at emit time) so the
@@ -258,7 +269,12 @@ type Runtime struct {
 	// routes reach. Like Drive it is a PUBLIC field set after construction (main.go injects
 	// projects.New over the config's repo dirs; the test factory defaults one), keeping the
 	// runtime.New signature stable.
-	Projects    Projects
+	Projects Projects
+	// Viewers is the VS Code viewer-presence claim table (slice 108) the localhost
+	// POST /local/viewers route records reports through. A public field like Drive and Projects, set
+	// after construction — main.go injects the SAME session.ViewerPresence the reaper reads, the test
+	// factory defaults a fake — so runtime.New's signature stays stable.
+	Viewers     Viewers
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 }

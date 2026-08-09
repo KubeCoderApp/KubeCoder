@@ -1,0 +1,113 @@
+package session
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+// newTestPresence builds a claim table on a fake clock, so the grace window is asserted exactly
+// rather than slept through. The returned func advances that clock.
+func newTestPresence() (*ViewerPresence, func(time.Duration)) {
+	at := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	p := NewViewerPresence()
+	p.now = func() time.Time { return at }
+	return p, func(d time.Duration) { at = at.Add(d) }
+}
+
+// A claimed client stays claimed for the whole grace window and becomes unclaimed once it has
+// elapsed — the reap threshold, asserted on both sides of the boundary.
+func TestViewerPresenceUnclaimedOnceGraceElapses(t *testing.T) {
+	p, advance := newTestPresence()
+	p.Claim([]int{100})
+
+	advance(ViewerGrace - time.Second)
+	if got := p.Unclaimed(); len(got) != 0 {
+		t.Fatalf("unclaimed just inside the grace window = %v, want none", got)
+	}
+
+	advance(time.Second)
+	got := p.Unclaimed()
+	if len(got) != 1 || got[0] != 100 {
+		t.Fatalf("unclaimed at the grace window = %v, want [100]", got)
+	}
+}
+
+// Every report refreshes the claim, so a client a window keeps showing never ages out however long
+// the window stays connected.
+func TestViewerPresenceClaimRefreshes(t *testing.T) {
+	p, advance := newTestPresence()
+	for range 10 {
+		p.Claim([]int{100})
+		advance(5 * time.Second) // the reporter's heartbeat
+		if got := p.Unclaimed(); len(got) != 0 {
+			t.Fatalf("unclaimed while the window keeps reporting = %v, want none", got)
+		}
+	}
+
+	advance(ViewerGrace)
+	got := p.Unclaimed()
+	if len(got) != 1 || got[0] != 100 {
+		t.Fatalf("unclaimed after the reports stop = %v, want [100]", got)
+	}
+}
+
+// Windows report independently and claims union: one window going quiet ages out only the clients it
+// named, and the surviving window's own clients keep being claimed.
+func TestViewerPresenceUnionsWindows(t *testing.T) {
+	p, advance := newTestPresence()
+	p.Claim([]int{100}) // window A
+	p.Claim([]int{200}) // window B
+
+	// Window A drops; window B keeps heartbeating its own panel.
+	for range 7 {
+		advance(5 * time.Second)
+		p.Claim([]int{200})
+	}
+
+	got := p.Unclaimed()
+	if len(got) != 1 || got[0] != 100 {
+		t.Fatalf("unclaimed = %v, want only window A's client [100]", got)
+	}
+
+	advance(ViewerGrace)
+	if got := p.Unclaimed(); len(got) != 2 || got[0] != 100 || got[1] != 200 {
+		t.Fatalf("unclaimed after both windows stop = %v, want [100 200]", got)
+	}
+}
+
+// A client no window ever named is not in the table at all, so it can never be named unclaimed
+// however long it sits there — adoption is the reaper's precondition. An empty report (a window with
+// no session panel open) says nothing: it neither adopts nor refreshes nor clears.
+func TestViewerPresenceNeverClaimedStaysOutOfReach(t *testing.T) {
+	p, advance := newTestPresence()
+
+	advance(time.Hour)
+	if got := p.Unclaimed(); len(got) != 0 {
+		t.Fatalf("unclaimed with nothing ever claimed = %v, want none", got)
+	}
+
+	p.Claim([]int{100})
+	advance(ViewerGrace - time.Second)
+	p.Claim(nil) // an empty snapshot does not refresh the claim...
+	if got := p.Unclaimed(); len(got) != 0 {
+		t.Fatalf("unclaimed just inside the grace window = %v, want none", got)
+	}
+	advance(time.Second)
+	if got := p.Unclaimed(); len(got) != 1 || got[0] != 100 { // ...and does not clear it either
+		t.Fatalf("unclaimed after an empty report = %v, want [100]", got)
+	}
+}
+
+// The table is written by the localhost report handler and read by the reaper's tick, so the two
+// run concurrently in production. Under -race this proves the lock covers both.
+func TestViewerPresenceRaceFree(t *testing.T) {
+	p := NewViewerPresence()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(2)
+		go func() { defer wg.Done(); p.Claim([]int{100 + i, 200 + i}) }()
+		go func() { defer wg.Done(); p.Unclaimed() }()
+	}
+	wg.Wait()
+}

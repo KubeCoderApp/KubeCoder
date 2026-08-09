@@ -142,6 +142,20 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// unknown name is a 204 no-op), the same Drive coordinator as surface ③.
 	mux.HandleFunc("DELETE /local/sessions/{name}", endUnified(rt))
 
+	// POST /local/viewers -> one VS Code window's snapshot of the tmux client PIDs of the session
+	// panels it currently has open (slice 108), sent on the extension's heartbeat and on panel
+	// open/close. The worker records each PID as claimed now; windows report independently and claims
+	// union, so a report only ever speaks for its own panels. The body is decoded as forgivingly as
+	// the surface's other writes — a malformed/absent body claims nothing and is never a 4xx (a
+	// garbled report can never make the worker refuse), the claims it would have carried simply age
+	// out. 204 like the started-session report: the reporter has nothing to read back.
+	mux.HandleFunc("POST /local/viewers", func(w http.ResponseWriter, r *http.Request) {
+		var body viewerReport
+		_ = json.NewDecoder(r.Body).Decode(&body) // forgiving: a decode error claims nothing
+		rt.Viewers.Claim(body.Pids)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	return mux
 }
 
@@ -156,4 +170,14 @@ type startedReport struct {
 	Source         string `json:"source"`
 	ResumedFrom    string `json:"resumedFrom"`
 	LastActivityAt string `json:"lastActivityAt"`
+}
+
+// viewerReport is the JSON body a VS Code window POSTs to POST /local/viewers: the tmux client PIDs
+// of the session panels open in that window (each panel's Terminal.processId, which IS its tmux
+// client's pid — the pid survives `kc`'s exec into tmux) and nothing else. The report carries no
+// window identity and no session names: the worker resolves the client and its session from tmux,
+// which is authoritative. Handler-local and worker-internal like startedReport — its client is the
+// extension, not localclient.
+type viewerReport struct {
+	Pids []int `json:"pids"`
 }
