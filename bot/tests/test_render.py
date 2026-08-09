@@ -1426,19 +1426,6 @@ def test_env_detail_no_status_reason_renders_no_rider() -> None:  # BT-03
     assert " — " not in header  # no rider when the reason is absent
 
 
-def test_env_detail_shows_restart_reason_with_exit_code() -> None:  # BT-02 / CT-05
-    # The involuntary-restart reason survives the fold into the issue channel (D165) — it is now a
-    # WARNING entry on a running env, worded by the controller, not a bespoke "Last restart:" line.
-    msg = render.env_detail(restarted_env("e-1", reason="OOMKilled", exit_code=137))
-    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
-
-
-def test_env_detail_restart_reason_omits_exit_code_when_absent() -> None:  # BT-02 / CT-05
-    msg = render.env_detail(restarted_env("e-1", reason="Evicted", exit_code=None))
-    assert "<b>Warning:</b> Pod restarted — Evicted" in msg.text
-    assert "(exit" not in msg.text
-
-
 def test_env_detail_normal_length_fields_unchanged() -> None:  # BT-03 (no over-clamping)
     # Ordinary short free-string fields render verbatim — no truncation marker creeps in.
     env = make_env(
@@ -1498,13 +1485,15 @@ def test_env_detail_clamps_status_reason_with_marker() -> None:  # BT-04
     assert len(msg.text) < 4096
 
 
-def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02 / CT-05
-    # A healthy env reports no restart because it carries no issue saying so — `issues == []` is
-    # the normal case and renders NO section at all, not an empty one.
-    assert "Pod restarted" not in render.env_detail(ready_env("e-1")).text
+def test_env_detail_carries_no_restart_line() -> None:  # BT-02 / CT-05 / #349
+    # A restart reaches the operator as its own broadcast (`restart_notification`), never as a card
+    # line: the reason sits on `PodInfo`, which the card does not render, and the controller files
+    # no issue for it — so a just-restarted env's card says nothing about the restart at all.
+    restarted = render.env_detail(restarted_env("e-1", reason="OOMKilled", exit_code=137)).text
+    assert "OOMKilled" not in restarted
+    assert "Warning:" not in restarted  # `issues == []` renders NO section, not an empty one
     # pod absent entirely (stopped) → still nothing, no crash.
     stopped = render.env_detail(make_env("e-1", status=EnvStatus.stopped)).text
-    assert "Pod restarted" not in stopped
     assert "Warning:" not in stopped and "Error:" not in stopped
 
 

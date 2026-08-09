@@ -52,7 +52,7 @@ def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvS
     # A wedged-Pending pod — blocked on a reason that does not self-resolve without an operator fix
     # (the terminal-waiting set in live.py, next to ``FAILED_PHASES`` for the same no-drift reason)
     # — genuinely can't start, which is the D165 demarcation for `error`. ONE detection drives both
-    # surfaces (slice 110): the store's fourth producer files the explaining entry from the same
+    # surfaces (slice 110): the store's error producer files the explaining entry from the same
     # predicate; this function still never reads the projected issues channel (circular — see
     # docs/state/status-derivation.md).
     if wedged_reason(pod) is not None:

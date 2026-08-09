@@ -303,15 +303,15 @@ def test_list_filters_and_sorts(
     assert [e.env_id for e in by_repo] == ["e-old"]
 
 
-# --- restart surfacing on the pod block and the issue channel ---------------------------
+# --- restart surfacing on the pod block -------------------------------------------------
 #
 # Slice 007 projected the involuntary-restart reason onto a nested `PodInfo.restart` advisory; slice
 # 103 retired that and re-sourced the reason onto the issue channel; slice 111 narrowed D165 — a pod
 # FACT may sit on `PodInfo` — and put the reason and exit code back as two FLAT scalars beside
-# `restart_count`. What these three keep pinning is the CONDITION each was written for: the status
-# the projection lands on, and the pod block surviving it. The channel's prose mirror is pinned by
-# `test_a_restarted_pod_projects_a_live_warning` and
-# `test_a_restart_reason_without_an_exit_code_still_projects` (below).
+# `restart_count`, then deleted the channel mirror: a restart is a transient fact that reaches the
+# operator as its own message, never as an entry only a restart could clear (#349). What these three
+# keep pinning is the CONDITION each was written for: the status the projection lands on, and the
+# pod block surviving it.
 
 
 def test_running_pod_with_reason_keeps_running_status(
@@ -335,14 +335,14 @@ def test_running_pod_with_reason_keeps_running_status(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.running  # additive surfacing — status stays running
-    # the pod block carries the count AND the two structured facts; the channel mirrors them as
-    # prose, assembled independently of the projection
+    # the pod block carries the count AND the two structured facts, and that is the ONLY place the
+    # reason sits: the channel files nothing for a restart
     assert env.pod is not None and env.pod.restart_count == 1
     assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("OOMKilled", 137)
-    assert [i.detail for i in env.issues] == ["OOMKilled (exit 137)"]
+    assert env.issues == []
 
 
-def test_clean_pod_projects_no_restart_issue(
+def test_clean_pod_names_no_restart_reason(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     env_id = "e-clean"
@@ -356,8 +356,8 @@ def test_clean_pod_projects_no_restart_issue(
     )
     env = store.get(env_id)
     assert env is not None and env.pod is not None
-    assert env.issues == []  # a clean pod contributes nothing to the channel
-    # …and names no reason on the pod block either: a clean exit carries no involuntary cause
+    assert env.issues == []
+    # a clean pod names no reason on the pod block: a clean exit carries no involuntary cause
     assert (env.pod.restart_reason, env.pod.restart_exit_code) == (None, None)
 
 
@@ -379,12 +379,12 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.provisioning
-    # the reason surfaces regardless of the derived status — the point this test was written for
-    assert [i.detail for i in env.issues] == ["CrashLoopBackOff"]
-    # the pod block says the same, unformatted: an involuntary reason need not report an exit code,
-    # so the two fields are independent rather than a pair a consumer can assume complete
+    # the reason surfaces regardless of the derived status — the point this test was written for —
+    # and unformatted: an involuntary reason need not report an exit code, so the two fields are
+    # independent rather than a pair a consumer can assume complete
     assert env.pod is not None
     assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("CrashLoopBackOff", None)
+    assert env.issues == []
 
 
 # --- slice 044: projection from worker-status cache presence (TS-02) --------------------
@@ -1245,10 +1245,10 @@ def test_a_stored_error_explains_a_stopped_or_deleting_env_without_holding_it_in
 
 # --- the issue channel (slice 103, D165) -----------------------------------------------
 #
-# `Environment.issues` is assembled per read from THREE families — the stored list, live dead-weight
-# detection and the live pod restart reason — plus a FOURTH producer, the failed-phase error entry
-# that closes CT-11. These tests are the projection's own gate; the stored list's clear lifecycle is
-# task 02's and is pinned above.
+# `Environment.issues` is assembled per read from TWO families — the stored list and live
+# dead-weight detection — plus the ERROR PRODUCER, the failed-phase entry that closes CT-11. These
+# tests are the projection's own gate; the stored list's clear lifecycle is task 02's and is pinned
+# above.
 
 _SHARED_REPO = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
 
@@ -1320,11 +1320,12 @@ def test_a_stored_warning_reaches_the_wire_as_a_warning(
     ]
 
 
-def test_a_restarted_pod_projects_a_live_warning(
+def test_a_restarted_pod_files_nothing_on_the_channel(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Family 3: the live restart reason, mirrored onto the channel as a WARNING (the env is running,
-    # so by the demarcation it cannot be an error). Live-derived → no `time` (CT-20).
+    # #349: an involuntary restart is a TRANSIENT fact, so it files no entry — an entry would sit on
+    # the card until something restarted the env, which is the pathology. Its successors are the two
+    # `PodInfo` fields asserted here and the bot's standalone restart broadcast that reads them.
     env_id = "e-restart-issue"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
@@ -1342,26 +1343,9 @@ def test_a_restarted_pod_projects_a_live_warning(
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running
-    assert len(env.issues) == 1
-    assert env.issues[0].severity == IssueSeverity.warning
-    assert env.issues[0].detail == "OOMKilled (exit 137)"
-    assert env.issues[0].time is None
-
-
-def test_a_restart_reason_without_an_exit_code_still_projects(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # An involuntary reason with NO exit code is normal (live.py treats a non-`Completed` reason as
-    # involuntary even without one), so the entry must render rather than be skipped or say "None".
-    env_id = "e-crashloop-issue"
-    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=False, restart_reason="CrashLoopBackOff")
-    )
-
-    env = store.get(env_id)
-    assert [i.detail for i in env.issues] == ["CrashLoopBackOff"]
+    assert env.issues == []
+    assert env.pod is not None
+    assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("OOMKilled", 137)
 
 
 def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
@@ -1396,7 +1380,7 @@ def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
 def test_dead_weight_is_re_derived_per_read_not_latched(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The explicit bound on the amendment: families 2 and 3 are LIVE, never tied to startup. A copy
+    # The explicit bound on the amendment: family 2 is LIVE, never tied to startup. A copy
     # the operator has just cleaned up stops being reported on the NEXT READ — not at the next
     # bring-up — and `cleanup_pending` falls with it.
     env_id = "proj-b4c5d6"
@@ -1439,7 +1423,7 @@ def test_a_failed_phase_pod_explains_itself(
 def test_a_failed_phase_pod_names_the_terminal_cause_when_it_carries_one(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-01, the fourth producer's enrichment (slice 110): the marker-less gap case — a Failed-phase
+    # CT-01, the error producer's enrichment (slice 110): the marker-less gap case — a Failed-phase
     # pod the departure detector recorded no error for (a corpse never observed alive, or a
     # controller restart). Where the corpse carries a death token (`LivePod.death_reason`,
     # `live._death_reason`), this entry NAMES that Kubernetes reported a terminal reason instead of
@@ -1482,7 +1466,7 @@ def test_a_failed_phase_pod_does_not_double_up_with_a_stored_error(
 def test_a_wedged_pending_pod_explains_itself(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-02, the fourth producer's WEDGE branch (slice 110): a Pending pod blocked on a terminal
+    # CT-02, the error producer's WEDGE branch (slice 110): a Pending pod blocked on a terminal
     # waiting reason derives `error` (status.py) and this entry is what explains it — the
     # invariant (status==error ⟹ ≥1 error entry) now holds for BOTH live shapes. Curated prose:
     # the raw k8s token stays off the card and the remedy is named.
@@ -1640,22 +1624,16 @@ def test_errors_precede_warnings_in_the_channel(
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
-        LivePod(
-            phase="Running",
-            ready=True,
-            restart_reason="Evicted",
-            deployment_id=SAMPLE_DEPLOYMENT_ID,
-        ),
+        LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID),
     )
 
     issues = store.get(env_id).issues
     severities = [i.severity for i in issues]
     assert severities == sorted(severities, key=lambda s: s != IssueSeverity.error)
     assert issues[0].title == "stored error"
-    # Within the warnings: stored first, then the live families in a fixed derivation order.
+    # Within the warnings: stored first, then the live producers in a fixed derivation order.
     assert [i.title for i in issues[1:]] == [
         "stored warning",
-        "Pod restarted",
         "Leftover repository copies",
     ]
     assert store.get(env_id).issues == issues  # stable across reads on identical state
@@ -1772,14 +1750,14 @@ def test_a_stopped_env_with_an_invalid_manifest_carries_no_manifest_warning(
     assert _manifest_warning(env) is None
 
 
-def test_the_manifest_warning_sits_after_stored_warnings_and_before_later_live_warnings(
+def test_the_manifest_warning_sits_after_stored_warnings(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Ordering: no error precedes it (a running env files none), and within the warnings it holds a
     # deterministic slot — stored warnings first (append order), then the live producers in their
-    # fixed derivation order, with the manifest warning ahead of the restart warning. Identical
-    # state re-reads identically, so the card never reshuffles. A stored WARNING keeps `has_error`
-    # False, so the env still derives `running` and the gate holds.
+    # fixed derivation order (its slot among those is pinned by the stale-worker test below).
+    # Identical state re-reads identically, so the card never reshuffles. A stored WARNING keeps
+    # `has_error` False, so the env still derives `running` and the gate holds.
     env_id = "e-broken-manifest-order"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
     metadata_store.append_issue(
@@ -1788,12 +1766,7 @@ def test_the_manifest_warning_sits_after_stored_warnings_and_before_later_live_w
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
-        LivePod(
-            phase="Running",
-            ready=True,
-            restart_reason="Evicted",
-            deployment_id=SAMPLE_DEPLOYMENT_ID,
-        ),
+        LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID),
     )
 
     env = store.get(env_id)
@@ -1801,7 +1774,6 @@ def test_the_manifest_warning_sits_after_stored_warnings_and_before_later_live_w
     assert [i.title for i in env.issues] == [
         "stored warning",
         store_module._BROKEN_MANIFEST_TITLE,
-        "Pod restarted",
     ]
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 
@@ -1897,20 +1869,15 @@ def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
 ) -> None:
     # Ordering (CT-34): the new producer preserves the invariant — it is a `warning`, so it sits in
     # the warning partition (after any error), and among the live warnings it holds a deterministic
-    # slot: after the broken-manifest warning, before the restart warning. Identical state re-reads
-    # identically. (No error can accompany it: a recorded error derives `error`, and the gate is
-    # `running` — so "after any error" is guaranteed by the partition, exercised elsewhere.)
+    # slot: after the broken-manifest warning. Identical state re-reads identically. (No error can
+    # accompany it: a recorded error derives `error`, and the gate is `running` — so "after any
+    # error" is guaranteed by the partition, exercised elsewhere.)
     env_id = "e-stale-worker-order"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
-        LivePod(
-            phase="Running",
-            ready=True,
-            restart_reason="Evicted",
-            deployment_id=_STALE_DEPLOYMENT_ID,
-        ),
+        LivePod(phase="Running", ready=True, deployment_id=_STALE_DEPLOYMENT_ID),
     )
 
     env = store.get(env_id)
@@ -1918,7 +1885,6 @@ def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
     assert [i.title for i in env.issues] == [
         store_module._BROKEN_MANIFEST_TITLE,
         store_module._STALE_WORKER_TITLE,
-        "Pod restarted",
     ]
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 

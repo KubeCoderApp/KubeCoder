@@ -312,9 +312,10 @@ class EventReconciler:
             # The detail envelope is emitted only when NO other envelope was emitted for this env
             # on the pass: every envelope carries the same full Environment, so a second one
             # delivers nothing new — and, carrying a different type, it would overwrite the typed
-            # event's header word at the bot. The restart term is load-bearing, not rare: a pod
-            # restart writes its warning into the very `issues` the tuple compares, so without it
-            # every first restart would drop the card's "Restarted" word on the same pass.
+            # event's header word at the bot. The restart term covers the pass where some OTHER
+            # tracked field moved alongside the restart (the tunnel coming up as the pod comes
+            # back): without it that pass would fire an `updated` behind the `restarted` and drop
+            # the card's "Restarted" word.
             # _last_detail was already advanced above so the next reconcile stays quiet.
             if detail_changed and restart_event is None and transition_event is None:
                 detail_event = self._envelope(EventType.updated, env)

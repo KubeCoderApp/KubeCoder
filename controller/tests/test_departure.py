@@ -572,7 +572,7 @@ def test_a_survived_restart_token_alone_gets_the_no_cause_card_not_dressed_as_a_
     #
     # The death message is keyed on `death_reason`, not `restart_reason`, so this corpse gets the
     # plain no-cause card — byte-for-byte the reason-`None` text. The survived-restart token is NOT
-    # dressed up as the death cause: it rides its own generic "Pod restarted" warning (store.py),
+    # dressed up as the death cause: it rides its own `PodInfo.restart_reason` field (store.py),
     # and the card never claims the cluster was silent.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
@@ -1669,7 +1669,7 @@ def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_d
     # the operator chasing a memory limit for a pod that died of something else.
     #
     # So the line must hold both truths at once, exactly as the no-cause card does: the token IS in
-    # hand (it rides its own "Pod restarted" warning), and it names NO cause for the death.
+    # hand (it rides `PodInfo.restart_reason`), and it names NO cause for the death.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)

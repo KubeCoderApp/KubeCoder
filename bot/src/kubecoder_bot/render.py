@@ -675,7 +675,7 @@ def _issues_section(issues: list[EnvIssue]) -> list[str]:
     empty section.
 
     Deliberately NOT gated on ``env.status``: the retired ``last_error`` block only rendered under
-    ``error``, and losing that gate is the point — dead weight and pod restarts are warnings on a
+    ``error``, and losing that gate is the point — dead weight and a stale worker are warnings on a
     perfectly *running* env, so a running env with a warning must show it.
 
     Bounded by :data:`_ISSUES_BUDGET` the way :func:`_setup_section` bounds its steps: the first

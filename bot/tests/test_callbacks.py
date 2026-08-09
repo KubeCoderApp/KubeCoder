@@ -90,7 +90,7 @@ def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  
     text = sends[0]["text"]
     assert "Restarted" in text  # distinct header word
     assert "e-1" in text  # names the env
-    assert "OOMKilled (exit 137)" in text  # states the reason
+    assert "OOMKilled" not in text  # the reason is the broadcast's, never the card's (#349)
     # slice-013 invariant: header emoji stays the running status emoji (keyed on env.status),
     # and no per-event ♻️ glyph is introduced.
     assert render._STATUS_EMOJI[EnvStatus.running] in text

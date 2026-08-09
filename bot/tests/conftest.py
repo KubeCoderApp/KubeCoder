@@ -448,15 +448,12 @@ def restarted_env(
     exit_code: int | None = 137,
 ) -> Environment:
     """A running env that has just restarted involuntarily, as the controller projects it: the
-    reason and exit code on ``PodInfo`` (the structured fields the restart broadcast reads) AND the
-    warning entry the store still derives from the same live pod. The entry mirrors the producer
-    exactly (``store.py``'s ``_RESTART_TITLE`` and its ``{reason} (exit {code})`` detail, the exit
-    code appended only when there is one) and is re-derived per read, so it carries no ``time``."""
-    detail = f"{reason} (exit {exit_code})" if exit_code is not None else reason
+    reason and exit code on ``PodInfo`` — the two structured fields the restart broadcast reads, and
+    the only place a restart is reported. The channel stays empty: a restart files no issue (#349),
+    so nothing about it lingers on the card."""
     return make_env(
         env_id,
         status=EnvStatus.running,
-        issues=[env_issue(IssueSeverity.warning, "Pod restarted", detail)],
     ).model_copy(
         update={
             "pod": PodInfo(

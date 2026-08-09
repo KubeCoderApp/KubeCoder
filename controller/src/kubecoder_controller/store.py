@@ -187,7 +187,6 @@ def _curated_status_reason(
 # The issue channel's operator-facing copy (D165). Producers own their own wording: an entry is
 # pure prose, so these strings ARE the affordance — there is no `kind` a consumer could branch on.
 _DEAD_WEIGHT_TITLE = "Leftover repository copies"
-_RESTART_TITLE = "Pod restarted"
 _FAILED_POD_TITLE = "The environment's pod failed"
 # Names what happened in the operator's terms — never the raw ``Failed`` phase token. "Will not come
 # back on its own" is the meaning of the phase, not a guess: ``FAILED_PHASES`` is the set of phases
@@ -269,25 +268,24 @@ def _assemble_issues(
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
-    Three families feed one list, each classified by the one demarcation ``IssueSeverity`` encodes —
+    Two families feed one list, each classified by the one demarcation ``IssueSeverity`` encodes —
     ``error`` = the env can't start, everything else = ``warning``:
 
     1. **The stored list** (``meta.issues``) — what the env's last attempt has to say about itself,
        projected **as recorded**: its severities and its ``time`` values pass through untouched. See
        [storage-and-metadata](../../docs/state/storage-and-metadata.md) for its clear rules.
     2. **Live dead-weight detection** → one ``warning``, ``time=None``.
-    3. **The live pod restart reason** → one ``warning``, ``time=None``.
 
-    Families 2 and 3 are **re-derived on every read and deliberately not tied to startup**: a copy
-    the operator has just cleaned up must stop being reported now, not at the next bring-up.
+    Family 2 is **re-derived on every read and deliberately not tied to startup**: a copy the
+    operator has just cleaned up must stop being reported now, not at the next bring-up.
 
     A **broken-manifest warning** joins the live producers on a **running** env whose on-disk
     manifest is present but invalid (``manifest_invalid`` — slice 110): the env projects degraded
     (no services, no ports, ``ref=None``, exactly as an absent manifest does), and this ``warning``
     names it. Gated on ``running`` so its "it is running…" prose stays true — a stopped env keeps
     its ``work/`` manifest across a stop (D099) and may carry the signal, but must not carry the
-    entry. It is re-derived every read like families 2 and 3 (the manifest is re-read every
-    projection, D045), so fixing the file clears it on the next read.
+    entry. It is re-derived every read like family 2 (the manifest is re-read every projection,
+    D045), so fixing the file clears it on the next read.
 
     A **stale-worker warning** joins them on a **running** env whose live pod carries a
     ``deployment_id`` other than this controller's ``deployment_id`` (D156, slice 110) — including a
@@ -298,7 +296,7 @@ def _assemble_issues(
     current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
     Ready and its "still running…" prose is true.
 
-    A **fourth producer** rides in family 2's shape — the one live producer that files an
+    The **error producer** rides in family 2's shape — the one live producer that files an
     ``error``: when the env derives ``error`` and nothing recorded it, it files the explaining
     entry, branching on which live shape fired (a Failed-phase corpse vs a wedged-Pending pod —
     slice 110).
@@ -310,7 +308,7 @@ def _assemble_issues(
     """
     live: list[EnvIssue] = []
 
-    # THE FOURTH PRODUCER, and the invariant it exists for (CT-11): `status == error` must imply at
+    # THE ERROR PRODUCER, and the invariant it exists for (CT-11): `status == error` must imply at
     # least one `error`-severity entry, so an env can never read `error` and explain nothing.
     # `derive_status` has exactly three paths to `error` — a recorded error (family 1 already
     # carries its entry) and two LIVE pod shapes that record NOTHING: a Failed-phase corpse and a
@@ -343,8 +341,8 @@ def _assemble_issues(
         else:
             # The Failed-phase corpse — the only other live path. Name the terminal cause where it
             # carries one (`pod.death_reason`, slice 110), keeping the generic detail where it does
-            # not — the same `pod is not None and pod.<field> is not None` guard family 3 uses for
-            # the restart reason.
+            # not: a corpse whose terminal token the controller could not read still gets the
+            # generic entry rather than prose naming a cause nobody has.
             named_cause = pod is not None and pod.death_reason is not None
             live.append(
                 EnvIssue(
@@ -385,18 +383,6 @@ def _assemble_issues(
                 title=_STALE_WORKER_TITLE,
                 detail=_STALE_WORKER_DETAIL,
             )
-        )
-
-    # A non-clean reason from the live pod, surfaced on the channel as prose beside the structured
-    # `PodInfo.restart_reason`/`restart_exit_code` the same pod feeds. A reason with no exit code is
-    # normal (an involuntary termination need not report one — live.py), so the exit code is
-    # appended only when there is one.
-    if pod is not None and pod.restart_reason is not None:
-        detail = pod.restart_reason
-        if pod.restart_exit_code is not None:
-            detail = f"{detail} (exit {pod.restart_exit_code})"
-        live.append(
-            EnvIssue(severity=IssueSeverity.warning, title=_RESTART_TITLE, detail=detail)
         )
 
     # The entry carries no action and no payload — `cleanup_pending` carries the actionability — so

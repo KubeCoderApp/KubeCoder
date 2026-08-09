@@ -84,7 +84,7 @@ def test_errored_false_is_the_default_and_reads_the_pod() -> None:
 #
 # A Pending pod blocked on a definitionally-terminal reason can't start, so it derives `error`
 # instead of sitting in provisioning/starting forever. The classifier is `live.wedged_reason` —
-# ONE predicate shared with the store's fourth producer (test_store pins the sharing) — and the
+# ONE predicate shared with the store's error producer (test_store pins the sharing) — and the
 # branch sits after the ready check, so every pod below is not-ready Pending.
 
 WEDGED = [
@@ -134,7 +134,7 @@ def test_the_wedge_branch_is_pure_and_self_clearing() -> None:
 
 def test_the_earlier_rows_still_outrank_the_wedge() -> None:
     # The branch sits AFTER the op, errored and ready checks: a terminal op answers first, a
-    # recorded error still short-circuits ahead (which is what lets the fourth producer read
+    # recorded error still short-circuits ahead (which is what lets the error producer read
     # `not meta.has_error` as "a live path fired"), and a ready pod is running.
     assert derive_status(EnvOp.stop, WEDGED[0]) == EnvStatus.stopping
     assert derive_status(EnvOp.delete, WEDGED[0]) == EnvStatus.deleting

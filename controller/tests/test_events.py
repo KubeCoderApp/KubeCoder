@@ -71,6 +71,18 @@ def _ready_pod() -> LivePod:
     )
 
 
+def _stale_worker_pod() -> LivePod:
+    # A running pod composed by a PREVIOUS deployment — the store files one live warning for it
+    # (slice 110), re-derived on every projection.
+    return LivePod(
+        phase="Running",
+        ready=True,
+        node_name="srvk8s4",
+        pod_ip="10.0.0.1",
+        deployment_id="2026-07-01 00:00:00Z",
+    )
+
+
 def _restarted_pod(
     *,
     restart_count: int,
@@ -251,10 +263,11 @@ def test_new_involuntary_restart_emits_one_restarted(
     env = restarted[0].data
     assert env.env_id == "r-2"
     assert env.status == EnvStatus.running
-    # the restart reason rides the event payload on the issue channel (slice 103 retired the
-    # `pod.restart` advisory it used to ride on); the pod block keeps the plain count
+    # the restart reason rides the event payload on the pod block, beside the plain count — the
+    # channel files nothing for a restart (#349), so the envelope is its only carrier
     assert env.pod is not None and env.pod.restart_count == 1
-    assert [i.detail for i in env.issues] == ["OOMKilled (exit 137)"]
+    assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("OOMKilled", 137)
+    assert env.issues == []
 
 
 def test_repeat_reconcile_of_same_restart_does_not_reemit(
@@ -949,14 +962,14 @@ def test_repeat_reconcile_with_nonempty_issues_stays_quiet(
 ) -> None:
     # R2's pin, and the reason the tracked-tuple comment in events.py exists: `issues` is
     # assembled prose re-derived per read, so the gate depends on an unchanged env re-deriving
-    # an IDENTICAL list (live entries carry time=None, ordering is fixed — CT-34). A live
-    # restart-reason entry is the sharp case: it is rebuilt on every projection.
+    # an IDENTICAL list (live entries carry time=None, ordering is fixed — CT-34). The live
+    # stale-worker entry is the sharp case: it is rebuilt on every projection.
     rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "t-6", "pvginkel/DA", op=EnvOp.create)
     metadata_store.append_issue(
         "t-6", EnvIssue(severity=IssueSeverity.warning, title="Service degraded")
     )
-    cache.set_pod("t-6", _restarted_pod(restart_count=1))  # + the live "Pod restarted" warning
+    cache.set_pod("t-6", _stale_worker_pod())  # + the live stale-worker warning
     rec.baseline()  # running; issues non-empty (one stored + one live entry); no emit
 
     rec.reconcile("t-6")
@@ -1048,24 +1061,27 @@ def test_stop_eviction_emits_one_transition_envelope(
 def test_restart_with_detail_change_emits_only_restarted(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The standard restart path under D166: the restart writes its `Pod restarted` warning into
-    # the very `issues` the tuple compares (off the same LivePod the fingerprint reads), and here
-    # the tunnel also moves on the same pass — exactly ONE envelope, the typed `restarted`, so
-    # the card keeps the word the typed event exists to show; the suppressed detail advance
-    # keeps the next reconcile quiet.
+    # The standard restart path under D166: the restart itself writes nothing into the `issues` the
+    # tuple compares (#349), but a tracked field can move on the same pass — here the tunnel — and
+    # the `restarted` suppressor is what keeps that from firing a second envelope. Exactly ONE
+    # envelope, the typed `restarted`, so the card keeps the word the typed event exists to show;
+    # the suppressed detail advance keeps the next reconcile quiet.
     rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "t-11", "pvginkel/DA", op=EnvOp.create)
     seed_worker_status(wsc, "t-11", tunnel_state="inactive")
     cache.set_pod("t-11", _ready_pod())
     rec.baseline()
 
-    cache.set_pod("t-11", _restarted_pod(restart_count=1))  # fingerprint AND `issues` move
-    seed_worker_status(wsc, "t-11", tunnel_state="active")  # a further tracked field moves too
+    cache.set_pod("t-11", _restarted_pod(restart_count=1))  # the fingerprint moves
+    seed_worker_status(wsc, "t-11", tunnel_state="active")  # a tracked field moves on the same pass
     rec.reconcile("t-11")
     assert [e.type for e in emitter.events] == [EventType.restarted]
     # The one envelope already carries the whole fresh projection.
     assert emitter.events[0].data.capabilities.code_tunnel.state == TunnelState.active
-    assert [i.detail for i in emitter.events[0].data.issues] == ["OOMKilled (exit 137)"]
+    # …and the reason on the pod block, which is where a restart is reported now
+    pod = emitter.events[0].data.pod
+    assert pod is not None and (pod.restart_reason, pod.restart_exit_code) == ("OOMKilled", 137)
+    assert emitter.events[0].data.issues == []
 
     rec.reconcile("t-11")  # tuple advanced under the suppression → quiet
     assert [e.type for e in emitter.events] == [EventType.restarted]
