@@ -179,7 +179,9 @@ async function startHarness(options) {
   const opts = options || {};
 
   const worker = {
-    sessions: opts.sessions || { status: 200, body: { sessions: [] } },
+    // The no-sessions default is the body the loopback surface actually sends: a
+    // bare `{}`, since `omitempty` drops the empty slice.
+    sessions: opts.sessions || { status: 200, body: {} },
     sessionDelayMs: opts.sessionDelayMs || 0,
     sessionReads: 0,
     eventRequests: [],

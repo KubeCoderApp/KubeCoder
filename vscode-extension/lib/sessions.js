@@ -4,8 +4,12 @@
 // surface GET http://127.0.0.1:44556/local/sessions (D071). It uses Node's
 // built-in http module only (no global fetch assumption) and returns the parsed
 // SessionView array, or [] on EVERY failure mode — connection refused, timeout,
-// non-200 status, invalid/non-JSON body, missing/non-array sessions, empty list.
+// non-200 status, invalid/non-JSON body, non-object body, non-array sessions.
 // It NEVER rejects/throws (EX-08).
+//
+// An ABSENT `sessions` key is not a failure mode: the worker's empty body on this
+// surface is a bare `{}`, because Go's `omitempty` drops a zero-length slice. That
+// case is an empty list and settles [] with no warning.
 //
 // The promise settles exactly once: a single-settle guard makes any second event
 // (e.g. a late 'error' emitted by the timeout-driven socket destroy) a harmless
@@ -77,8 +81,16 @@ function fetchSessions(options) {
           settle([], 'invalid JSON body');
           return;
         }
-        if (!parsed || !Array.isArray(parsed.sessions)) {
-          settle([], 'missing or non-array sessions field');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          settle([], 'body is not a JSON object');
+          return;
+        }
+        if (parsed.sessions === undefined) {
+          settle([]);
+          return;
+        }
+        if (!Array.isArray(parsed.sessions)) {
+          settle([], 'non-array sessions field');
           return;
         }
         settle(parsed.sessions);

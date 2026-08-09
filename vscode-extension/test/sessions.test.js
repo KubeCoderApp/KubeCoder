@@ -24,6 +24,21 @@ function startServer(handler) {
   });
 }
 
+// Capture console.warn across an async read, so both halves of quiet failure are
+// assertable: that a real failure names its cause, and that the empty case says
+// nothing at all.
+async function captureWarn(fn) {
+  const lines = [];
+  const original = console.warn;
+  console.warn = (line) => lines.push(String(line));
+  try {
+    await fn();
+  } finally {
+    console.warn = original;
+  }
+  return lines;
+}
+
 // TS-02-01 — happy path: 200 with a sessions array is returned unchanged.
 test('returns the parsed sessions array on a 200 happy path', async () => {
   const sessions = [
@@ -42,17 +57,37 @@ test('returns the parsed sessions array on a 200 happy path', async () => {
   }
 });
 
-// TS-02-02 — 200 with an empty sessions array.
-test('returns an empty array for { sessions: [] }', async () => {
-  const srv = await startServer((req, res) => {
+// TS-02-02 — the empty case, in both shapes: the bare `{}` this surface actually
+// sends (`omitempty` drops the zero-length slice) and an explicit empty array.
+// Neither is a failure, so neither may warn — a window starting in a pod with no
+// sessions must log nothing.
+test('returns an empty array, silently, for a bare {} and for { sessions: [] }', async () => {
+  const bare = await startServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  try {
+    const warnings = await captureWarn(async () => {
+      const result = await fetchSessions({ host: '127.0.0.1', port: bare.port });
+      assert.deepStrictEqual(result, []);
+    });
+    assert.deepStrictEqual(warnings, []);
+  } finally {
+    await bare.close();
+  }
+
+  const explicit = await startServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ sessions: [] }));
   });
   try {
-    const result = await fetchSessions({ host: '127.0.0.1', port: srv.port });
-    assert.deepStrictEqual(result, []);
+    const warnings = await captureWarn(async () => {
+      const result = await fetchSessions({ host: '127.0.0.1', port: explicit.port });
+      assert.deepStrictEqual(result, []);
+    });
+    assert.deepStrictEqual(warnings, []);
   } finally {
-    await srv.close();
+    await explicit.close();
   }
 });
 
@@ -84,28 +119,38 @@ test('returns [] on a non-JSON body, no throw', async () => {
   }
 });
 
-// TS-02-05 — valid JSON but missing/non-array sessions.
-test('returns [] when sessions is missing or not an array', async () => {
-  const missing = await startServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ other: true }));
-  });
-  try {
-    const result = await fetchSessions({ host: '127.0.0.1', port: missing.port });
-    assert.deepStrictEqual(result, []);
-  } finally {
-    await missing.close();
-  }
-
+// TS-02-05 — valid JSON that is not a body this surface can carry: a present
+// sessions field that is not an array, and a non-object body. Both stay quiet
+// failures — [] AND a warning naming the cause.
+test('returns [] with a warning for a non-array sessions field or a non-object body', async () => {
   const notArray = await startServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ sessions: 'nope' }));
   });
   try {
-    const result = await fetchSessions({ host: '127.0.0.1', port: notArray.port });
-    assert.deepStrictEqual(result, []);
+    const warnings = await captureWarn(async () => {
+      const result = await fetchSessions({ host: '127.0.0.1', port: notArray.port });
+      assert.deepStrictEqual(result, []);
+    });
+    assert.strictEqual(warnings.length, 1);
+    assert.match(warnings[0], /non-array sessions field/);
   } finally {
     await notArray.close();
+  }
+
+  const notObject = await startServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('null');
+  });
+  try {
+    const warnings = await captureWarn(async () => {
+      const result = await fetchSessions({ host: '127.0.0.1', port: notObject.port });
+      assert.deepStrictEqual(result, []);
+    });
+    assert.strictEqual(warnings.length, 1);
+    assert.match(warnings[0], /not a JSON object/);
+  } finally {
+    await notObject.close();
   }
 });
 
