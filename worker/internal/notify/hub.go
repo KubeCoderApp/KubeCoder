@@ -66,8 +66,7 @@ func (h *Hub) Unsubscribe(ch chan contracts.AgentNotificationForward) {
 // how many of them enqueued it. With no subscriber (or a full subscriber channel) the forward is
 // dropped — there is no buffering or replay, and Forward never blocks a producer (a tool call) on
 // a slow/absent consumer — so a zero return means the value reached nobody, whichever way it was
-// dropped. Because the count comes out of the fan-out itself it cannot disagree with what actually
-// happened, the way a separate SubscriberCount read taken before or after can.
+// dropped.
 func (h *Hub) Forward(f contracts.AgentNotificationForward) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

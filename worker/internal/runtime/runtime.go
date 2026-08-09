@@ -34,15 +34,11 @@ type CodeTunnel interface {
 
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers
 // (producers, via Forward) and the SSE notification endpoint (the subscriber registry, via
-// Subscribe/Unsubscribe). Forward is best-effort — it fans out to connected subscribers and
-// drops when none is connected or when a subscriber's buffer is full (no buffering/replay).
-// Exposed as an interface so the HTTP/MCP layers stay decoupled from the concrete hub and tests
-// inject a fake.
+// Subscribe/Unsubscribe). Forward is best-effort — no buffering, no replay. Exposed as an
+// interface so the HTTP/MCP layers stay decoupled from the concrete hub and tests inject a fake.
 type Notifier interface {
 	// Forward fans f out and returns how many subscribers enqueued it — zero when the value
-	// reached nobody, whether because none was connected or because every buffer was full. The
-	// count is the fan-out's own, so it cannot disagree with what happened the way a separate
-	// SubscriberCount read taken around it can.
+	// reached nobody, whether because none was connected or because every buffer was full.
 	Forward(f contracts.AgentNotificationForward) int
 	Subscribe() chan contracts.AgentNotificationForward
 	Unsubscribe(ch chan contracts.AgentNotificationForward)

@@ -40,9 +40,8 @@ func toolOK(msg string) *mcpsdk.CallToolResult {
 // missing/empty/whitespace-only message returns a tool error and forwards nothing. It does NOT
 // require the session header. After validation it forwards best-effort on the NOTIFY hub and
 // answers from the FAN-OUT'S OWN count: toolOK when some subscriber enqueued the value,
-// toolError("…retry") when none did, so the agent knows to retry. Taking the count out of the
-// fan-out rather than sampling SubscriberCount beforehand is what makes both drop routes honest —
-// a live subscriber whose buffer is full, and a subscriber that leaves between the two calls.
+// toolError("…retry") when none did, so the agent knows to retry — a full subscriber buffer is a
+// drop like any other and reports as one.
 // Contrast session.emitOpenSignal on the open-session hub, which reads deliverability separately
 // and by routing rule (D103).
 func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {

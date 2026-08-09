@@ -125,7 +125,11 @@ func (c *Coordinator) End(name string) error {
 }
 
 // List merges the interactive and headless views into one cross-kind list, each entry carrying its
-// mode, sorted by name for a stable order.
+// mode, sorted by name for a stable order. This is surface ③'s GET /sessions body: with no session
+// of either kind the merged slice is zero-length, and `omitempty` drops it, so what goes out is a
+// bare {} with no `sessions` key at all (never `null`, never `[]`) — a surface-③ consumer must read
+// the absent key as the empty list. { "sessions": [] } appears only on surface ①, where the
+// controller re-serializes the proxied read through its own models (D083).
 func (c *Coordinator) List() contracts.SessionListResponse {
 	views := c.interactive.List().Sessions
 	views = append(views, c.engine.ListViews()...)
