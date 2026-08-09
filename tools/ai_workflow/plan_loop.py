@@ -15,11 +15,12 @@ There is no review loop. A `go` verdict completes the plan. Anything else —
 blocking findings or operator questions — exits 4 with the review on file:
 the interactive session adjudicates the findings with the operator, records
 the rulings in plan.md's rulings section (edited in place, never
-correction-chained), and either applies the accepted fixes itself or leaves
-them to the rerun, which dispatches ONE writer fix pass when the plan's
-phases and verification.json are unchanged since the review — the recorded
-rulings themselves never count as a fix. No confirming review follows — the
-operator's read is the second look.
+correction-chained), and either leaves the accepted fixes to the rerun,
+which dispatches ONE writer fix pass, or applies them itself and declares
+that by rerunning with --fixes-applied. The loop never infers which
+happened — the fix pass is the default, so a forgotten flag costs one no-op
+writer pass instead of shipping the plan unfixed. No confirming review
+follows — the operator's read is the second look.
 
   exit 0 — plan complete: a reviewer verdict is on file and the plan parses
            as run_loop.py's phase queue.
@@ -41,7 +42,7 @@ verdict, so a watching caller can follow progress cheaply; -v/--verbose
 echoes the full log there too.
 
 Usage:
-    plan_loop.py run <slice-dir> [--verbose]
+    plan_loop.py run <slice-dir> [--fixes-applied] [--verbose]
     plan_loop.py status <slice-dir>
 
 Exit codes: 0 plan complete · 4 operator input needed · 3 bailed
@@ -49,10 +50,8 @@ Exit codes: 0 plan complete · 4 operator input needed · 3 bailed
 """
 
 import argparse
-import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -101,32 +100,6 @@ LOOP_OWNED_FILES = frozenset({
     "plan_state.json",    # loop-owned state; survives so a rerun can resume
     "plan_bailout.json",  # bail record, rewritten each run
 })
-
-# plan.md's requirements/rulings section is the one part the adjudication
-# procedure REQUIRES the interactive session to rewrite before rerunning, so
-# it can never be evidence that the accepted fixes were applied. Everything
-# else in the plan — phases, ordering constraints, not-in-scope — is fix
-# territory. The heading is matched loosely because the section is seeded by
-# hand; the template's form is `## Requirements / rulings`.
-RULINGS_HEADING_RE = re.compile(r"^##\s+.*\b(requirement|ruling)s?\b",
-                                re.IGNORECASE)
-ANY_HEADING_RE = re.compile(r"^#{1,6}\s")
-
-
-def strip_rulings_section(text: str) -> str:
-    """plan.md minus its requirements/rulings section — the content a writer
-    fix pass would have to change. The section runs from its `##` heading to
-    the next heading of any level (rulings are a flat list, never nested). A
-    plan carrying no such heading comes back whole."""
-    out: list[str] = []
-    skipping = False
-    for line in text.splitlines(keepends=True):
-        if skipping and not ANY_HEADING_RE.match(line):
-            continue
-        skipping = bool(RULINGS_HEADING_RE.match(line))
-        if not skipping:
-            out.append(line)
-    return "".join(out)
 
 
 class Bailout(Exception):
@@ -202,13 +175,18 @@ start new work.
 # ---------------------------------------------------------------------------
 
 class PlanLoop:
-    def __init__(self, slice_dir: Path, verbose: bool = False):
+    def __init__(self, slice_dir: Path, verbose: bool = False,
+                 fixes_applied: bool = False):
         self.slice_dir = slice_dir.resolve()
         self.slice_name = self.slice_dir.name
         self.plan_path = self.slice_dir / "plan.md"
         self.state_path = self.slice_dir / "plan_state.json"
         self.log_path = self.slice_dir / "plan_log.txt"
         self.verbose = verbose
+        # The interactive session's declaration that it applied the
+        # adjudicated fixes itself — the only thing that suppresses the fix
+        # pass. Nothing is inferred from the plan's content.
+        self.fixes_applied = fixes_applied
         self.state: dict = {}
         self._log_file = None
         # Sessions spawn in the target repo, not the spec repo: the loop is
@@ -263,28 +241,6 @@ class PlanLoop:
                 details=f"git {' '.join(args)} failed:\n{result.stderr.strip()}",
             )
         return result.stdout.strip()
-
-    def _artifact_hashes(self) -> dict:
-        """Content hashes of what a writer fix pass would have to change —
-        plan.md **minus its requirements/rulings section**, plus
-        verification.json. This is how a rerun after an adjudication exit
-        tells applied fixes from recorded rulings. Hashing plan.md whole
-        cannot: the procedure requires the session to write the rulings
-        before rerunning, so the file always differs and the fix pass would
-        be unreachable. (Content hashes rather than revisions because a
-        shared-tree HEAD moves for unrelated reasons; file content does
-        not.)"""
-        hashes = {}
-        for name in ("plan.md", "verification.json"):
-            try:
-                data = (self.slice_dir / name).read_bytes()
-            except OSError:
-                data = b""
-            if name == "plan.md":
-                data = strip_rulings_section(
-                    data.decode("utf-8", "replace")).encode()
-            hashes[name] = hashlib.sha256(data).hexdigest()
-        return hashes
 
     def _slice_dirty(self) -> bool:
         return bool(self._slice_dirty_paths())
@@ -453,8 +409,7 @@ class PlanLoop:
             return
         # issues / questions: both are the operator's — the interactive
         # session adjudicates the review; there is no fix-verify loop.
-        self.state.update(pending_review=r, phase="adjudicating",
-                          reviewed_hashes=self._artifact_hashes())
+        self.state.update(pending_review=r, phase="adjudicating")
         self._save_state()
         self._exit_adjudication(review_path)
 
@@ -507,11 +462,11 @@ class PlanLoop:
         print(f"REVIEW PENDING ADJUDICATION — read {review_path}, "
               "adjudicate the findings with the operator, and record the "
               "rulings in plan.md's rulings section (edit superseded "
-              "rulings in place — no correction-chains). Apply the accepted "
-              "fixes to the phases and verification.json yourself, or leave "
-              "those untouched for the rerun's single writer fix pass — "
-              "recording the rulings does not count as applying them. "
-              "Commit, then rerun.",
+              "rulings in place — no correction-chains). Commit, then rerun: "
+              "the rerun dispatches one writer fix pass, which applies the "
+              "accepted fixes to the phases and verification.json. Only if "
+              "you applied those fixes yourself, rerun with --fixes-applied "
+              "to skip that pass.",
               file=sys.stderr)
         sys.exit(4)
 
@@ -561,7 +516,6 @@ class PlanLoop:
                 "review_rounds": 0,
                 "pending_review": None,
                 "pending_questions": None,
-                "reviewed_hashes": None,
                 "history": [],
             }
         self._save_state()
@@ -587,26 +541,36 @@ class PlanLoop:
         self._init_state()
         (self.slice_dir / "plan_bailout.json").unlink(missing_ok=True)
 
+        if self.fixes_applied and self.state["phase"] != "adjudicating":
+            print("Error: --fixes-applied declares that the adjudicated "
+                  f"fixes are in the plan, but phase is "
+                  f"{self.state['phase']!r}, not 'adjudicating' — no review "
+                  "is pending adjudication. Rerun without it.",
+                  file=sys.stderr)
+            sys.exit(2)
+
         # A questions exit resumes into the pass that raised (or must absorb)
         # the questions, now answered in plan.md's rulings section. An
-        # adjudication exit resumes into the fix pass — unless the session
-        # already applied the fixes itself, which shows up as a change to the
-        # plan's phases or verification.json. The recorded rulings do not
-        # count: the adjudication procedure requires them, so they are the
-        # one edit that says nothing about whether the fixes landed.
+        # adjudication exit resumes into the fix pass unless the session
+        # declares it applied the fixes itself. That declaration is the only
+        # thing that suppresses the pass: which edits the session made during
+        # adjudication cannot be read off the plan — recording the rulings is
+        # required either way, and ordering/not-in-scope maintenance follows
+        # from a reversed ruling — so inferring it silently shipped unfixed
+        # plans. Defaulting to the pass makes a forgotten flag a wasted
+        # writer round rather than a hole.
         if self.state["phase"] == "questions":
             self.state["phase"] = ("fixing" if self.state["pending_review"]
                                    else "writing")
             self._save_state()
         elif self.state["phase"] == "adjudicating":
-            if self._artifact_hashes() != self.state.get("reviewed_hashes"):
-                self.log("adjudicated fixes already applied (the plan's "
-                         "phases or verification.json changed since the "
-                         "review) — no fix pass")
+            if self.fixes_applied:
+                self.log("--fixes-applied: the session applied the "
+                         "adjudicated fixes itself — no fix pass")
                 self.state["phase"] = "done"
             else:
-                self.log("only rulings recorded since the review — "
-                         "dispatching the writer fix pass")
+                self.log("dispatching the writer fix pass for the "
+                         "adjudicated review")
                 self.state["phase"] = "fixing"
             self._save_state()
 
@@ -650,7 +614,8 @@ def cmd_run(args) -> None:
     if not slice_dir.is_dir():
         print(f"Error: slice directory not found: {slice_dir}", file=sys.stderr)
         sys.exit(2)
-    loop = PlanLoop(slice_dir, verbose=args.verbose)
+    loop = PlanLoop(slice_dir, verbose=args.verbose,
+                    fixes_applied=args.fixes_applied)
     print(f"plan loop log: {loop.log_path}", flush=True)
     loop.run()
 
@@ -679,6 +644,11 @@ def main() -> None:
 
     run_p = sub.add_parser("run", help="run (or continue) the plan loop")
     run_p.add_argument("slice_dir", help="path to slices/backlog/NNN_slug/")
+    run_p.add_argument("--fixes-applied", action="store_true",
+                       help="on a rerun after an adjudication exit: the "
+                            "accepted fixes are already in the plan's phases "
+                            "and verification.json — skip the writer fix "
+                            "pass. Without it the fix pass runs.")
     run_p.add_argument("-v", "--verbose", action="store_true",
                        help="echo the log to stdout as well as plan_log.txt")
     run_p.set_defaults(func=cmd_run)

@@ -13,14 +13,16 @@ nobody downstream reads slice.md again. Session mechanics and models are
 findings or questions — pauses with the review on file: the interactive session adjudicates
 the findings with the operator and records the rulings in plan.md's rulings section, **edited
 in place** (a ruling that corrects an earlier one replaces it; the round history lives in
-`plan_review_r*.md`). The session applies the accepted fixes itself, or the rerun dispatches
-one writer fix pass that reads the review plus the rulings. The rerun tells the two apart by
-the plan's **phases and `verification.json`** — the rulings section is excluded, because the
-procedure requires it to be rewritten either way, so recording rulings never counts as
-applying the fixes. Nobody re-reviews the result — the
-operator's read is the second look, and it is the cheapest review pass there is. Post-GO
-corrections are the same move without the loop: edit the plan in place, sanity-check with
-`run_loop.py run <slice-dir> --dry-run`.
+`plan_review_r*.md`). The rerun then dispatches one writer fix pass that reads the review plus
+the rulings — **unless the session applied the accepted fixes itself and says so with
+`--fixes-applied`**. That declaration is the only thing that suppresses the pass: the loop
+reads nothing off the plan to guess it. It cannot — recording the rulings is required either
+way, and a reversed ruling routinely falsifies an ordering or not-in-scope bullet, so plan
+maintenance and applied fixes look identical in the file. The default is therefore the pass:
+a forgotten flag costs a no-op writer round, never a plan that ships unfixed. Nobody
+re-reviews the result — the operator's read is the second look, and it is the cheapest review
+pass there is. Post-GO corrections are the same move without the loop: edit the plan in place,
+sanity-check with `run_loop.py run <slice-dir> --dry-run`.
 
 Exits: **0** plan complete (a reviewer verdict is on file and the plan parses as a phase
 queue) · **4** operator input needed (writer questions, or a review pending adjudication;
