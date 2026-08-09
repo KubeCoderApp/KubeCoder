@@ -294,8 +294,11 @@ func run() error {
 	rt.Projects = projects.New(cfg)
 	// The VS Code viewer-presence claim table (slice 108): which tmux client PIDs the connected
 	// windows report they are showing, fed by the localhost POST /local/viewers route. A public field
-	// like Drive and Projects. Until reports arrive it stays empty, so nothing is ever adopted.
-	rt.Viewers = session.NewViewerPresence()
+	// like Drive and Projects. Until reports arrive it stays empty, so nothing is ever adopted. It is
+	// hoisted into a local because the phantom-attach reaper below reads the SAME instance the route
+	// claims through.
+	viewers := session.NewViewerPresence()
+	rt.Viewers = viewers
 	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
 	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
 	rt.SetupStatus.SetSignal(sig)
@@ -332,6 +335,11 @@ func run() error {
 	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +
 	// on-disk log + name release); it honours bgCtx for shutdown.
 	go headlessEngine.RunReaper(bgCtx)
+
+	// The phantom-attach reaper detaches the tmux clients whose VS Code window has gone away (slice
+	// 108), so a disconnected session stops reporting itself connected. It reaps only ptyHost-parented
+	// clients some window once claimed, so it stays inert until viewer reports arrive.
+	go session.NewReaper(viewers).Run(bgCtx)
 
 	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
 	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02) +

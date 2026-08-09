@@ -99,15 +99,61 @@ func TestViewerPresenceNeverClaimedStaysOutOfReach(t *testing.T) {
 	}
 }
 
+// Retain prunes the claims whose client is gone, so a claim never outlives the client it named: a
+// recycled pid enters an EMPTY table and has to be claimed on its own account before it can ever be
+// named unclaimed.
+func TestViewerPresenceRetainDropsClaimsForDepartedClients(t *testing.T) {
+	p, advance := newTestPresence()
+	p.Claim([]int{100, 200})
+
+	p.Retain([]int{200}) // the client behind 100 has exited
+	advance(ViewerGrace)
+	if got := p.Unclaimed(); len(got) != 1 || got[0] != 200 {
+		t.Fatalf("unclaimed after the prune = %v, want only the surviving client [200]", got)
+	}
+
+	p.Retain(nil)
+	if !p.Empty() {
+		t.Error("Empty after every client departed = false, want true")
+	}
+	advance(ViewerGrace)
+	if got := p.Unclaimed(); len(got) != 0 {
+		t.Errorf("unclaimed after the table was pruned empty = %v, want none", got)
+	}
+}
+
+// Empty is the reaper's short-circuit: it is true until a window claims something, so with no reports
+// arriving the reaper never even samples tmux.
+func TestViewerPresenceEmpty(t *testing.T) {
+	p, _ := newTestPresence()
+	if !p.Empty() {
+		t.Fatal("a fresh claim table is not Empty")
+	}
+	p.Claim(nil)
+	if !p.Empty() {
+		t.Error("an empty report made the table non-Empty; it claims nothing")
+	}
+	p.Claim([]int{100})
+	if p.Empty() {
+		t.Error("Empty after a claim = true, want false")
+	}
+}
+
 // The table is written by the localhost report handler and read by the reaper's tick, so the two
 // run concurrently in production. Under -race this proves the lock covers both.
 func TestViewerPresenceRaceFree(t *testing.T) {
 	p := NewViewerPresence()
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(2)
+		wg.Add(3)
 		go func() { defer wg.Done(); p.Claim([]int{100 + i, 200 + i}) }()
 		go func() { defer wg.Done(); p.Unclaimed() }()
+		go func() {
+			defer wg.Done()
+			if !p.Empty() {
+				p.Retain([]int{100 + i})
+			}
+		}()
 	}
 	wg.Wait()
 }

@@ -13,6 +13,7 @@ package session
 import (
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -100,6 +101,61 @@ var AttachedTmuxSessions = func() map[string]bool {
 		return map[string]bool{}
 	}
 	return parseAttachedClients(string(out))
+}
+
+// tmuxClient is one row of `tmux list-clients`: the client PROCESS's pid — what a VS Code window
+// claims when it reports a panel, and what the ancestry fence classifies — the client's own tmux
+// NAME, which is the only token tmux addresses a client by (its tty, or `client-<pid>` for a
+// control-mode client with none), and the session it is attached to, for the reap log.
+type tmuxClient struct {
+	pid     int
+	name    string
+	session string
+}
+
+// tmuxClientFormat is listTmuxClients' -F template. The separator is a space, and the session name
+// comes LAST, because a session name may contain spaces while a pid and a client name (a tty path,
+// or `client-<pid>` for a control-mode client) cannot: splitting on the first two spaces leaves the
+// rest as the name tmux itself reports. A tab is not an option — tmux renders one as `_` on the way
+// out.
+const tmuxClientFormat = "#{client_pid} #{client_name} #{client_session}"
+
+// listTmuxClients returns every currently attached tmux client. It is deliberately NOT
+// AttachedTmuxSessions with more fields: that query answers a hide filter and so degrades to an empty
+// set on any error ("on doubt, show them all"), whereas this one PROPAGATES the error because its
+// caller is the phantom-attach reaper, which must detach nothing at all when it cannot see the client
+// set rather than read a failure as "no client is attached".
+func listTmuxClients() ([]tmuxClient, error) {
+	out, err := exec.Command("tmux", "list-clients", "-F", tmuxClientFormat).Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseTmuxClients(string(out)), nil
+}
+
+// parseTmuxClients parses tmuxClientFormat output into one tmuxClient per row, skipping blank lines
+// and any row that does not carry the three fields with a numeric pid. Pure so it is unit-testable
+// without exec.Command.
+func parseTmuxClients(out string) []tmuxClient {
+	var clients []tmuxClient
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.SplitN(strings.TrimSpace(line), " ", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+		clients = append(clients, tmuxClient{pid: pid, name: fields[1], session: fields[2]})
+	}
+	return clients
+}
+
+// detachTmuxClient detaches one tmux client, addressed by its client name. There is no exact-match
+// `=` form to worry about as there is for a session target: tmux matches a client name outright.
+func detachTmuxClient(name string) error {
+	return runTmux("detach-client", "-t", name)
 }
 
 // parseAttachedClients parses `tmux list-clients -F '#{client_session}'` output into the set of

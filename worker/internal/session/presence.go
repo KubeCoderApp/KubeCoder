@@ -55,6 +55,35 @@ func (p *ViewerPresence) Claim(pids []int) {
 	}
 }
 
+// Empty reports whether nothing is claimed at all — no window has ever named a client, or every
+// claim has since been pruned. The reaper's tick short-circuits on it: with no reports arriving
+// nothing is adopted, so there is nothing it may touch and no reason to sample tmux at all.
+func (p *ViewerPresence) Empty() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.lastClaimed) == 0
+}
+
+// Retain drops every claim whose PID is not in live — the reaper's current set of attached tmux
+// clients. A claim must not outlive the client it named: PIDs are recycled, so an entry that
+// survived its client would let an unrelated later client inherit adopted status and be reaped on a
+// stranger's silence. Dropping a claim costs nothing while a window is still reporting — the next
+// heartbeat (5 s) re-adopts the PID — which is also what becomes of the one claim that can name a
+// PID that is not a tmux client yet: a panel still showing its picker.
+func (p *ViewerPresence) Retain(live []int) {
+	keep := make(map[int]bool, len(live))
+	for _, pid := range live {
+		keep[pid] = true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for pid := range p.lastClaimed {
+		if !keep[pid] {
+			delete(p.lastClaimed, pid)
+		}
+	}
+}
+
 // Unclaimed returns the adopted client PIDs — ascending, so the reaper's order is deterministic —
 // that no window has claimed for at least ViewerGrace. It names candidates and nothing more: the
 // jurisdiction fence (is this client a VS Code ptyHost descendant?) and the detach itself are the
