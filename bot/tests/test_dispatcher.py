@@ -22,6 +22,7 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     EventType,
+    PodInfo,
     SessionOpResult,
     SessionState,
     SyncMode,
@@ -2402,7 +2403,7 @@ def test_agent_notification_broadcast_is_loud(controller) -> None:  # TS-05-03
     drive(controller, body)
 
 
-def test_restart_broadcast_is_loud(controller) -> None:
+def test_restart_broadcast_is_loud(controller) -> None:  # #349 (R3) — loud by ruling
     # The transient restart message pages: it exists so the operator learns of the restart when it
     # happens, which a silent send (or the card's in-place edit) would not do. Select on the text
     # rather than the position so the card can never satisfy it.
@@ -3351,6 +3352,32 @@ def test_the_shared_stash_machinery_survives_the_retirement() -> None:  # CT-16
     assert handlers._SESSION_STASH and handlers._CWD_CANDIDATES
     assert callable(handlers._stash_put) and callable(handlers._stash_get)
     assert handlers._STASH_MAX > 0
+
+
+# --- #349 (R3): the standalone restart broadcast ----------------------------------------
+
+
+def test_restart_broadcast_is_never_gated_on_the_reason(controller) -> None:  # #349
+    # The broadcast fires on the EVENT, never on the reason surviving into the snapshot. The
+    # controller emits `restarted` off the live pod, and the envelope's Environment can straddle a
+    # cache update, so an envelope with no reason — or with no pod at all — is a real shape. Gating
+    # the message on it would tell the operator nothing at all about that restart: the card is
+    # silent when it broadcasts, and merely re-states its header word when it edits in place.
+    async def body(d) -> None:
+        no_pod = make_env("e-1", status=EnvStatus.running)
+        assert no_pod.pod is None
+        await d.event(event(EventType.restarted, no_pod))
+        no_reason = make_env("e-2", status=EnvStatus.running).model_copy(
+            update={"pod": PodInfo(phase="Running", ready=True)}
+        )
+        await d.event(event(EventType.restarted, no_reason))
+        texts = [p["text"] for p in d.rec.of("sendMessage")]
+        # each env: the card, then the standalone broadcast degraded to a bare "Restarted"
+        assert len(texts) == 4
+        assert texts[1] == "<b>e-1</b>\nRestarted"
+        assert texts[3] == "<b>e-2</b>\nRestarted"
+
+    drive(controller, body)
 
 
 def test_sessions_cross_env_stop_never_acts_on_another_env(controller) -> None:  # D146 cross-env

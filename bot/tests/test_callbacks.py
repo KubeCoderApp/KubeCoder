@@ -98,7 +98,9 @@ def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  
     assert sends[1]["text"] == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
 
 
-def test_restarted_event_edits_the_card_and_still_broadcasts_the_reason(controller) -> None:
+def test_restarted_event_edits_the_card_and_still_broadcasts_the_reason(
+    controller,
+) -> None:  # BT-01 / #349
     # Tracked env → the card is edited in place, and the restart still reaches the operator as its
     # own fresh message: the transient fact is the point of the second send (R3).
     async def body(d) -> None:

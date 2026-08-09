@@ -1243,7 +1243,7 @@ def test_issues_notification_stays_under_the_message_limit() -> None:
 # --- the involuntary-restart broadcast --------------------------------------------------
 
 
-def test_restart_notification_states_the_reason_with_one_open_button() -> None:
+def test_restart_notification_states_the_reason_with_one_open_button() -> None:  # #349 / BT-06
     msg = render.restart_notification(restarted_env("e-1", reason="OOMKilled", exit_code=137))
     # the label + the controller's own reason wording, no curation of the k8s token
     assert msg.text == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
@@ -1252,14 +1252,14 @@ def test_restart_notification_states_the_reason_with_one_open_button() -> None:
     assert _flat_text(msg) == ["Open"]
 
 
-def test_restart_notification_omits_an_absent_exit_code() -> None:
+def test_restart_notification_omits_an_absent_exit_code() -> None:  # #349
     # An involuntary termination need not report an exit code — the reason renders alone rather
     # than with an empty "(exit )".
     msg = render.restart_notification(restarted_env("e-1", reason="Evicted", exit_code=None))
     assert msg.text == "<b>e-1</b>\nRestarted: Evicted"
 
 
-def test_restart_notification_without_a_reason_still_renders() -> None:
+def test_restart_notification_without_a_reason_still_renders() -> None:  # #349
     # The controller emits `restarted` only for a pod reporting a reason, but the bot renders what
     # arrives: a snapshot with no pod at all (a stopped env) must not raise — it states the event.
     env = make_env("e-1", status=EnvStatus.running, name="My Env")
@@ -1269,7 +1269,7 @@ def test_restart_notification_without_a_reason_still_renders() -> None:
     assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
 
 
-def test_restart_notification_escapes_and_clamps_the_reason() -> None:
+def test_restart_notification_escapes_and_clamps_the_reason() -> None:  # #349
     # The reason is producer-authored prose off the wire like any other: escaped, and bounded so a
     # pathological value cannot produce an unsendable message.
     assert "Restarted: &lt;b&gt;boom" in render.restart_notification(

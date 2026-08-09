@@ -101,8 +101,9 @@ class EventRenderer:
 
     async def _render_envelope(self, envelope: EventEnvelope) -> None:
         """Render one ordered event for an env — the terminal ``deleted`` line, or the env-detail
-        edit/broadcast plus the ``started`` issues notification. Always called inside the per-env
-        lock, so it is the serialized critical section for an env."""
+        edit/broadcast plus, on ``started`` and ``restarted``, a second standalone broadcast.
+        Always called inside the per-env lock, so it is the serialized critical section for an
+        env."""
         if envelope.type == EventType.deleted:
             data = envelope.data
             repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
@@ -131,8 +132,9 @@ class EventRenderer:
             await self._broadcast_fresh(render.issues_notification(env))
         # An involuntary restart is a TRANSIENT fact: the card above says only that it happened and
         # keeps saying it until the next re-render, so the reason goes out as its own message, which
-        # is gone from the operator's attention once read. Unconditional on the type — the card is
-        # the lifecycle snapshot, this is the event.
+        # is gone from the operator's attention once read. EVERY `restarted` broadcasts — never
+        # gated on the reason being present. An envelope whose snapshot lost it (or carries no pod
+        # at all) would otherwise leave the operator with no notice of the restart whatsoever.
         elif envelope.type == EventType.restarted:
             await self._broadcast_fresh(render.restart_notification(env))
 
