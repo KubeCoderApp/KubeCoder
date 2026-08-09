@@ -26,7 +26,7 @@ the root [`docs/`](../../docs/index.md).
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the three families of shape deliberately kept worker-local.
-- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the four background
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the five background
   goroutines, the three listeners, and the SIGTERM shutdown order (no preStop).
 
 ## The tools it runs
@@ -66,15 +66,16 @@ the root [`docs/`](../../docs/index.md).
 ## HTTP surfaces (`api/`)
 
 - [api/surface-3.md](api/surface-3.md) — the control API: the route inventory (the shared fixture is
-  authoritative), the thin-route convention, and forgiving decodes.
+  authoritative), the thin-route convention, forgiving decodes, and the remote project surface's
+  deliberately `repoDirs`-only fan-out (D203).
 - [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
   and why it is not the self-action token.
 - [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
-  report route, and the open-session push channel with its window-id routing and its non-routing
-  launch id (D071/D082/D103/D143/D201).
+  report route, the VS Code viewer-claim route, and the open-session push channel with its window-id
+  routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
@@ -130,7 +131,10 @@ the root [`docs/`](../../docs/index.md).
   (create-headless / send / interrupt / status / end): the synchronous `send` contract, the dedicated
   streaming client, and the reconnect ceiling.
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` the
-  extension runs (poll-then-attach, never creates).
+  extension runs (poll-then-attach, never creates, needs a terminal).
+- [sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md) — detaching the tmux clients
+  whose VS Code window has gone away (D202): the viewer claim table and why membership is adoption,
+  the three-part reap rule, the ptyHost jurisdiction fence, and the two accepted costs.
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
   launch-cwd candidates across the configured repos *and* every other git repo under the work root,
   the HEAD-keyed per-folder cache, and the two endpoints (D104).

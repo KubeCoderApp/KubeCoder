@@ -6,9 +6,9 @@ one line per doc — read the entry for the area you are changing.
 ## What it is
 
 - [conventions.md](conventions.md) — the remit (carry KubeCoder's state into the window; act back on
-  this environment only on an operator's press, never in the background), what the pod's token
-  reaches, the four features under it, why this is a companion to D073 rather than a breach, and
-  why the workspace extension kind is load-bearing.
+  this environment only on an operator's press, while reporting about itself is allowed in the
+  background), what the pod's token reaches, the four features under it, why this is a companion to
+  D073 rather than a breach, and why the workspace extension kind is load-bearing.
 - [module-split.md](module-split.md) — the rule that decides where every function lives: only
   `extension.js` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
 
@@ -29,6 +29,10 @@ one line per doc — read the entry for the area you are changing.
 - [launch-id-channel.md](launch-id-channel.md) — how the panel opened *before* its session is named
   gets an identity (D201): the mint/inject/emit/record chain, why the recording cannot outlive its
   panel, and the two deliberate non-compositions.
+- [viewer-presence.md](viewer-presence.md) — the heartbeat that claims this window's session panels
+  so the worker can detach the ones nobody is watching (D202): which terminals count, why the
+  heartbeat rather than the open event adopts a panel, the per-panel pid read that keeps one bad
+  panel from silencing the window, and the once-per-cause warning.
 
 ## The command palette
 
@@ -64,7 +68,7 @@ one line per doc — read the entry for the area you are changing.
   fake-host wiring harness over `extension.js` and where its boundary is.
 - [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
   identity and launch, the `kc project` entries, the window title, window-id routing, the warning
-  surface), each with the operator check that settles it.
+  surface, the viewer-presence round trip), each with the operator check that settles it.
 
 ## Maintaining this index
 

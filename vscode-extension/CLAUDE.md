@@ -7,8 +7,11 @@ with the sync the operator presses to act on them, and putting the environment's
 (starting a Claude session, and each `kc project` verb in the primary repo). It reads the worker's
 unauthenticated localhost surface (`127.0.0.1:44556`, D071), `/run/kubecoder/env-name` and the
 mounted `env.json`, and calls the controller's surface ① for its own environment bearing this pod's
-per-env self-action token. It acts only on an operator's press and never in the background — the
-remit and its boundary are in [`docs/conventions.md`](docs/conventions.md).
+per-env self-action token. It **acts** only on an operator's press; what it does unprompted is
+**report** — a heartbeat naming the session panels this window is showing, which is how the worker
+tells a live panel from a phantom tmux client
+([`docs/viewer-presence.md`](docs/viewer-presence.md)). The remit and its boundary are in
+[`docs/conventions.md`](docs/conventions.md).
 
 ## Environment
 

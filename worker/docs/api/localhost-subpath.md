@@ -2,9 +2,10 @@
 
 A second listener, bound to `127.0.0.1:44556` only, serves an **unauthenticated** session sub-path
 for in-pod callers (D071). It is the deliberate, localhost-scoped exception to the API boundary: same-
-pod callers (the connect CLI) shouldn't need the per-env control token, and binding to loopback keeps
-that token boundary intact for every **off-pod** caller — while deliberately trusting every co-pod
-container (the [pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
+pod callers (the connect CLI and the VS Code extension) shouldn't need the per-env control token, and
+binding to loopback keeps that token boundary intact for every **off-pod** caller — while deliberately
+trusting every co-pod container
+(the [pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
 
 ## The bind excludes off-pod callers
 
@@ -129,6 +130,16 @@ no second registry/tmux implementation.
   real in-repo consumer — `localclient.Client` exposed no single-session read before.
 - `DELETE /local/sessions/{name}` — the **unified end**, kind-aware (headless teardown or
   tmux stop) and idempotent (an unknown name is a 204 no-op), the same Drive coordinator as ③.
+- `POST /local/viewers` — one VS Code window's **snapshot of the tmux client PIDs of the session
+  panels it currently has open**, sent on the extension's heartbeat and on panel open/close. The body
+  is the worker-local, **non-contract** `{ "pids": [<int>, …] }` and carries nothing else: no window
+  identity and no session names, because the worker resolves the client and its session from tmux,
+  which is authoritative. The worker stamps each PID as claimed now; windows report independently and
+  claims **union**, so a report only ever speaks for its own panels. Decoded as **forgivingly** as the
+  writes above — a malformed or absent body claims nothing and is never a 4xx, so a garbled report can
+  never make the worker refuse — and answered **`204`**, since the reporter has nothing to read back.
+  It is the one route here whose client is the **VS Code extension** rather than the connect CLI; what
+  reads the claims is [the phantom-attach reaper](../sessions/phantom-attach-reaper.md).
 - **The headless drive ops** — `POST /local/sessions/headless` (create), `POST
   /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` if busy), `GET
   /local/sessions/headless/{name}/response` (the response SSE; the CLI opens it unbounded and

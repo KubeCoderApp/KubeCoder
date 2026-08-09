@@ -39,8 +39,10 @@ unknown pwd would mis-scope the routing count and start a session in the wrong p
   requirement of its own (`--attach` still imposes one).
 - **`--ui`** — always the two-tab picker, opening on **New** whatever the session counts, reusing
   nothing automatically. Without a terminal it is a **loud non-zero error**, not a silent fallback,
-  because the operator asked for the UI by name: one stderr line naming the three ways forward —
-  `kc session`, `kc session --new`, and `kc session attach <name>` — and exit 1.
+  because the operator asked for the UI by name: one stderr line naming the two ways forward —
+  `kc session` and `kc session --new` — and exit 1. It deliberately does **not** name
+  `kc session attach <name>`: that mode refuses without a terminal too, so a caller reading this line
+  has nowhere to run it either.
 - **bare `kc session`** — on a terminal it routes on `runningInCwd`: the **running**,
   **not-already-attached**, **non-headless** sessions recorded in the **calling cwd**. **0** → create
   in the launch target, with no picker and no candidate fetch. **≥1** → the picker opening on
@@ -67,13 +69,16 @@ TTY detection is a **real-terminal check**: the `IsTTY` seam uses `term.IsTermin
 `os.ModeCharDevice` idiom, so a character device that is not a terminal — notably `/dev/null` —
 reports **non-interactive** (WK-03).
 
-It gates the **two** things in this surface that need a terminal, and in both cases as a *pre*-check:
+It gates the **three** things in this surface that need a terminal, and in every case as a
+*pre*-check:
 
 - every path that would construct the **Bubble Tea program**, so the program is never constructed
   without a terminal;
 - every path that would exec the **tmux attach**, so `--attach` refuses and the auto fallback prints
   instead — the seam replaces the process image, so this one could not be error handling even if it
-  wanted to be (see [open-transport.md](open-transport.md)).
+  wanted to be (see [open-transport.md](open-transport.md));
+- **`kc session attach <name>`**, which refuses on the same reasoning through its own `IsTTY` seam
+  (see [attach.md](attach.md)).
 
 Without a TTY, bare `kc session` **creates a fresh session in the caller's cwd** (or `--cwd`),
 consulting nothing — whatever running unattached sessions sit there. Bare and `--new` are
@@ -84,7 +89,9 @@ indistinguishable without a terminal, and `runningInCwd` is consulted only on th
 forms onto one behaviour is the operator's ruling, and two consequences ride with it, both accepted:
 
 - a script calling bare `kc session` **in a loop accumulates sessions**;
-- **`kc session attach <name>`** is the non-interactive way to reach a specific existing session.
+- reaching a *specific* existing session by name means **`kc session attach <name>`** — which is the
+  non-interactive way in the sense that it runs no picker, but still needs a terminal of its own, so
+  a caller with none has no way to reach an existing session at all.
 
 **What that create reports.** It exits **0**, on the CLI's own message. With nothing that would open
 the signal and no terminal to fall back into, it prints one line naming the created
@@ -170,9 +177,9 @@ replacement: a stopped in-cwd session counts as 0 whether or not it is attached.
 
 **`kc session attach <name>` is the deliberate escape hatch** for a second client on an
 already-attached session (see [attach.md](attach.md)), and is what makes removing the *accidental*
-second attach from the automatic path safe. It is non-interactive, runs no Bubble Tea, and gates on
-**liveness alone**: its `AttachDeps` carries no attached-set seam at all, so attachment cannot reach
-that decision and an already-attached session is attached regardless.
+second attach from the automatic path safe. It runs no Bubble Tea, and **attachment is not among the
+things it gates on**: its `AttachDeps` carries no attached-set seam at all, so an already-attached
+session is attached regardless — what it does check is liveness and a terminal.
 
 ### The New tab — the only launch-folder picker (D104)
 

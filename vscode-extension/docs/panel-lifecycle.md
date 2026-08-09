@@ -40,7 +40,11 @@ Three properties follow, and they are why the design is worth stating:
   because this is what keeps the dedup guard below honest — no dead pane lingers in
   `vscode.window.terminals` to match a later re-open and suppress it forever. A VS Code **task**
   terminal is a different path with its own close semantics — outliving its command is the whole
-  point of the one the `kc project` verbs run in — and no session panel is one.
+  point of the one the `kc project` verbs run in — and no session panel is one. The equality runs
+  the other way too, and a second feature rests on it: because the pane's process *is* the tmux
+  client, `Terminal.processId` is the client's pid, which is what this window claims when it reports
+  its viewers ([viewer-presence.md](viewer-presence.md)) — and what makes a worker-side detach close
+  the panel.
 
 `kc session attach` needs nothing a shell would have set up: it reads **no** environment variables,
 it is cwd-independent, and its failure exits (`2` wrong positional count, `3` the session never

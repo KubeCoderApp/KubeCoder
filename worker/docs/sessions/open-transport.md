@@ -72,9 +72,11 @@ production seam replaces the process image (`syscall.Exec`), so attaching withou
 failure this process can catch and report: the exec *succeeds*, tmux starts, and it is tmux — after
 the CLI's image is gone — that discovers the missing terminal, emits its own
 `open terminal failed: not a terminal` and owns the exit code. Nothing downstream of the seam can
-recover that. So both no-terminal rules are decided ahead of it: `--attach` refuses in `Connect`,
-before the routing and before any create, and the auto fallback tests for a terminal in the shared
-tail. Refusing `--attach` **up front** rather than where the attach happens is what keeps it from
+recover that. So every no-terminal rule is decided ahead of it: `--attach` refuses in `Connect`,
+before the routing and before any create; the auto fallback tests for a terminal in the shared tail;
+and `kc session attach <name>`, which reaches the same seam from outside this surface, refuses on its
+own check ([attach.md](attach.md)). Refusing `--attach` **up front** rather than where the attach
+happens is what keeps it from
 exiting non-zero having already created a session — the same false-failure-with-a-side-effect the
 auto path's rule removes. The picker's own attach paths need no rule of their own: the program is
 never constructed without a terminal, so everything reachable through it already has one.

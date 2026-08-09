@@ -31,7 +31,11 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
   long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
-  backoff, cancellable) and `lib/controller.js` (`readControllerConfig`, `fetchEnvironment`,
+  backoff, cancellable), `lib/viewers.js` (`startViewerReporter`, the heartbeat POSTing this
+  window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
+  the panel pids themselves are `vscode` values the caller's `collect()` hands in, one unsettled read
+  per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.js`
+  (`readControllerConfig`, `fetchEnvironment`,
   `requestSync` — the client of the controller's surface ①, over `node:http` or `node:https` by the
   origin's scheme, resolving a decoded body, a controller problem carrying its `type` slug, or a
   named failure).
@@ -58,8 +62,9 @@ serialization), the palette commands' host halves (`runLaunchedCommand`, which c
 session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
 terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over
-`vscode.window.terminals`, and the map the recorded names live in), and the title-variable
-registration.
+`vscode.window.terminals`, and the map the recorded names live in), the viewer reporter's wiring
+(`collectViewerPids` over that same terminal set, and the two `onDid*Terminal` subscriptions that
+fire an off-heartbeat report), and the title-variable registration.
 
 None of that is untested: the harness in `test/support/` drives the real `activate()` against a
 recording fake host ([testing.md](testing.md)). What it pins is the **wiring** — what was registered,

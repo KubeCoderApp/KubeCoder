@@ -69,6 +69,7 @@ The tools the worker shells out to are controlled components, so the seams that 
 real thing, one throwaway instance per test:
 
 - **tmux** — exact-match targeting (has-session, kill, the attach target), the attached-session query,
+  the [phantom-attach reaper](sessions/phantom-attach-reaper.md)'s client-level list and detach,
   and the whole launch chain `BuildClaudeCommand` composes, its chained `set-option`s included. Each
   test takes a private server from `internal/tmuxtest` and **never operates on a server it did not
   itself create** — a safety rule before a hygiene one, because the container the gate runs in shares
@@ -163,6 +164,11 @@ them — the resume/survival dance around a Claude that really launches, live tu
 needs the operator's live-cluster validation and must not be claimed as sandbox-verified. The **tmux**
 half of that launch path is no longer in the set: the chain, the targeting and the attach query are
 proved here against a real server.
+
+The reaper's ancestry fence is in the set for the same reason: there is no VS Code `ptyHost` in the
+sandbox, so **no test reads a real `/proc`** — the scan is pointed at a fixture tree per test, which
+proves the walk and its fail-closed cases but not that a live tunnel's process tree has the shape the
+fence expects.
 
 ## Faking policy
 

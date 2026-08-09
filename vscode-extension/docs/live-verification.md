@@ -162,3 +162,20 @@ pod* to add a real restart-forcing change (a valid `services:` entry), since syn
 checkout's copy and the dropped name alone leaves no pending delta. Then walk the dialogs: Sync →
 restart-required refusal → second dialog, and Sync & Restart → pod recreate → the reconnected
 window shows whatever its own activation read returns.
+
+## The viewer-presence round trip
+
+The reporter's own behaviour is unit-covered, but the loop it closes with the worker is not: only a
+live pod has a real `ptyHost` parenting real panels, and only a real tunnel can drop the way the
+whole mechanism is built around ([viewer-presence.md](viewer-presence.md)). Two host facts sit
+underneath it — that `Terminal.processId` resolves to the panel process's **own** pid (the tmux
+client's, since `kc session attach` execs into tmux), and that a `ptyHost` is what parents that
+process — and no fake host establishes either.
+
+**The check:** with a session panel open, disconnect the window (close the local VS Code, or drop the
+network) and leave it disconnected for a minute. From a pod shell, `kc session status <name>` must
+flip to `Not connected` and `kc session` in that session's directory must reconnect to it rather than
+create a duplicate. Reconnect the window: the panel is gone — that is the accepted cost — and
+reopening the session returns to the same conversation. The negative leg matters as much: attach a
+session over `kubectl exec`, leave the window connected, and confirm that client is **never**
+detached.

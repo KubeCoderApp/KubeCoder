@@ -32,8 +32,13 @@ Restoring a session panel runs the worker's non-interactive `kc session attach <
 ([sessions/attach.md](sessions/attach.md)): that path reopens **panels** and recreates no session —
 the worker's restore-all does that. The extension's palette entries run `kc` too, at
 `kc session` and `kc project` ([sessions/connect-cli.md](sessions/connect-cli.md),
-[project.md](project.md)), which is what keeps this a delivery relationship: the worker owns the
-verbs, the extension owns where they are offered.
+[project.md](project.md)), which is what keeps *that* half a delivery relationship: the worker owns
+the verbs, the extension owns where they are offered.
+
+The traffic is not one-way, though. The extension also reports which session panels its window is
+showing, and the worker's
+[phantom-attach reaper](sessions/phantom-attach-reaper.md) acts on that report and on its absence —
+a dependency on the installed extension that packaging alone does not describe.
 
 ## Packaging the .vsix
 

@@ -120,11 +120,17 @@ controller ① client) can list an env's projects and run its curated automation
 session. The handlers hold **no** fan-out logic — they delegate to the `runtime.Projects` seam
 (`internal/projects`), which fans the **single-repo, cwd-bound** `kc project` core out over the env's
 `repoDirs` — the manifest's declared repo dirs alone, in configured order — setting cwd = each repo
-root per invocation. [Launch-cwd discovery](../sessions/launch-cwd-discovery.md) starts from that
-same list and then goes wider, so a repo cloned inside a running pod is a launch folder but **not** a
-fan-out target; whether it should be is a question nobody has asked. It reuses the `projectcli` reader +
-runner over its injectable `Deps` seams (a per-repo byte source + subprocess runner), so the fan-out
-is unit-tested with fakes.
+root per invocation. It reuses the `projectcli` reader + runner over its injectable `Deps` seams (a
+per-repo byte source + subprocess runner), so the fan-out is unit-tested with fakes.
+
+**`repoDirs` is the whole fan-out, deliberately (D203).**
+[Launch-cwd discovery](../sessions/launch-cwd-discovery.md) starts from that same list and then goes
+wider, so a repo cloned inside a running pod is a launch folder but **not** a fan-out target. That
+divergence is the boundary, not an oversight: the manifest is what the environment declares itself to
+be, and a clone an agent made inside a running pod is not something the remote surface may be pointed
+at from outside. An in-pod agent that wants such a repo's tests reads its
+`.kubecoder/project.yaml` and runs them itself — ad hoc, and an understood risk on someone else's
+repo — which is a different act from a north caller invoking a verb over surface ①.
 
 - **`GET /projects` → `200` `ProjectListResponse`.** One `ProjectView`
   (`project`/`description`/`cwd`/`repo`) per component per repo, in `repoDirs` order then `projects:`

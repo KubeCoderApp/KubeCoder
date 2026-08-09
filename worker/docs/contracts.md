@@ -25,7 +25,8 @@ local for a reason.
 `projectcli.Manifest`. These never cross a wire at all.
 
 **Loopback shapes.** The localhost sub-path's `StartRequest` / `StartResponse`, `OpenRequest` /
-`OpenResponse` and the SessionStart-hook `session.Report` are deliberately non-wire (D082). Because
+`OpenResponse`, the SessionStart-hook `session.Report` and the VS Code window's `viewerReport` are
+deliberately non-wire (D082). Because
 they are worker-private on both ends, a field can be added to them with no contract change and no Go
 regeneration — which is exactly how the VS Code window id reached both create and open bodies while
 the surface-③ request gained nothing, the bot having no window to name. The response halves carry

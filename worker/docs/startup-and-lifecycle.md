@@ -44,7 +44,7 @@ bad tool definition kills the process at startup rather than surfacing as a brok
 
 ## The background goroutines
 
-Four things run off the request path:
+Five things run off the request path:
 
 - **The gating setup run** — drives `/readyz` to ready
   ([setup/state-machine.md](setup/state-machine.md)). It takes no context; it is bounded by its own
@@ -53,8 +53,10 @@ Four things run off the request path:
   readiness ([setup/advisory.md](setup/advisory.md)).
 - **The session reaper** ([sessions/status-machine.md](sessions/status-machine.md)).
 - **The headless idle reaper** ([sessions/headless-engine.md](sessions/headless-engine.md)).
+- **The phantom-attach reaper** ([sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md)),
+  inert until a VS Code window reports the panels it is showing.
 
-The last three share the one background context cancelled on shutdown.
+The last four share the one background context cancelled on shutdown.
 
 ## The three listeners
 

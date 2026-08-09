@@ -111,6 +111,11 @@ already attached: the count is nothing, so you get a fresh session. When a secon
 session **is** what you want, ask for it by name — `kc session attach <name>` attaches whether or not
 the session is already open elsewhere.
 
+If `kc session` starts a fresh session where you expected it to reconnect to one, this rule is
+usually why: something is still attached to it. A VS Code panel whose window went away stops counting
+[within about half a minute](#a-window-that-goes-away-loses-its-panels); a terminal you attached over
+`kubectl exec` or `ssh` and then killed does not, and counts until the pod restarts.
+
 #### The picker
 
 `kc session --ui` always opens the picker, whatever is running; bare `kc session` opens the same one
@@ -157,20 +162,25 @@ own.
 `kc session --ui` **refuses**: it prints what to run instead and exits **1**, since the UI is
 precisely what you asked for. **`kc session --attach` refuses the same way** — it needs a terminal
 to attach *in*, so without one it prints a line on stderr and exits **1** rather than leaving behind
-a session the caller has nowhere to put. **Neither refusal creates anything**, and those two are the
-only ones: both flags name something that only exists on a terminal, so without one they say so
-instead of quietly doing something else. Bare `kc session` and `kc session --new` keep working, and
-with no terminal they do the **same** thing — both **create a fresh session** in the current
-directory (or `--cwd`), whatever is already running there. Three consequences to write a script
-around:
+a session the caller has nowhere to put. **So does `kc session attach <name>`** — it exists to put
+you *in* a session and there is nowhere to put you, so it waits for the named session as it always
+does and then refuses on stderr, exit **1**, having attached nothing. **None of the three creates
+anything, and none disturbs the session it named**: each wants something that only exists on a
+terminal, so without one it says so instead of quietly doing something else. Bare `kc session` and
+`kc session --new` keep working, and with no terminal they do the **same** thing — both **create a
+fresh session** in the current directory (or `--cwd`), whatever is already running there. Three
+consequences to write a script around:
 
 - `kc session` no longer opens the session sitting in that folder; it starts another one beside it.
   A loop over it **accumulates** sessions.
 - **Drop `--attach` from anything that runs without a terminal** — a script, or a `tasks.json` entry
   invoked outside one. It gets the refusal and no session at all, so a caller that carries the flag
   and ignores the exit code ends up with nothing to work with.
-- To reach one *specific* existing session without a terminal, name it:
-  `kc session attach <name>`. To see what is there, `kc session list`.
+- **There is no way to attach an existing session without a terminal**, by name or otherwise. What a
+  script can do instead is *look* — `kc session list` for what is there,
+  [`kc session status <name>`](../reference/cli/kc-session-status.md) for one of them — and, when it
+  needs to actually drive a conversation, use a [headless session](#driving-a-headless-session),
+  which is the kind built for having no terminal at all.
 
 ### Which directory a new session starts in
 
@@ -254,8 +264,9 @@ bare, `--new` and `--ui` alike:
 | `--attach` | Attach **here**, in this terminal, whatever the editor is doing. No panel is opened. It **needs a terminal**: with none it refuses (one stderr line, exit **1**) and creates nothing. |
 | `--no-attach` | Signal the editor, and **never** attach here — when no window opens the session it says so, and names what to do instead, rather than grabbing your terminal. |
 
-`kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
-the editor's own panels run), and it never creates a session. It takes neither flag.
+`kc session attach <name>` is the exception: it attaches in the calling terminal and nowhere else (it
+is what the editor's own panels run), and it never creates a session. It takes neither flag — and it
+needs a terminal just as `--attach` does, refusing without one.
 
 **One command to bind, everywhere: `kc session --ui --attach`.** It is the one entry point worth
 wiring to a keybinding — in any environment, from any folder. The picker's **New** tab chooses where
@@ -447,3 +458,31 @@ path deliberately drops both of the startup rules: it **never steals your focus*
 folder-scoped — a session whose directory lies outside every folder you have open still opens, in
 its own directory. The scoping above is about which sessions are worth reopening when a window comes
 up; a session you *just started* is one you are obviously waiting for.
+
+### A window that goes away loses its panels
+
+While your editor is connected it keeps telling the environment which sessions it has panels on.
+When it goes away — you close it, the laptop sleeps, the network drops — that stops, and roughly half
+a minute later the environment **detaches the terminal behind each of those panels**. The panel *is*
+the attach, so the panel goes with it.
+
+**What you lose is the tab, not the work.** Detaching leaves the session, Claude and the whole
+scrollback exactly as they were. Reconnect and you come back to a window with no session panels;
+reopening them is yours to do — **KubeCoder: Restore Session Terminals** on the palette re-runs the
+restore above, or `kc session` reaches a particular one. Either way you land in the same conversation
+you left.
+
+**What it buys is that a session nobody is watching says so.** An abandoned attach left alone sits
+there looking connected indefinitely, and everything that reads it gets it wrong:
+[`kc session status <name>`](#seeing-what-is-there) reports `Connected`, [the picker](#the-picker)'s
+**Reconnect** tab hides the session as already open, and bare `kc session` in its directory therefore
+starts a second session beside it rather than reconnecting. Detaching is what makes all three honest,
+and it is why the wait is half a minute rather than long enough to save the tab: a longer one would
+only delay the reconnect this exists to fix.
+
+**One kind of stale terminal is left alone, deliberately.** The environment only detaches terminals
+VS Code itself opened. It has no way to tell whether anyone is still on the other end of a
+`kubectl exec` or an `ssh`, and cutting one would throw you out of a live shell — so a session you
+attached that way and then killed the connection on keeps reporting itself connected until the pod
+restarts, and bare `kc session` in its directory keeps creating duplicates. Reach that session by
+name with `kc session attach <name>` in the meantime.

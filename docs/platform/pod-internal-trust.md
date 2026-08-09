@@ -71,7 +71,8 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   same request against the pod IP is a 404 (D071/D074); what it does not buy is isolation of the dev
   container from its sidecars. Neither surface hands back a projected secret — the session routes
   return session and cwd data, the MCP tools only forward a notification onto the hub — but a co-pod
-  caller can drive session lifecycle and forge notification forwards
+  caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
+  the phantom-attach reaper may detach them) and forge notification forwards
   ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md),
   [mcp-server.md](../../worker/docs/api/mcp-server.md)).
 - **One PID namespace** (`shareProcessNamespace`, D117), kept because tool-container parity rests on

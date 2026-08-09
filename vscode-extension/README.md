@@ -28,6 +28,14 @@ resolves to "open nothing, never throw on activation", and malformed entries are
 An **absent** session list is not one of them: the worker drops the key when the list is empty, so
 that body is simply a pod with no sessions.
 
+**Viewer presence.** While the window is connected it POSTs the tmux client pids of its open session
+panels to `POST http://127.0.0.1:44556/local/viewers`, every five seconds and on panel open/close.
+A tunnel that drops leaves the `tmux attach` behind it running, so the worker cannot tell a live
+panel from an orphan by looking — this heartbeat is how it can, and the silence when the window goes
+away is what lets it detach the phantom. A failed report names its cause once and the heartbeat
+carries on; a worker that does not know the route costs nothing. The worker's half:
+[`../worker/docs/sessions/phantom-attach-reaper.md`](../worker/docs/sessions/phantom-attach-reaper.md).
+
 **Window title.** It contributes one window-title variable, `${kubecoderRootName}`, carrying the
 environment's identity, so two env windows are tellable apart. The operator writes the
 `window.title` template; the extension writes no VS Code settings.

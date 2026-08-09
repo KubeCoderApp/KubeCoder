@@ -8,8 +8,18 @@ is that path.
 The remit runs **both ways**, and it is the way back that needs the boundary. The extension carries
 KubeCoder's state into the window, and it may act back on **its own** environment — but only as an
 action the operator initiated, in that window, by pressing something on a surface this extension
-drew. It never acts in the background: no timer, watch, event handler or activation path may change
-state. The rule names no particular action, and no particular mechanism: the sync behind the warning
+drew. **No timer, watch, event handler or activation path may take an action of its own.**
+
+What that bars is *action*, not activity. The extension may also **report**, in the background and
+unprompted, a fact only this window knows — where the report is a statement rather than an
+instruction, carries no operator-visible action of its own, and leaves what to make of it entirely to
+the component receiving it. [Reporting this window's session viewers](viewer-presence.md) is the
+worked case: a heartbeat and two terminal events tell the worker which tmux clients this window is
+showing, and nothing else. The worker's reaper acts on that — including in ways the operator sees,
+since detaching a client closes its panel — but the rule it acts by is the worker's, stated where it
+lives, and no press in this window ever chose it.
+
+The rule names no particular action, and no particular mechanism: the sync behind the warning
 surface goes through KubeCoder's own APIs, the palette commands run `kc` where the operator can read
 it — a panel or a task terminal — and the
 absent-manifest offer writes a file into the operator's own tree — each is an example of an

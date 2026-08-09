@@ -89,9 +89,12 @@ step's record, not a second log of the write, and it stays.
   `interactive`), whose **`attached`** field comes from **daemon-side tmux-attach detection**
   (`session.AttachedTmuxSessions` → `tmux list-clients -F '#{client_session}'`, reached through the
   launcher's injectable `TmuxAttached` seam, mirroring `TmuxAlive`). That var is the **single**
-  definition of the query:
+  definition of the attached-session read:
   `kc session`'s reconnect picker reads the same one through its own seam
-  ([connect-cli.md](connect-cli.md)), rather than a CLI-side copy. The cross-kind Drive coordinator
+  ([connect-cli.md](connect-cli.md)), rather than a CLI-side copy. (The
+  [phantom-attach reaper](phantom-attach-reaper.md) runs a `tmux list-clients` of its own, and that
+  duplication is deliberate: it needs per-*client* rows, and it must fail loud where this one
+  deliberately degrades to an empty set.) The cross-kind Drive coordinator
   (`internal/drive`) dispatches a `{name}` status/end to this manager or to the headless engine by
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Clear** kills and relaunches under the **same name in the same recorded cwd** with a new id —

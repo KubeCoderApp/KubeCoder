@@ -86,9 +86,10 @@ probes are **mutating**: `kc`'s TTY check is a real-terminal test (`term.IsTermi
 `os.ModeCharDevice` idiom, so a pipe and `/dev/null` both read as non-interactive — and without a
 terminal, bare `kc session`, `kc session --new` and `kc session --no-attach` all **create** a
 session. Only `--ui` and `--attach` refuse instead. `echo | kc session` in a loop accumulates
-sessions. Use `kc session list` (read-only, unfiltered across both session kinds) or
-`kc session attach <name>` (a different verb, which never creates); the per-flag behaviour is
-[connect-cli.md](../../worker/docs/sessions/connect-cli.md).
+sessions. Use `kc session list` — read-only, unfiltered across both session kinds. The sibling verb
+`kc session attach <name>` is safe too (it never creates, and without a terminal it refuses before
+attaching anything), but for that reason it cannot demonstrate an attach either. The per-flag
+behaviour is [connect-cli.md](../../worker/docs/sessions/connect-cli.md).
 
 `kc` is one of four names for the single worker binary, which dispatches on its `argv[0]` basename
 (D125) — `worker` is the env daemon, `cexecd` the tool sidecar's exec daemon, `cexec` the exec

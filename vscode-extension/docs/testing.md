@@ -67,7 +67,7 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
 
 ## The localhost-http fixture pattern
 
-`lib/sessions.js`, `lib/events.js` and `lib/controller.js` are driven against an
+`lib/sessions.js`, `lib/events.js`, `lib/viewers.js` and `lib/controller.js` are driven against an
 `http.createServer()` on an ephemeral port (`listen(0)`) per test, with a per-test handler scripting
 the response and the server closed in a `finally` so the process exits cleanly. Every failure mode is
 covered and every one resolves without throwing — to its empty value in the two quiet layers, to a
@@ -103,6 +103,12 @@ Six assertions carry more than they appear to:
   `409` on the restart refusal and on an env that is not running, so a suite that only checked the
   status code would pass while discrimination collapsed. Each is asserted as a whole outcome object,
   slug included.
+- **The viewer reporter's failure cases count `collect` calls, not warnings.** A refused connection
+  must leave the heartbeat running, and since a repeated cause is warned only once, counting warn
+  lines cannot tell "still reporting" from "stopped". A separate case asserts the memo *resets* on a
+  clean report. The per-panel pid reads carry the same shape of teeth: one that never settles and one
+  that rejects are both asserted to leave the other panels' pids in the payload, because a joined
+  read would have silenced the whole window — the exact state the worker reads as a departed viewer.
 
 Around those, each teardown entry point (clean `end`, non-200, abrupt mid-stream drop) is asserted
 to schedule **exactly one** reconnect, plus `stop()` racing a teardown in flight. Backoff overrides
