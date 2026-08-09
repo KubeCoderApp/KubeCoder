@@ -25,9 +25,8 @@ const ptyHostArg = "--type=ptyHost"
 // ptyHost → the client), so the bound is never reached in practice.
 const maxAncestryHops = 64
 
-// procRoot is the process filesystem the ancestry scan reads. A package var ONLY so it stays a
-// single named constant of the scan; production never reassigns it and no test reads a real /proc —
-// the classification is exercised on synthetic tables through the pure functions below.
+// procRoot is the process filesystem the ancestry scan reads. It is a package var ONLY so tests
+// point the scan at a fixture tree (no test reads a real /proc); production never reassigns it.
 var procRoot = "/proc"
 
 // procEntry is one process in a /proc snapshot: its parent and its argv.

@@ -32,7 +32,8 @@ type Reaper struct {
 	interval time.Duration
 	// clients samples the attached tmux clients, propagating a failure to see them.
 	clients func() ([]tmuxClient, error)
-	// jurisdiction classifies candidate client pids against the ptyHost fence.
+	// jurisdiction classifies candidate client pids against the ptyHost fence, returning the subset of
+	// the pids it was handed that is inside it — so the tick's detach set is that subset outright.
 	jurisdiction func(pids []int) map[int]bool
 	// detach detaches one client by its tmux client name.
 	detach func(name string) error
@@ -91,14 +92,9 @@ func (r *Reaper) tick() {
 	if len(unclaimed) == 0 {
 		return
 	}
-	silent := make(map[int]bool, len(unclaimed))
-	for _, pid := range unclaimed {
-		silent[pid] = true
-	}
-
 	inJurisdiction := r.jurisdiction(unclaimed)
 	for _, c := range clients {
-		if !silent[c.pid] || !inJurisdiction[c.pid] {
+		if !inJurisdiction[c.pid] {
 			continue
 		}
 		if err := r.detach(c.name); err != nil {

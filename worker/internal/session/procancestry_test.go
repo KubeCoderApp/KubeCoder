@@ -1,6 +1,12 @@
 package session
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 // liveTree is the process tree the design of record captured on a live env pod, plus the two client
 // shapes the fence must exclude: a shell the tunnel itself parents (a runtime exec) and an SSH
@@ -110,6 +116,106 @@ func TestParseStatPPid(t *testing.T) {
 		if ok != c.ok || got != c.want {
 			t.Errorf("parseStatPPid(%s) = (%d, %v), want (%d, %v)", c.name, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+// useProcRoot points the ancestry scan at a fixture process tree for one test, restoring the real
+// /proc afterwards. Nothing here reads the host's own /proc.
+func useProcRoot(t *testing.T, root string) {
+	t.Helper()
+	previous := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = previous })
+}
+
+// writeProcEntry writes one process into a fixture /proc, in the two shapes readProcTable parses:
+// <pid>/stat as `<pid> (<comm>) <state> <ppid> …` and <pid>/cmdline as NUL-separated argv with a
+// trailing NUL. No args writes the empty cmdline of a zombie or a kernel thread.
+func writeProcEntry(t *testing.T, root string, pid, ppid int, comm string, args ...string) {
+	t.Helper()
+	dir := filepath.Join(root, strconv.Itoa(pid))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stat := strconv.Itoa(pid) + " (" + comm + ") S " + strconv.Itoa(ppid) + " " + strconv.Itoa(pid) + " 0 -1 4194560 233 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var cmdline string
+	if len(args) > 0 {
+		cmdline = strings.Join(args, "\x00") + "\x00"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(cmdline), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The reader half of the fence, on a fixture /proc: readProcTable turns the two files into the table
+// the classification consumes, so the whole production path admits exactly the ptyHost's client and
+// leaves the exec shell's alone. Every failure mode of this reader fails closed, which is
+// indistinguishable from "nothing to reap" — so it is asserted rather than inferred.
+func TestPtyHostDescendantsOverAFixtureProc(t *testing.T) {
+	root := t.TempDir()
+	writeProcEntry(t, root, 1, 0, "tini", "/usr/bin/tini", "--")
+	writeProcEntry(t, root, 254, 1, "code", "code", "tunnel", "--name", "kubecoder-eac56a")
+	writeProcEntry(t, root, 1713, 254, "node (ptyHost)", "node", "/vscode/out/bootstrap-fork", "--type=ptyHost")
+	writeProcEntry(t, root, 6415, 1713, "tmux: client", "tmux", "attach", "-t", "=claude-2")
+	writeProcEntry(t, root, 7001, 254, "bash", "bash") // an exec shell the tunnel parents
+	writeProcEntry(t, root, 7002, 7001, "tmux: client", "tmux", "attach", "-t", "=claude")
+	if err := os.MkdirAll(filepath.Join(root, "self"), 0o755); err != nil { // /proc's non-numeric entries
+		t.Fatal(err)
+	}
+	useProcRoot(t, root)
+
+	// 9999 exited between the tmux query and the scan, so it is not in the table and not a descendant.
+	got := ptyHostDescendants([]int{6415, 7002, 9999})
+	if len(got) != 1 || !got[6415] {
+		t.Fatalf("in jurisdiction = %v, want the ptyHost's client {6415} only", got)
+	}
+}
+
+// A snapshot of a LIVE process table is lossy at both edges and the scan must survive each: a process
+// that exits mid-scan loses its files (skipped, never fatal to the round), and a zombie or kernel
+// thread has an empty cmdline (kept, or every chain through it breaks).
+func TestReadProcTableSurvivesAVanishingProcess(t *testing.T) {
+	root := t.TempDir()
+	writeProcEntry(t, root, 1, 0, "tini", "/usr/bin/tini")
+	writeProcEntry(t, root, 1713, 1, "node", "node", "--type=ptyHost")
+	writeProcEntry(t, root, 2000, 1713, "sh") // a zombie between the host and the client: no argv left
+	writeProcEntry(t, root, 6415, 2000, "tmux: client", "tmux", "attach")
+	writeProcEntry(t, root, 9998, 1, "gone")
+	if err := os.Remove(filepath.Join(root, "9998", "cmdline")); err != nil { // exited between the two reads
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "9999"), 0o755); err != nil { // exited before either read
+		t.Fatal(err)
+	}
+	useProcRoot(t, root)
+
+	table, err := readProcTable()
+	if err != nil {
+		t.Fatalf("readProcTable = %v, want the surviving processes", err)
+	}
+	for _, pid := range []int{9998, 9999} {
+		if _, ok := table[pid]; ok {
+			t.Errorf("table holds %d, want the vanished process skipped", pid)
+		}
+	}
+	if e, ok := table[2000]; !ok || e.ppid != 1713 || len(e.args) != 0 {
+		t.Errorf("table[2000] = %+v (present %v), want the zombie kept with no argv", e, ok)
+	}
+	if got := classifyPtyHostDescent(table, []int{6415}); len(got) != 1 || !got[6415] {
+		t.Fatalf("in jurisdiction = %v, want {6415} — the chain runs through the zombie", got)
+	}
+}
+
+// An unreadable /proc puts nothing in jurisdiction, so the reaper detaches nothing: the fence fails
+// closed, which is the only safe way for it to fail.
+func TestPtyHostDescendantsFailsClosedOnAnUnreadableProc(t *testing.T) {
+	useProcRoot(t, filepath.Join(t.TempDir(), "absent"))
+
+	if got := ptyHostDescendants([]int{6415}); len(got) != 0 {
+		t.Fatalf("in jurisdiction with no readable /proc = %v, want none", got)
 	}
 }
 

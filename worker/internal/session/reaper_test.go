@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -144,10 +145,11 @@ func TestReaperReapsOnlyTheOrphanAfterAReconnect(t *testing.T) {
 	}
 }
 
-// A claim must not outlive the client it named. The panel behind pid 100 closes, so its client exits
-// and the next tick prunes the claim; when the pid is later recycled by a client no window ever
-// claimed, that stranger is NOT reaped on the departed window's silence.
-func TestReaperPrunesClaimForAnExitedClient(t *testing.T) {
+// A claim must not outlive the client it named, and the tick that sees the exit is what enforces it:
+// the panel behind pid 100 closes, that tick prunes the claim, and a client that later inherits the
+// pid is NOT reaped on the departed window's silence. Recycling ahead of that tick is the case bare-
+// PID claims cannot separate.
+func TestReaperPrunesClaimOnceATickSeesTheClientExit(t *testing.T) {
 	r, s, advance := newTestReaper()
 	s.clients = []tmuxClient{
 		{pid: 100, name: "/dev/pts/4", session: "claude"},
@@ -232,6 +234,33 @@ func TestReaperContinuesPastAFailedDetach(t *testing.T) {
 	r.tick()
 	if len(s.detached) != 1 || s.detached[0] != "/dev/pts/5" {
 		t.Fatalf("detached = %v, want the second client [/dev/pts/5] despite the first failing", s.detached)
+	}
+}
+
+// Every test above builds a Reaper literally, so the shipped one — the only caller of the real tmux
+// and /proc leaves — is what this asserts: main.go's reaper reads the claim table the localhost route
+// writes, ticks on the ruled interval, and carries the three production seams.
+func TestNewReaperCarriesTheProductionSeams(t *testing.T) {
+	presence := NewViewerPresence()
+	r := NewReaper(presence)
+
+	if r.presence != presence {
+		t.Error("NewReaper does not hold the claim table it was given — it would read claims nobody makes")
+	}
+	if r.interval != ViewerReapInterval {
+		t.Errorf("interval = %v, want ViewerReapInterval (%v)", r.interval, ViewerReapInterval)
+	}
+	same := func(got, want any) bool {
+		return reflect.ValueOf(got).Pointer() == reflect.ValueOf(want).Pointer()
+	}
+	if !same(r.clients, listTmuxClients) {
+		t.Error("clients is not listTmuxClients — the error-propagating query is what makes a blind tick reap nothing")
+	}
+	if !same(r.jurisdiction, ptyHostDescendants) {
+		t.Error("jurisdiction is not ptyHostDescendants — the fence is what keeps an exec or SSH client out of reach")
+	}
+	if !same(r.detach, detachTmuxClient) {
+		t.Error("detach is not detachTmuxClient")
 	}
 }
 

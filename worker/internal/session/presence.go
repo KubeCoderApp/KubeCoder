@@ -67,7 +67,10 @@ func (p *ViewerPresence) Empty() bool {
 // Retain drops every claim whose PID is not in live — the reaper's current set of attached tmux
 // clients. A claim must not outlive the client it named: PIDs are recycled, so an entry that
 // survived its client would let an unrelated later client inherit adopted status and be reaped on a
-// stranger's silence. Dropping a claim costs nothing while a window is still reporting — the next
+// stranger's silence. The bound on that is the reaper's tick rather than the client's exit: a pid
+// recycled before the first tick that can see the exit does inherit the departed claim, which a
+// claim protocol of bare PIDs cannot close and a detach is all it costs. Dropping a claim costs
+// nothing while a window is still reporting — the next
 // heartbeat (5 s) re-adopts the PID — which is also what becomes of the one claim that can name a
 // PID that is not a tmux client yet: a panel still showing its picker.
 func (p *ViewerPresence) Retain(live []int) {
