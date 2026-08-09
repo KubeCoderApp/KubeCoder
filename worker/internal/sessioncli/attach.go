@@ -104,8 +104,8 @@ func Attach(d AttachDeps, args []string) int {
 	// The terminal refusal sits AFTER the liveness verdict, and that placement is what keeps the
 	// documented exit map (0 / 2 / 3 / 1) true verbatim: a no-terminal invocation naming a session
 	// that is not live still reports the more specific "never appeared" and exits 3, while one naming
-	// a live session exits 1 — the code tmux's own post-exec failure produced before this guard
-	// existed. Nothing is exec'd either way, so a refusal leaves the session exactly as it found it.
+	// a live session exits 1 — the code tmux's own post-exec failure carries. Nothing is exec'd
+	// either way, so a refusal leaves the session exactly as it found it.
 	if !d.IsTTY() {
 		fmt.Fprintf(d.Err, "kc session attach needs a terminal to attach in; session %q is live and was left untouched\n", name)
 		return 1

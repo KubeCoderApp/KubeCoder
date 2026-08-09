@@ -273,11 +273,18 @@ func TestReaperRunTicksUntilCancelled(t *testing.T) {
 
 	detached := make(chan string, 4)
 	r := &Reaper{
-		presence:     presence,
-		interval:     time.Millisecond,
-		clients:      func() ([]tmuxClient, error) { return []tmuxClient{{pid: 100, name: "/dev/pts/4"}}, nil },
-		jurisdiction: func([]int) map[int]bool { return map[int]bool{100: true} },
-		detach:       func(name string) error { detached <- name; return nil },
+		presence: presence,
+		interval: time.Millisecond,
+		clients:  func() ([]tmuxClient, error) { return []tmuxClient{{pid: 100, name: "/dev/pts/4"}}, nil },
+		jurisdiction: func(pids []int) map[int]bool {
+			// Honours its argument like every other fake here: the seam returns only pids it was handed.
+			in := map[int]bool{}
+			for _, pid := range pids {
+				in[pid] = true
+			}
+			return in
+		},
+		detach: func(name string) error { detached <- name; return nil },
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
