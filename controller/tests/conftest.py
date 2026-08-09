@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ from kubecoder_controller.testing import (
     write_corrupt_env,
     write_env,
 )
+from kubecoder_controller.watch import WatchLoop
 
 # Re-exported so every existing ``from .conftest import …`` keeps resolving after the move into
 # ``kubecoder_controller.testing``. Listed in ``__all__`` so the re-exports are not flagged unused.
@@ -200,6 +202,50 @@ class CountingCoreV1(FakeCoreV1):
     def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.pod_reads += 1
         return super().read_namespaced_pod(name, _ns, **_kw)
+
+
+class ParkedWatch:
+    """A ``kubernetes.watch.Watch`` stand-in whose stream parks on the loop's own stop event.
+
+    The real ``Watch`` raises on its first call against ``FakeCoreV1``, which drops the thread into
+    the retry backoff (``watch.py``); ``WatchLoop.stop()`` sets a flag and joins nothing, so that
+    thread outlives the stop and its reconnect then replays ``on_change`` for every known env —
+    onto an event loop the test has already closed. Parking instead keeps the thread alive (so
+    liveness assertions still read a running watch) without ever re-freshening the activity clock,
+    and wakes it the moment ``stop()`` sets the event, with the stop flag already set so it exits
+    without a replay."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        self._stop = stop
+
+    def stream(self, _list_fn: Callable[..., Any], _namespace: str, **_kwargs: Any) -> Any:
+        # The ceiling only bounds a stand-in nobody stops; stop() is what wakes this.
+        self._stop.wait(timeout=30.0)
+        return
+        yield  # pragma: no cover — make this a generator
+
+    def stop(self) -> None:
+        return
+
+
+@contextmanager
+def parked_watch(watch: WatchLoop) -> Iterator[WatchLoop]:
+    """Park ``watch``'s threads on its stop event, and stop + JOIN them on the way out.
+
+    ONE copy, shared by every test that starts a real ``WatchLoop`` over the fake apiserver —
+    directly or through the app lifespan (which starts and stops it for you). Wrap the ``start()``
+    and no watch thread outlives the block. The join is bounded and asserted: a teardown that can
+    hang is worse than the noise it removes."""
+    watch._watch_factory = lambda: ParkedWatch(watch._stop)
+    try:
+        yield watch
+    finally:
+        watch.stop()
+        for thread in [*watch._threads, watch._watchdog]:
+            if thread is None:
+                continue
+            thread.join(timeout=5.0)
+            assert not thread.is_alive(), f"{thread.name} outlived the watch stop"
 
 
 class UnreadableSecretCoreV1(FakeCoreV1):

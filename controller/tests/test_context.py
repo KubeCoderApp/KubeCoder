@@ -7,9 +7,7 @@ a stale watch is exercised without monkeypatching ``WatchLoop.is_alive``.
 
 from __future__ import annotations
 
-import threading
 from dataclasses import replace
-from typing import Any
 
 from kubecoder_contracts import Manifest
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -22,6 +20,7 @@ from .conftest import (
     SAMPLE_MANIFEST,
     FakeCoreV1,
     make_context,
+    parked_watch,
     seed_secret_catalog,
 )
 
@@ -39,42 +38,18 @@ class _Clock:
         self.now += seconds
 
 
-class _BlockingWatch:
-    """A Watch stand-in whose stream blocks on a shared stop event — so the watch threads
-    stay alive but never re-freshen the activity clock after ``start()``'s seed (keeping the
-    freshness assertions deterministic against the injected clock)."""
-
-    def __init__(self, stop: threading.Event) -> None:
-        self._stop = stop
-
-    def stream(self, _list_fn: Any, _namespace: str, **_kwargs: Any):
-        self._stop.wait(timeout=5.0)
-        return
-        yield  # pragma: no cover — make this a generator
-
-    def stop(self) -> None:
-        pass
-
-
-def _blocking_factory(loop: Any) -> Any:
-    return lambda: _BlockingWatch(loop._stop)
-
-
 def test_readiness_ready_when_watch_fresh_and_alive(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Regression guard (TS-02-01): a fresh+alive watch still reads ready.
     clock = _Clock()
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1(), clock=clock)
-    context.watch._watch_factory = _blocking_factory(context.watch)
-    context.watch.start()
-    try:
+    with parked_watch(context.watch):
+        context.watch.start()
         ready, checks = context.readiness()
         assert ready is True
         assert checks["watchAlive"] is True
         assert checks["cacheSynced"] is True
-    finally:
-        context.watch.stop()
 
 
 def test_readiness_not_ready_when_watch_stale(
@@ -83,15 +58,12 @@ def test_readiness_not_ready_when_watch_stale(
     # TS-02-02: a running-but-stale watch (clock advanced past the deadline) reads not-ready.
     clock = _Clock()
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1(), clock=clock)
-    context.watch._watch_factory = _blocking_factory(context.watch)
-    context.watch.start()
-    try:
+    with parked_watch(context.watch):
+        context.watch.start()
         clock.advance(STALENESS_DEADLINE_SECONDS + 1)
         ready, checks = context.readiness()
         assert ready is False
         assert checks["watchAlive"] is False
-    finally:
-        context.watch.stop()
 
 
 def test_worker_status_cache_is_single_shared_instance(

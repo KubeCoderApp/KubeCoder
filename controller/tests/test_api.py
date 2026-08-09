@@ -46,6 +46,7 @@ from .conftest import (
     _api_exception,
     fake_secret_catalog,
     make_context,
+    parked_watch,
     seed_secret_catalog,
     write_env,
 )
@@ -372,22 +373,6 @@ class _Clock:
         self.now += seconds
 
 
-class _BlockingWatch:
-    """A Watch stand-in whose stream blocks on the loop's stop event, so the watch threads
-    stay alive but never re-freshen the activity clock after start()'s seed."""
-
-    def __init__(self, stop: Any) -> None:
-        self._stop = stop
-
-    def stream(self, _list_fn: Any, _namespace: str, **_kwargs: Any):
-        self._stop.wait(timeout=5.0)
-        return
-        yield  # pragma: no cover
-
-    def stop(self) -> None:
-        pass
-
-
 def test_readyz_503_when_watch_stale(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -396,9 +381,8 @@ def test_readyz_503_when_watch_stale(
 
     clock = _Clock()
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1(), clock=clock)
-    context.watch._watch_factory = lambda: _BlockingWatch(context.watch._stop)
-    context.watch.start()
-    try:
+    with parked_watch(context.watch):
+        context.watch.start()
         app_client = TestClient(create_app(context))
         assert app_client.get("/readyz").status_code == 200  # fresh+alive → ready
 
@@ -406,8 +390,6 @@ def test_readyz_503_when_watch_stale(
         resp = app_client.get("/readyz")
         assert resp.status_code == 503
         assert resp.json()["checks"]["watchAlive"] is False
-    finally:
-        context.watch.stop()
 
 
 # --- mutating routes (3b) --------------------------------------------------------------

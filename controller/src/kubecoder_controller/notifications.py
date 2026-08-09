@@ -339,11 +339,20 @@ class NotificationSubscriptionManager:
             self._ensure(env_id)
 
     def on_env_changed(self, env_id: str) -> None:
-        """Called from the watch thread: hop onto the loop thread-safely; do no work here."""
+        """Called from the watch thread: hop onto the loop thread-safely; do no work here.
+
+        A change with no live loop to hop onto is a no-op, not an error. The watch threads are
+        daemons that outlive ``WatchLoop.stop()`` (a thread parked in the retry backoff replays
+        ``on_change`` after it), so one can fire past the lifespan's own shutdown — and the loop
+        is another thread's object, so it can close between the check and the call, which is the
+        RuntimeError."""
         loop = self._loop
-        if loop is None:
+        if loop is None or loop.is_closed():
             return
-        loop.call_soon_threadsafe(self._schedule_reconcile, env_id)
+        try:
+            loop.call_soon_threadsafe(self._schedule_reconcile, env_id)
+        except RuntimeError:
+            return
 
     async def stop(self) -> None:
         """Cancel + join every subscriber task under a bounded wait (lifespan shutdown)."""

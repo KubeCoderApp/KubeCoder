@@ -837,6 +837,49 @@ def test_stop_join_timeout_is_logged_and_returns_within_bound(
     asyncio.run(scenario())
 
 
+class _ClosingLoop:
+    """A loop that closes in the window between the guard's check and its call."""
+
+    def is_closed(self) -> bool:
+        return False
+
+    def call_soon_threadsafe(self, *_args: Any) -> None:
+        raise RuntimeError("Event loop is closed")
+
+
+def test_a_change_arriving_after_the_loop_closed_is_a_no_op(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 094 (R4): the watch threads outlive WatchLoop.stop() — one parked in the retry backoff
+    # replays on_change after it — so a change can reach the manager once the lifespan's loop is
+    # gone. Nothing left to hop onto is a no-op, not an "Event loop is closed" traceback.
+    manager = make_context(config, settings, metadata_store).notifications
+
+    async def scenario() -> None:
+        await manager.start()  # captures the loop that asyncio.run then closes
+
+    asyncio.run(scenario())
+    assert manager._loop.is_closed()
+
+    manager.on_env_changed("e-late")  # the watch thread, after the fact
+
+    assert manager._reconcile_tasks == set()
+
+
+def test_a_change_racing_the_close_is_a_no_op(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The same case one instant earlier: the loop is another thread's object, so it can close
+    # between the guard's check and the call, and call_soon_threadsafe raises rather than
+    # returning. The watch thread must survive that too.
+    manager = make_context(config, settings, metadata_store).notifications
+    manager._loop = _ClosingLoop()  # type: ignore[assignment]
+
+    manager.on_env_changed("e-racy")
+
+    assert manager._reconcile_tasks == set()
+
+
 # --- TS-04: SSE stream-down eviction (chokepoint B) ------------------------------------
 
 

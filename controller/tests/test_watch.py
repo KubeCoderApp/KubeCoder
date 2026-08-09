@@ -29,6 +29,7 @@ from .conftest import (
     CaptureEmitter,
     FakeCoreV1,
     make_context,
+    parked_watch,
     seed_pod,
     write_env,
 )
@@ -173,11 +174,9 @@ def test_fresh_thread_reads_healthy() -> None:
     clock = FakeClock()
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock)
-    loop.start()
-    try:
+    with parked_watch(loop):
+        loop.start()
         assert loop.is_alive() is True
-    finally:
-        loop.stop()
 
 
 def test_stale_thread_reads_unhealthy() -> None:
@@ -185,12 +184,10 @@ def test_stale_thread_reads_unhealthy() -> None:
     clock = FakeClock()
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
     loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock)
-    loop.start()
-    try:
+    with parked_watch(loop):
+        loop.start()
         clock.advance(STALENESS_DEADLINE_SECONDS + 1)
         assert loop.is_alive() is False
-    finally:
-        loop.stop()
 
 
 def test_dead_thread_reads_unhealthy() -> None:
@@ -265,13 +262,11 @@ def test_watchdog_exits_on_stale_thread() -> None:
     loop = WatchLoop(
         K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
-    loop.start()
-    try:
+    with parked_watch(loop):
+        loop.start()
         clock.advance(STALENESS_DEADLINE_SECONDS + 1)
         loop._check_watchdog()
         assert codes == [99]
-    finally:
-        loop.stop()
 
 
 def test_watchdog_exits_on_dead_thread() -> None:
@@ -299,12 +294,10 @@ def test_watchdog_does_not_exit_on_fresh_thread() -> None:
     loop = WatchLoop(
         K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
-    loop.start()
-    try:
+    with parked_watch(loop):
+        loop.start()
         loop._check_watchdog()
         assert codes == []
-    finally:
-        loop.stop()
 
 
 def test_watchdog_does_not_exit_during_shutdown() -> None:
@@ -315,11 +308,12 @@ def test_watchdog_does_not_exit_during_shutdown() -> None:
     loop = WatchLoop(
         K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
     )
-    loop.start()
-    loop.stop()  # _stop set → graceful shutdown, not a wedge
-    clock.advance(STALENESS_DEADLINE_SECONDS + 1)
-    loop._check_watchdog()
-    assert codes == []
+    with parked_watch(loop):
+        loop.start()
+        loop.stop()  # _stop set → graceful shutdown, not a wedge
+        clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+        loop._check_watchdog()
+        assert codes == []
 
 
 # --- F1 front-Service guard: a front Service must never pollute the main-Service slot ----

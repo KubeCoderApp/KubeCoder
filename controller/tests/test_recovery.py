@@ -45,6 +45,7 @@ from .conftest import (
     FakeCoreV1,
     make_context,
     make_store,
+    parked_watch,
     seed_pod,
     storage_aligned_config,
     write_env,
@@ -479,7 +480,7 @@ def test_lifespan_startup_kick_recovers_stuck_env(
         config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
     )
 
-    with TestClient(create_app(context)):  # enters the lifespan → watch.start + recovery kick
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
         assert context.store.get("env-startup").status == EnvStatus.error
         # warmed cache → the healthy running env is NOT mass-errored by a pre-warm kick
         assert context.cache.get_pod("env-healthy") is not None
@@ -515,7 +516,7 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
         config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
     )
 
-    with TestClient(create_app(context)):  # watch.start() warms the cache → the recovery kick
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
         after = metadata_store.read("env-running")
         assert after.pod_alive_at is not None  # backfilled from the observation
         assert after.op is EnvOp.start and after.op_set_at == before.op_set_at  # no op change

@@ -53,6 +53,7 @@ from .conftest import (
     InlineExecutor,
     _api_exception,
     make_context,
+    parked_watch,
     seed_pod,
     write_corrupt_env,
     write_env,
@@ -258,7 +259,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     # Entering the lifespan: watch.start() warms the cache → the recovery kick → the roll, which is
     # spawned as a BACKGROUND pass behind the socket bind. Leaving the lifespan joins that pass, so
     # the assertions below read a completed roll with no sleep and no poll.
-    with TestClient(create_app(context)) as client:
+    with parked_watch(context.watch), TestClient(create_app(context)) as client:
         assert client.get("/healthz").status_code == 200
 
     assert sorted(_pod_deletes(core)) == sorted(stale)  # the current env is NOT touched
@@ -1186,7 +1187,7 @@ def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
     seed_pod(core, "env-healthy", deployment_id=SAMPLE_DEPLOYMENT_ID)
     context = make_context(config, settings, metadata_store, core_v1=core)
 
-    with TestClient(create_app(context)):  # the exit joins the background pass
+    with parked_watch(context.watch), TestClient(create_app(context)):  # exit joins the pass
         pass
 
     assert _pod_deletes(core) == ["env-stale"]  # the warm cache is what makes the roll see it
@@ -1213,7 +1214,7 @@ def test_the_startup_does_not_wait_for_the_roll(
     roll = BlockingRoll(executor)
     context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
 
-    with TestClient(create_app(context)) as client:
+    with parked_watch(context.watch), TestClient(create_app(context)) as client:
         assert roll.entered.wait(WAIT)
         assert not roll.finished.is_set()  # the pass really is in flight…
         assert client.get("/healthz").status_code == 200  # …and the controller already serves
@@ -1234,24 +1235,25 @@ def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
     )
     roll = BlockingRoll(executor)
     context.upgrade_roll.roll = roll.roll  # type: ignore[method-assign]
-    client = TestClient(create_app(context))
-    client.__enter__()
-    assert roll.entered.wait(WAIT)
-    torn_down = threading.Event()
+    with parked_watch(context.watch):
+        client = TestClient(create_app(context))
+        client.__enter__()
+        assert roll.entered.wait(WAIT)
+        torn_down = threading.Event()
 
-    def _shutdown() -> None:
-        client.__exit__(None, None, None)
-        torn_down.set()
+        def _shutdown() -> None:
+            client.__exit__(None, None, None)
+            torn_down.set()
 
-    shutdown = threading.Thread(target=_shutdown)
-    shutdown.start()
-    assert not torn_down.is_set()  # the teardown cannot get past the join…
-    roll.release.set()
-    shutdown.join(WAIT)
+        shutdown = threading.Thread(target=_shutdown)
+        shutdown.start()
+        assert not torn_down.is_set()  # the teardown cannot get past the join…
+        roll.release.set()
+        shutdown.join(WAIT)
 
-    assert torn_down.is_set()
-    assert roll.saw_executor_alive  # …and the pass finished against a LIVE executor…
-    assert executor.shut_down  # …which the teardown shut down only afterwards
+        assert torn_down.is_set()
+        assert roll.saw_executor_alive  # …and the pass finished against a LIVE executor…
+        assert executor.shut_down  # …which the teardown shut down only afterwards
 
 
 def test_a_failed_pass_is_loud_and_leaves_the_controller_serving(
@@ -1271,6 +1273,7 @@ def test_a_failed_pass_is_loud_and_leaves_the_controller_serving(
 
     with (
         caplog.at_level(logging.ERROR, logger="kubecoder_controller.app"),
+        parked_watch(context.watch),
         TestClient(create_app(context)) as client,
     ):
         assert client.get("/healthz").status_code == 200
