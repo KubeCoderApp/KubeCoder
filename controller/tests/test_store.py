@@ -1201,7 +1201,7 @@ def test_a_warning_beneath_an_error_does_not_displace_the_status_reason(
     assert store.get(env_id).status_reason == "the real failure"
 
 
-def test_a_stored_error_still_explains_a_stopped_or_deleting_env(
+def test_a_stored_error_explains_a_stopped_or_deleting_env_without_holding_it_in_error(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The stored list is NOT inert once the env leaves a bring-up op. `_curated_status_reason` reads
@@ -1209,10 +1209,10 @@ def test_a_stored_error_still_explains_a_stopped_or_deleting_env(
     # keeps explaining itself — while `derive_status` answers from the op first, so the entry cannot
     # hold it in `error`. The invariant is one-directional, and both directions are asserted here.
     #
-    # This is the promise manual/docs/behavior/lifecycle.md makes about Kill — a killed env reads
-    # `stopped` and *keeps the error text on its card* — and it is the case task 02a's projection
-    # calls "the case that proves" its own one-directional invariant. Nothing pinned it before, so a
-    # later "a stopped env has no failure to report" tidy of the gate would have gone unnoticed.
+    # The lifecycle drops such an entry at the source (stop/kill run clear rule 4), so an env that
+    # reaches the projection `stopped` still carrying one got it from elsewhere — a metadata.json
+    # written before that clear existed, say. It must still be explained rather than swallowed, so a
+    # later "a stopped env has no failure to report" tidy of the gate would not go unnoticed.
     for env_id, op, expected in (
         ("e-killed", EnvOp.stop, EnvStatus.stopped),
         ("e-deleting", EnvOp.delete, EnvStatus.deleting),
@@ -1581,20 +1581,19 @@ def test_the_terminal_set_has_one_definition_with_full_prose_coverage() -> None:
         assert token not in detail
 
 
-def test_a_stopped_env_still_carries_its_error_entry(
+def test_the_projection_keeps_a_stopped_envs_error_entry(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # THE INVARIANT IS ONE-DIRECTIONAL, and this is its ONLY guard. `status == error` implies
     # an error entry; the converse is deliberately NOT required. `derive_status` reads the op before
-    # `errored`, so a killed env carrying a stored error derives `stopped` WHILE KEEPING the entry —
-    # which is exactly what manual/docs/behavior/lifecycle.md promises about Kill ("the environment
-    # keeps the error text it last recorded"). "Completing" the invariant into a symmetric one would
-    # need a status-dependent filter: MORE code, to DELETE a documented feature. Asserting the
-    # status alone would pass on that bug, so assert the ENTRY.
+    # `errored`, so a `stopped` env carrying a stored error derives `stopped` WHILE KEEPING the
+    # entry. "Completing" the invariant into a symmetric one would need a status-dependent filter:
+    # MORE code, and it would swallow an entry the projection did not write and cannot date.
+    # Asserting the status alone would pass on that bug, so assert the ENTRY.
     #
-    # `stopped`, not `deleting`: stop and kill only record an op and never touch the stored issues,
-    # whereas a `deleting` env whose teardown is EXECUTING has legitimately cleared its list
-    # (clear rule 2 — storage-and-metadata.md).
+    # The metadata is written directly because what is on trial is the PROJECTION, not the
+    # lifecycle: the service's own stop/kill drop the error entries (clear rule 4) before the store
+    # ever sees them.
     env_id = "e-killed-with-error"
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     metadata_store.append_issue(
@@ -1611,7 +1610,7 @@ def test_a_stopped_env_still_carries_its_error_entry(
     assert env.status == EnvStatus.stopped  # the op wins — the entry does not hold it in `error`…
     assert [(i.severity, i.title) for i in env.issues] == [
         (IssueSeverity.error, "Bring-up failed")
-    ]  # …and the entry SURVIVES the kill, on the card, exactly as the manual promises
+    ]  # …and the entry reaches the card rather than being filtered out under that status
 
 
 def test_errors_precede_warnings_in_the_channel(

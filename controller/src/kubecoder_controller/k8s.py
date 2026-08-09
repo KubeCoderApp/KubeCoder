@@ -74,13 +74,13 @@ class PodNameStillTaken(Exception):
     ``POD_DELETE_WAIT_SECONDS``, so :meth:`K8sClient.create_pod` never created the new pod
     (slice 082).
 
-    Its ``str()`` is **operator-facing text**, not a developer note: ``_bring_up`` records it
-    verbatim as the recorded error's ``detail`` (``environment_service.py``), the store promotes
-    that to ``status_reason`` and the bot renders it as the error card's body. So it says what the
-    controller actually *did*. The original AlreadyExists 409 — whose message says the pod "already
-    exists" — is kept as the **chained cause** (diagnostic context in the traceback) and never as
-    the message: on the replace path the controller had itself just deleted that pod, so "already
-    exists" would be a plain lie about the incident the operator is reading."""
+    Its ``str()`` is the **account of the incident**, not a developer note: ``_bring_up`` logs it
+    (the entry it records is title-only — no exception text on the wire, #268), so it is what
+    whoever diagnoses this failure reads, and it says what the controller actually *did*. The
+    original AlreadyExists 409 — whose message says the pod "already exists" — is kept as the
+    **chained cause** (diagnostic context in the traceback) and never as the message: on the replace
+    path the controller had itself just deleted that pod, so "already exists" would be a plain lie
+    about the incident being read."""
 
 
 def _name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) -> str:

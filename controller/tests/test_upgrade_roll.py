@@ -785,8 +785,8 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
     # hands the roll this shape). Since slice 111 the roll's own `stop` drops that error — a
     # commanded stop clears — so when the roll's record-write then fails, the wreckage carries NO
     # error rather than an older incident's. The loud line is a read-back, not a narration, so it
-    # must follow: `starting`, no stale-card caveat, and the recovery rescue promised — which is
-    # now the truth, since `_is_stuck`'s three inputs (pod-less, bring-up op, no error) all hold.
+    # must follow: `starting`, no stale-card caveat, and the recovery rescue promised — a promise
+    # the real pass keeps at the bottom of this test.
     capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
     core = FakeCoreV1()
     context = make_context(capped, settings, metadata_store, core_v1=core)
@@ -829,9 +829,21 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
     assert "recovery pass will flag it" in message  # …and the rescue really is coming
     assert "NOTHING in the system will revisit it" not in message
 
-    # …which is not rhetoric: recovery's predicate is exactly these three, and all three hold.
-    assert left.op in {EnvOp.create, EnvOp.start} and not left.has_error
-    assert context.cache.get_pod("env-a") is None
+    # …which is not rhetoric: the REAL pass rescues it — read the record, do not model the
+    # predicate. Two things stand between the promise and the rescue, and both are the test's to
+    # clear rather than to assert around: the store has to be writable again (what lost the record
+    # was this roll's write, not a permanent fault), and recovery's grace window runs from
+    # `op_set_at`, which `_record_failure`'s own `set_op` just refreshed — so the rescue is minutes
+    # out, not immediate, and the record is aged to wait that window out.
+    monkeypatch.undo()
+    metadata_store.write(
+        left.model_copy(update={"op_set_at": left.op_set_at - timedelta(seconds=GRACE + 60)})
+    )
+
+    context.recovery.recover_stuck()
+
+    assert metadata_store.read("env-a").has_error  # flagged — and with it, the operator's Retry
+    assert context.store.get("env-a").status is EnvStatus.error
 
 
 def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: Any) -> Any:

@@ -2434,6 +2434,39 @@ def test_kill_clears_the_recorded_error_too(tmp_path: Path) -> None:
     assert result.status == EnvStatus.stopped  # pod-less → stopped, and it reads clean
 
 
+class KilledDuringCloneGit(WritingGit):
+    """A git client whose clone is overtaken by a Kill and then fails — the production
+    interleaving, not a contrived one: the reason to Kill a wedged `provisioning` env is usually a
+    hanging clone, and a hang that ends in a `GitError` is how that incident ordinarily ends. It
+    runs after rule 2's clear and before safe point 1, so the failure lands with nothing left to
+    abort at."""
+
+    def __init__(self, service: Any, env_id: str) -> None:
+        super().__init__({"cwd": "DesignAssistant"})
+        self._service = service
+        self._env_id = env_id
+
+    def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        self._service.kill(self._env_id)
+        raise GitError("clone exploded")
+
+
+def test_a_bringup_killed_mid_clone_records_nothing_behind_the_clear(tmp_path: Path) -> None:
+    # CLEAR RULE 4's async half. The clear is a point-in-time write and the attempt it cancels runs
+    # on for as long as its clone takes, so an attempt that fails after being superseded would
+    # append its entry BEHIND the clear and leave the killed env carrying an `error` until the next
+    # /start or /reset — the exact lifecycle #210 closed, re-opened by the Kill that closes it.
+    h, env_id = _stopped_env(tmp_path)
+    h.service._git = KilledDuringCloneGit(h.service, env_id)  # type: ignore[assignment]
+
+    h.service.start(env_id)
+
+    assert h.meta.read(env_id).issues == []  # the abandoned attempt recorded nothing…
+    stopped = h.store.get(env_id)
+    assert stopped.status == EnvStatus.stopped  # …so the killed env reads clean, entry and rider
+    assert stopped.status_reason is None
+
+
 def test_a_failing_teardown_clears_the_bringups_recorded_error(tmp_path: Path) -> None:
     # The teardown clear's other consequence, asserted rather than left implicit: an env that
     # arrived in `error` from a failed bring-up and is then Deleted holds ONE entry — the teardown

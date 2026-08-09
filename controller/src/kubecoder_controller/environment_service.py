@@ -316,12 +316,11 @@ class EnvironmentService:
         **The attempt owns the stored issue list.** It clears it as its first act (rule 2, below),
         appends to it as it runs, and on success drops the errors while keeping the warnings
         (:meth:`_clear_error_on_success`, rule 3). An abort at one of the three safe points does
-        **neither**: it leaves whatever this attempt appended since its own clear standing,
-        deliberately. A superseded bring-up is one a stop/kill/delete overtook, so the env is
-        heading for ``stopped``/``deleting`` — where a stored entry is invisible to
-        ``derive_status`` anyway — and the next attempt begins by clearing. Nothing here disproves
-        what was recorded: a supersede says the operator changed their mind, not that the entry was
-        wrong."""
+        **neither**: it leaves the warnings it appended since its own clear standing, deliberately —
+        a supersede says the operator changed their mind, not that a degrade this attempt recorded
+        was wrong — and the next attempt begins by clearing. Its **failure** it does not record at
+        all (:meth:`_record_attempt_error`), whether it aborts at a safe point or raises between
+        them."""
         with self._gate.job(env_id, JobKind.bringup):
             try:
                 # CLEAR RULE 2 — the attempt clears the list again as its FIRST act of execution,
@@ -526,15 +525,17 @@ class EnvironmentService:
                 # deployment/ESO fault and the title says so — the SAME title the sync seam's
                 # 503 carries, taken from one constant so the two cannot drift.
                 logger.warning("env %s: %s", env_id, exc)
-                self._record_error(env_id, CATALOG_UNAVAILABLE_TITLE, str(exc))
+                self._record_attempt_error(env_id, generation, CATALOG_UNAVAILABLE_TITLE, str(exc))
             except ManifestInvalid as exc:
                 logger.warning("env %s has an invalid manifest: %s", env_id, exc)
-                self._record_error(env_id, ".kubecoder/config.yaml is invalid", str(exc))
+                self._record_attempt_error(
+                    env_id, generation, ".kubecoder/config.yaml is invalid", str(exc)
+                )
             except Exception:  # noqa: BLE001 — any bring-up failure → recorded error state
                 logger.exception("env %s bring-up failed", env_id)
                 # Title only: what this arm catches is an httpx/k8s repr, which the log above holds
                 # and the wire must not (#268). The two curated arms keep their details.
-                self._record_error(env_id, "environment bring-up failed", None)
+                self._record_attempt_error(env_id, generation, "environment bring-up failed", None)
 
     def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
         """The env's (control token, self-action token) for compose — **reused** from a present
@@ -756,6 +757,27 @@ class EnvironmentService:
                 time=datetime.now(UTC),
             ),
         )
+
+    def _record_attempt_error(
+        self, env_id: str, generation: int, title: str, detail: str | None
+    ) -> None:
+        """Record a failed bring-up's error — unless a stop/kill/delete superseded the attempt, in
+        which case it records nothing.
+
+        The three safe points abort without recording; between them lies the slow
+        clone/manifest/chown region, and a Kill during a hanging clone is precisely what the manual
+        tells the operator to reach for there. Such an attempt raising afterwards would append its
+        entry *behind* the clear that Kill just ran (rule 4), leaving a deliberately stopped env
+        carrying an ``error`` entry nothing but the next ``/start`` or ``/reset`` can drop (#210).
+        The generation compared is the one the safe points compare."""
+        if self._gate.generation(env_id) != generation:
+            logger.warning(
+                "env %s bring-up failed after a stop/kill/delete superseded it; not recorded (%s)",
+                env_id,
+                title,
+            )
+            return
+        self._record_error(env_id, title, detail)
 
     def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
         """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status
