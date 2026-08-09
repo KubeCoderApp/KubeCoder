@@ -586,6 +586,11 @@ func TestUINoTTYErrorsAndNeverBuildsTheProgram(t *testing.T) {
 	if !strings.Contains(errb.String(), "terminal") {
 		t.Errorf("stderr = %q, want a clear message naming the missing terminal", errb.String())
 	}
+	// R4: it must not send a caller who has no terminal at `kc session attach <name>`, which refuses
+	// for exactly the same reason (Attach, attach.go). What it recommends has to work without one.
+	if strings.Contains(errb.String(), "attach") {
+		t.Errorf("stderr = %q, must not recommend a command that also needs a terminal", errb.String())
+	}
 	if client.startCalls != 0 || len(client.openCalls) != 0 {
 		t.Errorf("startCalls=%d openCalls=%v, want none (--ui does not fall back to a create)", client.startCalls, client.openCalls)
 	}

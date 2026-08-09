@@ -249,7 +249,9 @@ func Connect(d Deps, mode ConnectMode) int {
 
 	if !d.IsTTY() {
 		if mode == ConnectUI {
-			fmt.Fprintln(d.Err, "kc session --ui needs a terminal; run `kc session` or `kc session --new` to create one non-interactively, or `kc session attach <name>` to reach a specific session")
+			// It must not recommend `kc session attach <name>`: that mode refuses without a terminal
+			// too, so a caller reading this line has no terminal to run it in either.
+			fmt.Fprintln(d.Err, "kc session --ui needs a terminal; run `kc session` or `kc session --new` to create one non-interactively")
 			return 1
 		}
 		if d.Transport == TransportAttach {

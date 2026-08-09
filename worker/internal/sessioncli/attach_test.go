@@ -32,9 +32,12 @@ func recordAttachErr(attached *[]string, err error) func(string) error {
 	}
 }
 
+// attachDeps builds the deps with a terminal present — the ordinary case every pre-terminal-guard
+// test below asserts against. The no-terminal tests override IsTTY.
 func attachDeps(alive func(string) bool, attach func(string) error, errb *bytes.Buffer) AttachDeps {
 	return AttachDeps{
 		TmuxAlive: alive,
+		IsTTY:     func() bool { return true },
 		Attach:    attach,
 		NewClock:  func() clock { return &fakeAttachClock{} },
 		Err:       errb,
@@ -166,6 +169,82 @@ func TestAttachExecError(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "exec failed") {
 		t.Errorf("stderr = %q, want the attach error", errb.String())
+	}
+}
+
+// TS-01-07 (R4): a LIVE session with no terminal → refuse before the exec, exit 1, with a kc-owned
+// line on stderr. The load-bearing assertion is that Attach is never INVOKED: the production seam is
+// a syscall.Exec that succeeds, so the exit code alone would pass against the unguarded code just as
+// it does against the guarded one (the recording fake returns nil) — what changes is that tmux never
+// starts and never prints `open terminal failed: not a terminal`.
+func TestAttachRefusesWithoutATerminal(t *testing.T) {
+	aliveCalls := 0
+	var attached []string
+	var errb bytes.Buffer
+	d := attachDeps(scriptedAlive(1, &aliveCalls), recordAttachErr(&attached, nil), &errb)
+	d.IsTTY = func() bool { return false }
+
+	if code := Attach(d, []string{"claude"}); code != 1 {
+		t.Fatalf("exit = %d, want 1 (the code tmux's own post-exec failure produced before the guard)", code)
+	}
+	if len(attached) != 0 {
+		t.Fatalf("attached = %v, want none: the refusal execs nothing", attached)
+	}
+	if !strings.Contains(errb.String(), "needs a terminal") {
+		t.Errorf("stderr = %q, want a kc-owned line naming the missing terminal", errb.String())
+	}
+	if strings.Contains(errb.String(), "not a terminal") {
+		t.Errorf("stderr = %q, must be kc's own message, not tmux's", errb.String())
+	}
+}
+
+// TS-01-08 (R4): the terminal guard sits AFTER the liveness verdict, so a no-terminal invocation
+// naming a session that never appears keeps reporting the more specific failure and exits 3 — the
+// documented exit map (worker/docs/cli-exit-codes.md) does not move for any input.
+func TestAttachWithoutATerminalStillReportsNeverAppeared(t *testing.T) {
+	aliveCalls := 0
+	var attached []string
+	var errb bytes.Buffer
+	d := attachDeps(scriptedAlive(10000, &aliveCalls), recordAttachErr(&attached, nil), &errb)
+	d.IsTTY = func() bool { return false }
+
+	if code := Attach(d, []string{"claude"}); code != 3 {
+		t.Fatalf("exit = %d, want 3 (liveness is the more specific verdict and is reached first)", code)
+	}
+	if !strings.Contains(errb.String(), "never appeared") {
+		t.Errorf("stderr = %q, want the never-appeared message, not the terminal refusal", errb.String())
+	}
+	if len(attached) != 0 {
+		t.Fatalf("attached = %v, want none", attached)
+	}
+}
+
+// TS-01-09 (R4): a usage error is still decided before anything else — the terminal is not consulted
+// for an invocation that names no session, so `kc session attach` with no args exits 2 either way.
+func TestAttachWrongArgCountOutranksTheTerminalGuard(t *testing.T) {
+	aliveCalls := 0
+	var attached []string
+	var errb bytes.Buffer
+	ttyCalls := 0
+	d := attachDeps(scriptedAlive(1, &aliveCalls), recordAttachErr(&attached, nil), &errb)
+	d.IsTTY = func() bool { ttyCalls++; return false }
+
+	if code := Attach(d, nil); code != 2 {
+		t.Fatalf("exit = %d, want 2 (usage)", code)
+	}
+	if ttyCalls != 0 {
+		t.Errorf("IsTTY consulted %d times, want 0 on a usage error", ttyCalls)
+	}
+}
+
+// NewAttachDeps wires every seam Attach dereferences — a nil one is a production panic no unit test
+// reaching Attach through a fake could ever see. The terminal test is the CLI's own (isTTY, stdin via
+// term.IsTerminal); which answer it gives here depends on how the test binary was started, so only
+// the wiring is asserted.
+func TestNewAttachDepsWiresEverySeam(t *testing.T) {
+	d := NewAttachDeps()
+	if d.TmuxAlive == nil || d.IsTTY == nil || d.Attach == nil || d.NewClock == nil || d.Err == nil {
+		t.Fatalf("NewAttachDeps left a seam nil: %+v", d)
 	}
 }
 

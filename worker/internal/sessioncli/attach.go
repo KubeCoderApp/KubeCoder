@@ -34,13 +34,19 @@ func (c *realClock) monotonic() float64    { return time.Since(c.start).Seconds(
 func (c *realClock) sleep(seconds float64) { time.Sleep(time.Duration(seconds * float64(time.Second))) }
 
 // AttachDeps are the injectable seams the non-interactive `kc session attach <name>` mode depends on.
-// Production wires the real liveness check + tmux-attach exec (NewAttachDeps); tests inject a
-// scripted liveness fake, a recording attach seam, and a fakeClock so polls never really sleep.
-// There is deliberately NO create/start seam: attach only ever attaches a session the liveness
-// check reports alive — it never creates one.
+// Production wires the real liveness check, the terminal test and the tmux-attach exec
+// (NewAttachDeps); tests inject a scripted liveness fake, a recording attach seam, and a fakeClock so
+// polls never really sleep. There is deliberately NO create/start seam: attach only ever attaches a
+// session the liveness check reports alive — it never creates one.
 type AttachDeps struct {
 	// TmuxAlive reports whether the named tmux session exists (exact-match liveness).
 	TmuxAlive func(string) bool
+	// IsTTY reports whether a real terminal is attached, gating the exec below as a PRE-check. It has
+	// to be one: the production seam is a syscall.Exec that SUCCEEDS, so tmux only discovers the
+	// missing terminal once this process image is gone and dies with its own `open terminal failed:
+	// not a terminal` — the same reasoning that put the two pre-checks on `kc session` ahead of its
+	// routing (Deps.IsTTY, cli.go). Same real-terminal test (term.IsTerminal, not os.ModeCharDevice).
+	IsTTY func() bool
 	// Attach execs `tmux attach -t =<name>` (replacing the process image in production; tests
 	// record the requested name instead).
 	Attach func(name string) error
@@ -50,12 +56,14 @@ type AttachDeps struct {
 	Err io.Writer
 }
 
-// NewAttachDeps wires the production seams: the shared exact-match tmux-liveness check, the
-// tmux-attach exec (replacing the process image), a real monotonic clock, and os.Stderr. The
-// decision logic in Attach is what tests cover; the exec + real tmux are exercised live (LV-01).
+// NewAttachDeps wires the production seams: the shared exact-match tmux-liveness check, the CLI's
+// one real-terminal test, the tmux-attach exec (replacing the process image), a real monotonic clock,
+// and os.Stderr. The decision logic in Attach is what tests cover; the exec + real tmux are exercised
+// live (LV-01).
 func NewAttachDeps() AttachDeps {
 	return AttachDeps{
 		TmuxAlive: session.TmuxSessionAlive,
+		IsTTY:     isTTY,
 		Attach:    attachTmux,
 		NewClock:  func() clock { return newRealClock() },
 		Err:       os.Stderr,
@@ -69,7 +77,7 @@ func NewAttachDeps() AttachDeps {
 //
 //   - 2 — wrong positional count (zero or 2+): a usage error written to Err.
 //   - 3 — the session never appeared within the 10s window.
-//   - 1 — any other failure (tmux not on PATH, exec failure).
+//   - 1 — any other failure (no terminal to attach in, tmux not on PATH, exec failure).
 //
 // On success attachTmux replaces the process image (syscall.Exec) and does not return, so the
 // production path never reaches `return 0`; tests use a recording Attach seam that returns nil and
@@ -91,6 +99,16 @@ func Attach(d AttachDeps, args []string) int {
 	if !d.TmuxAlive(name) && !waitForSession(d, name) {
 		fmt.Fprintf(d.Err, "tmux session %q never appeared within %.0fs\n", name, attachWaitSeconds)
 		return 3
+	}
+
+	// The terminal refusal sits AFTER the liveness verdict, and that placement is what keeps the
+	// documented exit map (0 / 2 / 3 / 1) true verbatim: a no-terminal invocation naming a session
+	// that is not live still reports the more specific "never appeared" and exits 3, while one naming
+	// a live session exits 1 — the code tmux's own post-exec failure produced before this guard
+	// existed. Nothing is exec'd either way, so a refusal leaves the session exactly as it found it.
+	if !d.IsTTY() {
+		fmt.Fprintf(d.Err, "kc session attach needs a terminal to attach in; session %q is live and was left untouched\n", name)
+		return 1
 	}
 
 	if err := d.Attach(name); err != nil {
