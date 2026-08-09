@@ -98,6 +98,14 @@ class PodInfo(CamelModel):
     node_name: str | None = None
     started_at: datetime | None = None
     restart_count: int = 0
+    # Why the pod *involuntarily* restarted: the raw k8s reason token (OOMKilled / Error /
+    # CrashLoopBackOff / Evicted) and the exit code of the instance that died. A reason with no exit
+    # code is normal — an involuntary termination need not report one — and both are None on a clean
+    # pod. These are pod FACTS beside the count, not advisories: D165 binds the advisory surface to
+    # the one `issues` channel, and this pair is what `environment.restarted` — a transient event —
+    # reports about the pod it names. The nested `PodRestart` advisory D165 retired stays retired.
+    restart_reason: str | None = None
+    restart_exit_code: int | None = None
 
 
 class ClaudeCodeCapability(CamelModel):

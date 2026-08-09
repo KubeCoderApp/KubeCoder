@@ -156,10 +156,9 @@ def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | No
     increment or a new reason/exit-code, and is stable across repeat reconciles + resync
     replays of the same state (slice 007, #14).
 
-    Taken from the controller's OWN ``LivePod``, not the projected ``Environment``: slice 103
-    retired the ``PodInfo.restart`` advisory the reason used to be read off. The reason now
-    reaches consumers only as issue-channel PROSE, which deliberately carries no discriminator
-    to branch on — so the trigger reads the structured value at its source instead.
+    Taken from the controller's OWN ``LivePod``, not the projected ``Environment``: the projection
+    is derived from exactly this pod, and the trigger reads its inputs at the source rather than
+    depending on which of them the wire happens to carry.
     """
     if pod is None:
         return (0, None, None)

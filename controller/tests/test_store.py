@@ -303,13 +303,15 @@ def test_list_filters_and_sorts(
     assert [e.env_id for e in by_repo] == ["e-old"]
 
 
-# --- restart surfacing after the PodInfo.restart advisory was retired (slice 103) -------
+# --- restart surfacing on the pod block and the issue channel ---------------------------
 #
-# Slice 007 projected the involuntary-restart reason onto `PodInfo.restart`; slice 103 retired that
-# field and re-sourced the reason onto the issue channel. What these three keep pinning is the
-# CONDITION each was written for — the status the projection lands on, and the pod block surviving
-# it — while `test_a_restarted_pod_projects_a_live_warning` and
-# `test_a_restart_reason_without_an_exit_code_still_projects` (below) pin the reason's new home.
+# Slice 007 projected the involuntary-restart reason onto a nested `PodInfo.restart` advisory; slice
+# 103 retired that and re-sourced the reason onto the issue channel; slice 111 narrowed D165 — a pod
+# FACT may sit on `PodInfo` — and put the reason and exit code back as two FLAT scalars beside
+# `restart_count`. What these three keep pinning is the CONDITION each was written for: the status
+# the projection lands on, and the pod block surviving it. The channel's prose mirror is pinned by
+# `test_a_restarted_pod_projects_a_live_warning` and
+# `test_a_restart_reason_without_an_exit_code_still_projects` (below).
 
 
 def test_running_pod_with_reason_keeps_running_status(
@@ -333,8 +335,10 @@ def test_running_pod_with_reason_keeps_running_status(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.running  # additive surfacing — status stays running
-    # the pod block still carries the plain COUNT; the reason rides the channel instead
+    # the pod block carries the count AND the two structured facts; the channel mirrors them as
+    # prose, assembled independently of the projection
     assert env.pod is not None and env.pod.restart_count == 1
+    assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("OOMKilled", 137)
     assert [i.detail for i in env.issues] == ["OOMKilled (exit 137)"]
 
 
@@ -353,6 +357,8 @@ def test_clean_pod_projects_no_restart_issue(
     env = store.get(env_id)
     assert env is not None and env.pod is not None
     assert env.issues == []  # a clean pod contributes nothing to the channel
+    # …and names no reason on the pod block either: a clean exit carries no involuntary cause
+    assert (env.pod.restart_reason, env.pod.restart_exit_code) == (None, None)
 
 
 def test_crashloop_pod_surfaces_reason_despite_non_running_status(
@@ -375,6 +381,10 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
     assert env.status == EnvStatus.provisioning
     # the reason surfaces regardless of the derived status — the point this test was written for
     assert [i.detail for i in env.issues] == ["CrashLoopBackOff"]
+    # the pod block says the same, unformatted: an involuntary reason need not report an exit code,
+    # so the two fields are independent rather than a pair a consumer can assume complete
+    assert env.pod is not None
+    assert (env.pod.restart_reason, env.pod.restart_exit_code) == ("CrashLoopBackOff", None)
 
 
 # --- slice 044: projection from worker-status cache presence (TS-02) --------------------

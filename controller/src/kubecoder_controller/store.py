@@ -387,11 +387,10 @@ def _assemble_issues(
             )
         )
 
-    # A non-clean reason from the live pod, surfaced on the channel. This is now the ONLY place the
-    # restart reason reaches a consumer — the retired `PodInfo.restart` carried it before, and
-    # `PodInfo.restart_count` (a plain count, still projected) is not a substitute for it. A reason
-    # with no exit code is normal (an involuntary termination need not report one — live.py), so the
-    # exit code is appended only when there is one.
+    # A non-clean reason from the live pod, surfaced on the channel as prose beside the structured
+    # `PodInfo.restart_reason`/`restart_exit_code` the same pod feeds. A reason with no exit code is
+    # normal (an involuntary termination need not report one — live.py), so the exit code is
+    # appended only when there is one.
     if pod is not None and pod.restart_reason is not None:
         detail = pod.restart_reason
         if pod.restart_exit_code is not None:
@@ -505,6 +504,8 @@ class EnvironmentBuilder:
                 node_name=pod.node_name,
                 started_at=pod.started_at,
                 restart_count=pod.restart_count,
+                restart_reason=pod.restart_reason,
+                restart_exit_code=pod.restart_exit_code,
             )
             if pod is not None
             else None
@@ -645,12 +646,11 @@ class EnvironmentStore:
     def live_pod(self, env_id: str) -> LivePod | None:
         """The env's live pod as the controller observes it, or ``None`` when it has none.
 
-        The controller's OWN view, deliberately not the projected ``Environment.pod``: the
-        involuntary-restart reason and exit code live here and are no longer projected onto the
-        wire at all (slice 103 retired the ``PodInfo.restart`` advisory in favour of the issue
-        channel, which is prose and carries no machine-readable discriminator to branch on). A
-        controller-internal consumer that needs to *decide* on a restart — the event reconciler's
-        restart trigger — reads it from here, at the same cache the projection reads (D044).
+        The controller's OWN view, deliberately not the projected ``Environment.pod``: it carries
+        fields the projection drops (``deleting``, ``pod_ip``, the death/waiting tokens) and is read
+        at the same cache the projection reads (D044). A controller-internal consumer that needs to
+        *decide* on a restart — the event reconciler's restart trigger — reads it from here rather
+        than round-tripping through a projection it would then have to re-derive.
         """
         return self._cache.get_pod(env_id)
 

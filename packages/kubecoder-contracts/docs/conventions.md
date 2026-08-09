@@ -85,6 +85,13 @@ The correction is **one generic channel** that a new problem source files *onto*
 fourth field growing beside the other three; the per-mechanism fields it absorbed were retired with
 their last producer.
 
+**The rule binds advisories.** Pod **facts** may sit on `PodInfo` beside `restart_count`:
+`restart_reason` and `restart_exit_code` say what Kubernetes observed about the pod, not what the
+operator should do about it, and their consumer is a transient event (`environment.restarted`) that
+reports the fact and is gone — not a card entry that would have to be cleared. What must not grow is
+a per-detection-mechanism *advisory* field beside `issues`; the nested `PodRestart` advisory that
+retirement removed stays removed.
+
 - **`Environment.issues: list[EnvIssue]`** is that channel, always present, `[]` when empty.
 - **An entry is pure prose** — `severity`, `title`, optional `detail`, optional `time`. No `kind`, no
   id, no machine-readable discriminator, so a consumer cannot branch on issue identity and producers

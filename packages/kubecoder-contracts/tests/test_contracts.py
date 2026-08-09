@@ -446,13 +446,40 @@ def test_environment_deleted_data_name_round_trips_from_camel_case() -> None:
 
 def test_pod_info_keeps_restart_count_after_the_restart_advisory_is_retired() -> None:
     # 103 CT-06: `PodInfo.restart` is gone, but `restartCount` is NOT — it is a plain count, not an
-    # advisory, so it survives the retirement alongside the rest of the pod block. The restart
-    # REASON now reaches consumers only through `Environment.issues`.
+    # advisory, so it survives the retirement alongside the rest of the pod block. 111 CT-02: the
+    # reason and exit code sit beside it as FLAT scalars, defaulting to None on a clean pod.
     pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=2)
     wire = pod.model_dump(by_alias=True)
     assert wire["restartCount"] == 2
-    assert set(wire) == {"phase", "ready", "nodeName", "startedAt", "restartCount"}
+    assert set(wire) == {
+        "phase",
+        "ready",
+        "nodeName",
+        "startedAt",
+        "restartCount",
+        "restartReason",
+        "restartExitCode",
+    }
+    assert wire["restartReason"] is None and wire["restartExitCode"] is None
     assert PodInfo.model_validate(wire) == pod
+
+
+def test_pod_info_carries_the_involuntary_restart_reason_as_flat_fields() -> None:
+    # 111 CT-02: the WHY of an involuntary restart is a pod FACT on the pod block — camelCase on the
+    # wire, round-tripping both ways. A reason with no exit code is a valid pod state (an
+    # involuntary termination need not report one), so the two are independent.
+    pod = PodInfo(phase="Running", ready=True, restart_count=1, restart_reason="OOMKilled")
+    wire = pod.model_dump(by_alias=True)
+    assert wire["restartReason"] == "OOMKilled"
+    assert wire["restartExitCode"] is None
+    assert PodInfo.model_validate(wire) == pod
+
+    killed = PodInfo(
+        phase="Running", ready=True, restart_count=1, restart_reason="Error", restart_exit_code=137
+    )
+    wire = killed.model_dump(by_alias=True)
+    assert (wire["restartReason"], wire["restartExitCode"]) == ("Error", 137)
+    assert PodInfo.model_validate(wire) == killed
 
 
 def test_event_data_union_picks_environment_on_restarted() -> None:
@@ -3559,7 +3586,10 @@ def test_environment_rejects_a_retired_advisory_key(key: str, value: object) -> 
 
 
 def test_pod_info_rejects_the_retired_restart_key() -> None:
-    # 103 CT-07: the same rejection for the nested advisory.
+    # 103 CT-07: the same rejection for the nested advisory. 111 narrowed D165's rule to
+    # ADVISORIES — pod facts may sit on `PodInfo`, and `restartReason`/`restartExitCode` do — but
+    # the narrowing re-admits neither the nested shape nor the model behind it: a producer sending
+    # the old `restart` object is still rejected, not quietly re-mapped onto the flat pair.
     with pytest.raises(ValidationError):
         PodInfo.model_validate(
             {"phase": "Running", "ready": True, "restart": {"reason": "OOMKilled"}}
@@ -3572,7 +3602,9 @@ def test_the_retired_models_are_gone_from_the_package(name: str) -> None:
     # the module, from the `__init__` re-exports and from `__all__`, with nothing left at the old
     # import path. `ErrorInfo` lost its last holder when the controller's stored error became the
     # issue list; `PodRestart` and `RepoCleanupRequest` lost theirs with the field and the endpoint
-    # body. Contrast the two survivors pinned directly above.
+    # body. Contrast the two survivors pinned directly above. `PodRestart` stays gone through 111's
+    # narrowing of D165: the reason and exit code came back as two flat scalars on `PodInfo`, which
+    # is the narrowing's whole content — no nested model, no re-export at the old import path.
     import kubecoder_contracts
 
     assert not hasattr(kubecoder_contracts, name)
