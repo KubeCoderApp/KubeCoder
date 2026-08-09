@@ -6,13 +6,14 @@
 // This is the only module that imports `vscode`; all decision logic lives in the
 // pure lib/plan.js, lib/title.js and lib/warnings.js, the one-shot HTTP read in
 // lib/sessions.js, the long-lived open-session SSE consumer in lib/events.js, the
-// env-name read/watch in lib/envname.js, the controller surface-① client in
-// lib/controller.js, and the palette commands' shape and precondition in
-// lib/commands.js and lib/project.js. On activation it runs the restore once, registers
-// the palette commands, starts the SSE consumer so sessions created after startup
-// open immediately, reads the environment's issue list once to stand up the
-// warning surface, and contributes the window-title variable. Both the restore
-// loop and the SSE handler open panels through the single openPanel helper.
+// viewer-presence reporter in lib/viewers.js, the env-name read/watch in lib/envname.js,
+// the controller surface-① client in lib/controller.js, and the palette commands' shape
+// and precondition in lib/commands.js and lib/project.js. On activation it runs the
+// restore once, registers the palette commands, starts the SSE consumer so sessions
+// created after startup open immediately, starts the viewer reporter so the worker can
+// tell a live panel from a phantom tmux client, reads the environment's issue list once
+// to stand up the warning surface, and contributes the window-title variable. Both the
+// restore loop and the SSE handler open panels through the single openPanel helper.
 //
 // It never throws on activation (EX-08) with exactly one deliberate, documented
 // exception: the registerWindowTitleVariable call at the end of activate is
@@ -21,6 +22,7 @@
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
+const { startViewerReporter } = require('./lib/viewers');
 const {
   planRestore,
   planOpen,
@@ -68,6 +70,7 @@ const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
 const SESSIONS_PATH = '/local/sessions';
 const SESSIONS_EVENTS_PATH = '/local/sessions/events';
+const VIEWERS_PATH = '/local/viewers';
 const SESSIONS_TIMEOUT_MS = 1500;
 
 // The env var carrying this window's id into the terminals it creates, read back by
@@ -113,6 +116,11 @@ const launchedSessionNames = new Map();
 // scope so deactivate can stop it even though it is also registered as a
 // context.subscriptions disposable (C3); set back to null once stopped.
 let openConsumer = null;
+
+// The viewer-presence reporter (slice 108), held at module scope for the same reason as
+// the SSE consumer: deactivate stops its heartbeat even if the host never disposed the
+// subscription. Set back to null once stopped.
+let viewerReporter = null;
 
 // runRestore() is serialized by a single module-level in-flight guard so two
 // near-simultaneous invocations (the onStartupFinished re-fire on a window reload
@@ -288,6 +296,31 @@ function launchedPanelIds() {
   return vscode.window.terminals
     .map((terminal) => launchIdOfTerminal(terminal))
     .filter((id) => id !== '');
+}
+
+// The pids this window claims as its viewers (slice 108). BOTH kinds of panel this
+// extension opens are tmux clients and both have to be claimed — a client no window ever
+// claimed is one the worker's reaper never heals — so the filter is "carries either
+// injected identity", the session name or the launch id, and a terminal this extension
+// did not create carries neither and drops out.
+//
+// `Terminal.processId` is the panel's OWN process: `kc session attach` execs into
+// `tmux attach` without forking, so the pid the host reports IS the tmux client's
+// (docs/panel-lifecycle.md). A launched panel whose picker is still up is not a client
+// yet; reporting its pid costs nothing — the worker matches reports against tmux, which
+// is authoritative — and the heartbeat is what adopts it once it becomes one.
+function collectViewerPids() {
+  const panels = vscode.window.terminals.filter(
+    (terminal) => sessionNameOfTerminal(terminal) !== '' || launchIdOfTerminal(terminal) !== ''
+  );
+  return Promise.all(panels.map((terminal) => terminal.processId));
+}
+
+// Report now rather than at the next heartbeat, on the two events that change the set.
+function reportViewers() {
+  if (viewerReporter) {
+    viewerReporter.report();
+  }
 }
 
 // The single create/attach/transient + dedup path, shared by the restore loop and
@@ -734,6 +767,36 @@ function activate(context) {
     },
   });
 
+  // Start the viewer-presence reporter (slice 108). While this window is connected it
+  // claims the tmux clients behind its own panels; when the window goes away the reports
+  // stop, and that silence is what lets the worker detach a phantom client instead of
+  // leaving the session reporting itself connected to nobody. It is background work whose
+  // only consequence is a state change in the worker, which is what D095 admits —
+  // reporting carrying no operator-visible action of its own (docs/conventions.md).
+  viewerReporter = startViewerReporter({
+    host: SESSIONS_HOST,
+    port: SESSIONS_PORT,
+    path: VIEWERS_PATH,
+    timeoutMs: SESSIONS_TIMEOUT_MS,
+    collect: collectViewerPids,
+  });
+  context.subscriptions.push({
+    dispose() {
+      if (viewerReporter) {
+        viewerReporter.stop();
+        viewerReporter = null;
+      }
+    },
+  });
+
+  // The two events that move the claimed set, so a panel is claimed (and a closed one
+  // dropped) without waiting out a heartbeat. Registered as disposables so a reload does
+  // not leak the subscription, like the consumer above.
+  context.subscriptions.push(
+    vscode.window.onDidOpenTerminal(() => reportViewers()),
+    vscode.window.onDidCloseTerminal(() => reportViewers())
+  );
+
   // The environment warning surface (slice 120): its one issues read, wrapped like
   // the restore so no failure on this path can fail activation (EX-08).
   Promise.resolve()
@@ -748,11 +811,16 @@ function activate(context) {
 }
 
 function deactivate() {
-  // Belt-and-braces with the context.subscriptions disposable above: if the host
-  // calls deactivate without disposing subscriptions, still stop the consumer.
+  // Belt-and-braces with the context.subscriptions disposables above: if the host
+  // calls deactivate without disposing subscriptions, still stop the two long-lived
+  // loops this activation started.
   if (openConsumer) {
     openConsumer.stop();
     openConsumer = null;
+  }
+  if (viewerReporter) {
+    viewerReporter.stop();
+    viewerReporter = null;
   }
 }
 

@@ -65,6 +65,20 @@ function answer(queue) {
   return Promise.resolve(scripted);
 }
 
+// Record one event subscription and hand back its disposable, the same shape as a
+// command registration: a disposed entry stays in the list and stops being called.
+function subscribe(registrations, handler) {
+  const registration = {
+    handler,
+    disposed: false,
+    dispose() {
+      registration.disposed = true;
+    },
+  };
+  registrations.push(registration);
+  return registration;
+}
+
 function createOutputChannel(name) {
   const channel = {
     name,
@@ -80,9 +94,15 @@ function createOutputChannel(name) {
   return channel;
 }
 
-function createTerminal(options) {
+function createTerminal(options, pid) {
   const terminal = {
     creationOptions: options,
+    // `Terminal.processId` is a Thenable in the real API, and for a session panel it is
+    // the pid of the panel's own process — its tmux client. Scripted per terminal so the
+    // viewer report's pid set is assertable; a test that wants the "no process yet" case
+    // reassigns it to a thenable of undefined.
+    pid,
+    processId: Promise.resolve(pid),
     // The `preserveFocus` argument of each show() call, in order. extension.js calls
     // show(!takeFocus), so `false` here is a panel that took focus.
     shown: [],
@@ -153,6 +173,12 @@ function createFakeVscode() {
     shownDocuments: [],
     workspaceFolders: undefined,
     workspaceFile: undefined,
+    // The onDidOpenTerminal / onDidCloseTerminal subscriptions, recorded like the command
+    // registrations so a disposed one is observably unreachable.
+    terminalOpenHandlers: [],
+    terminalCloseHandlers: [],
+    // Every terminal the fake hands out gets a distinct pid off this counter.
+    nextTerminalPid: 4100,
     // Scripted answers, consumed in order.
     notificationResponses: [],
     modalResponses: [],
@@ -188,6 +214,31 @@ function createFakeVscode() {
 
   host.logMatching = (fragment) =>
     host.logLines.filter((line) => line.includes(fragment));
+
+  function fire(registrations, terminal) {
+    for (const registration of registrations) {
+      if (!registration.disposed) {
+        registration.handler(terminal);
+      }
+    }
+  }
+
+  // A terminal this extension did not create — the operator's own shell. It carries no
+  // injected identity, which is what makes "only our own panels are claimed" assertable.
+  host.addForeignTerminal = () => {
+    const terminal = createTerminal({}, host.nextTerminalPid++);
+    host.terminals.push(terminal);
+    return terminal;
+  };
+
+  // Fire the host's terminal events. A closed terminal is marked disposed FIRST, so a
+  // handler reading vscode.window.terminals sees the set the host would show it — the
+  // closed panel already gone.
+  host.openTerminal = (terminal) => fire(host.terminalOpenHandlers, terminal);
+  host.closeTerminal = (terminal) => {
+    terminal.disposed = true;
+    fire(host.terminalCloseHandlers, terminal);
+  };
 
   const vscode = {
     ThemeIcon,
@@ -233,9 +284,15 @@ function createFakeVscode() {
         return channel;
       },
       createTerminal(options) {
-        const terminal = createTerminal(options);
+        const terminal = createTerminal(options, host.nextTerminalPid++);
         host.terminals.push(terminal);
         return terminal;
+      },
+      onDidOpenTerminal(handler) {
+        return subscribe(host.terminalOpenHandlers, handler);
+      },
+      onDidCloseTerminal(handler) {
+        return subscribe(host.terminalCloseHandlers, handler);
       },
       createStatusBarItem(alignment, priority) {
         const item = createStatusBarItem(alignment, priority);

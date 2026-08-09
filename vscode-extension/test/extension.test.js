@@ -866,3 +866,104 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// The viewer-presence reporter (slice 108)
+// ---------------------------------------------------------------------------
+
+test('the viewer reporter is wired to the worker localhost surface', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    // The harness redirects the port; these are the values extension.js passed.
+    const options = harness.viewerOptions[0];
+    assert.strictEqual(options.host, '127.0.0.1');
+    assert.strictEqual(options.port, 44556);
+    assert.strictEqual(options.path, '/local/viewers');
+    assert.strictEqual(options.timeoutMs, 1500);
+    // The ruled 5s heartbeat is lib/viewers.js's own, not a second home for it here.
+    assert.strictEqual(options.intervalMs, undefined);
+
+    // Activation reports at once rather than one heartbeat late. This window has no
+    // panels open yet, and an empty snapshot claims nothing.
+    await waitFor(() => harness.worker.viewerReports.length >= 1);
+    assert.deepStrictEqual(harness.worker.viewerReports[0], { pids: [] });
+  });
+});
+
+test('a report claims both kinds of panel, and a closed panel drops out of the next', async () => {
+  const sessions = {
+    status: 200,
+    body: { sessions: [runningSession('claude', '/work/repo')] },
+  };
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/repo' } }];
+  await withHarness({ sessions, workspaceFolders }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+    const panel = harness.host.liveTerminals[0];
+
+    // The Start Claude Session panel becomes a tmux client too, and carries a launch id
+    // instead of a session name — a reporter keyed on the session marker alone would
+    // leave it unclaimed, and an unclaimed client is one the reaper never heals.
+    await harness.host.runCommand('kubecoder.startSession');
+    const launched = harness.host.liveTerminals[1];
+
+    // A terminal this extension did not create carries neither identity, so the
+    // operator's own shell is never claimed as a viewer.
+    const foreign = harness.host.addForeignTerminal();
+
+    let seen = harness.worker.viewerReports.length;
+    harness.host.openTerminal(foreign);
+    await waitFor(() => harness.worker.viewerReports.length > seen);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), {
+      pids: [panel.pid, launched.pid],
+    });
+
+    seen = harness.worker.viewerReports.length;
+    harness.host.closeTerminal(panel);
+    await waitFor(() => harness.worker.viewerReports.length > seen);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [launched.pid] });
+  });
+});
+
+test('a panel whose process has not started yet is left out of the report', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    // Terminal.processId resolves to undefined until the panel has a process; there is
+    // no pid to claim yet, and the heartbeat is what adopts the panel once there is.
+    panel.processId = Promise.resolve(undefined);
+
+    const seen = harness.worker.viewerReports.length;
+    harness.host.openTerminal(panel);
+    await waitFor(() => harness.worker.viewerReports.length > seen);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [] });
+  });
+});
+
+test('teardown stops the heartbeat and unsubscribes the terminal events', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    await waitFor(() => harness.worker.viewerReports.length >= 1);
+
+    harness.disposeExtension();
+    const reportsAtTeardown = harness.worker.viewerReports.length;
+
+    // The host firing an event into a torn-down extension reports nothing, and neither
+    // does the heartbeat: this window's silence is what the worker's reaper acts on.
+    harness.host.openTerminal(panel);
+    harness.host.closeTerminal(panel);
+    await sleep(200);
+    assert.strictEqual(harness.worker.viewerReports.length, reportsAtTeardown);
+    assert.ok(harness.host.terminalOpenHandlers.every((entry) => entry.disposed));
+    assert.ok(harness.host.terminalCloseHandlers.every((entry) => entry.disposed));
+  });
+});

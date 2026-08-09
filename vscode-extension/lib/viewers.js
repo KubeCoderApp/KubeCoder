@@ -1,0 +1,172 @@
+'use strict';
+
+// vscode-free viewer-presence reporter (slice 108): the extension half of the worker's
+// phantom-attach reaper. While this window is connected it POSTs the tmux client pids of
+// the session panels it has open to the worker's unauthenticated localhost surface
+// (POST http://127.0.0.1:44556/local/viewers, D071) — on a heartbeat, and on panel
+// open/close through report(). The worker stamps each pid as claimed now; a client that
+// was claimed and then goes unclaimed past its grace window is a phantom and is detached.
+//
+// **The silence is the signal.** When the window goes away — tab closed, laptop asleep,
+// network blip — the extension host stops running and the reports simply stop. There is
+// no goodbye to send, and a failed report is not worth retrying: the next heartbeat is
+// one interval away and the worker's grace window is six of them.
+//
+// The pid set is the whole payload (`{"pids":[…]}`). The extension reports what it alone
+// knows — which panels its window has open — and the worker resolves the client and its
+// session from tmux, which is authoritative.
+//
+// It never throws (EX-03/EX-08): the worker may not be serving yet, or may be an older
+// build that 404s the route. Every failure path logs its cause once and the heartbeat
+// keeps running.
+
+const http = require('node:http');
+
+const DEFAULT_TIMEOUT_MS = 1500;
+
+// The ruled heartbeat: six reports missed before the worker's 30s grace window elapses,
+// which is well past any event-loop stall and still stops a session falsely reporting
+// itself connected within half a minute of a real disconnect.
+const DEFAULT_INTERVAL_MS = 5000;
+
+// The pids a report may carry. `Terminal.processId` resolves to a number, or to
+// `undefined` for a panel whose process has not started — so anything that is not a
+// positive integer is dropped rather than reported. A snapshot that names nothing is
+// still a valid report: claims union in the worker, so an empty set clears nothing and
+// the claims it does not name simply age out.
+function viewerPids(processIds) {
+  const pids = [];
+  for (const value of processIds || []) {
+    if (Number.isInteger(value) && value > 0 && !pids.includes(value)) {
+      pids.push(value);
+    }
+  }
+  return pids;
+}
+
+function describe(err) {
+  return err && err.message ? err.message : String(err);
+}
+
+// One report. Resolves with the failure cause, or null on the worker's 204 — the caller
+// logs, so this stays a pure statement of what happened. It NEVER rejects.
+//
+// The promise settles exactly once and every terminal path removes the listeners and
+// destroys the request, the lib/sessions.js cleanup pattern: the 'error' listener stays
+// attached deliberately, because destroying a request can emit a late 'error' and an
+// http.ClientRequest carrying none throws it as an unhandled exception.
+//
+// The localhost surface carries NO bearer token by design — the 127.0.0.1 bind is the
+// security boundary (D071).
+function postViewers(options, pids) {
+  const host = (options && options.host) || '127.0.0.1';
+  const port = (options && options.port) || 44556;
+  const path = (options && options.path) || '/local/viewers';
+  const timeoutMs =
+    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const body = JSON.stringify({ pids });
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const req = http.request({
+      host,
+      port,
+      path,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+      },
+    });
+
+    function cleanup() {
+      req.removeListener('response', onResponse);
+      req.removeListener('timeout', onTimeout);
+      req.destroy();
+    }
+
+    function settle(reason) {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(reason);
+    }
+
+    function onResponse(res) {
+      // Nothing to read back — the worker answers 204 with no body — so drain and settle.
+      res.resume();
+      settle(res.statusCode === 204 ? null : 'non-204 status ' + res.statusCode);
+    }
+
+    function onError(err) {
+      settle('request error: ' + describe(err));
+    }
+
+    function onTimeout() {
+      settle('timeout after ' + timeoutMs + 'ms');
+    }
+
+    req.on('response', onResponse);
+    req.on('error', onError);
+    req.setTimeout(timeoutMs, onTimeout);
+
+    req.end(body);
+  });
+}
+
+// startViewerReporter begins the heartbeat and returns { report, stop }. `collect()` is
+// the caller's read of the pids this window is showing — a thenable, because
+// `Terminal.processId` is one — and it is re-run per report, so nothing here caches a
+// panel set that a close event has already retired.
+//
+// Reports are idempotent full snapshots, so two in flight at once need no coalescing:
+// the later claim simply re-stamps pids the earlier one named, and a pid neither names
+// ages out. The disposable stops the heartbeat and makes every later report a no-op.
+function startViewerReporter(options) {
+  const collect = options && options.collect;
+  const intervalMs =
+    options && typeof options.intervalMs === 'number' ? options.intervalMs : DEFAULT_INTERVAL_MS;
+
+  let stopped = false;
+
+  function report() {
+    if (stopped) {
+      return Promise.resolve();
+    }
+    return Promise.resolve()
+      .then(() => collect())
+      .then((processIds) => {
+        if (stopped) {
+          return null;
+        }
+        return postViewers(options, viewerPids(processIds));
+      })
+      .catch((err) => 'panel read failed: ' + describe(err))
+      .then((reason) => {
+        if (reason) {
+          console.warn('[kubecoder-session-restore] viewer report failed: ' + reason);
+        }
+      });
+  }
+
+  const timer = setInterval(report, intervalMs);
+  // The first report goes out immediately rather than one interval late — the same
+  // no-initial-delay shape as the SSE consumer's first connect.
+  report();
+
+  return {
+    stop() {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      clearInterval(timer);
+    },
+    report,
+  };
+}
+
+module.exports = { startViewerReporter, viewerPids, DEFAULT_INTERVAL_MS };

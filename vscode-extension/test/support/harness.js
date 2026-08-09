@@ -27,6 +27,7 @@ const { createFakeVscode, createContext } = require('./fake-vscode');
 const EXTENSION_PATH = require.resolve('../../extension.js');
 const realSessions = require('../../lib/sessions');
 const realEvents = require('../../lib/events');
+const realViewers = require('../../lib/viewers');
 
 // The controller values a pod is handed. The token is a sentinel: the suite asserts no
 // report ever carries it.
@@ -108,6 +109,19 @@ function respond(res, scripted, delayMs) {
 // down them.
 function startWorkerServer(state) {
   return startServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/local/viewers') {
+      let raw = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        state.viewerReports.push(JSON.parse(raw));
+        res.writeHead(204);
+        res.end();
+      });
+      return;
+    }
     if (req.url.startsWith('/local/sessions/events')) {
       state.eventRequests.push(req.url);
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -156,9 +170,9 @@ function startControllerServer(state) {
   });
 }
 
-// Load a fresh extension.js with `vscode` and the two port-bound reads supplied by the
-// harness. The interception is scoped to extension.js's own requires: a `lib/` module
-// requiring one of these names gets the real one.
+// Load a fresh extension.js with `vscode` and the three port-bound loopback clients
+// supplied by the harness. The interception is scoped to extension.js's own requires: a
+// `lib/` module requiring one of these names gets the real one.
 function loadExtension(overrides) {
   delete require.cache[EXTENSION_PATH];
   const load = Module._load;
@@ -186,6 +200,7 @@ async function startHarness(options) {
     sessionReads: 0,
     eventRequests: [],
     streams: [],
+    viewerReports: [],
   };
   const controller = {
     environmentResponses: (opts.environmentResponses || []).slice(),
@@ -205,6 +220,7 @@ async function startHarness(options) {
 
   const sessionOptions = [];
   const consumerOptions = [];
+  const viewerOptions = [];
 
   // The servers are already listening, and a listening server holds the event loop
   // open while `node --test` applies no default timeout: an extension.js that throws
@@ -224,6 +240,15 @@ async function startHarness(options) {
         startOpenSessionConsumer(callOptions) {
           consumerOptions.push(callOptions);
           return realEvents.startOpenSessionConsumer({
+            ...callOptions,
+            port: workerServer.port,
+          });
+        },
+      },
+      './lib/viewers': {
+        startViewerReporter(callOptions) {
+          viewerOptions.push(callOptions);
+          return realViewers.startViewerReporter({
             ...callOptions,
             port: workerServer.port,
           });
@@ -274,6 +299,7 @@ async function startHarness(options) {
     warnings,
     sessionOptions,
     consumerOptions,
+    viewerOptions,
 
     activate() {
       return extension.activate(context);
