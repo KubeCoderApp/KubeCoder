@@ -84,9 +84,13 @@ tracked:
   subprocess runner, and the `code` CLI behind the tunnel. For those the interim floor holds — a
   change that composes or parses one of their CLIs must probe the real binary ad hoc and shape its
   fixtures from captured output.
-- **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own. The
-  cross-app suite already drives the bot's real `ControllerClient` against the real controller app
-  over `httpx.ASGITransport`, which is where that gap closes.
+- **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own, and
+  stays: this exception is settled, not a migration waiting for a slot. Two things bound what it can
+  cost. The fake is built from the same `kubecoder-contracts` models the real controller returns and
+  `ControllerClient` validates, so a contract change breaks it where it is constructed rather than in
+  production; and the cross-app suite drives the bot's real `ControllerClient` against the real
+  controller app over `httpx.ASGITransport`, which is where the answers the fake invents are checked
+  against the actual handler.
 
 Extending an existing fake is fine. **Introducing a new fake of a component we control is not** —
 that is a divergence to raise, not to widen quietly. Silently extending a legacy fake to new surface

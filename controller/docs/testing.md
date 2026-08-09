@@ -29,13 +29,29 @@ on every call. Two details are load-bearing:
 
 - The client is constructed **without** a `with` block, so the app's lifespan never runs and no
   watch or daemon thread starts. The test drives the `LiveCache` directly instead, which is what
-  makes an API assertion deterministic rather than a race against a background loop.
+  makes an API assertion deterministic rather than a race against a background loop. The exception
+  is the readiness case, which needs a watch to report *on* and starts one under the rule below.
 - Assertions cover the status code, the camelCase JSON body, and — for a failure — that the
   response is `application/problem+json` carrying the expected `type` slug. A route that returns the
   right status with the wrong slug is a bug the bot renders straight to the operator.
 
 Most of these tests route through the shipped app builder, so the helper the bot depends on is
 exercised by the controller's own suite rather than only by its consumer.
+
+## A test that starts the watch takes its threads down
+
+`WatchLoop.stop()` joins nothing ([state/watch.md](state/watch.md)), so a watch thread outlives the
+test that started it, and the replay it runs on its way out reaches the notification manager after
+that test's event loop has closed — a traceback printed by a test that already passed, which reads as
+CI flakiness rather than as the harness leak it is.
+
+So a test that starts a real `WatchLoop`, directly or by entering the app lifespan, wraps the start in
+`parked_watch(...)` from `conftest.py`. It installs a `Watch` stand-in whose stream parks on the
+loop's own stop event, so the threads stay alive — liveness and staleness assertions still read a
+running watch, and the activity clock stays where `start()` seeded it — instead of erroring into the
+retry-and-replay path. On the way out it stops the loop and joins both watch threads and the watchdog
+under a bounded timeout it asserts on: a teardown that could hang is worse than the noise it removes.
+The production half of the same race is the [notification manager's guard](surfaces/notifications.md).
 
 ## What "covered" means
 

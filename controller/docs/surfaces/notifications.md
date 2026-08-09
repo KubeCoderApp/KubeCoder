@@ -64,5 +64,11 @@ onto the loop thread-safely — all task-map mutation and dialing happen on that
 needs no lock. It actively re-dials every already-running env at startup, and cancels and joins
 every task under a bounded wait at shutdown.
 
+A change that arrives with no live loop to hop onto — before the manager has started, or once the
+lifespan's loop has closed — is dropped, and so is one whose loop closes in the window between that
+check and the `call_soon_threadsafe` itself. The watch runs on daemon threads that
+[nothing joins](../state/watch.md), so a poke can still arrive after shutdown; a change nobody is
+left to schedule is a no-op, not an error.
+
 Every collaborator (stream source, emit and clear sinks, the blocking resolve, sleep, backoff) is
 injected, so the whole subsystem runs in tests with no network and no live event loop.

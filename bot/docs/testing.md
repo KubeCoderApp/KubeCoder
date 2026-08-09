@@ -48,16 +48,23 @@ The controller is exercised three different ways on purpose, and none of them su
 - **`FakeController`** stands in for the controller in every handler test. It is a hand-rolled fake
   with per-method canned results, a `calls` log for asserting *what was called with what*, and a
   `raise_on[method]` hook for injecting refusals. It keeps the controller's Kubernetes dependencies
-  out of the bot's handler tests.
+  out of the bot's handler tests. Most of what it answers is the value the test itself set; what it
+  *invents* is the outcome of a lifecycle mutation — `provisioning` for create, `starting` for start
+  and reset, `stopping` for stop and kill, the echoed name for rename — and each of those is pinned
+  against the real handler by the cross-app suite below.
 - **`test_controller_client.py`** pins request/response *shaping* against `httpx.MockTransport`:
   method, URL, bearer header, request body, `problem+json` → `ControllerError`, the synthesised
   problem for a non-problem body, transport failures → `controller-unreachable`, and the
   404-on-delete-is-`None` special case.
 - **`test_controller_app_crossapp.py`** drives the bot's real `ControllerClient` against the **real
-  controller FastAPI app** over `httpx.ASGITransport`, asserting every method's route, HTTP verb and
-  status against the actual handler. This catches the one class the mocked transport structurally
-  cannot: a one-sided rename of a route or a status code. The controller is a **dev-only** dependency
-  of the bot for exactly this test — never a runtime one.
+  controller FastAPI app** over `httpx.ASGITransport`, asserting every method's route and HTTP verb
+  against the actual handler — an error status fails the call on its own, since the client turns any
+  4xx/5xx into a `ControllerError`. This catches the one class the mocked transport structurally
+  cannot: a one-sided rename of a route or a status code. Where a handler *picks* between two success
+  codes, the pick is asserted too: stop and kill answer `200` when the env comes back `stopped` and
+  `202` when it does not — a pod still up derives `stopping` — so neither half can be flattened into
+  the other unnoticed. The controller is a **dev-only** dependency of the bot for exactly this test —
+  never a runtime one.
 
 The cross-app test is additive, not a replacement: `MockTransport` still owns the error-mapping and
 body-shaping cases, which the real app cannot be made to produce on demand.
@@ -67,8 +74,11 @@ body-shaping cases, which the real app cannot be made to produce on demand.
 Fake only what the project does not control. The recorded Telegram transport is correct — Telegram is
 external.
 
-`FakeController` fakes a component the project *does* own, and stands as a deliberate, tracked
-exception: surface ① is a boundary this repo specifies, and the fake keeps a cluster out of the bot's
-handler suite. Maintaining it for new endpoints is fine while the exception stands. Do **not**
-introduce new fakes of other controlled components — the cross-app test shows the alternative, and the
-controller's `kubecoder_controller.testing` module exists to make that route cheap.
+`FakeController` fakes a component the project *does* own, and stands as a deliberate, tracked and
+**permanent** exception: surface ① is a boundary this repo specifies, and the fake keeps a cluster out
+of the bot's handler suite. Both ways it could mislead are closed — it is built from the same
+`kubecoder-contracts` models `ControllerClient` validates, so a contract change breaks it at
+construction rather than in production, and the answers it invents are pinned above. Maintaining it
+for new endpoints is fine. Do **not** introduce new fakes of other controlled components — the
+cross-app test shows the alternative, and the controller's `kubecoder_controller.testing` module
+exists to make that route cheap.

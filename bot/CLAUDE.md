@@ -44,9 +44,10 @@ outbound payloads captured by a recording transport). Which suite a change belon
 
 The cross-app suite (`tests/test_controller_app_crossapp.py`) drives the **real controller ASGI app**
 in-process via `kubecoder_controller.testing.build_controller_app`, behind the bot's own
-`ControllerClient` over `httpx.ASGITransport`, to pin every surface-① route, verb and status against
-the actual handler. That is why `kubecoder-controller` is a **dev-group** dependency in
-`bot/pyproject.toml` — it is never a runtime one; the bot only ever reaches the controller over HTTP.
+`ControllerClient` over `httpx.ASGITransport`, to pin every surface-① route and verb — and, where a
+handler picks between two success codes, which one it picks — against the actual handler. That is why
+`kubecoder-controller` is a **dev-group** dependency in `bot/pyproject.toml` — it is never a runtime
+one; the bot only ever reaches the controller over HTTP.
 
 ## Verification commands
 

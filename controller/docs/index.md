@@ -10,7 +10,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   for a type checker, the `ProblemException` raise pattern, and the logging conventions.
   *Required reading for every plan.*
 - [testing.md](testing.md) — one test module per source module, driving the real app through
-  `TestClient`, what "covered" means, and the settled fake-k8s-vs-live-verification policy.
+  `TestClient`, the `parked_watch` rule for a test that starts a real `WatchLoop`, what "covered"
+  means, and the settled fake-k8s-vs-live-verification policy.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
   in-process through it), the builders and seeders, the two k8s API-group fakes (`FakeCoreV1` /
@@ -119,7 +120,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D170), catalog-backed manifest names resolved rather than trusted, and `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
-  caches ∪ the durably-known env-ids (D132), and the crash-only watchdog.
+  caches ∪ the durably-known env-ids (D132), the crash-only watchdog, and what `stop()` leaves
+  running.
 - [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rule
   that a wedged-Pending pod derives `error`, `LivePod.deleting` consumed elsewhere (D154), the
   curated `status_reason` rider (D092), how a Failed-phase pod is explained, and why worker-derived

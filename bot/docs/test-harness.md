@@ -95,3 +95,8 @@ sidecar. The returned `ControllerApp` bundle exposes `app`, `context`, `core`, `
 `config` and `settings`, so a test seeds envs through the metadata store and stubs the
 **worker-proxied** services (tunnel, sessions) at `built.context.<service>.<method>` — a targeted
 seam, never a new fake class.
+
+`ControllerClient` returns the parsed body and drops the response's status code, so a test that has to
+pin *which* success code a handler chose passes `_drive(built, body, statuses=[...])`: the list is
+filled by an httpx response event hook, which is the one seam that reaches the code without going
+around the client.

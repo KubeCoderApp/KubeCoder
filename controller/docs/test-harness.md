@@ -121,11 +121,13 @@ events that must stay quiet, *then* `run_pending()`. The slot semantics themselv
 
 ## What stays test-local, and why
 
-The module holds what a consumer outside the controller could need, or what more than one suite
-depends on. A helper that exists to make one file's assertion possible stays beside it: `conftest.py`
-keeps the three pytest fixtures (`config`, `settings`, `metadata_store`), the store-race harness
-(`SlowReadStore` + `race`), `MovingStore`, `CountingCoreV1`, `CaptureEmitter`, and the opt-in samba
-and toolchain config blocks held out of `SAMPLE_CONFIG` so they don't grow every composed pod a
-sidecar; `WritingGit` and `FakeEmitter` are local to `test_environment_service.py`. The line matters
+The module holds what a consumer outside the controller could need; a helper that exists to make one
+file's assertion possible stays beside it. In between sits `conftest.py`, which keeps what only this
+suite uses, however many of its files share it: the three pytest fixtures (`config`, `settings`,
+`metadata_store`), the store-race harness (`SlowReadStore` + `race`), `parked_watch` (the
+watch-teardown contextmanager — [testing.md](testing.md)), `MovingStore`, `CountingCoreV1`,
+`CaptureEmitter`, `UnreadableSecretCoreV1`, and the opt-in samba and toolchain config blocks held out
+of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit` and `FakeEmitter`
+are local to `test_environment_service.py`. The line matters
 in one direction: pulling a single suite's helper into the shipped module hands it a public contract
 and an external consumer it never needed.

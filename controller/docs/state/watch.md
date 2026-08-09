@@ -54,6 +54,14 @@ Beyond that the loop carries a resilience layer:
 - a **crash-only watchdog** thread that, when a watch kind is dead or stale, exits the process with a
   non-zero code so the kubelet restarts the pod with a fresh watch. It never fires during shutdown.
 
+`stop()` sets the loop's stop event and returns; nothing joins the threads, and they are daemons, so
+one can still be running when the process exits. A thread that hit the error backoff is the case that
+shows: it wakes a couple of seconds later, relists and replays `on_change` over every known env id
+once more, and only then sees the flag. Everything hanging off the hook therefore has to tolerate a
+poke that arrives after shutdown began ([notifications.md](../surfaces/notifications.md)), and a test
+that starts a real loop has to take its threads down deterministically
+([testing.md](../testing.md)).
+
 An env's HTTPS-offload front Service shares the `homelab.local/env-id` label but is not the env's
 main Service; the watch identifies it by its marker label and skips it in both resync and event
 handling, before it can touch the main-Service cache slot or fire a reconcile —
