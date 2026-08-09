@@ -14,10 +14,14 @@ repositories, per each repo's conventions.
 The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 (`pvginkel-designassistant-a3efb1`); read it to introspect which environment you are running in.
 
-Kubeconfig files are mounted under `~/.kube`:
+The dev container ships no `kubectl` — nor `helm`, `terraform`, `bao` or `step`. They live in
+the **`iac` toolchain sidecar**, so every kube command is `cexec iac kubectl …` and an
+environment that needs kube access declares `- use: iac` in its `config.yaml`.
 
-- `~/.kube/config` — the **default** kubeconfig. Plain `kubectl` (no `--kubeconfig` flag)
-  uses it. It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
+Kubeconfig files are mounted under `~/.kube`, in that sidecar exactly as in this container:
+
+- `~/.kube/config` — the **default** kubeconfig, used when no `--kubeconfig` flag is passed.
+  It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
   access on both the `dev` and `prd` clusters **plus** read-write access in the `prd`
   cluster's `development` namespace.
 

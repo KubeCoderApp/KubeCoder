@@ -282,8 +282,8 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	const (
 		devEntry = "`~/.kube/config-dev-write`"
 		prdEntry = "`~/.kube/config-prd-write`"
-		devUsage = "kubectl --kubeconfig ~/.kube/config-dev-write --context dev"
-		prdUsage = "kubectl --kubeconfig ~/.kube/config-prd-write --context prd"
+		devUsage = "cexec iac kubectl --kubeconfig ~/.kube/config-dev-write --context dev"
+		prdUsage = "cexec iac kubectl --kubeconfig ~/.kube/config-prd-write --context prd"
 	)
 
 	// base only — neither write entry present.
@@ -342,6 +342,53 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	}
 	if !strings.Contains(both, prdEntry) {
 		t.Errorf("both: prd-write entry missing")
+	}
+}
+
+// TestKubeAccessRunsThroughIacSidecar asserts the Kubernetes-access section teaches the only form
+// that works once the dev image ships no kube tooling: `cexec iac kubectl …`. It renders
+// unconditionally (R3) — there is no template field for "this env declares the iac toolchain", so an
+// env without the sidecar reads guidance naming one it does not have, which is the accepted cost of
+// the simplest form.
+//
+// The second half is the invariant the literals cannot express: within the section, every kubectl
+// INVOCATION carries the `cexec iac` prefix. A bare one would send the agent at a binary its
+// container no longer has. An occurrence closed immediately by a backtick names the binary rather
+// than running it ("ships no `kubectl`") and is left alone; the scan is section-scoped because
+// `## Tooling` names `kubectl exec` as an argument-passing analogy, not as a command.
+func TestKubeAccessRunsThroughIacSidecar(t *testing.T) {
+	const prefix = "cexec iac "
+	for _, ctx := range matrixCases() {
+		out := render(t, ctx)
+		for _, want := range []string{"`cexec iac kubectl …`", "`iac` toolchain sidecar", "- use: iac"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("kube-access guidance missing %q (ctx %+v)", want, ctx)
+			}
+		}
+		start := strings.Index(out, "## Kubernetes access")
+		if start < 0 {
+			t.Fatalf("Kubernetes access header missing (ctx %+v)", ctx)
+		}
+		section := out[start:]
+		if next := strings.Index(section[1:], "\n## "); next >= 0 {
+			section = section[:next+1]
+		}
+		for i := 0; ; {
+			at := strings.Index(section[i:], "kubectl")
+			if at < 0 {
+				break
+			}
+			at += i
+			end := at + len("kubectl")
+			i = end
+			if end < len(section) && section[end] == '`' {
+				continue
+			}
+			if at < len(prefix) || section[at-len(prefix):at] != prefix {
+				t.Errorf("kubectl invoked without the cexec iac prefix, near %q (ctx %+v)",
+					section[max(0, at-40):min(len(section), end+40)], ctx)
+			}
+		}
 	}
 }
 
