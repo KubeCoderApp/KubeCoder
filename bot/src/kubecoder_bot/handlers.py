@@ -205,12 +205,12 @@ async def _consume(
     into ``rendered``, which must be **button-less** (D173). Every control left on such a message
     is either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:``
     routes to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale
-    message — latest-wins per chat — so one tap would send every later lifecycle edit to the wrong
+    message — latest-wins per chat — so one tap would send every later surface-② edit to the wrong
     message). A missing ``message_id`` (a lost stash after a restart mid-capture) degrades to doing
     nothing: there is no message to retire.
 
     **Call this only after the tracking has moved off ``message_id``.** This edit is a full
-    Telegram round-trip, and a lifecycle event landing inside it renders to whatever
+    Telegram round-trip, and a surface-② event landing inside it renders to whatever
     ``messages_for`` returns — so while this message is still the tracked one, the event would edit
     it back into a live env card *after* the consume, resurrecting exactly the stale-live-card the
     consume exists to remove. Moving the tracking first makes this edit the guaranteed last write
@@ -634,7 +634,7 @@ async def _do_rename(
         return ConversationHandler.END
     if typed:
         # Send → track → consume, in that order (the _sync_restart shape): the consume is a
-        # Telegram round-trip, and while the prompt is still the tracked message a lifecycle
+        # Telegram round-trip, and while the prompt is still the tracked message a surface-②
         # event landing inside it would edit the prompt back into a live env card on top of the
         # consumed line — leaving two live cards, the stale one carrying the « Back that
         # re-captures the tracking. Tracking the fresh-sent card first makes the consume the
@@ -645,7 +645,7 @@ async def _do_rename(
     else:
         # The tapped prompt becomes the env card in place. Track only a real message id — a lost
         # stash (a bot restart mid-capture) leaves prompt_id None, in which case send_or_edit
-        # degrades to a fresh send; tracking None would wrongly route the next lifecycle event to
+        # degrades to a fresh send; tracking None would wrongly route the next surface-② event to
         # the fresh-broadcast path (M-1). The fresh send is then left untracked; the next event
         # broadcasts fresh, the existing harmless behaviour for an untracked env.
         if prompt_id is not None:
@@ -1081,7 +1081,7 @@ async def _sync_restart(
 
     The two messages are ordered so the live card is the bottom-most one (D173). The refreshed env
     card is **re-sent below** the tapped dialog and becomes the tracked message, so every later
-    lifecycle edit — and its own ``« Back`` — acts on the bottom-most message; the dialog is then
+    surface-② edit — and its own ``« Back`` — acts on the bottom-most message; the dialog is then
     **consumed into** the per-repo outcomes report, so a no-clobber skip is visible (BT-05) and its
     three now-answered buttons are gone. The report is button-less by construction, so it can never
     re-track. Exactly one env card exists: the dialog becomes the report, not a second card. This

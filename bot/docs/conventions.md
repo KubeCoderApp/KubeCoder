@@ -6,7 +6,7 @@ scope is a consequence of the two rules on this page.
 ## The bot is a pure adapter (D017)
 
 It is a Telegram menu adapter built on **python-telegram-bot** (PTB, D062). It calls the controller
-REST API outbound (surface ①) and receives lifecycle events inbound on `POST /callbacks`
+REST API outbound (surface ①) and receives controller events inbound on `POST /callbacks`
 (surface ②). It **never** talks to the worker.
 
 It therefore holds:

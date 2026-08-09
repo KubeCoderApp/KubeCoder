@@ -1,6 +1,6 @@
 # Rendering surface-② events
 
-`EventRenderer` (`events.py`) turns a lifecycle event into a Telegram message. It is **not** a PTB
+`EventRenderer` (`events.py`) turns a surface-② event into a Telegram message. It is **not** a PTB
 handler — it is driven by the `/callbacks` sink's background task
 ([http-service.md](http-service.md)), which has already de-duplicated by event id, so every envelope
 reaching it is new.
@@ -28,7 +28,7 @@ Surface ② is declared **at-least-once and unordered**, and the sink renders ea
 background task, so two events for one env can race. `EventRenderer` imposes an ordered display at
 the edge, per env, with two pieces:
 
-- **A per-env `asyncio.Lock`** (`_env_locks`, keyed on `env_id`) around the whole lifecycle render.
+- **A per-env `asyncio.Lock`** (`_env_locks`, keyed on `env_id`) around the whole event render.
   Different envs take different locks and still render concurrently — the serialization is per env,
   never global.
 - **A per-env high-water mark** (`_last_rendered`, keyed on `env_id`) holding the last rendered
@@ -55,12 +55,12 @@ card — the lifecycle types and the `environment.updated` detail re-render alik
 `environment.error`, which is loud. `agent.notification` and the issues notification are loud. Edits
 inherently never notify, so the flag is irrelevant on that path.
 
-The `EventType` → loudness decision is made in `_render_lifecycle` and passed down as an opaque bool,
+The `EventType` → loudness decision is made in `_render_envelope` and passed down as an opaque bool,
 keeping `_render_event` ignorant of event types.
 
 ## The two standalone broadcasts
 
-Both are **fresh and untracked** on purpose — tracking either would re-point the env's lifecycle edits
+Both are **fresh and untracked** on purpose — tracking either would re-point the env's event edits
 at it and orphan the real detail card.
 
 - **`agent.notification`** carries the agent's own text and is sent **verbatim** so the agent's
@@ -77,7 +77,7 @@ at it and orphan the real detail card.
 
 ## The event-driven header word
 
-A lifecycle event renders the full env card from the `Environment` snapshot it carries, with one
+Every non-deleted event renders the full env card from the `Environment` snapshot it carries, with one
 override: `_EVENT_HEADER_WORD` supplies a header **word** more specific than the status alone
 (`ready` → `Ready` vs `started` → `Resumed`, both of which are the `running` status). The icon is
 never overridden. The map and the rest of the header rule are in

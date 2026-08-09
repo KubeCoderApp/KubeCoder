@@ -11,7 +11,7 @@ disabled, on both branches.
 ## Edit in place, or send fresh
 
 With a `message_id` it edits; without one it sends. Editing keeps the chat tidy: button navigation
-and lifecycle events rewrite the card the operator is already looking at rather than stacking new
+and surface-② events rewrite the card the operator is already looking at rather than stacking new
 messages. A fresh send is for the cases with nothing to edit — a typed command, a broadcast, a
 refusal, a placeholder.
 
@@ -20,7 +20,7 @@ is what clears stale controls off a message (the terminal `deleted` line relies 
 Telegram's benign `BadRequest: message is not modified` — re-rendering identical content is a no-op,
 not an error — and re-raises everything else.
 
-The returned id is what lets a flow track a **fresh-sent** result card so later lifecycle events edit
+The returned id is what lets a flow track a **fresh-sent** result card so later surface-② events edit
 it: the typed rename's env card and the sync-with-restart's re-sent card both do this.
 
 ## Exactly one `reply_markup`, and only on a fresh send

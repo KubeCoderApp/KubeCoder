@@ -50,7 +50,7 @@ only in the conversation's `AWAITING_NAME` state, so after `END` it falls throug
 callback handler, which has no `renclr` branch — it acks and does nothing. A surviving **`« Back`** is
 worse than dead: `e:<env_id>` falls to that same catch-all → `_show_env`, which calls
 `track_message`, and tracking is **latest-wins per chat** — so one tap re-points every subsequent
-lifecycle edit at the stale message *above* the live card. A message with no buttons has neither
+surface-② edit at the stale message *above* the live card. A message with no buttons has neither
 problem by construction.
 
 **When the view did not move, stripping the navigation would be a regression** (`_retire_prompt`,
@@ -80,7 +80,7 @@ before consuming the prompt, and `_sync_restart` sends and tracks the re-sent ca
 the dialog. That makes the consume the guaranteed *last* write to the spent message, which is what
 makes the race self-correcting — an event absorbed while the card send is in flight is simply
 overwritten, and the transient is a status the operator was about to see anyway. `_sync_restart` is
-where this bites hardest: it restarts the pod, so lifecycle events are *guaranteed* to be in flight.
+where this bites hardest: it restarts the pod, so surface-② events are *guaranteed* to be in flight.
 
 One degrade worth knowing: a rename whose stash was lost to a restart mid-capture has no prompt
 message id. The consume then does nothing (there is nothing to retire), and the tapped path's fresh

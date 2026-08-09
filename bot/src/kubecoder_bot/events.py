@@ -97,9 +97,9 @@ class EventRenderer:
                 )
                 return
             self._last_rendered[envelope.env_id] = envelope.time
-            await self._render_lifecycle(envelope)
+            await self._render_envelope(envelope)
 
-    async def _render_lifecycle(self, envelope: EventEnvelope) -> None:
+    async def _render_envelope(self, envelope: EventEnvelope) -> None:
         """Render one ordered event for an env — the terminal ``deleted`` line, or the env-detail
         edit/broadcast plus the ``started`` issues notification. Always called inside the per-env
         lock, so it is the serialized critical section for an env."""
@@ -138,7 +138,7 @@ class EventRenderer:
         the fresh broadcast (BT-07): a routine broadcast is silent, an
         ``environment.error`` is loud. Edits inherently never notify, so ``silent`` is ignored on
         the edit path. ``silent`` stays an opaque bool here — the EventType→loudness decision is
-        made in :meth:`_render_lifecycle`, keeping this method ignorant of event types."""
+        made in :meth:`_render_envelope`, keeping this method ignorant of event types."""
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:

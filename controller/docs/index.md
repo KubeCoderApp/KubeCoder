@@ -195,7 +195,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 ## Surfaces (`surfaces/`)
 
-- [surfaces/events.md](surfaces/events.md) — surface ② lifecycle events: the reconciler as the single
+- [surfaces/events.md](surfaces/events.md) — surface ② controller events: the reconciler as the single
   emit chokepoint (D024), derive-compare-enqueue as one unit under the single global lock and the
   one-way lock-ordering invariant it rests on (D130), the **three** triggers (status transition,
   involuntary restart, and the one detail-re-render comparison over the projected env-detail fields,

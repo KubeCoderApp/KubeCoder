@@ -79,7 +79,7 @@ applicationServices:
     label: Bot callback sink
     summary: >-
       Surface ② — the bot's inbound event sink (POST /callbacks, port 8080). The
-      controller dials it to push env lifecycle events; the bot never polls.
+      controller dials it to push env events; the bot never polls.
     introduced: 2026-06-17
     lifecycle: active
 

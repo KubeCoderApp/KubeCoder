@@ -1,7 +1,7 @@
 # KubeCoder — Controller
 
 The controller is the FastAPI **control plane** of KubeCoder — "the brain." It owns the
-inbound REST API (surface ①) and the outbound lifecycle-event contract (surface ②), and it
+inbound REST API (surface ①) and the outbound controller-event contract (surface ②), and it
 reconciles per-project dev environments as Kubernetes objects labelled `homelab.local/env-id`
 (no database). The bot and the worker consume its API and events, so contract changes here
 ripple outward.

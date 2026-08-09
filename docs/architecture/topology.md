@@ -32,7 +32,7 @@ operator (Telegram)                             autonomous MCP client
         └───────────────────────────────────────────────────┘
 ```
 
-The bot both calls ① and receives lifecycle events on its `POST /callbacks` sink ②; the mcp-server is
+The bot both calls ① and receives controller events on its `POST /callbacks` sink ②; the mcp-server is
 a second north client of ① with **no** ② sink, its caller polling for outcomes instead. Inside the
 pod, `kc` and the VS Code extension reach the daemon over its unauthenticated loopback listeners —
 and both also call ① for the environment they run in.

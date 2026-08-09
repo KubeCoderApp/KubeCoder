@@ -1,4 +1,4 @@
-"""Surface ② — controller lifecycle events (Phase 3c, R2).
+"""Surface ② — controller events.
 
 Two collaborators:
 

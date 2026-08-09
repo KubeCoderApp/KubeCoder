@@ -3,7 +3,7 @@ event renderer.
 
 A :class:`~kubecoder_bot.render.RenderedMessage` carries text + button rows; here we wrap
 the rows in an :class:`~telegram.InlineKeyboardMarkup` and post or edit. Editing a tracked
-message in place (button-driven navigation, lifecycle events) keeps the chat tidy; a fresh
+message in place (button-driven navigation, surface-② events) keeps the chat tidy; a fresh
 send is used when there is no message to edit (typed commands, broadcasts).
 
 A fresh send carries **exactly one** of {a persistent reply keyboard, an inline keyboard,
@@ -18,7 +18,7 @@ bar-carrying message must never be passed back here as ``message_id``; the typed
 fresh-send their result below the placeholder instead (D173).
 
 The returned message id is what lets a flow track a fresh-sent result card (the typed rename's
-env card, the sync-with-restart's re-sent card) so later lifecycle events edit it in place.
+env card, the sync-with-restart's re-sent card) so later surface-② events edit it in place.
 """
 
 from __future__ import annotations
@@ -41,13 +41,13 @@ async def send_or_edit(
     *,
     disable_notification: bool = False,
 ) -> int:
-    """Edit ``message_id`` in place when given (button navigation / lifecycle edits), else
+    """Edit ``message_id`` in place when given (button navigation / surface-② edits), else
     post a new message. Returns the message id. On edit we always pass ``reply_markup`` —
     an empty keyboard clears stale buttons (e.g. on delete); re-rendering identical content
     makes Telegram answer "message is not modified", a benign no-op we swallow.
 
     ``disable_notification`` is **default-loud** and applied **only on the fresh send** (BT-07):
-    the lifecycle-broadcast path passes silent for every event but ``environment.error``; every
+    the event-broadcast path passes silent for every event but ``environment.error``; every
     handler-driven send keeps the default and stays loud. The edit path ignores it (edits never
     notify). A fresh send attaches a reply keyboard when the rendered message carries one (the
     intro, the typed-input placeholders), else its inline keyboard, else nothing — never both;

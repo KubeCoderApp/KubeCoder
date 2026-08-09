@@ -3,7 +3,7 @@
 the controller (D024), so losing this on restart is harmless:
 
 - **Env→message tracking** — which Telegram message renders a given env, per chat, so a
-  lifecycle event can edit that message in place instead of posting a new one.
+  surface-② event can edit that message in place instead of posting a new one.
 - **Event de-duplication** — a bounded set of seen event ids; surface ② is at-least-once,
   so a redelivered ``id`` must render at most once (R4/R7, D025).
 

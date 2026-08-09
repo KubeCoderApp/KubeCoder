@@ -101,7 +101,7 @@ def _final_state(d) -> dict[int, dict]:
     """The **last** payload written to each message id — what the operator is actually looking at
     once the flow settles. Mirrors the transport's sequential send ids (the k-th recorded
     sendMessage owns ``SENT_MESSAGE_ID + k - 1``, conftest). A flow that writes a message more
-    than once (a lifecycle event landing mid-round-trip, later overwritten by a consume) can only
+    than once (a surface-② event landing mid-round-trip, later overwritten by a consume) can only
     be judged on its final state; counting payloads would call a correctly self-correcting
     sequence a duplicate."""
     state: dict[int, dict] = {}
@@ -1745,7 +1745,7 @@ def test_sync_restart_lifecycle_event_lands_the_resent_card(controller) -> None:
 
 
 def test_sync_restart_event_during_the_card_send_leaves_one_card(controller) -> None:  # CT-11
-    # The ordering regression guard. This flow restarts the pod, so lifecycle events are guaranteed
+    # The ordering regression guard. This flow restarts the pod, so surface-② events are guaranteed
     # to be in flight, and the /callbacks sink dispatches them onto this same loop — they interleave
     # with the handler's awaits. While the dialog is still the TRACKED message, an event edits it;
     # if the dialog were consumed into the report before the tracking moved, that event would land
@@ -2364,7 +2364,7 @@ def test_card_broadcast_is_silent(controller, event_type, status) -> None:  # TS
         await d.event(event(event_type, make_env("e-1", status=status)))
         assert d.rec.of("sendMessage")  # it broadcast (untracked env) — never vacuously silent
         for p in d.rec.of("sendMessage"):
-            # exact True — a routine lifecycle broadcast disables notifications
+            # exact True — a routine event broadcast disables notifications
             assert p["disable_notification"] is True
 
     drive(controller, body)
@@ -2451,7 +2451,7 @@ def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal
 
 def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
     # (a) the intro fresh send carries a ReplyKeyboardMarkup and NO inline keyboard; (b) an
-    # inline-keyboard fresh send (an untracked lifecycle broadcast) is an InlineKeyboardMarkup,
+    # inline-keyboard fresh send (an untracked event broadcast) is an InlineKeyboardMarkup,
     # not a reply keyboard; (c) the edit path never carries a reply keyboard.
     async def body(d) -> None:
         # (a) intro fresh send
@@ -2461,7 +2461,7 @@ def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
         assert "keyboard" in markup  # a ReplyKeyboardMarkup
         assert "inline_keyboard" not in markup  # never both at once
 
-        # (b) inline-keyboard fresh send: an untracked-env lifecycle broadcast
+        # (b) inline-keyboard fresh send: an untracked-env event broadcast
         await d.event(event(EventType.stopped, make_env("e-2", status=EnvStatus.stopped)))
         bcast = d.rec.of("sendMessage")[-1]
         bcast_markup = bcast.get("reply_markup") or {}
@@ -2805,7 +2805,7 @@ def test_rename_typed_placeholder_then_card_fresh_sent_below(controller) -> None
         placeholder_id = SENT_MESSAGE_ID + sends_before  # sends answer sequential ids (conftest)
         card_id = placeholder_id + 1
         assert _edits_on(d, placeholder_id) == []  # the bar-carrying placeholder is never edited
-        # tracking moved to the NEW card — a later lifecycle event edits it, not the placeholder
+        # tracking moved to the NEW card — a later surface-② event edits it, not the placeholder
         assert d.state.messages_for("e-1") == [(CHAT_ID, card_id)]
         await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
         assert d.rec.of("editMessageText")[-1]["message_id"] == card_id
@@ -2838,7 +2838,7 @@ def test_rename_typed_consumes_the_prompt_into_a_button_less_line(controller) ->
     # `Clear` is dead once the conversation has ENDed (renclr: is registered only in AWAITING_NAME,
     # so it reaches the catch-all, which has no renclr branch and does nothing), and its `« Back`
     # would route to _show_env, whose track_message is latest-wins per chat — one tap would
-    # re-point every later lifecycle edit at this stale message above the live card.
+    # re-point every later surface-② edit at this stale message above the live card.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -3132,7 +3132,7 @@ def test_started_event_broadcasts_to_every_allow_listed_chat(controller) -> None
         )
         await d.event(event(EventType.started, env))
         # Select on the CONTROL, not on the text: the env card renders the same issue prose (whose
-        # detail names Clean up), so a text match would also pick up the lifecycle broadcast.
+        # detail names Clean up), so a text match would also pick up the event broadcast.
         notifications = [
             s
             for s in d.rec.of("sendMessage")
@@ -3235,7 +3235,7 @@ def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:
 def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
     # The reason the retired tree carried its own verbs, preserved without them: this message is a
     # fresh untracked broadcast, and neither the broadcast nor the Clean up re-render may track it
-    # — doing so would re-point the env's lifecycle edits here and orphan the real detail card.
+    # — doing so would re-point the env's surface-② edits here and orphan the real detail card.
     controller.cleanup_returns = _cleaned_env()
 
     async def body(d) -> None:

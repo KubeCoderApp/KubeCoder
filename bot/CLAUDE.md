@@ -2,7 +2,7 @@
 
 The Telegram menu adapter (**python-telegram-bot**, D062) that fronts the controller's REST API for
 the operator. It holds no business logic and no env state: it calls surface ① outbound, receives
-lifecycle events on its `POST /callbacks` sink (surface ②), and renders a click-first menu UI. It
+controller events on its `POST /callbacks` sink (surface ②), and renders a click-first menu UI. It
 never talks to the worker.
 
 ## Environment

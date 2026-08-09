@@ -1,4 +1,4 @@
-# Lifecycle events (surface ②)
+# Controller events (surface ②)
 
 How `events.py` turns an environment's changing state into the events the controller pushes to the
 bot's callback sinks. The statuses it compares are derived in
