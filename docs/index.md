@@ -137,8 +137,8 @@ Code and product conventions:
 - [operations/slice-doc-plan.md](operations/slice-doc-plan.md) — the run loop's doc phase: one
   diff-based writer over the whole slice, the doc surfaces, the gates, and the second dev roll.
 - [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
-  change on a running instance: the per-instance matrix, the controller-API path, and the
-  wire-proof ≠ UX-proof caution.
+  change on a running instance: every cluster command through the `iac` toolchain sidecar, the
+  per-instance matrix, the controller-API path, and the wire-proof ≠ UX-proof caution.
 - [operations/live-state-reads.md](operations/live-state-reads.md) — the two controller-side reads
   (the ZFS tree, the controller's own read paths) and what each actually proves.
 - [operations/live-event-channels.md](operations/live-event-channels.md) — driving the

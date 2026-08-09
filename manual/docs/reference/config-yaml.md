@@ -323,12 +323,18 @@ write-capable one. They arrive as files in `~/.kube`:
 
 | File | When |
 | --- | --- |
-| `config` | always — the default a plain `kubectl` uses |
+| `config` | always — the default, used when no `--kubeconfig` flag is passed |
 | `config-dev-write` | only with the dev grant in effect |
 | `config-prd-write` | only with the prd grant in effect |
 
 A write file is **not** the default and is **not** merged into `KUBECONFIG`: pass it explicitly with
 `--kubeconfig`. The environment's own guidance file spells out what each one reaches.
+
+**The `kubectl` binary is a separate matter from the grant.** Your deployment may ship it in the
+profile's dev image, or keep the cluster tooling in a toolchain you select with
+[`tools:`](#tools). Either way the kubeconfigs are the same files: a tool sidecar shares the
+environment's home, so `~/.kube` holds there exactly what it holds in the dev container, and
+`kc cexec <toolchain> kubectl --kubeconfig ~/.kube/config-prd-write …` reads the same grant.
 
 **An ungranted cluster's file is absent, not empty.** `~/.kube` is rebuilt with the pod and holds
 exactly what was granted, so `ls ~/.kube` answers the question outright and there is no zero-byte

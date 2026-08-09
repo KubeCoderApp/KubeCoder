@@ -32,10 +32,25 @@ see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` ow
 | --- | --- |
 | `# Environment: <envId>` + the `/work/<cwd>` working directory | `EnvId`, `Cwd` |
 | `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push is allowed and **every other value** takes the else branch: no credentials, network git will fail |
-| `## Kubernetes access` | names `KUBECODER_ENVIRONMENT_ID` and the default read-only `~/.kube/config`; adds `~/.kube/config-dev-write` under `KubeDevWrite` and `~/.kube/config-prd-write` under `KubePrdWrite`, each explicitly **not** merged into `KUBECONFIG` |
+| `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; the fixed lead-in (below) and the default read-only `~/.kube/config` are always present, and each write grant adds its own entry — `~/.kube/config-dev-write` under `KubeDevWrite`, `~/.kube/config-prd-write` under `KubePrdWrite` — explicitly **not** merged into `KUBECONFIG` and shown with the `cexec iac` prefix |
 | `## Commits & notifications` | nothing — fixed text |
 | `## Sub-agents` | nothing — fixed text |
 | `## Tooling` | `ImageBuilder` — the `kaniko` bullet is present only in an environment that has a builder; the rest is fixed text |
+
+The Kubernetes-access lead-in is fixed text: the dev container ships none of `kubectl`, `helm`,
+`terraform`, `bao`, `step`, so the section states that they live in the **`iac` toolchain sidecar**,
+that every kube command is `cexec iac kubectl …`, and that an environment needing kube access
+declares `- use: iac`. The kubeconfig inventory that follows says those files are the same in that
+sidecar as in the dev container, which is what makes `--kubeconfig ~/.kube/…` valid inside a `cexec`
+call (D117 parity). It renders **unconditionally** by operator decision — there is no template field
+for *this environment declares the toolchain*, so an environment without the sidecar reads guidance
+naming one it does not have, the accepted cost of the simplest form.
+
+`TestKubeAccessRunsThroughIacSidecar` holds that form over the whole capability matrix, asserting
+both the literals and the invariant they cannot express: inside the section, every `kubectl`
+**invocation** carries the `cexec iac` prefix. An occurrence closed immediately by a backtick names
+the binary rather than running it and is skipped, and the scan is section-scoped because
+`## Tooling` names `kubectl exec` as an argument-passing analogy.
 
 ## What earns an eager slot
 
