@@ -338,6 +338,36 @@ func TestSessionAttachHelpExitsZero(t *testing.T) {
 	}
 }
 
+// TS-02-09: both help surfaces that describe `kc session attach <name>` state that it needs a
+// terminal — attach's own page (the Long the generated CLI reference renders verbatim) and the
+// parent's mode-by-mode sentence, which hands bare `kc session` and --ui a terminal clause each, so
+// an attach clause without one reads as an exemption.
+func TestAttachHelpStatesTheTerminalItNeeds(t *testing.T) {
+	code, stdout, _ := runCLI(t, []string{"session", "attach", "--help"})
+	if code != 0 {
+		t.Fatalf("session attach --help exit = %d, want 0", code)
+	}
+	if !strings.Contains(stdout, "requires a terminal") {
+		t.Errorf("session attach --help does not state the terminal requirement; got:\n%s", stdout)
+	}
+
+	code, stdout, _ = runCLI(t, []string{"session", "--help"})
+	if code != 0 {
+		t.Fatalf("session --help exit = %d, want 0", code)
+	}
+	i := strings.Index(stdout, "`attach <name>`")
+	if i < 0 {
+		t.Fatalf("session --help no longer introduces `attach <name>`; got:\n%s", stdout)
+	}
+	clause := stdout[i:]
+	if j := strings.IndexAny(clause, ";."); j >= 0 {
+		clause = clause[:j]
+	}
+	if !strings.Contains(clause, "terminal") {
+		t.Errorf("session --help introduces `attach <name>` without the terminal it needs: %q", clause)
+	}
+}
+
 // TS-02-08: `session bogus` trips the session parent's Args: cobra.NoArgs → usage error to stderr,
 // exit 2 (consistent with `kc bogus`); the smart default must NOT run for a stray token.
 func TestSessionBogusExitsTwo(t *testing.T) {

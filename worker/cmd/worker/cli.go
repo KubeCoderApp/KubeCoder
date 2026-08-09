@@ -335,8 +335,8 @@ func newSessionCmd() *cobra.Command {
 			"opens the picker on its Reconnect tab when the current directory holds a session to reuse, " +
 			"and otherwise creates one (in --cwd when given, else here); without a terminal it always " +
 			"creates. --new always creates; --ui always opens the two-tab New | Reconnect picker and " +
-			"needs a terminal. `attach <name>` attaches to one exact live session and never creates; " +
-			"`list` prints every session of both kinds.",
+			"needs a terminal. `attach <name>` attaches to one exact live session, never creates, and " +
+			"needs a terminal too; `list` prints every session of both kinds.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(connectSession(sessionDeps(cmd), connectModeOf(cmd)))
@@ -351,7 +351,10 @@ func newSessionCmd() *cobra.Command {
 	session.AddCommand(
 		&cobra.Command{
 			Use:   "attach <name>",
-			Short: "Non-interactively attach to a named live session (never creates one)",
+			Short: "Non-interactively attach to a named live session (never creates one); requires a terminal",
+			Long: "attach attaches this process to the one live session called <name> and never creates: a " +
+				"name no live interactive session carries is refused, not started. It requires a terminal — " +
+				"without one it refuses before attaching anything and the session is left untouched.",
 			// No Args validator: Attach owns the positional-count check (exit 2 with its own message),
 			// so its codes/messages stay unchanged across the migration — and, because RunE still returns
 			// nil, cobra appends no usage block to it. A bad FLAG is still cobra's own usage error.

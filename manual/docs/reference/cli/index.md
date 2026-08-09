@@ -31,7 +31,7 @@ candidates of its own.
 | [`kc project setup`](kc-project-setup.md) | Run each selected component's setup statements |
 | [`kc project test`](kc-project-test.md) | Run each selected component's test statements |
 | [`kc session`](kc-session.md) | Connect to Claude sessions (smart default / --new / --ui picker / attach) |
-| [`kc session attach`](kc-session-attach.md) | Non-interactively attach to a named live session (never creates one) |
+| [`kc session attach`](kc-session-attach.md) | Non-interactively attach to a named live session (never creates one); requires a terminal |
 | [`kc session create-headless`](kc-session-create-headless.md) | Create a headless (programmatic) Claude session and print its assigned name |
 | [`kc session end`](kc-session-end.md) | End a session (both kinds); idempotent |
 | [`kc session interrupt`](kc-session-interrupt.md) | Interrupt a headless session's in-flight turn |

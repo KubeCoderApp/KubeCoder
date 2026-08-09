@@ -4,7 +4,7 @@
 # kc session attach
 
 ```text
-Non-interactively attach to a named live session (never creates one)
+attach attaches this process to the one live session called <name> and never creates: a name no live interactive session carries is refused, not started. It requires a terminal — without one it refuses before attaching anything and the session is left untouched.
 
 Usage:
   kc session attach <name> [flags]

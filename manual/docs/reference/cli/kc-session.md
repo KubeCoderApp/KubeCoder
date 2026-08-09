@@ -4,14 +4,14 @@
 # kc session
 
 ```text
-session groups the connect verbs. Bare `kc session` is the smart default: on a terminal it opens the picker on its Reconnect tab when the current directory holds a session to reuse, and otherwise creates one (in --cwd when given, else here); without a terminal it always creates. --new always creates; --ui always opens the two-tab New | Reconnect picker and needs a terminal. `attach <name>` attaches to one exact live session and never creates; `list` prints every session of both kinds.
+session groups the connect verbs. Bare `kc session` is the smart default: on a terminal it opens the picker on its Reconnect tab when the current directory holds a session to reuse, and otherwise creates one (in --cwd when given, else here); without a terminal it always creates. --new always creates; --ui always opens the two-tab New | Reconnect picker and needs a terminal. `attach <name>` attaches to one exact live session, never creates, and needs a terminal too; `list` prints every session of both kinds.
 
 Usage:
   kc session [flags]
   kc session [command]
 
 Available Commands:
-  attach          Non-interactively attach to a named live session (never creates one)
+  attach          Non-interactively attach to a named live session (never creates one); requires a terminal
   create-headless Create a headless (programmatic) Claude session and print its assigned name
   end             End a session (both kinds); idempotent
   interrupt       Interrupt a headless session's in-flight turn
