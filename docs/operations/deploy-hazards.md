@@ -141,7 +141,9 @@ If a manual `kubectl edit` / `set` / `rollout` touched a controller or bot Deplo
 broken window, `kubectl` (`op=Update`) co-owns fields that helm (`op=Apply`) wants, and the next
 deploy fails with a server-side-apply conflict on `.image`, `.checksum/config` or the deployment
 annotation. Re-run with `--force-conflicts`. The deploy CLI passes unknown flags straight through to
-helm (`parse_known_args` → appended in `deploy_cli/helmops.py`), so appending it to the
-`poetry run deploy` line inside the hand-deploy block's single `cexec iac sh -c '…'` call
-([deploy-operations.md](deploy-operations.md)) works. Clearing `managedFields`
+helm (`parse_known_args` → appended in `deploy_cli/helmops.py`), so the hand-deploy block's single
+`cexec iac sh -c '…'` call ([deploy-operations.md](deploy-operations.md)) works with
+`poetry run deploy prd/kubecoder --stage=<stage> --force-conflicts`. The flag belongs on the
+command itself, **before** that line's trailing `#` comment — appended to the end of the line it
+lands inside the comment and is silently dropped. Clearing `managedFields`
 by hand does **not** help — the API server reconstructs it.

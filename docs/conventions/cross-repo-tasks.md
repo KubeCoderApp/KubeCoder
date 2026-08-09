@@ -51,7 +51,7 @@ cexec iac helm template --namespace kubecoder-prd kubecoder-prd charts/kubecoder
 `helm` lives in the `iac` toolchain sidecar, not the dev container
 ([live-verification.md](../operations/live-verification.md)); the redirect runs in the dev
 container's shell, and `/tmp` is one shared emptyDir across the dev container and every tool
-sidecar (D117), so the next step reads the same file from the python toolchain.
+sidecar (D117), so the next step reads the same file whichever container it runs in.
 
 That is the invocation the deploy CLI builds for this release (`poetry run template prd/kubecoder
 --stage=prd` is the wrapper). Calling `helm` directly — under the sidecar prefix or not — is the
