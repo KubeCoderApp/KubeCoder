@@ -784,10 +784,12 @@ class EnvironmentService:
         ``error``). The attempt is over by the time this runs, so it appends to whatever that
         attempt already recorded rather than replacing it.
 
-        ``detail`` is **curated operator-facing prose or nothing** — never ``str(exc)``. The card
-        renders it, and the store promotes it to the env's ``status_reason``, so an exception repr
-        passed here reaches the operator's chat verbatim (#268); the raw text belongs to the
-        ``logger.exception`` at each call site."""
+        ``detail`` is **operator-facing prose or nothing**, curated per exception class (#268): the
+        card renders it and the store promotes it to the env's ``status_reason``, so whatever is
+        passed here reaches the operator's chat. A ``str(exc)`` is only ever right where the
+        exception is one this codebase raises and words for the operator — ``CatalogUnavailable``,
+        ``ManifestInvalid`` — and never from a catch-all arm, whose httpx/k8s repr belongs to the
+        ``logger.exception`` beside it and nowhere else."""
         try:
             self._meta.append_issue(
                 env_id,

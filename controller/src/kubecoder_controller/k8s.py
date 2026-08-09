@@ -513,11 +513,14 @@ class K8sClient:
         epoch/in-flight gate suppresses it for as long as that slot is held. The
         ``…-not-gone`` raise above **does** exit the window between the delete and the create — and
         that exit is safe for a second reason, which has to hold: ``_bring_up``'s ``except
-        Exception`` → ``_record_error`` sits **inside** the same ``with`` block
-        (``environment_service.py``), so the failure is latched **while the slot is still held**,
-        and the recorded error then trips the detector's own no-recorded-error gate
-        (``departure._suspect``). There is no instant at which the env sits marked, pod-less,
-        error-free **and** slot-free. A future exit from this window must keep that true.
+        Exception`` → ``_record_attempt_error`` sits **inside** the same ``with`` block
+        (``environment_service.py``), and it satisfies one of ``departure._suspect``'s two terms
+        either way. It records the failure while the slot is still held — tripping the detector's
+        no-recorded-error gate — *unless* a stop/kill/delete superseded the attempt, in which case
+        that same supersede's ``set_op`` has already moved the op out of ``BRINGUP_OPS`` and dropped
+        the pod-alive marker, which is what makes recording nothing safe there. There is no instant
+        at which the env sits marked, pod-less, error-free **and** slot-free. A future exit from
+        this window must keep that true.
 
         Any other 409 or status re-raises unchanged."""
         from kubernetes.client.rest import ApiException

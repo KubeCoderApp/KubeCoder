@@ -357,7 +357,9 @@ def _suspect(meta: EnvMetadata) -> bool:
     one incident → one message (so a corpse's reap records no second, contradictory departure
     error) *and* the safety of ``create_pod``'s give-up — which exits its ``[delete → recreate]``
     window with the env marked and pod-less, and hands off to this gate by recording its error
-    while it still holds the job slot (INVARIANT.md, "The pod deletes"). The store below **appends**
+    while it still holds the job slot (INVARIANT.md, "The pod deletes"). A give-up a stop/kill
+    overtook records nothing, and needs to: that supersede's own ``set_op`` has already failed the
+    op and marker terms of this same predicate. The store below **appends**
     — it has no overwrite to fall back on and never had a dedup — so removing this gate would not
     make a later message replace an earlier one, it would make the env carry both.
 

@@ -305,13 +305,10 @@ def test_list_filters_and_sorts(
 
 # --- restart surfacing on the pod block -------------------------------------------------
 #
-# Slice 007 projected the involuntary-restart reason onto a nested `PodInfo.restart` advisory; slice
-# 103 retired that and re-sourced the reason onto the issue channel; slice 111 narrowed D165 — a pod
-# FACT may sit on `PodInfo` — and put the reason and exit code back as two FLAT scalars beside
-# `restart_count`, then deleted the channel mirror: a restart is a transient fact that reaches the
-# operator as its own message, never as an entry only a restart could clear (#349). What these three
-# keep pinning is the CONDITION each was written for: the status the projection lands on, and the
-# pod block surviving it.
+# The reason and exit code are FLAT scalars beside `restart_count` and reach the operator only as
+# `environment.restarted`'s own message — never as an issue entry, which only a restart could clear
+# (#349). What these three pin is the CONDITION each was written for: the status the projection
+# lands on, and the pod block surviving it.
 
 
 def test_running_pod_with_reason_keeps_running_status(

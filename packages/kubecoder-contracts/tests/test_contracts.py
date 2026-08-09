@@ -483,9 +483,10 @@ def test_pod_info_carries_the_involuntary_restart_reason_as_flat_fields() -> Non
 
 
 def test_event_data_union_picks_environment_on_restarted() -> None:
-    # CN-02: an environment.restarted envelope validates with a full Environment in data. The
-    # restart is now carried by the issue channel rather than an embedded pod advisory, but the
-    # union selection this test exists for is unchanged.
+    # CN-02: an environment.restarted envelope validates with a full Environment in data. What the
+    # payload says about the restart has moved twice (a nested pod advisory, then the issue channel,
+    # now the flat pod fields), but the union selection this test exists for is unchanged — the
+    # entry below is arbitrary sample prose, not a claim about where the reason lives.
     env = _sample_environment()
     env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=1)
     env.issues = [
