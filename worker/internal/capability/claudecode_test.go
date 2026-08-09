@@ -182,9 +182,8 @@ func TestStatusLastActivityDoesNotMoveOnAResume(t *testing.T) {
 	}
 }
 
-// A transcript holding no timestamped record (reachable: 73% of live transcripts exceed the read
-// window, and a window can hold only bookkeeping) falls back to the registry's stored timestamp —
-// and the pointer guard still applies to the DERIVED value.
+// A transcript holding no timestamped record falls back to the registry's stored timestamp — and
+// the pointer guard still applies to the DERIVED value.
 func TestStatusLastActivityNoTimestampedRecordFallsBack(t *testing.T) {
 	withTmuxAlive(t, true)
 	registryTs := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)

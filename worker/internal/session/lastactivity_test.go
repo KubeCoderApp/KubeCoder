@@ -109,8 +109,7 @@ func TestDeriveLastActivityResumeWithNoNewMessageDoesNotMove(t *testing.T) {
 // the discriminator ("does the record carry a timestamp?") rather than a list of type names the
 // thing under test, and what keeps the next Claude Code release from re-opening the bug.
 func TestDeriveLastActivityBookkeepingTypesDoNotMoveIt(t *testing.T) {
-	// The trailing types the census measured across 400 sampled live session transcripts — the
-	// untimestamped line ~92% of them end on.
+	// The trailing bookkeeping types a session transcript ends on.
 	for _, recType := range []string{"last-prompt", "bridge-session", "mode", "ai-title", "permission-mode", "agent-setting"} {
 		t.Run(recType, func(t *testing.T) {
 			home := t.TempDir()
@@ -180,10 +179,8 @@ func TestDeriveLastActivityAdvancesWithANewMessage(t *testing.T) {
 	}
 }
 
-// Records are NOT ordered by timestamp on disk (328/386 sampled live transcripts have a
-// non-monotonic sequence; in 4 the final timestamped record is not the newest). The derivation
-// takes the NEWEST timestamp in the window, so an out-of-order trailing record cannot drag the
-// field backwards.
+// Records are NOT ordered by timestamp on disk. The derivation takes the NEWEST timestamp in the
+// window, so an out-of-order trailing record cannot drag the field backwards.
 func TestDeriveLastActivityTakesNewestNotLastRecord(t *testing.T) {
 	home := t.TempDir()
 	older := transcriptTs.Add(-5 * time.Minute)
@@ -235,9 +232,8 @@ func TestDeriveLastActivityOpenErrorFallsBack(t *testing.T) {
 }
 
 // A transcript whose read window holds NO timestamped record falls back. This is a REAL, reachable
-// case, not a theoretical one: 73% of live transcripts exceed the 128 KB window, and 1 of 80 sampled
-// large files had a window holding only bookkeeping (one giant preceding record ate the rest). It
-// must be a normal fallback — no error, no panic, and no 0001-01-01 zero instant.
+// case on a transcript that outgrows the 128 KB window: a normal fallback — no error, no panic, and
+// no 0001-01-01 zero instant.
 func TestDeriveLastActivityNoTimestampedRecordInWindowFallsBack(t *testing.T) {
 	home := t.TempDir()
 	// Bookkeeping only — exactly what that live window contained.
@@ -262,7 +258,7 @@ func TestDeriveLastActivityLargeTranscriptFindsMessageInWindow(t *testing.T) {
 		b.WriteString(filler)
 	}
 	b.WriteString(messageRecord(transcriptTs, "the newest turn"))
-	b.WriteString(bookkeepingRecord("bridge-session")) // the ~92% case: the file ends on bookkeeping
+	b.WriteString(bookkeepingRecord("bridge-session")) // the file ends on bookkeeping
 	writeTranscriptWithMtime(t, home, testAbsCwd, "sess-1", b.String(), transcriptTs.Add(mtimeDecoyOffset))
 
 	got := DeriveLastActivity(home, "sess-1", testAbsCwd, registryTs)

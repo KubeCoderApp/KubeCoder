@@ -144,8 +144,8 @@ Two rules follow, and the last-activity suite embodies both:
 - **Assert on the real signal, and let the wrong signal disagree.** Those fixtures now stamp the mtime
   to a deliberately *wrong* instant, so a derivation that ever reads it again fails ~20 tests instead
   of passing them. If a fixture's two signals agree, the test cannot tell you which one the code read.
-- **Shape fixtures from captured reality.** A census of live transcripts beats an imagined record
-  shape; the bookkeeping types and the timestamp split are measured facts.
+- **Shape fixtures from captured reality.** Fixtures built from real transcripts beat an imagined
+  record shape.
 
 ## What "covered" means
 
