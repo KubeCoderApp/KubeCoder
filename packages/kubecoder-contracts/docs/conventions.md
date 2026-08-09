@@ -36,11 +36,13 @@ never dropped, so a surface-② event payload and a surface-① read of the same
 
 Two consequences:
 
-- The Go projection does **not** inherit the rule. Go `omitempty` drops a zero leaf, which is why
-  the projection is parse-compatible rather than byte-identical (D067, [go-codegen.md](go-codegen.md)).
-- A list that is a *channel* rather than an option is `[]`, not null. `Environment.issues` is always
-  present and empty when there is nothing to report, so a consumer renders it unconditionally
-  instead of branching on absence.
+- The Go projection does **not** inherit the rule. Go `omitempty` drops a zero leaf — an **empty
+  list included** — so a collection a Go surface serves reaches the wire as an absent key rather
+  than `[]`, and its consumer reads absence as the empty list. That is why the projection is
+  parse-compatible rather than byte-identical (D067, [go-codegen.md](go-codegen.md)).
+- A list that is a *channel* rather than an option is `[]`, not null **wherever these models do the
+  serializing**. `Environment.issues` is always present and empty when there is nothing to report,
+  so a consumer renders it unconditionally instead of branching on absence.
 
 ## Enums
 

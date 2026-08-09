@@ -23,8 +23,10 @@ re-runs it on demand.
 
 It does **not** create, stop, or recreate sessions — the worker already revives them on a pod
 restart. This extension only reopens panels and re-attaches. Every read-failure mode (connection
-refused, timeout, non-200, invalid JSON, missing session list) resolves to "open nothing, never
-throw on activation", and malformed entries are skipped one by one.
+refused, timeout, non-200, invalid JSON, a body that is not an object, a non-array session list)
+resolves to "open nothing, never throw on activation", and malformed entries are skipped one by one.
+An **absent** session list is not one of them: the worker drops the key when the list is empty, so
+that body is simply a pod with no sessions.
 
 **Window title.** It contributes one window-title variable, `${kubecoderRootName}`, carrying the
 environment's identity, so two env windows are tellable apart. The operator writes the

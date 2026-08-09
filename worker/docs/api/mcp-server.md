@@ -46,17 +46,21 @@ A tool call performs **no local action and decides nothing** — it forwards ont
 
 ## Honest delivery
 
-The tool **result is honest about delivery**. After validating its arguments, each handler reads
-whether a controller subscriber is connected — the notify hub's subscriber count at emit time, a
-non-atomic read — always attempts the best-effort forward, then returns **success** when a subscriber
-was connected and a **tool error** ("not delivered … retry") when none was. A forward dropped into an
-empty hub during the controller's reconnect window therefore surfaces to the agent as a retryable
-failure instead of a false success.
+The tool **result is honest about delivery**. After validating its arguments, each handler forwards
+best-effort onto the hub and answers from **the fan-out's own count**: `Forward` reports how many
+subscribers enqueued the value, and the handler returns **success** when that count is non-zero, a
+**tool error** ("not delivered … retry") when it is zero. Both of the hub's drop routes therefore
+reach the agent as a retryable failure rather than a false success — no subscriber connected at all,
+and a live subscriber whose buffer is full. A mixed fan-out, one subscriber taking it while another
+is full, is a success: the value reached someone.
 
-The full-channel drop — a live subscriber whose buffer is full — is **not** detected, and the tool
-schema is unchanged: only the undelivered path's result text and error flag differ. Results are
-tool-level errors, never protocol errors.
+Answering from the count is also what keeps the report **atomic** with the forward. There is no
+separate subscriber read to go stale in between, so a subscriber that leaves mid-call cannot produce
+a false success either.
 
-The open-session channel shares the non-atomicity but **not** the rule: it counts only subscribers that
-would accept the signal (see
-[localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware-d143)).
+The tool schema is unchanged: only the undelivered path's result text and error flag differ. Results
+are tool-level errors, never protocol errors.
+
+The open-session channel answers a **different question, differently**: it reads deliverability in a
+separate, non-atomic read *before* forwarding, and counts only the subscribers that would accept the
+signal (see [localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware-d143)).

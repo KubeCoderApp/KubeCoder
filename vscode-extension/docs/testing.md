@@ -73,8 +73,14 @@ the response and the server closed in a `finally` so the process exits cleanly. 
 covered and every one resolves without throwing — to its empty value in the two quiet layers, to a
 named failure outcome in `lib/controller.js`.
 
-Five assertions carry more than they appear to:
+Six assertions carry more than they appear to:
 
+- **The session read's empty cases assert the *silence*, not just the value.** `console.warn` is
+  captured around each read, so the bare `{}` the surface actually sends is pinned at **zero**
+  warnings and each malformed body at exactly one naming its cause. A value-only assertion passes
+  either way, which is how a warning on every zero-session startup stayed invisible. The fake
+  worker's no-sessions default is that same bare `{}`: a fixture answering `{"sessions": []}` would
+  pin a body the surface never produces.
 - **The controller timeout tests count the teardown, not the resolution.** A promise's `.then` runs
   once however many times `resolve()` is called, so a resolution count cannot fail on a missing
   single-settle guard. Both spy on `http.request`, emit the late `'error'` on the real
@@ -111,9 +117,9 @@ filter that only worked against one-shot writes would pass a simpler fixture and
 The end-to-end watch case fires twice, so a one-shot watcher fails.
 
 `console.warn` is captured around the deliberate failure paths, which keeps the output clean and
-makes "did it log the cause" assertable — including the inverse for the one deliberate silence, an
-absent file. The non-`ENOENT` degradation is provoked with an `EISDIR`, which needs no permission
-games.
+makes "did it log the cause" assertable — including the inverse for this module's deliberate
+silence, an absent file. The non-`ENOENT` degradation is provoked with an `EISDIR`, which needs no
+permission games.
 
 ## The `extension.js` wiring harness
 

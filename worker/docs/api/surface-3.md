@@ -50,6 +50,12 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
 - **Idempotent mutations.** `DELETE /sessions/{name}` returns 204 even for an unknown/already-stopped
   name, and tunnel `stop` is a no-op when inactive — mirroring the controller's idempotent-lifecycle
   contract.
+- **An empty list drops its key.** Collections default rather than being required, so the generated
+  projection tags them `omitempty` ([contracts.md](../contracts.md)) and a zero-length list is not
+  serialized at all — `GET /sessions` with no session of either kind answers a bare `{}`. A
+  surface-③ consumer reads an absent list key as the empty list: **never** `null`, never `[]`.
+  `{"sessions": []}` is what surface ① carries, because the controller re-serializes the proxied
+  read through models that never drop an unset field (D083).
 - **Surface-③ start carries an optional cwd.** `POST /sessions` decodes the generated
   `SessionStartRequest{Cwd}` **forgivingly** — a present `cwd` launches (and records, D081) the
   session in that directory through the single rule (D091); an absent/empty/malformed/extra-field

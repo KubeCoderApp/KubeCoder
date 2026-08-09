@@ -20,21 +20,27 @@ broadcast, or on a write error, and always unsubscribes.
 `notify.Hub` is both the single forwarder and the subscriber registry. Each connected stream gets a
 **buffered channel of 8**; `Forward` fans a value out with a **non-blocking** send under the hub
 mutex. Delivery is **best-effort with no buffering and no replay**: with no subscriber, or a
-subscriber whose buffer is full, the forward is silently dropped, and a producer is never blocked on a
-slow or absent consumer. The hub decides nothing — a producer forwards, the controller acts.
+subscriber whose buffer is full, the forward is dropped, and a producer is never blocked on a slow or
+absent consumer. The hub decides nothing — a producer forwards, the controller acts.
+
+`Forward` returns **how many subscribers enqueued the value**, which is the only deliverability
+answer the hub gives: a zero return means the value reached nobody, whichever way it was dropped.
+`SubscriberCount` is an observability read for the SSE connect log — a connected subscriber is no
+proof its buffer had room — so nothing decides delivery from it. The MCP tool producers answer their
+caller from that count, which is what makes a dropped forward **honest** rather than silent
+([mcp-server.md](mcp-server.md)).
 
 The hub also carries a **shutdown broadcast**, guarded so it fires once. On graceful teardown
 ([../startup-and-lifecycle.md](../startup-and-lifecycle.md)) it closes and the parked SSE handler ends
 promptly, because a plain `Shutdown` does not cancel an in-flight handler's request context.
 
-Because there is no replay, a forward produced while no subscriber is connected is dropped. The MCP
-tool producers make that outcome **honest** rather than silent ([mcp-server.md](mcp-server.md)).
-
 ## What flows over it
 
 **`status-changed` pokes** — a payload-less forward that is the freshness signal for the **whole**
 `GET /status` document (D097/D126). It is never the data source: it says "re-read `/status`", and the
-controller re-pulls the live document and reconciles.
+controller re-pulls the live document and reconciles. The poke **discards `Forward`'s return**: it has
+no caller to answer to, and a dropped one self-heals, because the controller pulls `/status` as soon
+as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
 signal are one operation and cannot drift apart. Four producers, seven sites:

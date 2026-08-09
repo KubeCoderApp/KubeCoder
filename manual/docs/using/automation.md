@@ -249,10 +249,12 @@ the right tool for "this long job finished" and "I am blocked and need you", and
 routine progress.
 
 Two failure modes worth knowing, because they are reported back to the agent rather than swallowed:
-an empty message is refused and nothing is sent, and a notification raised while nothing is
-listening is refused with an explicit *retry* rather than silently dropped.
+an empty message is refused and nothing is sent, and a notification nobody took — nothing was
+listening, or what was listening had fallen too far behind to accept it — is refused with an
+explicit *retry* rather than silently dropped.
 
 **`clear` starts the calling session's conversation over**, in the same folder, under the same name.
-It only works for a session that can identify itself, which every KubeCoder-launched session can.
+It only works for a session that can identify itself, which every KubeCoder-launched session can, and
+it reports back the same way `notification` does — an explicit *retry* when nothing took it.
 
 Neither tool appears on the MCP adapter above, and the adapter's twenty-five do not appear here.

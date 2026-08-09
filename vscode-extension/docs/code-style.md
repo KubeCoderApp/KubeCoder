@@ -20,9 +20,13 @@ The read layers fail quietly by design, and each failure path is named so it is 
 - `lib/sessions.js` logs a single `console.warn` naming the cause on each failure path (refused,
   timeout, non-200, parse, shape) and resolves `[]`. `lib/events.js` and `lib/envname.js` follow the
   same shape.
-- `readEnvName` is the one deliberate silence: an absent file is **not** logged, because it is the
-  state every unnamed environment is permanently in and a warning there would fire on every read.
-  Every other failure logs its cause once.
+- **Two deliberate silences**, each for a state an environment is permanently in rather than a
+  failure. `readEnvName`'s absent file is not logged — that is every unnamed environment, and a
+  warning there would fire on every read. The session read's **absent `sessions` key** is not
+  logged either: the worker's empty list drops the key rather than sending `[]`
+  ([worker/docs/api/localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)), so the bare
+  `{}` is exactly what a pod with no sessions answers, on every read. Every other failure logs its
+  cause once.
 - The host wiring uses a `vscode.window.createOutputChannel('KubeCoder Session Restore')`, pushed
   into `context.subscriptions` so the host disposes it on deactivate.
 
