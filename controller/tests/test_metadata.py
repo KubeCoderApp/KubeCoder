@@ -488,22 +488,31 @@ def test_a_mutator_raising_keyerror_releases_the_env_lock(tmp_path: Path) -> Non
 
 
 def test_concurrent_mutations_across_envs_do_not_serialise_on_each_other(tmp_path: Path) -> None:
-    # CT-03: the lock is per env, not global — a slow write on one env must not queue another env's
-    # mutation behind it (one global lock would make the racer wait out the whole SLOW read).
+    # CT-03: the lock is per env, not global — proved by overlap, not by stopwatch. e-1's
+    # append_issue parks between its read and its write, still holding e-1's lock, and only leaves
+    # once e-2's set_op has *finished*; the recorded True is that direct evidence. Under one global
+    # lock e-2's mutation queues behind e-1's, nothing sets `done`, and the bounded wait below
+    # records False — a loud failure rather than a hang, since e-1 then finishes and releases.
     store = SlowReadStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))
     store.write(new_metadata("e-2", "ns/Repo"))
-    store.read_delay["slow-mutator"] = SLOW
-    elapsed: list[float] = []
+    in_flight, done = threading.Event(), threading.Event()
+    overlapped: list[bool] = []
+
+    def hold_e1_open() -> None:  # inside append_issue's lock, between its read and its write
+        in_flight.set()
+        overlapped.append(done.wait(timeout=5))
+
+    store.read_hook["slow-mutator"] = hold_e1_open
 
     def other_env() -> None:
-        started = time.monotonic()
+        assert in_flight.wait(timeout=5), "e-1's mutation never entered its read-modify-write"
         store.set_op("e-2", EnvOp.stop)
-        elapsed.append(time.monotonic() - started)
+        done.set()
 
     race(lambda: store.append_issue("e-1", BRINGUP_ERROR), other_env)
 
-    assert elapsed[0] < SLOW / 2  # e-2's mutation did not wait on e-1's in-flight write
+    assert overlapped == [True]  # e-2's mutation ran and completed inside e-1's in-flight write
     assert store.read("e-2").op is EnvOp.stop
     assert store.read("e-1").latest_error == BRINGUP_ERROR
 

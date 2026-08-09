@@ -102,22 +102,32 @@ LEAD = 0.05  # the slow mutator's head start, so the racer runs inside its read-
 
 
 class SlowReadStore(MetadataStore):
-    """A store whose ``read()`` takes an **unconditional**, bounded pause — keyed by calling thread,
-    so the racing thread stays fast.
+    """A store that holds a mutator open inside its read-modify-write — by clock (``read_delay``) or
+    by rendezvous (``read_hook``), both keyed by calling thread so the racing thread stays fast.
 
-    The pause never *waits on the other thread*: a mutator holds the env lock across its whole
+    ``read_delay`` never *waits on the other thread*: a mutator holds the env lock across its whole
     read-modify-write, so a read that blocked until the racer finished would deadlock against the
     lock. A plain sleep instead widens the read→write window — on an **unserialised** store the
     racer slips in and its update is lost (the test fails); on the **serialised** one the racer
-    simply blocks on the lock and then reads the fresh record (the test passes). Both terminate."""
+    simply blocks on the lock and then reads the fresh record (the test passes). Both terminate.
+
+    ``read_hook`` runs a callback after the read, still inside that lock, and *may* block on the
+    racer — but only when the racer mutates a **different** env. On the same env that block is the
+    deadlock above; across envs it is the direct proof that the lock is per-env, and a store that
+    made it deadlock is the global-lock failure the caller's bounded wait reports."""
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
         self.read_delay: dict[str, float] = {}  # thread name -> seconds to pause after the read
+        self.read_hook: dict[str, Callable[[], None]] = {}  # thread name -> run after the read
 
     def read(self, env_id: str) -> EnvMetadata | None:
         meta = super().read(env_id)
-        time.sleep(self.read_delay.get(threading.current_thread().name, 0.0))
+        name = threading.current_thread().name
+        time.sleep(self.read_delay.get(name, 0.0))
+        hook = self.read_hook.get(name)
+        if hook is not None:
+            hook()
         return meta
 
 
