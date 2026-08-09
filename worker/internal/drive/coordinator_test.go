@@ -187,12 +187,13 @@ func TestListCarriesTitleOnSurface3(t *testing.T) {
 }
 
 // TestListLocalEmptyIsNonNil proves the both-empty case (no registry rows AND no headless sessions)
-// still serialises as {"sessions": []}, never null — the guarantee the handler had before the merge.
+// still builds a non-nil zero-length slice. That is a Go-value guarantee only: `omitempty` drops a
+// zero-length slice whether or not it is nil, so the empty body carries no `sessions` key at all.
 func TestListLocalEmptyIsNonNil(t *testing.T) {
 	c, _, _ := newCoordinator(t, &fakeInteractive{})
 	list := c.ListLocal()
 	if list.Sessions == nil {
-		t.Fatal("ListLocal sessions = nil, want a non-nil zero-length slice ({\"sessions\": []}, never null)")
+		t.Fatal("ListLocal sessions = nil, want a non-nil zero-length slice")
 	}
 	if len(list.Sessions) != 0 {
 		t.Fatalf("ListLocal = %d sessions, want 0", len(list.Sessions))

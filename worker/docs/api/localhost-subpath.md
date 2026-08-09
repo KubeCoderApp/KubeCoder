@@ -43,7 +43,7 @@ no second registry/tmux implementation.
   yield a bare **`{}`**: the generated `sessions` field carries `omitempty`, so a zero-length list
   drops the key entirely — never `null`, but never `[]` either. **Read the absent key as the empty
   list**; `{"sessions": []}` appears only on surface ①, where the controller re-serializes the
-  proxied read through its own models (D083). The same holds for `GET /local/sessions/cwds` below.
+  proxied read through its own models (D083).
 
   The connect CLI's routing and its Reconnect tab are **interactive-only**, which they keep via a
   **client-side** filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md).
@@ -113,7 +113,9 @@ no second registry/tmux implementation.
   `/notifications`; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
   `CLAUDE.md` across every git repo the env can see), the **same** list as surface-③
-  `GET /sessions/cwds` from the same discoverer (D104). Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
+  `GET /sessions/cwds` from the same discoverer (D104). An empty discovery drops the `cwds` key
+  exactly as `sessions` does above — a bare **`{}`**, to be **read as the empty list**.
+  Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
   the in-pod client that consumes it is the connect CLI, which fetches the candidates before it

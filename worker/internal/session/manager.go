@@ -688,10 +688,8 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 // localhost-only enrichment: each field means the same thing on every surface, so the surface-③
 // pod-IP list carries the same title the localhost list does and it travels north through the
 // controller to the bot and the MCP adapter (slice 126). An empty registry yields an empty
-// (non-nil) slice, which `omitempty` on the generated Sessions field then drops: the empty body on
-// this surface is a bare {} carrying NO `sessions` key — never `null`, never `[]`. A direct
-// surface-③ or localhost consumer must read the absent key as the empty list; only the controller's
-// re-serialization through its own models puts { "sessions": [] } on surface ① (D083).
+// (non-nil) slice. This list is never a response body of its own — the cross-kind merge in
+// drive.Coordinator is its only consumer — so the wire shape of the empty case is stated there.
 //
 // The registry read + tmux-liveness snapshot happen under m.mu (listTargets); the per-entry
 // transcript reads happen after it is RELEASED, so this path never holds the mutex across file I/O
