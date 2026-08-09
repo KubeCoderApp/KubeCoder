@@ -44,7 +44,17 @@ spec:
       command: ["sleep", "infinity"]
 ```
 
-Then `kubectl -n kubecoder-prd exec img-probe -- <probe>`, and delete the pod when done. No chart
-bump is involved: a DockerImages build moves `:latest` and `imagePullPolicy: Always` makes the probe
-pod resolve it directly. Because the DockerImages set is not stage-split, that same image is already
+The whole cycle runs through the `iac` toolchain sidecar, which is where `kubectl` lives
+([live-verification.md](live-verification.md)):
+
+```bash
+cexec iac kubectl -n kubecoder-prd apply -f /tmp/img-probe.yaml
+cexec iac kubectl -n kubecoder-prd exec img-probe -- <probe>
+cexec iac kubectl -n kubecoder-prd delete pod img-probe
+```
+
+The manifest can be written from the dev container: `/tmp` is one shared emptyDir across the dev
+container and every tool sidecar (D117), so the sidecar reads the same file. No chart bump is
+involved: a DockerImages build moves `:latest` and `imagePullPolicy: Always` makes the probe pod
+resolve it directly. Because the DockerImages set is not stage-split, that same image is already
 what both stages' env pods will pull ([stages.md](stages.md)).

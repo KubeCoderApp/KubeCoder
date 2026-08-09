@@ -12,10 +12,14 @@ The worker serves `GET /notifications` as SSE on the **control port `44555`** (t
 `<env-id>-control`, key `controlToken`, base64:
 
 ```bash
-CTL=$(kubectl -n kubecoder-prd get secret <env-id>-control -o jsonpath='{.data.controlToken}' | base64 -d)
-kubectl -n kubecoder-prd port-forward pod/<env-id> 44555:44555 &
+CTL=$(cexec iac kubectl -n kubecoder-prd get secret <env-id>-control -o jsonpath='{.data.controlToken}' | base64 -d)
+cexec iac kubectl -n kubecoder-prd port-forward pod/<env-id> 44555:44555 &
 curl -sN -H "Authorization: Bearer $CTL" http://127.0.0.1:44555/notifications
 ```
+
+`kubectl` lives in the `iac` toolchain sidecar, not the dev container; the `&` backgrounds the
+`cexec` client, and the `curl` runs in the dev container against the pod-scoped forward
+([live-verification.md](live-verification.md)).
 
 **Frames carry no `event:` name** — each is a bare `data: <json>`, and the discriminator is the
 payload's `kind`, a closed set of exactly three: `clear`, `notification`, `status-changed`.

@@ -10,7 +10,7 @@ The controller pod mounts the env-storage share read-write at `/zfs`, so `exec` 
 what a change wrote:
 
 ```bash
-kubectl -n kubecoder-prd exec deploy/kubecoder-controller -c kubecoder-controller -- ls -la /zfs/<slug>/envs/<hex>
+cexec iac kubectl -n kubecoder-prd exec deploy/kubecoder-controller -c kubecoder-controller -- ls -la /zfs/<slug>/envs/<hex>
 ```
 
 The tree splits an env-id's two halves apart: env `pvginkel-kubecodertestrepo-fce3cc` lives at

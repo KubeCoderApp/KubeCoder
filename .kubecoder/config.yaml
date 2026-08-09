@@ -3,8 +3,9 @@
 # Nothing in this repo serves a port in development and no suite talks to a real
 # database, object store or broker — the controller, bot and mcp-server all test
 # against fakes and in-process seams — so there are no `ports:` and no `services:`.
-# What the repo does need is three separate toolchains, one per build unit, plus
-# the image builder.
+# What the repo does need is three separate toolchains, one per build unit, the
+# iac toolchain that holds the cluster and deploy binaries, plus the image
+# builder.
 #
 # Build and test commands live in .kubecoder/project.yaml; `setup:` below is the
 # single bridge between the two files.
@@ -49,6 +50,11 @@ tools:
   - use: go
   # The VS Code session-restore extension: `node --test` and `vsce package`.
   - use: frontend
+  # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
+  # image does not ship. docs/operations/live-verification.md, the HelmCharts
+  # render recipe and the hand-deploy path all run through this sidecar, so the
+  # kubePrdWrite grant above is only usable with it declared.
+  - use: iac
 
 # The seven images CI builds. There is no Docker daemon in the pod, and no local
 # docker-build chain in this repo to replace — this opt-in gives the environment a
@@ -74,14 +80,19 @@ preamble:
     KubeCoder's own development environment — the control plane that runs
     environments like this one.
 
-    Three toolchain sidecars, one per build unit; there are no service sidecars,
-    because every suite here runs against fakes rather than a live backend:
+    Four toolchain sidecars, three of them one per build unit; there are no
+    service sidecars, because every suite here runs against fakes rather than a
+    live backend:
 
       cexec python    the uv workspace (controller, bot, mcp-server, contracts,
                       tools/) and the manual's MkDocs group. There is no uv in
                       the dev container — every Python command goes through here.
       cexec go        the worker module (worker/), outside the uv workspace.
       cexec frontend  the VS Code extension (vscode-extension/).
+      cexec iac       kubectl, helm, terraform, bao and step-cli. The dev
+                      container ships none of them — every live check against the
+                      cluster, every chart render and every hand deploy goes
+                      through here.
 
     Container images build with `kaniko`, which is not a `cexec` target.
 

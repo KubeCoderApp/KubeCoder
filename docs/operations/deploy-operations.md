@@ -104,14 +104,19 @@ key to a controller field is [config-key-rollout.md](config-key-rollout.md).
 
 Running it by hand needs three things up first, in **one** shell (exports do not survive across
 Bash calls): an authenticated OpenBao session, the Terraform HTTP state backend, and the exported
-provider credentials.
+provider credentials. `bao`, `terraform`, `helm` and `poetry` all live in the `iac` toolchain
+sidecar, and each `cexec` call gets a fresh remote shell — so the whole sequence is **one**
+`cexec iac sh -c '…'` call, not five:
 
 ```bash
-export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass
-. /work/Ansible/scripts/bao-login.sh
-/work/HelmCharts/scripts/tf-backend.sh &        # terraform-backend-git on 127.0.0.1:6061
-. scripts/setup-env.sh prd                      # do NOT pipe these — piping loses the exports
-poetry run deploy prd/kubecoder --stage=dev     # omit --stage and you deploy PRD
+cexec iac sh -c '
+  cd /work/HelmCharts
+  export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass
+  . /work/Ansible/scripts/bao-login.sh
+  /work/HelmCharts/scripts/tf-backend.sh &      # terraform-backend-git on 127.0.0.1:6061
+  . scripts/setup-env.sh prd                    # do NOT pipe these — piping loses the exports
+  poetry run deploy prd/kubecoder --stage=dev   # omit --stage and you deploy PRD
+'
 ```
 
 `prd/kubecoder` names the *cluster* and the release, not the stage: the CLI defaults `--stage` to

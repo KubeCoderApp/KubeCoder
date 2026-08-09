@@ -44,15 +44,21 @@ carried that dependency. Do not add one. The verification is:
 
 ```bash
 cd /work/HelmCharts
-helm template --namespace kubecoder-prd kubecoder-prd charts/kubecoder \
+cexec iac helm template --namespace kubecoder-prd kubecoder-prd charts/kubecoder \
   -f configs/prd/kubecoder/prd/values.yaml --set global.environment=prd > /tmp/render-prd.yaml
 ```
 
+`helm` lives in the `iac` toolchain sidecar, not the dev container
+([live-verification.md](../operations/live-verification.md)); the redirect runs in the dev
+container's shell, and `/tmp` is one shared emptyDir across the dev container and every tool
+sidecar (D117), so the next step reads the same file from the python toolchain.
+
 That is the invocation the deploy CLI builds for this release (`poetry run template prd/kubecoder
---stage=prd` is the wrapper). Calling `helm` directly is the one sanctioned exception to
-HelmCharts' own rule that every operation goes through `poetry run deploy` — a render is not a
-deploy. Repeat with the `configs/prd/kubecoder/dev/values.yaml` overlay, namespace `kubecoder-dev`
-and `global.environment=dev` when the change can reach either stage.
+--stage=prd` is the wrapper). Calling `helm` directly — under the sidecar prefix or not — is the
+one sanctioned exception to HelmCharts' own rule that every operation goes through
+`poetry run deploy`: a render is not a deploy. Repeat with the
+`configs/prd/kubecoder/dev/values.yaml` overlay, namespace `kubecoder-dev` and
+`global.environment=dev` when the change can reach either stage.
 
 Then parse the `kubecoder-controller-config` ConfigMap's `data['controller.yaml']` out of the
 stream (filter `isinstance(d, dict)` first — it yields non-dict documents) and load it through the
@@ -73,12 +79,29 @@ render and otherwise buries the real hunks under one per pod template. The key i
 `deployment.timestamp` is the name of the `charts/shared/_helpers.tpl` template that emits it and
 appears nowhere in the render.
 
-## DockerImages: static verification; the build is deploy-owed
+## DockerImages: build it, then read what a build cannot show
 
-The sandbox has no docker daemon and no `registry:5000` access, so an image change is verified
-**statically**: the exact `ENV`/`COPY` lines and their paths, what the image deliberately does
-*not* bake (an overlay masks whatever sits at its path), and what a downstream image inherits via
-`FROM`. The runtime confirmation lands in the test phase's live checks. Record which checks ran
-and say plainly that the build was infeasible; never skip it silently.
+An environment that sets `imageBuilder: true` in its `.kubecoder/config.yaml` has the `kaniko`
+client and a builder sidecar ([image-builder.md](../platform/image-builder.md)), so an image change
+is verified by **building** it:
+
+```bash
+cd /work/DockerImages
+kaniko --context <image-dir> --no-push --timeout 0
+```
+
+Nothing is pushed and no tag moves. That proves the Dockerfile is well-formed and that every step
+still resolves; comparing its step and package set against a baseline build of the unmodified image
+is what shows the intended thing changed.
+
+Two things a build cannot show, and they stay a static read: what the image deliberately does *not*
+bake (an overlay masks whatever sits at its path), and what an edit to a **base** image gives its
+children — `FROM registry:5000/<base>:latest` resolves to the *published* base, so a child built
+here does not yet carry what the base's edit added. Read that off the base's own package list rather
+than chasing it in the child, and never restore a removed line to make a build green. The runtime
+confirmation lands in the test phase's live checks.
+
+Record which checks ran, and say plainly when a build was genuinely infeasible — never skip it
+silently.
 
 `/work/Ansible` carries no verification recipe of its own; everything above applies unchanged.

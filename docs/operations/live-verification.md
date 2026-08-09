@@ -23,6 +23,23 @@ the ones that move code — a push, a `Deploy-PRD` promotion, a chart deploy
 
 ## The access spine
 
+**Every `kubectl` here runs in the `iac` toolchain sidecar** — the dev container ships no `kubectl`,
+`helm`, `terraform`, `bao` or `step`, so an environment that runs these procedures declares
+`- use: iac` in its `config.yaml` and every command below carries the `cexec iac` prefix. Three
+mechanics the form depends on, none of them guessable from a command line:
+
+- A `KUBECONFIG=…` prefix still belongs in **front** of `cexec`: the tilde expands in the dev
+  container's shell, the variable crosses the mirror
+  ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)), and the sidecar mounts the
+  identical `~/.kube` projections the dev container does (D117).
+- Each `cexec` call gets a **fresh** remote shell, so a procedure whose steps share exports is one
+  `cexec iac sh -c '…'` call rather than several.
+- A port-forward is backgrounded by backgrounding the **`cexec` invocation**, never with a `&`
+  inside the remote command — a client disconnect kills the remote process group
+  ([exec-socket.md](../../worker/docs/exec-socket.md)). The forwarded port is reachable from the dev
+  container either way: the pod shares one network namespace, so a `127.0.0.1` bind is pod-scoped
+  ([pod-internal-trust.md](../platform/pod-internal-trust.md)).
+
 One admin kubeconfig reaches both instances: **`~/.kube/config-prd-write`** is full admin on the
 single prd cluster, so it reads `kubecoder-dev` and `kubecoder-prd` alike despite its name. A
 same-shaped `~/.kube/config-dev-write` exists but addresses a *different* homelab cluster — never
@@ -38,13 +55,13 @@ clusters.
   port-forward to the Service exercises the real front door:
 
   ```bash
-  KUBECONFIG=~/.kube/config-prd-write kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080
+  KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080
   ```
 
 - **Operator bearer token** — Secret `kubecoder-api-token`, key `token`, base64:
 
   ```bash
-  kubectl -n <namespace> get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d
+  cexec iac kubectl -n <namespace> get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d
   ```
 
   It authorizes surface ①; every `/environments…` route needs
@@ -61,10 +78,13 @@ clusters.
 Almost every live check drives surface ① and reads the cluster back:
 
 ```bash
-KUBECONFIG=~/.kube/config-prd-write kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080 &
-TOKEN=$(KUBECONFIG=~/.kube/config-prd-write kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d)
+KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080 &
+TOKEN=$(KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/environments
 ```
+
+The `&` on the first line backgrounds the `cexec` client in the dev container, which is what keeps
+the forward alive; the `curl` runs in the dev container against the pod-scoped `127.0.0.1`.
 
 The lifecycle routes are `POST /environments {"repo":"owner/Name"}` (create),
 `GET /environments`, `GET /environments/{id}`, `POST /environments/{id}/{stop,start,kill,reset}`,
@@ -112,8 +132,8 @@ juggling several.
 ## Wire proof is not UX proof
 
 A signal firing on the wire does not prove the user-facing feature rendered. Counting the bot's
-inbound callback POSTs (`kubectl logs deploy/kubecoder-bot | grep -c "POST /callbacks"` before and
-after a lifecycle action) tells you how many surface-② events fired — it proves the **wire**, not
-that the Telegram card updated the way the change intended. Treat callback counts, SSE frames and
+inbound callback POSTs (`cexec iac kubectl logs deploy/kubecoder-bot | grep -c "POST /callbacks"`
+before and after a lifecycle action) tells you how many surface-② events fired — it proves the
+**wire**, not that the Telegram card updated the way the change intended. Treat callback counts, SSE frames and
 REST responses as wire evidence, and hand the pixel-level render to the operator's eyeball as the
 last leg the orchestrator cannot observe.
