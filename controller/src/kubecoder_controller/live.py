@@ -101,7 +101,7 @@ def wedged_reason(pod: LivePod) -> str | None:
     """The blocking reason of a wedged-Pending pod, or ``None`` for a pod that is not wedged.
 
     THE terminal-waiting predicate (slice 110): one detection drives both surfaces —
-    ``derive_status`` turns a non-``None`` answer into ``error``, and the store's fourth
+    ``derive_status`` turns a non-``None`` answer into ``error``, and the store's error
     producer files the explaining issue entry from the same answer — so the status and its
     explanation cannot disagree. Pure and instantaneous over the extracted snapshot (no
     clock, no stored verdict — D046): the verdict self-clears the moment the pod is
