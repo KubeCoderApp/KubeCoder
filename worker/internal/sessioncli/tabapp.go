@@ -21,8 +21,8 @@ import (
 //
 // It makes NO external call at all. Both tabs' rows, both cursors and the reference instant the
 // relative last-activity renders against are supplied by the caller (runPicker, cli.go), so nothing
-// inside it reads the clock, the network or the terminal — and neither tab can be caught mid-fetch,
-// because there is no fetch to catch.
+// inside it reads the clock or the network — and neither tab can be caught mid-fetch, because there
+// is no fetch to catch.
 type tabApp struct {
 	// tab is the tab on screen. Both tabs are resident, so switching only changes what the frame
 	// renders — no rows are rebuilt and nothing is fetched.
