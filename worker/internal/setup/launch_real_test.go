@@ -42,7 +42,7 @@ type launchProbe struct{ fifo string }
 // newLaunchProbe installs the stub for a launch that will run with HOME set to home.
 //
 // It goes on PATH through ~/.profile because the inner command is `bash -lc` — a LOGIN shell, and
-// Debian's /etc/profile (CI's golang:1.24-bookworm stage) rewrites PATH outright, discarding
+// Debian's /etc/profile (CI's golang:1.26-bookworm stage) rewrites PATH outright, discarding
 // anything the caller exported. ~/.profile is read after /etc/profile, so it is the one hook that
 // holds in both test homes. Reaching it at all depends on the launch's HOME override, so a broken
 // override surfaces as the probe never firing.

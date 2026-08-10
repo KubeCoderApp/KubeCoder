@@ -1,12 +1,12 @@
 module github.com/pvginkel/KubeCoder/worker
 
-go 1.24.0
+go 1.26.0
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/exp/teatest v0.0.0-20260615092313-b57e5e6d29bb
-	github.com/modelcontextprotocol/go-sdk v1.3.1 // pinned: the next major requires a newer Go toolchain than the worker targets (a cross-cutting toolchain bump)
+	github.com/modelcontextprotocol/go-sdk v1.3.1
 	github.com/muesli/termenv v0.16.0
 )
 

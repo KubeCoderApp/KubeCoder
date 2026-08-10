@@ -3,7 +3,7 @@ library identifier: 'JenkinsPipelineUtils', changelog: false
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplates.modern_app_dev('modern-app-dev'),
-    containerTemplate(name: 'golang', image: 'golang:1.24-bookworm', command: 'cat', ttyEnabled: true),
+    containerTemplate(name: 'golang', image: 'golang:1.26-bookworm', command: 'cat', ttyEnabled: true),
     containerTemplate(name: 'node', image: 'node:24-bookworm', command: 'cat', ttyEnabled: true),
 ]) {
     node(POD_LABEL) {
@@ -99,7 +99,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                     // tmux is a TEST dependency of this stage (slice 093): the session and setup
                     // packages drive a real tmux binary and carry no skip guard, so a stage that
                     // cannot install it must fail the build rather than go green having silently
-                    // skipped the very tests that need it. golang:1.24-bookworm ships no tmux and
+                    // skipped the very tests that need it. golang:1.26-bookworm ships no tmux and
                     // runs as root, so apt works. git needs nothing here — the image derives from
                     // buildpack-deps:bookworm-scm.
                     sh 'apt-get update && apt-get install -y --no-install-recommends tmux'

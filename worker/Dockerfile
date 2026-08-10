@@ -41,7 +41,7 @@
 # to the repo root and the Go module lives under worker/.
 
 # ---- build: the static worker binary + the scratch image layout -----------------------
-FROM golang:1.24-bookworm AS build
+FROM golang:1.26-bookworm AS build
 
 WORKDIR /src/worker
 # Copy the module files first and pre-fetch dependencies so the module-download layer is cached
