@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -28,14 +28,14 @@ class LivePod:
     node_name: str | None = None
     started_at: datetime | None = None
     restart_count: int = 0
-    # The highest count of restarts taken with NO Ready in between that any ONE container reports —
-    # the native service sidecars included (slice 142, #531). Three things separate it from
-    # ``restart_count`` above, which stays what it is (``pod.restartCount`` on the wire and one
-    # third of the ``environment.restarted`` fingerprint): it is a max rather than a sum, so N
-    # containers restarting once each never read as one container looping N times; it sees the
-    # sidecars, which contribute nothing to that sum; and it drops the restarts the pod took while
-    # it was serving, which the raw k8s number keeps for the pod's whole life
-    # (:func:`_crash_loop_restarts`). It exists for :func:`crash_looping` and nothing else.
+    # The highest restart count any ONE container reports on a pod that has NEVER been Ready — the
+    # native service sidecars included (slice 142, #531) — and 0 on a pod that has been Ready,
+    # whose k8s counter cannot be split at the Ready it lost (:func:`_crash_loop_restarts`). Three
+    # things separate it from ``restart_count`` above, which stays what it is (``pod.restartCount``
+    # on the wire and one third of the ``environment.restarted`` fingerprint): it is a max rather
+    # than a sum, so N containers restarting once each never read as one container looping N times;
+    # it sees the sidecars, which contribute nothing to that sum; and it says nothing at all about
+    # a pod that has served. It exists for :func:`crash_looping` and nothing else.
     crash_loop_restarts: int = 0
     deleting: bool = False  # deletion_timestamp set → terminating
     pod_ip: str | None = None  # in-cluster IP the controller reaches the worker on (R14)
@@ -157,9 +157,10 @@ def crash_looping(pod: LivePod) -> bool:
     looping container sits in ``CrashLoopBackOff`` only *between* attempts, so reading it would flap
     the env ``error``↔``starting`` and every flap is a loud ``environment.error`` push.
 
-    A container that reaches Ready between crashes is deliberately NOT a loop here: that env does
-    serve in between, and its restarts already reach the operator as ``environment.restarted``
-    notifications. What this covers is the pod that cannot get (back) up at all.
+    What this covers is the pod that has never got up. A pod that HAS been Ready is deliberately not
+    a loop here: one that serves between crashes is not looping, and its restarts already reach the
+    operator as ``environment.restarted``; one that is looping *down* is owed the diagnosis, but no
+    snapshot can tell its third consecutive failure from its second (:func:`_crash_loop_restarts`).
     """
     if pod.phase != "Running" or pod.ready:
         return False
@@ -217,18 +218,19 @@ _INVOLUNTARY_WAITING_REASONS = {"CrashLoopBackOff"}
 
 
 def _as_datetime(value: Any) -> datetime | None:
-    """Normalise a ``finished_at`` value to a comparable ``datetime``. The k8s client hands
-    this back as a ``datetime`` (model objects) or an RFC3339 string (dict fixtures); a
-    trailing ``Z`` is treated as ``+00:00``. Returns None for a missing/unparseable value so
+    """Normalise a k8s timestamp to a ``datetime`` that compares against another one. The client
+    hands these back as ``datetime`` (model objects) or RFC3339 strings (dict fixtures), and k8s
+    emits UTC either way — so a value carrying no zone is read as UTC rather than left naive, which
+    would raise on comparison against an aware one. Returns None for a missing/unparseable value so
     callers can fall back without raising."""
-    if isinstance(value, datetime):
-        return value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return None
-    return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def _terminated_is_involuntary(terminated: Any) -> bool:
@@ -338,26 +340,32 @@ def _waiting(obj: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _ready_condition(obj: Any) -> Any:
-    """The pod's ``Ready`` condition, or None on a pod that carries none yet."""
+def _condition(obj: Any, condition_type: str) -> Any:
+    """The pod's ``condition_type`` condition, or None on a pod that carries none yet."""
     for condition in _get(obj, "status", "conditions") or []:
-        if _get(condition, "type") == "Ready":
+        if _get(condition, "type") == condition_type:
             return condition
     return None
 
 
 def _crash_loop_restarts(obj: Any) -> int:
-    """The highest count of restarts taken with no Ready in between that any one container reports,
+    """The highest restart count any one container reports on a pod that has NEVER been Ready,
     scanning the native sidecars (``status.init_container_statuses``) beside the main containers
-    (slice 142).
+    (slice 142) — restarts taken with no Ready in between, which is what :func:`crash_looping` asks.
 
-    The raw ``restart_count`` cannot be this signal: k8s counts restarts over the pod's whole life
-    and never resets the number, so a long-lived env OOM-killed three times over three days carries
-    the same three as a container dying every 40 seconds — and for the 5-10s the readiness probe
-    takes after each restart the two snapshots are otherwise identical. The pod holds the separating
-    fact: the ``Ready`` condition's ``last_transition_time`` is when readiness last changed, so a
-    condition reading False since before a container's last run began means that run never made the
-    env serve. A container whose last run straddled a Ready is not counted — it came up once.
+    The raw ``restart_count`` is not that number on its own: k8s counts restarts over the pod's
+    whole life and never resets it, so a long-lived env OOM-killed three times over three days
+    carries the same three as a container dying every 40 seconds — and for the 5-10s the readiness
+    probe takes after a restart the two snapshots are otherwise identical. On a pod that has never
+    been Ready the two coincide: every restart it counts was taken with no Ready in between.
+
+    Which pod this is comes off its own conditions. ``Ready`` cannot turn True before
+    ``Initialized`` does — a container is not ready before it runs, and it does not run before the
+    regular init containers finish — so a ``Ready`` transition no younger than ``Initialized``'s is
+    one the pod has carried, False, for its whole life. Anything else counts 0: k8s keeps only the
+    last run, so nothing in the snapshot can split the counter at the Ready a pod that served lost,
+    and that env stays as silent as it is today rather than being called an error over restarts it
+    recovered from weeks ago.
 
     A container currently terminated CLEANLY is skipped whatever its history: a *regular* init
     container (``home-seed``) is retried on failure with its restart count incrementing, and once it
@@ -366,8 +374,9 @@ def _crash_loop_restarts(obj: Any) -> int:
     snake_case only, like :func:`_waiting` above and unlike :func:`_container_names` below: only the
     pod **spec** reaches this module camelCase (the composer writes that body itself), while the
     status subresource is a client model object in production and snake_case in the fakes."""
-    ready_at = _as_datetime(_get(_ready_condition(obj), "last_transition_time"))
-    if ready_at is None:
+    ready_at = _as_datetime(_get(_condition(obj, "Ready"), "last_transition_time"))
+    initialized_at = _as_datetime(_get(_condition(obj, "Initialized"), "last_transition_time"))
+    if ready_at is None or initialized_at is None or ready_at > initialized_at:
         return 0
     statuses = [
         *(_get(obj, "status", "init_container_statuses") or []),
@@ -377,9 +386,6 @@ def _crash_loop_restarts(obj: Any) -> int:
     for cs in statuses:
         terminated = _get(cs, "state", "terminated")
         if terminated is not None and not _terminated_is_involuntary(terminated):
-            continue
-        last_run_started = _as_datetime(_get(cs, "last_state", "terminated", "started_at"))
-        if last_run_started is None or last_run_started < ready_at:
             continue
         counts.append(int(_get(cs, "restart_count") or 0))
     return max(counts, default=0)
@@ -404,7 +410,7 @@ def _container_names(obj: Any) -> frozenset[str]:
 
 def live_pod_from_obj(obj: Any) -> LivePod:
     conditions = _get(obj, "status", "conditions") or []
-    ready = _get(_ready_condition(obj), "status") == "True"
+    ready = _get(_condition(obj, "Ready"), "status") == "True"
     unschedulable = any(
         (
             _get(c, "type") == "PodScheduled"
