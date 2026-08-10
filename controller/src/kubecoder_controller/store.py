@@ -388,13 +388,9 @@ def _assemble_issues(
                 )
             )
 
-    # THE DEFAULT-MANIFEST ERROR (slice 128 R1). The env is RUNNING on a pod composed from the
-    # default manifest because the controller refused its own (`meta.manifest_refusal` — stamped by
-    # the bring-up that degraded, cleared by the next op), so the operator's declarations are NOT in
-    # effect and the entry carries the refusal that explains why. Gated on `running` like the two
-    # warnings below, so its prose stays true; an env still provisioning carries none.
-    #
-    # It cannot double up with the error producer above: that one is gated on `status is error`.
+    # THE DEFAULT-MANIFEST ERROR (slice 128 R1), argued in the docstring above. Gated on `running`
+    # like the two warnings below so its prose stays true — an env still provisioning carries none —
+    # and it cannot double up with the error producer above, which is gated on `status is error`.
     if meta.manifest_refusal is not None and status is EnvStatus.running:
         live.append(
             EnvIssue(
