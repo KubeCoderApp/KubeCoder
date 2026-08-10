@@ -89,10 +89,9 @@ func Run(d Deps) int {
 }
 
 // printIssues renders the env's error/warning channel (D165) under the health report: severity and
-// title per entry, with the detail's lines indented below it. It is generic — nothing branches on
-// issue identity, so the recovery-mode entry that carries the controller's refusal prints like any
-// other. An env with no issues prints no block at all: the block is the report's variable tail,
-// unlike the two check lines and the mode, which always print.
+// title per entry, with the detail's lines indented below it. An env with no issues prints no block
+// at all: the block is the report's variable tail, unlike the two check lines and the mode, which
+// always print.
 func printIssues(out io.Writer, issues []controllerclient.Issue) {
 	if len(issues) == 0 {
 		return

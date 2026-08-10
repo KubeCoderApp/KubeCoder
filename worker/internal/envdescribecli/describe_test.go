@@ -28,6 +28,20 @@ func (f *fakeEnvReadClient) SelfRead(envId string) controllerclient.EnvResponse 
 
 func strptr(s string) *string { return &s }
 
+// modeValue returns the value on the rundown's `mode:` header line. Grepping the whole rundown for
+// the mode word cannot pin it: a recovery env's issue title and detail carry "recovery" too, so a
+// header naming the wrong mode would satisfy the grep.
+func modeValue(t *testing.T, rundown string) string {
+	t.Helper()
+	for _, line := range strings.Split(rundown, "\n") {
+		if rest, ok := strings.CutPrefix(line, "mode:"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	t.Fatalf("rundown has no mode: line; got:\n%s", rundown)
+	return ""
+}
+
 // fullEnv is the self-read half of the join used across the render tests: a postgres service (matched
 // by an instruction section for its ports), an unmatched minio service, an application port, the DNS
 // name, capabilities, status, and the memory limit.
@@ -223,6 +237,9 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	if !strings.Contains(out.String(), "(none)") {
 		t.Errorf("empty sections must render (none); got:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), "issues:\n  (none)") {
+		t.Errorf("an empty issues channel must render its own (none); got:\n%s", out.String())
+	}
 	// A null display name falls back to the env-id on the header.
 	if !strings.Contains(out.String(), "env-abc") {
 		t.Errorf("a null name must fall back to the env-id; got:\n%s", out.String())
@@ -239,9 +256,7 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 }
 
 // A recovery env (D205): the rundown names the mode in its header and carries the controller's
-// refusal through the issues channel (D165), rendered generically — severity, title, detail
-// verbatim. The three `(none)` sections below it are the floor pod's real shape, and the mode plus
-// the entry are the only things that say why an in-pod agent sees no services and no tools.
+// refusal through the issues channel (D165) — severity, title, detail verbatim, in both views.
 func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	const refusal = "services.web.port: value is not a valid integer"
 	recovery := controllerclient.Environment{
@@ -260,11 +275,12 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 		t.Fatalf("human exit = %d, want 0", code)
 	}
 	s := out.String()
+	if got := modeValue(t, s); got != "recovery" {
+		t.Errorf("header mode line = %q, want recovery; got:\n%s", got, s)
+	}
 	for _, want := range []string{
-		"mode:", "recovery",
 		"[error]", "The environment is in recovery mode",
 		refusal, ".kubecoder/config.yaml",
-		"(none)", // the floor's empty tools/services/ports sections still render
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("human view missing %q; got:\n%s", want, s)

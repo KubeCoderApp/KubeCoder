@@ -28,6 +28,20 @@ func (f *fakeEnvReadClient) SelfRead(envId string) controllerclient.EnvResponse 
 
 func strptr(s string) *string { return &s }
 
+// modeValue returns the value on the report's `mode:` line. Grepping the whole report for the mode
+// word cannot pin it: a recovery env's issue title and detail carry "recovery" too, so a report
+// naming the wrong mode would satisfy the grep.
+func modeValue(t *testing.T, report string) string {
+	t.Helper()
+	for _, line := range strings.Split(report, "\n") {
+		if rest, ok := strings.CutPrefix(line, "mode:"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	t.Fatalf("report has no mode: line; got:\n%s", report)
+	return ""
+}
+
 // probeOK / probeFail are the two WorkerProbe seams the tests inject.
 func probeOK() error   { return nil }
 func probeFail() error { return errors.New("dial tcp 127.0.0.1:44555: connect: connection refused") }
@@ -53,10 +67,13 @@ func TestBothPass(t *testing.T) {
 		t.Errorf("self-read called %d times with %q; want 1 with env-abc", fc.calls, fc.gotEnvId)
 	}
 	s := out.String()
-	for _, want := range []string{"worker daemon:", "ok", "controller:", "my-env", "running", "mode:", "normal"} {
+	for _, want := range []string{"worker daemon:", "ok", "controller:", "my-env", "running"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("report missing %q; got:\n%s", want, s)
 		}
+	}
+	if got := modeValue(t, s); got != "normal" {
+		t.Errorf("mode line = %q, want normal; got:\n%s", got, s)
 	}
 	if strings.Contains(s, "issues:") {
 		t.Errorf("an env with no issues must print no issues block; got:\n%s", s)
@@ -64,9 +81,9 @@ func TestBothPass(t *testing.T) {
 }
 
 // A recovery env (D205) says so on its own line, and the refusal that put it there reaches the pod
-// through the issues channel (D165) — the entry printed generically, severity and title and the
-// detail verbatim. `kc status` is a health check of the two connections: both passed here, so the
-// exit code is still 0 — the mode is a fact the report carries, not a third check.
+// through the issues channel (D165). `kc status` is a health check of the two connections: both
+// passed here, so the exit code is still 0 — the mode is a fact the report carries, not a third
+// check.
 func TestRecoveryModeAndItsRefusalPrint(t *testing.T) {
 	const refusal = "services.web.port: value is not a valid integer"
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
@@ -88,8 +105,10 @@ func TestRecoveryModeAndItsRefusalPrint(t *testing.T) {
 		t.Fatalf("exit = %d, want 0 (both health checks passed)", code)
 	}
 	s := out.String()
+	if got := modeValue(t, s); got != "recovery" {
+		t.Errorf("mode line = %q, want recovery; got:\n%s", got, s)
+	}
 	for _, want := range []string{
-		"mode:", "recovery",
 		"issues:", "[error]", "The environment is in recovery mode",
 		refusal, ".kubecoder/config.yaml",
 	} {
@@ -120,7 +139,10 @@ func TestIssuesRenderGenericallyOnANormalEnv(t *testing.T) {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 	s := out.String()
-	for _, want := range []string{"normal", "[warning] Dead weight on disk", "One shared clone is left over.", "[warning] A title-only entry"} {
+	if got := modeValue(t, s); got != "normal" {
+		t.Errorf("mode line = %q, want normal; got:\n%s", got, s)
+	}
+	for _, want := range []string{"[warning] Dead weight on disk", "One shared clone is left over.", "[warning] A title-only entry"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("report missing %q; got:\n%s", want, s)
 		}

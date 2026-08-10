@@ -69,9 +69,7 @@ type describeView struct {
 	Ports        []appPortView    `json:"ports"`
 }
 
-// issueView is one entry of the env's error/warning channel (D165), projected verbatim. The channel
-// carries no discriminator, so the view holds no per-issue meaning either: the recovery-mode entry
-// whose detail is the controller's refusal is projected and rendered like every other entry.
+// issueView is one entry of the env's error/warning channel (D165), projected verbatim.
 type issueView struct {
 	Severity string `json:"severity"`
 	Title    string `json:"title"`
