@@ -2000,8 +2000,8 @@ def test_the_two_broken_manifest_populations_read_differently(
 # --- what a MARKED (degraded) env projects (slice 142, R3 + R4) ------------------------
 # Both fixes below are consequences of the same seam: `_load_manifest` resolves a marked env's
 # manifest to None, and the projection then flattens or short-circuits on it. What that None must
-# NOT do is misstate the pod — a marked pod was composed from the deployment's DEFAULT manifest, so
-# that is the grant it holds, and its on-disk `shared` declarations are still the real ones.
+# NOT do is misstate the pod — which was composed from the deployment's DEFAULT manifest, so that
+# manifest's grant is the one it holds and its `repos` (there are none) are the ones it mounts.
 
 
 @pytest.mark.parametrize("default_level", [GithubLevel.rw, GithubLevel.none])
@@ -2054,13 +2054,15 @@ def test_a_manifest_less_env_that_is_not_marked_keeps_projecting_none(
         assert store.get(env_id).capabilities.github.level is GithubLevel.none
 
 
-def test_a_degraded_env_reports_its_shadowed_dead_weight(
+def test_a_degraded_env_reports_no_shadowed_dead_weight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # R4 (#536). The detector reads the env's REAL on-disk manifest, so a marked env's stale per-env
-    # checkout of a declared shared repo reaches its card and `cleanup_pending` — the copy EP-01
-    # would delete today with nothing reporting it. The degrade's own `error` rides ahead of the
-    # warning (CT-34) and neither entry displaces the other.
+    # R4 (#536), as ruled. A marked env's pod composes no shared-repo overmount at all, so the copy
+    # its refused file declares `shared` is the live tree the agent sees at /work/libs/thing.
+    # Reporting it would put the bot's Clean up button in front of that tree — and EP-01 re-detects
+    # through the same detector, so the endpoint stops deleting it too. Only the degrade's own
+    # `error` rides; the identical unmarked env still reports the copy
+    # (`test_dead_weight_projects_a_warning_and_sets_cleanup_pending`, same fixtures).
     env_id = "proj-a1b2c3"
     write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
     _leave_shadowed_copy(metadata_store, env_id)
@@ -2072,33 +2074,11 @@ def test_a_degraded_env_reports_its_shadowed_dead_weight(
 
     env = store.get(env_id)
 
-    assert env.cleanup_pending is True
+    assert env.cleanup_pending is False
     assert [(i.severity, i.title) for i in env.issues] == [
         (IssueSeverity.error, store_module._DEGRADED_MANIFEST_TITLE),
-        (IssueSeverity.warning, store_module._DEAD_WEIGHT_TITLE),
     ]
     assert env.services == [] and env.ports == [] and env.ref is None
-
-
-def test_a_degraded_env_whose_manifest_does_not_read_reports_no_dead_weight(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # The accepted gap R4 keeps: a `config.yaml` the detector cannot read declares no `shared` repo
-    # it can match, so the leftover checkout stays unreported — the fail-safe (under-report, never a
-    # widened delete) direction the card asks for, and why no structured refusal-kind is needed.
-    env_id = "proj-b4c5d6"
-    write_env(metadata_store, env_id, "netide/Repo", manifest=_INVALID_MANIFEST)
-    _leave_shadowed_copy(metadata_store, env_id)
-    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
-    )
-
-    env = store.get(env_id)
-
-    assert env.cleanup_pending is False
-    assert [i.title for i in env.issues] == [store_module._DEGRADED_MANIFEST_TITLE]
 
 
 # --- the stale-worker warning (slice 110, D156) ----------------------------------------

@@ -159,6 +159,23 @@ def test_cleanup_never_reaches_a_live_work_tree(
     assert env.issues == []  # and neither was ever reported as dead weight
 
 
+def test_cleanup_never_reaches_a_degraded_envs_work_tree(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 142 (R4): the same bound, for a MARKED (degraded) env. Its `.kubecoder/config.yaml` was
+    # refused, so the pod was composed from the default manifest — no `repos`, so no overmount hides
+    # that checkout and it is the tree the agent is working in. EP-01 re-detects through the same
+    # detector, so the tree it used to delete with nothing ever reporting it now survives.
+    svc = _svc(config, settings, metadata_store)
+    copy = _seed_shadowed(metadata_store)
+    metadata_store.set_manifest_refusal("proj-a1b2c3", "tools[0].name: 'dev' is reserved")
+
+    env = svc.cleanup("proj-a1b2c3")
+
+    assert (copy / ".git").is_dir()
+    assert env.cleanup_pending is False
+
+
 def test_cleanup_unknown_env_is_404(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

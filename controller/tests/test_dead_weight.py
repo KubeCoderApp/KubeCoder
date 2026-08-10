@@ -58,6 +58,23 @@ def test_shadowed_absent_when_no_checkout(tmp_path: Path) -> None:
     assert copies == []
 
 
+def test_shadowed_not_reported_for_a_marked_env(tmp_path: Path) -> None:
+    # slice 142 (R4): a MARKED (degraded) env's config.yaml was refused, so its pod was composed
+    # from the DEFAULT manifest — which declares no `repos`, hence no /work/libs/thing overmount.
+    # The checkout the refused file would name is the live tree the agent sees there, so the
+    # shadowed pass skips it (and EP-01, re-detecting through here, stops deleting it). The
+    # project-wide orphaned pass is untouched by the gate.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+    (storage.shared_repo_dir("proj-a1b2c3", "netide-other") / ".git").mkdir(parents=True)
+    meta.set_manifest_refusal("proj-a1b2c3", "tools[0].name: 'dev' is reserved")
+
+    copies = _detect(detector, meta, "proj-a1b2c3", ["proj-a1b2c3"])
+
+    assert [(c.kind, c.location) for c in copies] == [(DeadWeightKind.orphaned, "netide-other")]
+
+
 @pytest.mark.parametrize("primary_path", ["Repo", "Repo/"])
 def test_primary_checkout_never_shadowed(tmp_path: Path, primary_path: str) -> None:
     # slice 130: an on-disk manifest whose extra path IS the primary repo's checkout dir ('Repo',

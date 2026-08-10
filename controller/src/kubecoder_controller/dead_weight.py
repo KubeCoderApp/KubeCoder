@@ -5,6 +5,7 @@ Two kinds (contracts ``DeadWeightKind``):
 
 - **shadowed** (per-env): a per-env checkout still at ``<slug>/envs/<hash>/work/<path>`` for a repo
   the env now marks ``shared`` (hidden under the ``/work/<path>`` overmount in the running pod).
+  Never reported for a **marked** (degraded) env — see :meth:`DeadWeightDetector._detect`.
 - **orphaned** (project-wide): a shared clone still at ``<slug>/repos/<repo-slug>`` that **no** env
   of the project marks ``shared``.
 
@@ -95,12 +96,12 @@ class DeadWeightDetector:
     ) -> list[DeadWeightCopy]:
         """This env's dead-weight copies, fault-isolated (Q5): any failure degrades to ``[]``.
 
-        ``meta`` supplies the env's create reference, which locates both the on-disk manifest this
-        reads and the primary checkout's directory — the one location that is never dead weight
-        (see :meth:`_detect`). The detection is otherwise off disk (the env's ``work/`` + the
-        project ``repos/``)."""
+        ``meta`` supplies the env's create reference — which locates both the on-disk manifest this
+        reads and the primary checkout's directory, the one location that is never dead weight —
+        and its manifest-refusal marker (see :meth:`_detect` for both). The detection is otherwise
+        off disk (the env's ``work/`` + the project ``repos/``)."""
         try:
-            return self._detect(env_id, meta.repo, index)
+            return self._detect(env_id, meta, index)
         except Exception:  # noqa: BLE001 — Q5: one env's failure degrades only its own list
             logger.warning("dead-weight detection failed for env %s; reporting none", env_id)
             return []
@@ -108,7 +109,7 @@ class DeadWeightDetector:
     def _detect(
         self,
         env_id: str,
-        repo: str,
+        meta: EnvMetadata,
         index: dict[str, ProjectShare],
     ) -> list[DeadWeightCopy]:
         copies: list[DeadWeightCopy] = []
@@ -117,13 +118,15 @@ class DeadWeightDetector:
         # project) is treated as incomplete: no orphaned reported (fail safe).
         share = index.get(slug) or ProjectShare(complete=False)
 
-        # shadowed (per-env, always): a leftover work/<path>/.git for a repo THIS env marks shared.
+        # shadowed (per-env): a leftover work/<path>/.git for a repo THIS env marks shared.
         #
-        # The manifest is read HERE rather than handed in by the projection, which resolves a MARKED
-        # (degraded) env's manifest to None (slice 128): that env's on-disk `shared` declarations
-        # are still the real ones, and are what `RepoCleanupService.cleanup` reads and would delete.
-        # Taking the projection's answer reported its copies on no surface at all while EP-01 still
-        # removed them (slice 142, R4).
+        # Skipped entirely for a MARKED (degraded) env, whose `.kubecoder/config.yaml` was refused
+        # (slice 128): its pod was composed from the default manifest, which declares no `repos`, so
+        # it carries no `/work/<path>` overmount and nothing there is shadowing anything. The copy
+        # the refused file would name is the live tree the agent is working in — reporting it offers
+        # that tree to the bot's Clean up button, and EP-01 re-detects through here and deletes it
+        # (slice 142, R4). The manifest is read HERE rather than handed in so that this gate is the
+        # ONE place both callers — the projection and EP-01 — decide it.
         #
         # The primary repo's own checkout is NEVER dead weight, whatever the on-disk manifest says
         # (slice 130): it holds `.kubecoder/config.yaml`, so reporting it offers the env's defining
@@ -132,10 +135,14 @@ class DeadWeightDetector:
         # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT syncing (and every env created
         # before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
-        manifest = load_manifest_or_none(work_root, repo)
+        manifest = (
+            None
+            if meta.manifest_refusal is not None
+            else load_manifest_or_none(work_root, meta.repo)
+        )
         if manifest is not None:
             for extra in manifest.repos:
-                if is_primary_checkout_dir(extra.path, repo):
+                if is_primary_checkout_dir(extra.path, meta.repo):
                     continue
                 if extra.shared and (work_root / extra.path / ".git").is_dir():
                     copies.append(
