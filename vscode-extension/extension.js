@@ -483,7 +483,7 @@ async function rereadAndRebuild() {
     return;
   }
   lastEnvironment = read.body;
-  const presentation = warningPresentation(lastEnvironment.issues);
+  const presentation = warningPresentation(lastEnvironment);
   if (!presentation) {
     warningItem.dispose();
     warningItem = null;
@@ -512,7 +512,7 @@ async function warningFlowOnce() {
     const outcome = await requestSync(controllerConfig, mode);
     // The sync ended: afterSyncOutcome hands the warning presentation back on every
     // branch, so no terminated branch can leave the item spinning.
-    const step = afterSyncOutcome(mode, outcome, lastEnvironment.issues);
+    const step = afterSyncOutcome(mode, outcome, lastEnvironment);
     applyWarningPresentation(step.presentation);
 
     if (step.action === 'second-dialog') {
@@ -582,7 +582,7 @@ async function setupWarningSurface(context) {
   }
   lastEnvironment = read.body;
 
-  const presentation = warningPresentation(lastEnvironment.issues);
+  const presentation = warningPresentation(lastEnvironment);
   if (!presentation) {
     // No issues → no item, no notification, no command: the entry points exist only
     // when the environment reports issues, and nothing re-checks later.

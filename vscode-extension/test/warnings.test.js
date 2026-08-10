@@ -38,6 +38,25 @@ const WARNING_BARE = { severity: 'warning', title: 'Pod restarted' };
 
 const FOUR_ISSUES = [ERROR_FULL, WARNING_DETAIL_ONLY, WARNING_TIME_ONLY, WARNING_BARE];
 
+// The snapshot the presentation functions read: the issue list and the declared mode,
+// as the wire spells it. Every call site names its mode rather than leaning on a
+// default, because the mode is what the surface's own words come from.
+function normalEnv(issues) {
+  return {
+    envId: 'kubecodertestrepo-a1b2c3',
+    name: 'backend',
+    statusReason: null,
+    mode: 'normal',
+    issues,
+  };
+}
+
+function recoveryEnv(issues) {
+  return { ...normalEnv(issues), mode: 'recovery' };
+}
+
+const NORMAL_ENV = normalEnv(FOUR_ISSUES);
+
 const ERROR_FULL_LINE = "Error: The environment's pod failed — exit code 137 (2026-07-01 12:30 UTC)";
 const WARNING_DETAIL_ONLY_LINE = 'Warning: Leftover repository copies — run Cleanup to remove them';
 const WARNING_TIME_ONLY_LINE = "Warning: the environment's pod went away (2026-06-30 08:05 UTC)";
@@ -50,7 +69,7 @@ const WARNING_BARE_LINE = 'Warning: Pod restarted';
 // ---------------------------------------------------------------------------
 
 test('warningPresentation renders every issue as its own verbatim line', () => {
-  assert.deepStrictEqual(warningPresentation(FOUR_ISSUES), {
+  assert.deepStrictEqual(warningPresentation(NORMAL_ENV), {
     text: '$(error) KubeCoder: 1 error and 3 warnings',
     tooltip: [
       ERROR_FULL_LINE,
@@ -63,7 +82,7 @@ test('warningPresentation renders every issue as its own verbatim line', () => {
 });
 
 test('a warnings-only list gets the warning codicon and background, singular count', () => {
-  assert.deepStrictEqual(warningPresentation([WARNING_DETAIL_ONLY]), {
+  assert.deepStrictEqual(warningPresentation(normalEnv([WARNING_DETAIL_ONLY])), {
     text: '$(warning) KubeCoder: 1 warning',
     tooltip: WARNING_DETAIL_ONLY_LINE,
     backgroundColorId: 'statusBarItem.warningBackground',
@@ -71,7 +90,7 @@ test('a warnings-only list gets the warning codicon and background, singular cou
 });
 
 test('an errors-only list gets the error codicon and background', () => {
-  assert.deepStrictEqual(warningPresentation([ERROR_FULL]), {
+  assert.deepStrictEqual(warningPresentation(normalEnv([ERROR_FULL])), {
     text: '$(error) KubeCoder: 1 error',
     tooltip: ERROR_FULL_LINE,
     backgroundColorId: 'statusBarItem.errorBackground',
@@ -79,20 +98,22 @@ test('an errors-only list gets the error codicon and background', () => {
 });
 
 test('an empty list builds no item — at activation and as the post-re-read retire', () => {
-  assert.strictEqual(warningPresentation([]), null);
+  assert.strictEqual(warningPresentation(normalEnv([])), null);
 });
 
 // CT-18 — a sync clears no issue, so the post-sync re-read routinely returns the same
 // list. The rebuilt presentation is identical and non-null: the item KEEPS STANDING
 // after a successful sync, and that is the correct state, not a failed one.
 test('a re-read returning the same issues after a successful sync keeps the item standing', () => {
-  const before = warningPresentation(FOUR_ISSUES);
-  const after = warningPresentation([
-    { ...ERROR_FULL },
-    { ...WARNING_DETAIL_ONLY },
-    { ...WARNING_TIME_ONLY },
-    { ...WARNING_BARE },
-  ]);
+  const before = warningPresentation(NORMAL_ENV);
+  const after = warningPresentation(
+    normalEnv([
+      { ...ERROR_FULL },
+      { ...WARNING_DETAIL_ONLY },
+      { ...WARNING_TIME_ONLY },
+      { ...WARNING_BARE },
+    ])
+  );
   assert.notStrictEqual(after, null);
   assert.deepStrictEqual(after, before);
 });
@@ -214,12 +235,7 @@ const RESTART_EXPLANATION =
 
 test('first dialog lead line without statusReason, issues quoted, restart explanation', () => {
   assert.deepStrictEqual(
-    buildFirstDialog({
-      envId: 'kubecodertestrepo-a1b2c3',
-      name: 'backend',
-      statusReason: null,
-      issues: FOUR_ISSUES,
-    }),
+    buildFirstDialog(NORMAL_ENV),
     {
       message: 'Environment "backend" reports 1 error and 3 warnings.',
       detail:
@@ -235,10 +251,8 @@ test('first dialog lead line without statusReason, issues quoted, restart explan
 
 test('first dialog lead line carries statusReason when set', () => {
   const dialog = buildFirstDialog({
-    envId: 'kubecodertestrepo-a1b2c3',
-    name: 'backend',
+    ...normalEnv([ERROR_FULL]),
     statusReason: 'pod failed to start',
-    issues: [ERROR_FULL],
   });
   assert.strictEqual(
     dialog.message,
@@ -247,12 +261,7 @@ test('first dialog lead line carries statusReason when set', () => {
 });
 
 test('first dialog falls back to the env id when no display name is set', () => {
-  const dialog = buildFirstDialog({
-    envId: 'kubecodertestrepo-a1b2c3',
-    name: null,
-    statusReason: null,
-    issues: [WARNING_BARE],
-  });
+  const dialog = buildFirstDialog({ ...normalEnv([WARNING_BARE]), name: null });
   assert.strictEqual(
     dialog.message,
     'Environment "kubecodertestrepo-a1b2c3" reports 1 warning.'
@@ -265,12 +274,7 @@ test('first dialog falls back to the env id when no display name is set', () => 
 // warning. Asserted as absences so a reworded dialog that drifts into a forbidden
 // claim fails even after the exact-string assertions above are updated.
 test('first dialog copy makes none of the forbidden claims', () => {
-  const dialog = buildFirstDialog({
-    envId: 'kubecodertestrepo-a1b2c3',
-    name: 'backend',
-    statusReason: 'pod failed to start',
-    issues: FOUR_ISSUES,
-  });
+  const dialog = buildFirstDialog({ ...NORMAL_ENV, statusReason: 'pod failed to start' });
   const copy = dialog.message + '\n' + dialog.detail;
   assert.doesNotMatch(copy, /pending/i);
   assert.doesNotMatch(copy, /restart is (required|needed)/i);
@@ -360,17 +364,17 @@ const NON_409_PROBLEM = {
 };
 const TRANSPORT_FAILURE = { outcome: 'failed', reason: 'timeout after 10000ms' };
 
-const WARNING_STATE = warningPresentation(FOUR_ISSUES);
+const WARNING_STATE = warningPresentation(NORMAL_ENV);
 
 test('a successful sync routes to the re-read, item reverted to warning', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', { outcome: 'ok', body: {} }, FOUR_ISSUES), {
+  assert.deepStrictEqual(afterSyncOutcome('safe-sync', { outcome: 'ok', body: {} }, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'reread',
   });
 });
 
 test('a safe-sync restart-required refusal opens the second dialog with the reason intact', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', RESTART_REFUSAL, FOUR_ISSUES), {
+  assert.deepStrictEqual(afterSyncOutcome('safe-sync', RESTART_REFUSAL, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'second-dialog',
     restartReason: 'the service sidecars and the environment variables changed',
@@ -384,11 +388,11 @@ test('a restart-required problem without the restartReason extension yields an e
     type: 'restart-required',
     problem: { type: 'restart-required', title: 'environment needs a restart' },
   };
-  assert.strictEqual(afterSyncOutcome('safe-sync', refusal, FOUR_ISSUES).restartReason, '');
+  assert.strictEqual(afterSyncOutcome('safe-sync', refusal, NORMAL_ENV).restartReason, '');
 });
 
 test('a 409 on another slug is a failure, not the second dialog — slug, never status code', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', OTHER_409, FOUR_ISSUES), {
+  assert.deepStrictEqual(afterSyncOutcome('safe-sync', OTHER_409, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'report-failure',
     reason: 'environment is not running',
@@ -396,7 +400,7 @@ test('a 409 on another slug is a failure, not the second dialog — slug, never 
 });
 
 test('a non-409 problem is a failure with the operator-facing cause', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', NON_409_PROBLEM, FOUR_ISSUES), {
+  assert.deepStrictEqual(afterSyncOutcome('safe-sync', NON_409_PROBLEM, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'report-failure',
     reason: 'secret catalog unavailable — the catalog Secret is unreadable',
@@ -404,7 +408,7 @@ test('a non-409 problem is a failure with the operator-facing cause', () => {
 });
 
 test('a transport failure is a failure with its named cause verbatim', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', TRANSPORT_FAILURE, FOUR_ISSUES), {
+  assert.deepStrictEqual(afterSyncOutcome('safe-sync', TRANSPORT_FAILURE, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'report-failure',
     reason: 'timeout after 10000ms',
@@ -424,11 +428,11 @@ test('no outcome after a second-dialog mode opens another dialog, and every bran
       NON_409_PROBLEM,
       TRANSPORT_FAILURE,
     ]) {
-      const step = afterSyncOutcome(mode, outcome, FOUR_ISSUES);
+      const step = afterSyncOutcome(mode, outcome, NORMAL_ENV);
       assert.notStrictEqual(step.action, 'second-dialog');
       assert.deepStrictEqual(step.presentation, WARNING_STATE);
     }
-    assert.strictEqual(afterSyncOutcome(mode, RESTART_REFUSAL, FOUR_ISSUES).action, 'report-failure');
+    assert.strictEqual(afterSyncOutcome(mode, RESTART_REFUSAL, NORMAL_ENV).action, 'report-failure');
   }
 });
 
@@ -456,4 +460,96 @@ test('a problem decoded without a title falls back to its slug', () => {
 
 test('a transport failure names its reason verbatim', () => {
   assert.strictEqual(failureCause(TRANSPORT_FAILURE), 'timeout after 10000ms');
+});
+
+// ---------------------------------------------------------------------------
+// Recovery mode (slice 151, D205). The surface says the mode in its own voice, off the
+// declared field; the controller's entry — one error whose detail carries the refusal —
+// is quoted like every other issue, never parsed for the mode and never re-worded.
+// ---------------------------------------------------------------------------
+
+const REFUSAL = "manifest failed validation: tools.0.name: 'dev' is reserved";
+const RECOVERY_ISSUE = {
+  severity: 'error',
+  title: 'The environment is in recovery mode',
+  detail:
+    "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal " +
+    "pod with the repository checkout, and none of the environment's own services, ports or " +
+    'tools: ' +
+    REFUSAL +
+    '. Fix .kubecoder/config.yaml, then sync the environment with a restart (or start it again) ' +
+    'to return to normal mode.',
+};
+const RECOVERY_ISSUE_LINE = 'Error: ' + RECOVERY_ISSUE.title + ' — ' + RECOVERY_ISSUE.detail;
+
+test('a recovery env says recovery mode where a normal one counts its severities', () => {
+  assert.deepStrictEqual(warningPresentation(recoveryEnv([RECOVERY_ISSUE])), {
+    text: '$(error) KubeCoder: Recovery mode',
+    // The whole refusal, verbatim — the fat warning the dev reads without leaving the IDE.
+    tooltip: RECOVERY_ISSUE_LINE,
+    backgroundColorId: 'statusBarItem.errorBackground',
+  });
+});
+
+// The keying, both ways round. The second half is not a state the controller produces —
+// it is the pin that the word comes off `mode` and off nothing else, so a renderer that
+// starts matching issue prose fails here rather than in front of an operator.
+test('the recovery word comes off the mode field, never off the issue text', () => {
+  assert.strictEqual(
+    warningPresentation(recoveryEnv([ERROR_FULL])).text,
+    '$(error) KubeCoder: Recovery mode'
+  );
+  assert.strictEqual(
+    warningPresentation(normalEnv([RECOVERY_ISSUE])).text,
+    '$(error) KubeCoder: 1 error'
+  );
+});
+
+test('the first dialog names recovery mode in its lead line and quotes the refusal', () => {
+  const dialog = buildFirstDialog(recoveryEnv([RECOVERY_ISSUE]));
+  assert.strictEqual(
+    dialog.message,
+    'Environment "backend" is in recovery mode and reports 1 error.'
+  );
+  assert.strictEqual(dialog.detail, RECOVERY_ISSUE_LINE + '\n\n' + RESTART_EXPLANATION);
+  assert.deepStrictEqual(dialog.buttons, ['Sync', 'Sync & Restart']);
+});
+
+test('a normal env is never told it is in recovery', () => {
+  assert.strictEqual(
+    buildFirstDialog(normalEnv([RECOVERY_ISSUE])).message,
+    'Environment "backend" reports 1 error.'
+  );
+});
+
+// The way out, at this layer: the sync the dev presses ends, and the item goes back to
+// saying recovery mode — not to a severity count — whether the fix took or not.
+test('a synced recovery env reverts from the spinner to its recovery presentation', () => {
+  const env = recoveryEnv([RECOVERY_ISSUE]);
+  const step = afterSyncOutcome('full-sync', { outcome: 'ok', body: {} }, env);
+  assert.deepStrictEqual(step, { presentation: warningPresentation(env), action: 'reread' });
+  assert.strictEqual(step.presentation.text, '$(error) KubeCoder: Recovery mode');
+});
+
+// A second bad edit: the controller refuses the full-sync with a 422 before tearing
+// anything down, so the dev keeps the floor pod and gets the new refusal in full.
+test('a re-refused fix is reported with the controller\'s own title and detail', () => {
+  const refused = {
+    outcome: 'problem',
+    status: 422,
+    type: 'validation-error',
+    problem: {
+      type: 'validation-error',
+      title: '.kubecoder/config.yaml is invalid',
+      detail: 'manifest failed validation: ports.0.port: input should be a valid integer',
+    },
+  };
+  const step = afterSyncOutcome('full-sync', refused, recoveryEnv([RECOVERY_ISSUE]));
+  assert.strictEqual(step.action, 'report-failure');
+  assert.strictEqual(
+    step.reason,
+    '.kubecoder/config.yaml is invalid — manifest failed validation: ports.0.port: input ' +
+      'should be a valid integer'
+  );
+  assert.strictEqual(step.presentation.text, '$(error) KubeCoder: Recovery mode');
 });

@@ -652,6 +652,152 @@ test('a retired item cannot be resurrected by a later Sync press', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Recovery mode, and the fix→restart loop against a floor pod (slice 151)
+// ---------------------------------------------------------------------------
+
+// The controller's recovery entry: one error whose detail carries the refusal verbatim.
+const REFUSAL = "manifest failed validation: tools.0.name: 'dev' is reserved";
+const RECOVERY_ISSUES = [
+  {
+    severity: 'error',
+    title: 'The environment is in recovery mode',
+    detail:
+      "KubeCoder refused this environment's configuration, so it is in recovery mode — a " +
+      "minimal pod with the repository checkout, and none of the environment's own services, " +
+      'ports or tools: ' +
+      REFUSAL +
+      '. Fix .kubecoder/config.yaml, then sync the environment with a restart (or start it ' +
+      'again) to return to normal mode.',
+  },
+];
+const RECOVERY_TEXT = '$(error) KubeCoder: Recovery mode';
+
+function recoveryRead() {
+  return { status: 200, body: environmentBody(RECOVERY_ISSUES, 'recovery') };
+}
+
+test('a recovery env stands the surface up saying so, refusal and all', async () => {
+  await withHarness({ environmentResponses: [recoveryRead()] }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.item !== null);
+
+    const item = harness.host.item;
+    assert.strictEqual(item.text, RECOVERY_TEXT);
+    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.errorBackground');
+    assert.ok(item.tooltip.includes(REFUSAL), item.tooltip);
+
+    // The one-shot notification carries the controller's entry verbatim — the whole
+    // refusal reaches the dev without them opening anything.
+    assert.strictEqual(harness.host.notifications.length, 1);
+    assert.strictEqual(
+      harness.host.notifications[0].message,
+      'Error: ' + RECOVERY_ISSUES[0].title + ' — ' + RECOVERY_ISSUES[0].detail
+    );
+  });
+});
+
+// THE JOURNEY THE SLICE PROMISES, from the IDE's side and against TODAY's verbs: the dev
+// fixes .kubecoder/config.yaml inside the pod and presses Sync. The safe-sync is refused
+// (restoring the manifest moves the composition fingerprint off the floor pod), the second
+// dialog's "Sync & Restart" issues the full-sync that replaces the floor with their own
+// pod, and the post-sync re-read finds a normal env with nothing left to report.
+test('the dev fixes the file and syncs a recovery env back to normal from the IDE', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        recoveryRead(),
+        { status: 200, body: environmentBody([]) },
+      ],
+      syncResponses: [
+        {
+          status: 409,
+          body: {
+            type: 'restart-required',
+            title: 'Restart required',
+            restartReason: 'the exposed ports and the secret mappings changed',
+          },
+        },
+        { status: 200, body: {} },
+      ],
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Sync', 'Sync & Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      await harness.host.runCommand(WARNINGS_COMMAND);
+
+      // The dialog the dev acted on named the mode and quoted the refusal.
+      assert.strictEqual(
+        harness.host.modals[0].message,
+        'Environment "Test Repo" is in recovery mode and reports 1 error.'
+      );
+      assert.ok(harness.host.modals[0].detail.includes(REFUSAL), harness.host.modals[0].detail);
+
+      assert.deepStrictEqual(
+        harness.controller.syncRequests.map((body) => body.mode),
+        ['safe-sync', 'full-sync']
+      );
+      // Normal again with nothing to report: the surface is gone, and no failure was
+      // ever put in front of the dev.
+      assert.strictEqual(item.disposed, true);
+      assert.strictEqual(harness.host.errorMessages.length, 0);
+      assert.strictEqual(harness.controller.environmentReads, 2);
+    }
+  );
+});
+
+// The other side of the same journey: a second bad edit is refused before anything is
+// torn down, so the dev keeps the floor pod they are working inside and reads the new
+// refusal where they are.
+test('a re-refused fix leaves the recovery surface standing and names the refusal', async () => {
+  await withHarness(
+    {
+      environmentResponses: [recoveryRead()],
+      syncResponses: [
+        {
+          status: 422,
+          body: {
+            type: 'validation-error',
+            title: '.kubecoder/config.yaml is invalid',
+            detail: 'manifest failed validation: ports.0.port: input should be a valid integer',
+          },
+        },
+      ],
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Sync & Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      await harness.host.runCommand(WARNINGS_COMMAND);
+
+      assert.deepStrictEqual(
+        harness.controller.syncRequests.map((body) => body.mode),
+        ['full-sync']
+      );
+      assert.strictEqual(harness.host.errorMessages.length, 1);
+      assert.strictEqual(
+        harness.host.errorMessages[0].message,
+        'KubeCoder sync failed: .kubecoder/config.yaml is invalid — manifest failed ' +
+          'validation: ports.0.port: input should be a valid integer'
+      );
+      // Still in recovery, still standing, and never left spinning.
+      assert.strictEqual(item.disposed, false);
+      assert.strictEqual(item.text, RECOVERY_TEXT);
+      assert.strictEqual(item.textHistory[item.textHistory.length - 1], RECOVERY_TEXT);
+      assert.strictEqual(harness.controller.environmentReads, 1);
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
 // The palette commands' host halves
 // ---------------------------------------------------------------------------
 

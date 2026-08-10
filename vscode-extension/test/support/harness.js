@@ -389,9 +389,10 @@ async function withHarness(options, body) {
 }
 
 // An Environment snapshot as the controller sends it — only the fields the extension
-// reads; the client returns the body verbatim.
-function environmentBody(issues) {
-  return { envId: ENV_ID, name: 'Test Repo', status: 'running', issues };
+// reads; the client returns the body verbatim. `mode` is required on the wire, and a
+// recovery env is this call with its second argument.
+function environmentBody(issues, mode = 'normal') {
+  return { envId: ENV_ID, name: 'Test Repo', status: 'running', mode, issues };
 }
 
 module.exports = { withHarness, environmentBody, waitFor, sleep, TOKEN };

@@ -13,6 +13,11 @@
 // else. The line shape follows the bot's renderer, the one already shown to
 // operators: severity word, title, optional detail, optional timestamp.
 //
+// The environment's MODE is the one thing this surface says in its own voice, and it
+// says it off `env.mode` — the declared field (D205) — never off the issue list, whose
+// recovery entry is prose like every other and is quoted, not read. The refusal reaches
+// the operator through that quoted entry; nothing here re-states or parses it.
+//
 // The presentation stays inside VS Code's built-in vocabulary (CT-15): the error /
 // warning / sync codicons and the two statusBarItem severity backgrounds. No glyph or
 // colour vocabulary is invented here.
@@ -26,6 +31,15 @@ const FULL_SYNC = 'full-sync';
 
 const FIRST_DIALOG_BUTTONS = Object.freeze(['Sync', 'Sync & Restart']);
 const SECOND_DIALOG_BUTTONS = Object.freeze(['Sync Without Restart', 'Sync & Restart']);
+
+// `Environment.mode`'s recovery value as the wire spells it, and the operator-facing
+// word for it — the bot's, so the two surfaces say the same thing.
+const RECOVERY_MODE = 'recovery';
+const RECOVERY_WORD = 'Recovery mode';
+
+function inRecovery(env) {
+  return env.mode === RECOVERY_MODE;
+}
 
 // The timestamp the bot's line shape renders: minute precision, UTC, labelled.
 function formatTime(time) {
@@ -89,16 +103,25 @@ function severitySummary(issues) {
 
 // The standing item's warning presentation, or null for an empty list — null is the
 // one decider for "no item": not built at activation, and retired on a re-read that
-// returns none. The same function on the same list yields the same presentation, which
-// is why an item rebuilt from an unchanged post-sync re-read keeps standing unchanged
-// (a sync clears no issue — CT-18).
-function warningPresentation(issues) {
+// returns none. The same function on the same snapshot yields the same presentation,
+// which is why an item rebuilt from an unchanged post-sync re-read keeps standing
+// unchanged (a sync clears no issue — CT-18).
+//
+// A recovery environment says so where a normal one counts its severities: the mode is
+// the fact the dev needs standing in front of them, and the counts stay one hover away
+// in the tooltip. The list is never empty there — a recovery env carries the
+// controller's error entry for as long as it is in recovery, pod or no pod.
+function warningPresentation(env) {
+  const issues = env.issues;
   if (issues.length === 0) {
     return null;
   }
   const { errors } = severityCounts(issues);
   return {
-    text: (errors > 0 ? '$(error) ' : '$(warning) ') + 'KubeCoder: ' + severitySummary(issues),
+    text:
+      (errors > 0 ? '$(error) ' : '$(warning) ') +
+      'KubeCoder: ' +
+      (inRecovery(env) ? RECOVERY_WORD : severitySummary(issues)),
     tooltip: issues.map(renderIssueLine).join('\n'),
     backgroundColorId:
       errors > 0 ? 'statusBarItem.errorBackground' : 'statusBarItem.warningBackground',
@@ -147,13 +170,21 @@ function followNotification(thenable, notification, onSync, onFailure) {
 
 // The first dialog, always shown on either entry point — there is no pre-sync restart
 // signal, so there is nothing to branch on. Its copy stays inside the ruled bounds
-// (Q16): a lead line from what the extension holds (name, count and severity,
+// (Q16): a lead line from what the extension holds (name, mode, count and severity,
 // statusReason when set), the issues quoted, and the restart explanation. It makes no
 // claim about which changes will need a restart or whether one is needed, states no
 // pending-change count, and promises no fix — the extension has no way to make any of
 // those true. No headless-session warning line (Q15: ruled accepted).
+//
+// The recovery clause is the mode stated as the fact it is; the restart explanation
+// below needs no variant, because a restart is exactly what takes a fixed file out of
+// recovery.
 function buildFirstDialog(env) {
-  let message = 'Environment "' + (env.name || env.envId) + '" reports ' + severitySummary(env.issues);
+  let message =
+    'Environment "' +
+    (env.name || env.envId) +
+    (inRecovery(env) ? '" is in recovery mode and reports ' : '" reports ') +
+    severitySummary(env.issues);
   if (env.statusReason) {
     message += ' — ' + env.statusReason;
   }
@@ -230,7 +261,7 @@ function failureCause(outcome) {
 }
 
 // Route a finished sync. Every branch hands back the warning presentation for the
-// last-read issues — the sync ended, so the item reverts from syncing on success,
+// last-read environment — the sync ended, so the item reverts from syncing on success,
 // refusal and failure alike and no terminated branch can leave it spinning (CT-14).
 //
 // Discrimination is by the problem's type slug, never the status code (the sync route
@@ -239,8 +270,8 @@ function failureCause(outcome) {
 // not a defence — "Sync & Restart" reaches no second dialog (CT-11) and the second
 // dialog's own choices end the flow (CT-13), which is what makes "no third dialog"
 // structural here rather than only a property of the controller's refuse-gate.
-function afterSyncOutcome(mode, outcome, issues) {
-  const presentation = warningPresentation(issues);
+function afterSyncOutcome(mode, outcome, env) {
+  const presentation = warningPresentation(env);
   if (outcome.outcome === 'ok') {
     return { presentation, action: 'reread' };
   }
