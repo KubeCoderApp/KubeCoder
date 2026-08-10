@@ -29,6 +29,7 @@ from kubecoder_contracts import (
     CapacityView,
     Environment,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     IssueSeverity,
     Problem,
@@ -219,6 +220,15 @@ def _status_word(status: EnvStatus) -> str:
     return _STATUS_WORD.get(status, status.value)
 
 
+# The env's declared MODE as a fact beside its status (D205): `recovery` says the pod is the
+# CONSTANT FLOOR rather than the environment the operator declared. Keyed on `Environment.mode`,
+# never on the prose of the issue that carries the refusal — that entry renders through the generic
+# channel like any other (D165), and this word is what stops a floor pod from reading as a healthy
+# env whose services list happens to be empty. It rides after the header word, so a recovery env
+# cannot head a card as `Ready` with nothing qualifying it.
+_RECOVERY_WORD = "Recovery mode"
+
+
 # --- intro / menu -----------------------------------------------------------------------
 
 # The operator manual's public address (slice 084, D158) — the same literal `kc`'s help footer and
@@ -349,17 +359,20 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
             "No environments yet.",
             [[button("Create", cb(CB_MENU, "create"))]],
         )
-    rows = [
-        [
-            button(
-                f"{_status_emoji(e.status)} {display_label(e)} · {e.status.value}",
-                cb(CB_ENV, e.env_id),
-            )
-        ]
-        for e in envs
-    ]
+    rows = [[button(_env_row_label(e), cb(CB_ENV, e.env_id))] for e in envs]
     rows.append([button("Create", cb(CB_MENU, "create"))])
     return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
+
+
+def _env_row_label(env: Environment) -> str:
+    """One env-list row's button text — ``{icon} {label} · {status}``, with ``· recovery`` appended
+    for an env in recovery mode. Button text is plain, never ``parse_mode=HTML``, so the row spells
+    its facts in the wire's own words: the mode reads BESIDE the status it qualifies rather than
+    replacing it, since a recovery env is still stopped or running like any other."""
+    text = f"{_status_emoji(env.status)} {display_label(env)} · {env.status.value}"
+    if env.mode is EnvMode.recovery:
+        text += f" · {env.mode.value}"
+    return text
 
 
 def _port_links(env: Environment) -> list[str]:
@@ -525,8 +538,10 @@ _NOTIFICATION_BUDGET = 3900
 # give way by at least what each costs — each branch's maximum is reachable with a link and without
 # one alike (the two displacements round against each other, so the no-link card now lands one char
 # BELOW the maximum rather than ON it, as it did before the channel was charged here):
-#     error branch   (issues, no ports / no samba)                               max 3087  < 4096
-#     running branch (issues + ports ≈425 + samba ≈95)                           max 3613  < 4096
+#     error branch   (issues, no ports / no samba)                               max 3110  < 4096
+#     running branch (issues + ports ≈425 + samba ≈95)                           max 3636  < 4096
+# Both are measured on a RECOVERY env — the widest header the card can carry, since the mode rider
+# (_RECOVERY_WORD) is 23 rendered chars of fixed chrome a normal env does not pay.
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
@@ -872,6 +887,10 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
 
+    An env in recovery mode says so on that header line, after the word and before the reason rider
+    (:data:`_RECOVERY_WORD`): a card fact off ``Environment.mode``, not a section — the refusal
+    behind it rides the issues channel below like every other entry.
+
     The problems the card reports all arrive through ONE generic path (:func:`_issues_section`,
     D165): there is no per-mechanism block, because the entries carry nothing to tell them apart
     by. Unlike the ``last_error`` line it replaces, that section is not gated on ``error`` — a
@@ -882,6 +901,8 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     URL argument and every call site is identical. The bot configures nothing here."""
     word = header_word if header_word is not None else _status_word(env.status)
     header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
+    if env.mode is EnvMode.recovery:
+        header += f" · <b>{_RECOVERY_WORD}</b>"
     if env.status_reason:
         header += f" — {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep_end=False)}"
     # The bold title is the display label (name when set, else env_id, BT-04). When a name is set
@@ -1094,7 +1115,10 @@ def issues_notification(env: Environment) -> RenderedMessage:
     It is the SAME generic renderer the env card uses (:func:`_issues_section`, D165) under the
     env's display label, in the ``<b>{label}</b>`` + body shape :func:`agent_notification` uses —
     there is no bespoke per-mechanism copy here any more, so an issue's prose is the operator's
-    only route to what is wrong and what to do about it.
+    only route to what is wrong and what to do about it. The one fact that is not an issue is the
+    env's mode (:data:`_RECOVERY_WORD`), which takes the card's header slot here: this message names
+    an env too, and the bot renders what it is handed rather than deciding which snapshots can be in
+    recovery.
 
     It carries **one** control, the env-level bulk **Clean up** (:data:`CB_CLEANUP`), and only
     while ``cleanup_pending`` — so the post-cleanup re-render is a terminal, button-less line. The
@@ -1105,6 +1129,8 @@ def issues_notification(env: Environment) -> RenderedMessage:
     card onto the notification and orphan the real one. That hazard is the reason the retired
     dead-weight tree carried its own verbs, and it outlives the tree that implemented it."""
     lines = [f"<b>{esc(display_label(env))}</b>"]
+    if env.mode is EnvMode.recovery:
+        lines.append(f"<b>{_RECOVERY_WORD}</b>")
     lines.extend(_issues_section(env.issues) or [_NO_ISSUES_LINE])
     rows: list[list[InlineKeyboardButton]] = []
     if env.cleanup_pending:

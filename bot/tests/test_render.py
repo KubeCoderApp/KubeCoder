@@ -11,6 +11,7 @@ from kubecoder_contracts import (
     CapacityView,
     Endpoints,
     Environment,
+    EnvMode,
     EnvStatus,
     ExposedPort,
     IssueSeverity,
@@ -543,7 +544,17 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
     # = 57 chars — not the 63-char RFC-1123 label ceiling (the controller never mints that long).
     # 57 is what the 64-byte callback_data guard is calibrated for, so every detail button stays
     # within the limit while the body still stresses the 4096-char text budget.
-    return make_env("x" * 50 + "-abcdef", repo="r" * 100, status=status, name="n" * 60).model_copy(
+    #
+    # The mode is `recovery` (D205) because that is the card's WIDEST header: the mode rider is
+    # fixed chrome the normal env does not pay for, so a normal-mode fixture would pin the maxima
+    # below what the renderer can actually emit.
+    return make_env(
+        "x" * 50 + "-abcdef",
+        repo="r" * 100,
+        status=status,
+        name="n" * 60,
+        mode=EnvMode.recovery,
+    ).model_copy(
         update={
             "logs_url": logs_url,
             "ref": "f" * 100,
@@ -647,10 +658,10 @@ def test_env_detail_worst_case_without_logs_link() -> None:  # R5 / slice 085 (�
     #
     # Note this shape is NO LONGER the branch maximum, as it was before the channel was charged
     # here: the two displacements round against each other, so the max-link card measures one char
-    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3087 / 3613,
+    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3110 / 3636,
     # swept across setup shapes, link lengths and issue-list shapes) — reachable with or without a
     # link, so a link still never RAISES the bound.
-    for status, rendered in ((EnvStatus.error, 3086), (EnvStatus.running, 3612)):
+    for status, rendered in ((EnvStatus.error, 3109), (EnvStatus.running, 3635)):
         text = render.env_detail(_maxed_env(status, nports=40)).text
         assert "Open in Headlamp" not in text  # the no-link shape really is the one under test
         assert "more failed" in text  # setup IS still packed to its cap (non-vacuous)
@@ -1238,6 +1249,105 @@ def test_issues_notification_stays_under_the_message_limit() -> None:
         cleanup_pending=True,
     )
     assert len(render.issues_notification(env).text) < 4096
+
+
+# --- D205: the recovery mode as a fact beside the status --------------------------------
+
+
+def test_env_detail_says_recovery_mode_beside_the_status() -> None:  # V12
+    # A floor pod derives `running` like any healthy env, so the card's header is where the operator
+    # learns it is NOT running what they declared.
+    icon = render._STATUS_EMOJI[EnvStatus.running]
+    header = render.env_detail(
+        make_env("e-1", status=EnvStatus.running, mode=EnvMode.recovery)
+    ).text.splitlines()[0]
+    assert header == f"{icon} <b>Running</b> · <b>Recovery mode</b>"
+
+
+def test_env_detail_normal_env_carries_no_mode_fact() -> None:  # V12
+    header = render.env_detail(make_env("e-1", status=EnvStatus.running)).text.splitlines()[0]
+    assert header == f"{render._STATUS_EMOJI[EnvStatus.running]} <b>Running</b>"
+
+
+def test_env_detail_mode_fact_keys_off_the_field_not_the_issue_prose() -> None:  # V07 / CT-20
+    # Both halves of "never off issue text": the fact rides an env whose channel is EMPTY — the mode
+    # alone puts it there — and does NOT ride a normal env whose issue prose happens to name
+    # recovery mode. Nothing here reconstructs a mechanism by string-matching an entry.
+    bare = make_env("e-1", status=EnvStatus.running, mode=EnvMode.recovery, issues=[])
+    assert "<b>Recovery mode</b>" in render.env_detail(bare).text
+    impostor = make_env(
+        "e-2",
+        status=EnvStatus.running,
+        issues=[
+            env_issue(
+                IssueSeverity.error,
+                "The environment is in recovery mode",
+                "KubeCoder refused this environment's configuration",
+            )
+        ],
+    )
+    assert "<b>Recovery mode</b>" not in render.env_detail(impostor).text
+
+
+def test_env_detail_mode_fact_rides_the_event_header_word() -> None:  # V12
+    # An `environment.ready` edit heads the card with `Ready` — true of a floor pod, and exactly the
+    # pretence the mode ends. The rider sits after whatever word the caller passed.
+    env = make_env("e-1", status=EnvStatus.running, mode=EnvMode.recovery)
+    header = render.env_detail(env, header_word="Ready").text.splitlines()[0]
+    icon = render._STATUS_EMOJI[EnvStatus.running]
+    assert header == f"{icon} <b>Ready</b> · <b>Recovery mode</b>"
+
+
+def test_env_detail_mode_fact_survives_a_stopped_env_and_precedes_the_reason() -> None:  # V07
+    # The mode is DURABLE state, not a property of the pod: a stopped recovery env still says so.
+    # The status_reason rider follows it rather than displacing it.
+    env = make_env("e-1", status=EnvStatus.stopped, mode=EnvMode.recovery).model_copy(
+        update={"status_reason": "node drained"}
+    )
+    header = render.env_detail(env).text.splitlines()[0]
+    assert header == (
+        f"{render._STATUS_EMOJI[EnvStatus.stopped]} <b>Stopped</b> · <b>Recovery mode</b>"
+        " — node drained"
+    )
+
+
+def test_env_list_row_marks_a_recovery_env_beside_its_status() -> None:  # V12
+    labels = _flat_text(
+        render.env_list(
+            [
+                make_env("e-1", status=EnvStatus.running),
+                make_env("e-2", status=EnvStatus.stopped, mode=EnvMode.recovery),
+            ]
+        )
+    )
+    assert labels[0].endswith(" · running")
+    assert "recovery" not in labels[0]
+    # the mode reads BESIDE the status, not instead of it — a recovery env is still stopped
+    assert labels[1].endswith(" · stopped · recovery")
+
+
+def test_issues_notification_says_recovery_mode_under_the_label() -> None:  # V12
+    env = make_env(
+        "e-1",
+        name="My Env",
+        status=EnvStatus.running,
+        mode=EnvMode.recovery,
+        issues=[
+            env_issue(IssueSeverity.error, "The environment is in recovery mode", "refused: x")
+        ],
+        cleanup_pending=True,
+    )
+    text = render.issues_notification(env).text
+    assert text.splitlines()[:2] == ["<b>My Env</b>", "<b>Recovery mode</b>"]
+    # and the refusal still arrives through the ONE generic channel below it, not a bespoke block
+    assert _issue_lines(text) == [
+        "<b>Error:</b> The environment is in recovery mode — refused: x"
+    ]
+
+
+def test_issues_notification_normal_env_carries_no_mode_line() -> None:  # V12
+    msg = render.issues_notification(make_env("e-1", name="My Env", status=EnvStatus.running))
+    assert msg.text == "<b>My Env</b>\nNo outstanding issues."
 
 
 # --- the involuntary-restart broadcast --------------------------------------------------

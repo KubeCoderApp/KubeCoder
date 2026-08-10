@@ -87,6 +87,25 @@ def test_get_environment_threads_env_and_sends_bearer() -> None:  # CT-20 / CT-2
     assert result.structuredContent["envId"] == "e-99"
 
 
+def test_environment_mode_reaches_the_agent_verbatim() -> None:  # slice 151 (D205)
+    # The env tools return the contracts model verbatim, so `mode` costs the adapter no code — what
+    # it owes is the proof that an autonomous client can tell a floor pod from the environment its
+    # config.yaml declares. Both values, and the declared output schema that tells a client the
+    # field exists at all: reading the mode off an env is the ONLY way to know, since a recovery env
+    # is `running` with an empty services list like any idle normal one.
+    for mode in ("normal", "recovery"):
+        seen: dict = {}
+        context = make_context(
+            _recorder(httpx.Response(200, json=env_json("e-1", mode=mode)), seen)
+        )
+        result = call_tool(context, "get_environment", {"env": "e-1"})
+        assert result.isError is False
+        assert result.structuredContent["mode"] == mode
+    schema = _tool_output_schema(context, "get_environment")
+    assert "mode" in schema["required"]
+    assert schema["$defs"]["EnvMode"]["enum"] == ["normal", "recovery"]
+
+
 def test_create_environment_sends_repo() -> None:
     seen: dict = {}
     context = make_context(_recorder(httpx.Response(202, json=env_json()), seen))
