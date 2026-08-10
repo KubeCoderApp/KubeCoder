@@ -8,7 +8,7 @@ the sibling-container exec client (`cexec`), and the image-builder client (`kani
 
 ## Environment
 
-- **Standalone Go module** under `worker/` (`github.com/pvginkel/KubeCoder/worker`, go 1.24) — it is
+- **Standalone Go module** under `worker/` (`github.com/pvginkel/KubeCoder/worker`, go 1.26) — it is
   **not** a uv workspace member, so `uv run pytest` never touches it. The root `CLAUDE.md` and root
   `docs/` still apply.
 - Work scoped to `worker/`; commit to the single shared repository.

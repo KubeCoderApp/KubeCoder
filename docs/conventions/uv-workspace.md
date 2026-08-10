@@ -29,7 +29,7 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 
 ## What is outside the workspace
 
-- **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.24). It
+- **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.26). It
   consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
   CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
 - **`vscode-extension/`** — its own Node project.

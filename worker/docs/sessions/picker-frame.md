@@ -15,6 +15,20 @@ adaptive pair, so the filled cell needs no fixed colour of its own — and an id
 all sits at the terminal's own foreground, exactly like an unselected row title. The whole bar
 therefore uses only colours the rest of the picker already uses.
 
+**Which half of each pair renders is settled by asking the terminal.** The picker asks for the
+terminal's background colour as the program starts, and the answer rebuilds the whole style set —
+the pair is resolved once per answer rather than per render, because Lip Gloss carries no adaptive
+colour type and no ambient renderer to detect a background through, so the resolved set is the
+model's own state. Until an answer lands, and forever when none comes, the picker renders on a
+**dark** default — the half Lip Gloss's own detection falls back to whenever it cannot tell.
+`kc session > file` is the permanent no-answer case, for the same reason it never learns a viewport
+height (below): the picker gates on **stdin** being a terminal, while the query is written to the
+**output** and only a terminal there can answer it.
+
+That is the only question `kc` itself puts to a terminal — nothing else in the binary asks one — and
+it rides the running program rather than process start, so a `kc` verb that opens no picker sends no
+query at all.
+
 The whole keymap: **←/→** switch tabs, **↑/↓** (with their `k`/`j` aliases) move the *selected* tab's
 cursor, **Enter** chooses, and **Esc**/**Ctrl+C** close. Both pairs **clamp** at their edges rather
 than wrapping — with two tabs a wrap would read as a jump rather than a step — and each tab keeps its

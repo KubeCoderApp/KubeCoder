@@ -137,8 +137,9 @@ printed afterwards; writing to stderr into a live frame would corrupt it.
 Every external effect is an injectable seam (`Deps`) — the localhost client, the program runner, the
 writers, the tmux-attach exec, the TTY detector, and the attached-session query — so the
 routing/keymap/empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or
-network. Alt-screen entry itself is a program option rather than model state, so it is signed off on
-a real terminal, never asserted in the sandbox.
+network. Alt-screen entry rides the model's own view rather than a program option, so no seam can
+hide it: the sandbox asserts it both at model level — every frame is an alternate-screen view — and
+as the actual enter/leave escape pair the real event loop emits.
 
 ### The Reconnect tab
 

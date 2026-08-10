@@ -118,8 +118,9 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).
-- [sessions/picker-frame.md](sessions/picker-frame.md) — the picker's tab bar, full keymap, and the
-  frame budget that decides how many rows a short terminal shows.
+- [sessions/picker-frame.md](sessions/picker-frame.md) — the picker's tab bar, full keymap, the one
+  question it asks the terminal (its background colour) and the default when nothing answers, and
+  the frame budget that decides how many rows a short terminal shows.
 - [sessions/open-transport.md](sessions/open-transport.md) — `--attach` / `--no-attach` / auto: where
   a session opens, routing-aware deliverability, the two not-deliverable causes, and the launch id
   that turns `--attach`'s emit back on (D103/D201).

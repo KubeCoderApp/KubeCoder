@@ -70,7 +70,7 @@ tmux is a **test dependency** of this stage, not a convenience: the worker's ses
 packages drive a real tmux binary and carry no skip guard, so a stage that cannot install it fails the
 build instead of going green having skipped exactly that coverage
 ([real-implementation-testing.md](../conventions/real-implementation-testing.md)).
-`golang:1.24-bookworm` ships no tmux and runs the stage as root, so apt works; git needs nothing,
+`golang:1.26-bookworm` ships no tmux and runs the stage as root, so apt works; git needs nothing,
 because that image derives from `buildpack-deps:bookworm-scm`. The install rides this stage alone —
 the two other stages sharing the `golang` container scope their suites to `./internal/contracts/...`
 and `-run TestCLIReference`, neither of which can reach a tmux test.

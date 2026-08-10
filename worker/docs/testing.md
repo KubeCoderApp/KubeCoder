@@ -32,7 +32,7 @@ full module, so there is no reason to run the plain form.
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
 directories whenever a test touches the filesystem, and **assume no host path exists beyond the one
 `t.TempDir()` hands back**: a fixture that defaulted its working directory to `/work` passed in the
-sandbox, where the checkout makes that path real, and failed on CI's plain `golang:1.24-bookworm`
+sandbox, where the checkout makes that path real, and failed on CI's plain `golang:1.26-bookworm`
 agent, where nothing does. Two fixed paths need explicit redirection:
 
 - the **private state dir**, via `UseStateDir(t, dir)` (or `SeedRegistry`, which calls it), so a test
@@ -113,7 +113,9 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 - **the tunnel** — the parse and state core is exercised by feeding raw CLI stdout lines to the
   unexported line handler and asserting the resulting state. The process is never spawned; the
   re-entry guard and the poll loop go through an injectable spawner and clock.
-- **the TUI** — the picker is driven through `teatest`.
+- **the TUI** — the picker is driven through `teatest/v2`, which runs the real Bubble Tea event
+  loop headlessly, so even the alternate-screen escape pair the program emits is assertable without
+  a terminal.
 
 ## Goldens
 
