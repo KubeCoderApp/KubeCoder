@@ -22,6 +22,7 @@ from kubecoder_controller.live import (
     LivePod,
     PodLiveness,
     WorkerStatusCache,
+    crash_looping,
     live_pod_from_obj,
     pod_liveness,
     pod_liveness_from_obj,
@@ -41,6 +42,7 @@ def _pod(
     *,
     phase: str = "Running",
     ready: bool = True,
+    ready_since: str | None = None,
     container_statuses: list[dict] | None = None,
     init_container_statuses: list[dict] | None = None,
     reason: str | None = None,
@@ -49,7 +51,11 @@ def _pod(
     status: dict = {
         "phase": phase,
         "conditions": [
-            {"type": "Ready", "status": "True" if ready else "False"},
+            {
+                "type": "Ready",
+                "status": "True" if ready else "False",
+                "last_transition_time": ready_since,
+            },
             *(extra_conditions or []),
         ],
         "container_statuses": container_statuses or [],
@@ -840,54 +846,182 @@ def test_container_names_lifted_from_the_model_object_shape() -> None:
 
 # --- slice 142: the counted crash-loop signal (#531) ------------------------------------
 #
-# `crash_looping` needs a count that separates a permanent loop from a bring-up hiccup, and
-# `restart_count` cannot be it: that one rides the wire as `pod.restartCount` and feeds the
-# `environment.restarted` fingerprint, so its meaning is fixed.
+# `crash_looping` needs a count that says the pod cannot get up NOW, and the raw k8s count cannot be
+# it: it is cumulative over the pod's whole life and never resets, so an env's ordinary restart
+# history reads identically to a loop. What the extraction counts is restarts taken with no Ready in
+# between — the `Ready` condition's transition time against each container's last run.
+
+_POD_START = "2026-08-10T09:00:00Z"
 
 
-def test_max_restart_count_is_the_worst_container_not_the_sum() -> None:
+def _crashed(*, restart_count: int, ran_from: str, backing_off: bool = True) -> dict:
+    """A container status whose last run started at ``ran_from`` and ended in a crash — waiting out
+    the back-off, or already up again on the next attempt."""
+    return {
+        "restart_count": restart_count,
+        "state": (
+            {"waiting": {"reason": "CrashLoopBackOff"}}
+            if backing_off
+            else {"running": {"started_at": "2026-08-10T09:02:00Z"}}
+        ),
+        "last_state": {
+            "terminated": {"reason": "Error", "exit_code": 1, "started_at": ran_from}
+        },
+    }
+
+
+def test_the_crash_loop_count_is_the_worst_container_not_the_sum() -> None:
     # One container restarting three times is a loop; three containers restarting once each is
-    # not, and the summing field cannot tell them apart. It keeps summing regardless.
-    pod = _pod(ready=False, container_statuses=[{"restart_count": 2}, {"restart_count": 3}])
+    # not, and the summing wire field cannot tell them apart. It keeps summing regardless.
+    pod = _pod(
+        ready=False,
+        ready_since=_POD_START,
+        container_statuses=[
+            _crashed(restart_count=2, ran_from="2026-08-10T09:00:30Z"),
+            _crashed(restart_count=3, ran_from="2026-08-10T09:00:40Z"),
+        ],
+    )
     live = live_pod_from_obj(pod)
     assert live.restart_count == 5
-    assert live.max_restart_count == 3
+    assert live.crash_loop_restarts == 3
+    assert crash_looping(live) is True
 
 
-def test_max_restart_count_sees_a_crash_looping_native_sidecar() -> None:
+def test_the_crash_loop_count_sees_a_looping_native_sidecar() -> None:
     # The reason this signal is new rather than a widened `restart_count`: a service sidecar is a
     # native sidecar (an init container), so its restarts never reach the main-container sum — and
     # an env whose sidecar loops is the same shape, up and never Ready.
     pod = _pod(
         ready=False,
+        ready_since=_POD_START,
         container_statuses=[{"restart_count": 0}],
-        init_container_statuses=[
-            {"restart_count": 4, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
-        ],
+        init_container_statuses=[_crashed(restart_count=4, ran_from="2026-08-10T09:01:00Z")],
     )
     live = live_pod_from_obj(pod)
     assert live.restart_count == 0  # the wire field is untouched
-    assert live.max_restart_count == 4
+    assert live.crash_loop_restarts == 4
 
 
-def test_max_restart_count_of_a_clean_pod_is_zero() -> None:
-    assert live_pod_from_obj(_pod()).max_restart_count == 0
-    assert live_pod_from_obj({}).max_restart_count == 0
+def test_the_crash_loop_count_holds_through_a_back_off_cycle() -> None:
+    # Steadiness is the point, not an incidental: a looping container is only in `CrashLoopBackOff`
+    # BETWEEN attempts, so a verdict that read its waiting state would drop for the seconds it runs
+    # and flap the env `error`↔`starting` — one loud `environment.error` push per cycle. The count
+    # reads the same through all three windows of a cycle.
+    ran_from = "2026-08-10T09:01:00Z"
+    windows = [
+        _crashed(restart_count=3, ran_from=ran_from),  # backing off
+        _crashed(restart_count=3, ran_from=ran_from, backing_off=False),  # up, mid-attempt
+        {  # just died again, not yet counted as restarted
+            "restart_count": 3,
+            "state": {"terminated": {"reason": "Error", "exit_code": 1}},
+            "last_state": {"terminated": {"reason": "Error", "started_at": ran_from}},
+        },
+    ]
+    for window in windows:
+        live = live_pod_from_obj(
+            _pod(ready=False, ready_since=_POD_START, container_statuses=[window])
+        )
+        assert live.crash_loop_restarts == 3
+        assert crash_looping(live) is True
 
 
-def test_max_restart_count_lifted_from_the_model_object_shape() -> None:
-    # The production shape: attribute access over both status lists.
+def test_restarts_the_pod_was_ready_across_are_not_counted() -> None:
+    # A long-lived env recovering from its third OOM kill: envs here live for weeks and their
+    # memory limits book no requests (D124), so three kills across a pod's life is a history, not a
+    # pathology. The container is up again and simply waiting on `/readyz` (5-10s), which is the
+    # window a cumulative count would call an error — in every restart from the third onward. The
+    # `Ready` condition moved when this run's predecessor died, so that run served and none of it
+    # counts.
+    pod = _pod(
+        ready=False,
+        ready_since="2026-08-12T14:00:00Z",
+        container_statuses=[
+            {
+                "restart_count": 3,
+                "state": {"running": {"started_at": "2026-08-12T14:00:05Z"}},
+                "last_state": {
+                    "terminated": {
+                        "reason": "OOMKilled",
+                        "exit_code": 137,
+                        "started_at": "2026-08-11T08:00:00Z",
+                    }
+                },
+            }
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.restart_count == 3  # the wire field keeps reporting the history
+    assert live.crash_loop_restarts == 0
+    assert crash_looping(live) is False
+
+
+def test_a_completed_init_containers_retries_are_not_counted() -> None:
+    # `home-seed` is a REGULAR init container, so a failing attempt is retried with its restart
+    # count incrementing, and once it succeeds that count stays frozen in the status for the pod's
+    # whole life. The dev container behind it is then allowed 5 minutes to reach readiness — a
+    # normal bring-up, which must never read `error`.
+    pod = _pod(
+        ready=False,
+        ready_since=_POD_START,
+        container_statuses=[
+            {"restart_count": 0, "state": {"running": {"started_at": "2026-08-10T09:01:00Z"}}}
+        ],
+        init_container_statuses=[
+            {
+                "restart_count": 3,
+                "state": {"terminated": {"reason": "Completed", "exit_code": 0}},
+                "last_state": {
+                    "terminated": {
+                        "reason": "Error",
+                        "exit_code": 1,
+                        "started_at": "2026-08-10T09:00:50Z",
+                    }
+                },
+            }
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.crash_loop_restarts == 0
+    assert crash_looping(live) is False
+
+
+def test_the_crash_loop_count_of_a_clean_pod_is_zero() -> None:
+    assert live_pod_from_obj(_pod(ready_since=_POD_START)).crash_loop_restarts == 0
+    assert live_pod_from_obj({}).crash_loop_restarts == 0
+
+
+def test_the_crash_loop_count_lifted_from_the_model_object_shape() -> None:
+    # The production shape: attribute access over both status lists, and `datetime` objects rather
+    # than RFC3339 strings for the two times the count compares.
+    def _looping(restart_count: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            restart_count=restart_count,
+            state=SimpleNamespace(terminated=None),
+            last_state=SimpleNamespace(
+                terminated=SimpleNamespace(
+                    reason="Error",
+                    exit_code=1,
+                    started_at=datetime(2026, 8, 10, 9, 1, tzinfo=UTC),
+                )
+            ),
+        )
+
     as_model = SimpleNamespace(
         metadata=SimpleNamespace(annotations=None),
         status=SimpleNamespace(
             phase="Running",
             reason=None,
-            conditions=[],
-            container_statuses=[SimpleNamespace(restart_count=1, state=None, last_state=None)],
-            init_container_statuses=[
-                SimpleNamespace(restart_count=6, state=None, last_state=None)
+            conditions=[
+                SimpleNamespace(
+                    type="Ready",
+                    status="False",
+                    reason=None,
+                    last_transition_time=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
+                )
             ],
+            container_statuses=[_looping(1)],
+            init_container_statuses=[_looping(6)],
         ),
         spec=SimpleNamespace(node_name=None),
     )
-    assert live_pod_from_obj(as_model).max_restart_count == 6
+    assert live_pod_from_obj(as_model).crash_loop_restarts == 6

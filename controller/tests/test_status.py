@@ -145,7 +145,7 @@ LOOPING = LivePod(
     phase="Running",
     ready=False,
     restart_count=CRASH_LOOP_RESTART_THRESHOLD,
-    max_restart_count=CRASH_LOOP_RESTART_THRESHOLD,
+    crash_loop_restarts=CRASH_LOOP_RESTART_THRESHOLD,
     restart_reason="CrashLoopBackOff",
     waiting_reason="CrashLoopBackOff",
 )
@@ -156,21 +156,23 @@ def test_a_crash_looping_pod_derives_error() -> None:
     assert derive_status(EnvOp.start, LOOPING) == EnvStatus.error
 
 
-def test_the_crash_loop_threshold_is_pinned_on_both_sides() -> None:
-    # The count is the ONLY discriminator: in its first back-off window a pod on its way up
-    # presents this exact snapshot — Running, not Ready, CrashLoopBackOff on both reason fields —
-    # so one restart short of the line has to stay pending …
-    below = replace(LOOPING, max_restart_count=CRASH_LOOP_RESTART_THRESHOLD - 1)
+def test_the_crash_loop_threshold_is_three_restarts_pinned_on_both_sides() -> None:
+    # Three is the line itself, in literals rather than arithmetic over the constant: kubelet's
+    # back-off doubles from 10s, so a third restart with no Ready in between is the better part of
+    # a minute of failing, while a bring-up that stumbles once or twice must still come up
+    # untouched. Two short of it stays pending …
+    assert CRASH_LOOP_RESTART_THRESHOLD == 3
+    below = replace(LOOPING, crash_loop_restarts=2)
     assert derive_status(EnvOp.create, below) == EnvStatus.provisioning
     assert derive_status(EnvOp.start, below) == EnvStatus.starting
-    # … and the line itself is the loop.
-    assert derive_status(EnvOp.start, LOOPING) == EnvStatus.error
+    # … and the third is the loop.
+    assert derive_status(EnvOp.start, replace(LOOPING, crash_loop_restarts=3)) == EnvStatus.error
 
 
 def test_a_bring_up_that_restarts_once_never_reads_error() -> None:
     # The whole sequence, not one snapshot: `error` fans out (an `environment.error` event and the
     # bot's Retry/Kill keyboard), so a healthy bring-up that stumbles once must never touch it.
-    stumbled = replace(LOOPING, max_restart_count=1, restart_count=1)
+    stumbled = replace(LOOPING, crash_loop_restarts=1, restart_count=1)
     sequence = [
         LivePod(phase="Pending", ready=False, waiting_reason="ContainerCreating"),
         stumbled,

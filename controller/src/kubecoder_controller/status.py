@@ -20,7 +20,7 @@ The ``provisioning``/``starting`` split mirrors the two creation paths in the AP
 machine: the first build vs. a resume (D012). Sticky-running across an involuntary pod
 restart is intentionally *not* modelled here (it would need stored history); a briefly
 not-ready pod reads as provisioning/starting, until its restarts pile up past the crash-loop
-threshold and it reads ``error`` instead.
+threshold with no Ready in between and it reads ``error`` instead.
 """
 
 from __future__ import annotations

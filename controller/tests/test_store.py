@@ -1586,7 +1586,7 @@ def _looping_pod(**overrides: Any) -> LivePod:
         "phase": "Running",
         "ready": False,
         "restart_count": live_module.CRASH_LOOP_RESTART_THRESHOLD,
-        "max_restart_count": live_module.CRASH_LOOP_RESTART_THRESHOLD,
+        "crash_loop_restarts": live_module.CRASH_LOOP_RESTART_THRESHOLD,
         "restart_reason": "CrashLoopBackOff",
         "waiting_reason": "CrashLoopBackOff",
         # This deployment's stamp, so a read taken once the pod recovers is not also carrying the
@@ -1687,7 +1687,7 @@ def test_a_pod_below_the_crash_loop_line_keeps_its_bring_up_rider(
     env_id = "e-one-restart"
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, _looping_pod(restart_count=1, max_restart_count=1))
+    cache.set_pod(env_id, _looping_pod(restart_count=1, crash_loop_restarts=1))
 
     env = store.get(env_id)
     assert env.status == EnvStatus.starting
