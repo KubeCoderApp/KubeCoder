@@ -440,8 +440,7 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     manifest (slice 128) like the other admission guards. A selector naming no catalog toolchain is
     dropped before it gets here (``_catalog_tools``), so a toolchain the pod never receives cannot
     refuse the environment on the strength of an overlay it never contributes. The contract layer
-    already
-    rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
+    already rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
     operator-authored config but the same derived-name + DNS-1123 checks apply so a typo surfaces
     cleanly rather than as an invalid pod.
 
@@ -505,9 +504,8 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
     anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / a
     create that degrades to the default manifest (slice 128) like the other admission guards.
-    ``config`` is accepted for signature
-    parity with the other guards (both are called at the same two seams); the checks need only the
-    urls.
+    ``config`` is accepted for signature parity with the other guards (both are called at the same
+    two seams); the checks need only the urls.
 
     For each ``shared`` extra: parse its url to ``owner/Name`` (github-HTTPS-only, Q3) and derive
     the repo-slug via the SINGLE :func:`gitclient.repo_slug` source; reject an unparseable url or a
