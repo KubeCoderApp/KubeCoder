@@ -34,7 +34,6 @@ from kubecoder_contracts import (
 from . import naming
 from .dead_weight import DeadWeightDetector
 from .errors import ProblemException
-from .manifest_reader import load_manifest_or_none
 from .metadata import MetadataStore
 from .storage import RepoPathEscape, StorageManager
 from .store import EnvironmentStore
@@ -67,9 +66,8 @@ class RepoCleanupService:
         # whatever the detector reports NOW. An incomplete-union project reports no orphaned copy,
         # so a bulk cleanup during an incomplete window deletes none — the still-shared clone is
         # never deleted.
-        manifest = load_manifest_or_none(self._storage.work_dir(env_id), meta.repo)
         index = self._detector.build_index(self._project_env_ids(env_id))
-        copies = self._detector.detect(env_id, meta, manifest, index)
+        copies = self._detector.detect(env_id, meta, index)
 
         refused = 0
         for copy in copies:

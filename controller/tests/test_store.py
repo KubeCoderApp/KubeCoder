@@ -1997,6 +1997,110 @@ def test_the_two_broken_manifest_populations_read_differently(
     ]
 
 
+# --- what a MARKED (degraded) env projects (slice 142, R3 + R4) ------------------------
+# Both fixes below are consequences of the same seam: `_load_manifest` resolves a marked env's
+# manifest to None, and the projection then flattens or short-circuits on it. What that None must
+# NOT do is misstate the pod — a marked pod was composed from the deployment's DEFAULT manifest, so
+# that is the grant it holds, and its on-disk `shared` declarations are still the real ones.
+
+
+@pytest.mark.parametrize("default_level", [GithubLevel.rw, GithubLevel.none])
+def test_a_degraded_env_projects_the_deployments_default_github_grant(
+    settings: Settings, metadata_store: MetadataStore, default_level: GithubLevel
+) -> None:
+    # R3 (#535). Parametrized over BOTH deployment defaults, with the on-disk file always declaring
+    # the OTHER level: the projection must equal the deployment's configured default in both
+    # directions, so neither a constant nor the (never-applied) file can pass this.
+    env_id = "e-degraded-grant"
+    on_disk = GithubLevel.none if default_level is GithubLevel.rw else GithubLevel.rw
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest={**SAMPLE_MANIFEST, "capabilities": {"github": on_disk.value}},
+    )
+    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "defaultManifest": {"github": default_level.value}}
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+    )
+
+    env = store.get(env_id)
+
+    assert env.capabilities.github.level is default_level
+    # …and slice 128's degrade semantics are untouched: the refused file still projects nothing.
+    assert env.services == [] and env.ports == [] and env.ref is None
+
+
+def test_a_manifest_less_env_that_is_not_marked_keeps_projecting_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The ruling's confinement. The other two populations reaching the same flattening — a
+    # `config.yaml` DELETED after compose, and one that went INVALID after compose — hold their
+    # COMPOSE-TIME grant, which nothing records. `none` under-reports it; projecting the deployment
+    # default here would claim a token a pod composed at `github: none` never received.
+    assert config.default_manifest.github is GithubLevel.rw  # the default the fix must NOT reach
+    write_env(metadata_store, "e-grant-deleted", "pvginkel/DA")  # no config.yaml on disk
+    write_env(metadata_store, "e-grant-invalid", "pvginkel/DA", manifest=_INVALID_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+
+    for env_id in ("e-grant-deleted", "e-grant-invalid"):
+        cache.set_pod(
+            env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+        )
+        assert store.get(env_id).capabilities.github.level is GithubLevel.none
+
+
+def test_a_degraded_env_reports_its_shadowed_dead_weight(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R4 (#536). The detector reads the env's REAL on-disk manifest, so a marked env's stale per-env
+    # checkout of a declared shared repo reaches its card and `cleanup_pending` — the copy EP-01
+    # would delete today with nothing reporting it. The degrade's own `error` rides ahead of the
+    # warning (CT-34) and neither entry displaces the other.
+    env_id = "proj-a1b2c3"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
+    _leave_shadowed_copy(metadata_store, env_id)
+    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+    )
+
+    env = store.get(env_id)
+
+    assert env.cleanup_pending is True
+    assert [(i.severity, i.title) for i in env.issues] == [
+        (IssueSeverity.error, store_module._DEGRADED_MANIFEST_TITLE),
+        (IssueSeverity.warning, store_module._DEAD_WEIGHT_TITLE),
+    ]
+    assert env.services == [] and env.ports == [] and env.ref is None
+
+
+def test_a_degraded_env_whose_manifest_does_not_read_reports_no_dead_weight(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The accepted gap R4 keeps: a `config.yaml` the detector cannot read declares no `shared` repo
+    # it can match, so the leftover checkout stays unreported — the fail-safe (under-report, never a
+    # widened delete) direction the card asks for, and why no structured refusal-kind is needed.
+    env_id = "proj-b4c5d6"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_INVALID_MANIFEST)
+    _leave_shadowed_copy(metadata_store, env_id)
+    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+    )
+
+    env = store.get(env_id)
+
+    assert env.cleanup_pending is False
+    assert [i.title for i in env.issues] == [store_module._DEGRADED_MANIFEST_TITLE]
+
+
 # --- the stale-worker warning (slice 110, D156) ----------------------------------------
 # A running env whose live pod was composed by a PREVIOUS deployment carries an outdated worker
 # against a controller that has no backwards compatibility for it (upgrade-roll.md). The projection

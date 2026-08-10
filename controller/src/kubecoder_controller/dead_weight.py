@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, Manifest
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind
 
 from . import naming
 from .gitclient import parse_github_repo, repo_slug
@@ -91,16 +91,16 @@ class DeadWeightDetector:
         self,
         env_id: str,
         meta: EnvMetadata,
-        manifest: Manifest | None,
         index: dict[str, ProjectShare],
     ) -> list[DeadWeightCopy]:
         """This env's dead-weight copies, fault-isolated (Q5): any failure degrades to ``[]``.
 
-        ``meta`` supplies the env's create reference, from which the primary checkout's directory
-        derives — the one location that is never dead weight (see :meth:`_detect`). The detection is
-        otherwise off disk (the env's ``work/`` + the project ``repos/``)."""
+        ``meta`` supplies the env's create reference, which locates both the on-disk manifest this
+        reads and the primary checkout's directory — the one location that is never dead weight
+        (see :meth:`_detect`). The detection is otherwise off disk (the env's ``work/`` + the
+        project ``repos/``)."""
         try:
-            return self._detect(env_id, meta.repo, manifest, index)
+            return self._detect(env_id, meta.repo, index)
         except Exception:  # noqa: BLE001 — Q5: one env's failure degrades only its own list
             logger.warning("dead-weight detection failed for env %s; reporting none", env_id)
             return []
@@ -109,7 +109,6 @@ class DeadWeightDetector:
         self,
         env_id: str,
         repo: str,
-        manifest: Manifest | None,
         index: dict[str, ProjectShare],
     ) -> list[DeadWeightCopy]:
         copies: list[DeadWeightCopy] = []
@@ -120,6 +119,12 @@ class DeadWeightDetector:
 
         # shadowed (per-env, always): a leftover work/<path>/.git for a repo THIS env marks shared.
         #
+        # The manifest is read HERE rather than handed in by the projection, which resolves a MARKED
+        # (degraded) env's manifest to None (slice 128): that env's on-disk `shared` declarations
+        # are still the real ones, and are what `RepoCleanupService.cleanup` reads and would delete.
+        # Taking the projection's answer reported its copies on no surface at all while EP-01 still
+        # removed them (slice 142, R4).
+        #
         # The primary repo's own checkout is NEVER dead weight, whatever the on-disk manifest says
         # (slice 130): it holds `.kubecoder/config.yaml`, so reporting it offers the env's defining
         # manifest to the bot's Delete / EP-01. The controller refuses a manifest whose extra path
@@ -127,6 +132,7 @@ class DeadWeightDetector:
         # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT syncing (and every env created
         # before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
+        manifest = load_manifest_or_none(work_root, repo)
         if manifest is not None:
             for extra in manifest.repos:
                 if is_primary_checkout_dir(extra.path, repo):

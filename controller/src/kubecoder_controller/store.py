@@ -66,6 +66,7 @@ from .live import (
 from .manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
+    build_default_manifest,
     manifest_path,
     read_manifest,
     repo_checkout_dir,
@@ -524,7 +525,22 @@ class EnvironmentBuilder:
             else profile_cfg.code_tunnel.auto_start
         )
 
-        github_level = manifest.capabilities.github if manifest else GithubLevel.none
+        # The trust level the env's POD holds, which for a manifest-less env the manifest cannot
+        # answer. A MARKED (degraded) env's pod was composed from the deployment's DEFAULT manifest
+        # (slice 128), so that manifest's grant is the true one — read through the same builder the
+        # bring-up composed from, so the projection cannot drift from the composition. Every other
+        # manifest-less env (its `config.yaml` deleted, or gone invalid, AFTER compose) holds its
+        # COMPOSE-TIME grant, which nothing records: `none` under-reports it, while claiming the
+        # deployment default would OVER-report a pod composed at `github: none`, which carries no
+        # token at all (slice 142, R3).
+        if manifest is not None:
+            github_level = manifest.capabilities.github
+        elif meta.manifest_refusal is not None:
+            github_level = build_default_manifest(
+                meta.repo, self._config.default_manifest
+            ).capabilities.github
+        else:
+            github_level = GithubLevel.none
 
         # Worker-derived detail is gated on cache-entry *presence* (no status gate): a stopped /
         # unreachable env has no entry (``ws is None``) and projects no session/tunnel/setup; a
@@ -769,7 +785,7 @@ class EnvironmentStore:
         manifest, manifest_invalid = self._load_manifest(env_id, meta)
         if index is None:
             index = self._detector.build_index(self._project_env_ids(env_id))
-        dead_weight_copies = self._detector.detect(env_id, meta, manifest, index)
+        dead_weight_copies = self._detector.detect(env_id, meta, index)
         return self._builder.build(
             meta,
             manifest,
