@@ -421,7 +421,7 @@
     },
     "SessionEntry": {
       "additionalProperties": false,
-      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges \u2014 and it\nis deliberately distinct from the unrelated headless ``ResultEvent.interrupted`` in this\nsame module. It is optional because absence is a real value rather than a compatibility\nconcession \u2014 a row written before the field existed and a row whose evidence could not\nbe established both read as \"was not working\", which is what makes every failure mode\ndegrade to *no* nudge instead of a false one. Worker-internal like ``status`` itself:\nnever projected onto ``SessionView`` or any other northbound shape.",
+      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.",
       "properties": {
         "cwd": {
           "title": "Cwd",
