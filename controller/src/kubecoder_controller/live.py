@@ -62,6 +62,12 @@ class LivePod:
     # boot roll must be able to tell apart from "some *other* deployment's id" (both are stale, but
     # only one has an id to name), so it is never defaulted to the empty string.
     deployment_id: str | None = None
+    # Every container name the pod's SPEC declares — main containers plus the native sidecars
+    # (slice 142, #447). What composition actually built, read back off the pod: the projection
+    # cannot re-derive the drop of a catalog service whose entry names a key the live catalog does
+    # not hold (that would take a cluster read, and the read path holds no k8s client), so it
+    # filters the projected service list against these names instead.
+    container_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -292,6 +298,23 @@ def _waiting(obj: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _container_names(obj: Any) -> frozenset[str]:
+    """Every container name the pod's ``spec`` declares — ``spec.containers`` plus the native
+    sidecars, which are init containers (slice 142).
+
+    BOTH spellings of the init list are read, exactly as ``capacity._pod_committed_bytes`` reads
+    them: :func:`_get` walks keys and attributes literally and converts no case, the composed pod
+    body is a plain dict keyed ``initContainers`` and production hands this function a ``V1Pod``
+    model object whose attribute is ``init_containers``. A single-spelling read would pass the whole
+    suite against the dict-shaped fake and lose every sidecar in the cluster."""
+    containers = [
+        *(_get(obj, "spec", "containers") or []),
+        *(_get(obj, "spec", "initContainers") or _get(obj, "spec", "init_containers") or []),
+    ]
+    names = (_get(container, "name") for container in containers)
+    return frozenset(name for name in names if name)
+
+
 def live_pod_from_obj(obj: Any) -> LivePod:
     conditions = _get(obj, "status", "conditions") or []
     ready = any(
@@ -331,6 +354,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         waiting_image=waiting_image,
         unschedulable=unschedulable,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
+        container_names=_container_names(obj),
     )
 
 

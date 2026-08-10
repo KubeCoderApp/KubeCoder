@@ -801,3 +801,38 @@ def test_pod_without_the_stamp_extracts_as_no_stamp() -> None:
     other["metadata"] = {"annotations": {"dns.webathome.org/hostname": "e1.home"}}
     assert live_pod_from_obj(other).deployment_id is None
     assert live_pod_from_obj(SimpleNamespace(metadata=None)).deployment_id is None
+
+
+# --- slice 142: the container names the pod's spec declares (#447) ----------------------
+#
+# What the env card's service list is filtered against, so a name this extraction misses is a
+# service the card silently drops.
+
+
+@pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
+def test_container_names_span_main_and_native_sidecars_in_both_spellings(init_key: str) -> None:
+    # Both spellings are load-bearing and pinned for the same reason `capacity` pins them: `_get`
+    # walks keys/attributes literally with no case conversion, the dict-shaped fake carries the
+    # composer's `initContainers` (podcomposer) and prod reads a `V1PodSpec` model object whose
+    # attribute is `init_containers`. A read that saw one spelling would pass this whole suite and,
+    # in the cluster, filter every service off every card.
+    pod = _pod()
+    pod["spec"] = {
+        "containers": [{"name": "dev"}],
+        init_key: [{"name": "home-seed"}, {"name": "postgres"}],
+    }
+    assert live_pod_from_obj(pod).container_names == {"dev", "home-seed", "postgres"}
+
+
+def test_container_names_lifted_from_the_model_object_shape() -> None:
+    # The production shape end to end: attribute access, snake_case init list.
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(phase="Running", conditions=[]),
+        spec=SimpleNamespace(
+            node_name="srvk8s4",
+            containers=[SimpleNamespace(name="dev")],
+            init_containers=[SimpleNamespace(name="postgres")],
+        ),
+    )
+    assert live_pod_from_obj(as_model).container_names == {"dev", "postgres"}

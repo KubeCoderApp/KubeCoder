@@ -66,7 +66,15 @@ def test_reconstructs_running_environment(
     )
     cache.set_pod(
         env_id,
-        LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            restart_count=0,
+            # The sidecars this pod runs: `services` lists a service only when the pod's own
+            # container names hold the one composition builds for it (slice 142).
+            container_names=frozenset({"postgres", "minio"}),
+        ),
     )
     cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.37", dns_name=f"{env_id}.home"))
 
@@ -2053,7 +2061,15 @@ def test_a_dropped_service_is_not_projected_as_a_running_one(
         },
     )
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            container_names=frozenset({"postgres"}),
+        ),
+    )
 
     env = store.get(env_id)
     assert env is not None

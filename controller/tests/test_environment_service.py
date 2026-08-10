@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
@@ -803,14 +804,21 @@ def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path
     assert any("ghost-service" in t for t in texts)
 
 
-def test_the_card_still_lists_a_service_dropped_for_a_missing_catalog_key(
-    tmp_path: Path,
-) -> None:
-    # The KNOWN divergence from the agreement above, pinned so it cannot widen unnoticed. The card
-    # is assembled by store.EnvironmentBuilder, which holds no k8s client on purpose
-    # (test_the_read_path_never_resolves_the_catalog): it can re-derive the unknown-NAME drop from
-    # the config catalog, but not this one, which only the live catalog's key set decides. So the
-    # service is listed beside the warning saying it was dropped — the pod is the arbiter.
+def _cache_composed_pod(h: Harness, env_id: str, *, ready: bool = False) -> None:
+    """Put the pod composition actually applied into the live cache, through the watch's own
+    extraction — the seam the projection reads (it holds no k8s client of its own). ``ready`` stands
+    in for the status the cluster would attach, which the composed body carries no field for."""
+    pod = live_pod_from_obj(h.core.pods_named[env_id])
+    h.cache.set_pod(env_id, replace(pod, phase="Running", ready=True) if ready else pod)
+
+
+def test_the_card_drops_a_service_the_pod_does_not_run(tmp_path: Path) -> None:
+    # Slice 142 (#447): a service composition dropped for a catalog key the LIVE catalog does not
+    # hold is no longer listed as ready with port links that reach nothing. The card is assembled by
+    # store.EnvironmentBuilder, which still holds no k8s client on purpose
+    # (test_the_read_path_never_resolves_the_catalog) — it cannot re-derive that drop, so it reads
+    # it back off the container names of the pod that was actually applied. The pod stays the
+    # arbiter of both claims, and the warning stays the channel that names the drop.
     service = {
         **copy.deepcopy(SECRET_SERVICE_BLOCK),
         "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
@@ -827,12 +835,88 @@ def test_the_card_still_lists_a_service_dropped_for_a_missing_catalog_key(
     )
 
     env = h.service.create(REPO)
+    _cache_composed_pod(h, env.env_id, ready=True)
+
+    card = h.store.get(env.env_id)
+    assert card is not None
+    assert [s.name for s in card.services] == ["postgres"]
+    assert card.services[0].state == "ready"  # the surviving service is untouched
+    pod = h.core.pods_named[env.env_id]
+    assert "gitproxy" not in {c["name"] for c in pod["spec"]["initContainers"]}
+    assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
+
+
+def test_the_card_keeps_a_service_whose_container_declares_its_own_name(
+    tmp_path: Path,
+) -> None:
+    # The failure mode the filter has to design out: dropping a service the pod DOES run.
+    # ``_service_sidecar`` only ``setdefault``s the container name, so a catalog entry declaring its
+    # own ``container.name`` composes under THAT name — the projection matches what composition
+    # emits, not the name the manifest selected it by. State and exposed-port URLs are the filter's
+    # business to leave alone.
+    service = {
+        "container": {
+            "name": "edge-sidecar",  # deliberately NOT the catalog key
+            "image": "registry:5000/edge:latest",
+            "resources": {"limits": {"memory": "256Mi"}},
+        },
+        "subfolder": "edge",
+        "ports": [{"port": 8080, "type": "http"}],
+    }
+    manifest = {
+        "cwd": "DesignAssistant",
+        "services": [{"use": "edge", "expose": [8080]}, "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "edge": service}},
+    )
+
+    env = h.service.create(REPO)
+    _cache_composed_pod(h, env.env_id, ready=True)
+
+    card = h.store.get(env.env_id)
+    assert card is not None
+    assert [s.name for s in card.services] == ["edge", "postgres"]
+    edge = card.services[0]
+    assert edge.state == "ready"
+    assert edge.exposed_ports[0].url == f"http://{env.env_id}.home:8080"
+    assert "edge-sidecar" in {
+        c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]
+    }
+    assert _issue_texts(h, env.env_id) == []  # nothing was dropped
+
+
+def test_a_pod_less_env_still_lists_a_service_dropped_for_a_missing_catalog_key(
+    tmp_path: Path,
+) -> None:
+    # The accepted gap ruled in slice 142: with no pod there is no composition to filter against, so
+    # the projection lists what the manifest selects, exactly as it did before. Harmless — such an
+    # env claims neither `ready` nor a reachable port link — and a compose-time record would be
+    # stale here anyway: it would describe the last run, not what the next start composes once the
+    # missing catalog key may have appeared.
+    service = {
+        **copy.deepcopy(SECRET_SERVICE_BLOCK),
+        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
+    }
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)  # nothing feeds the live cache — no pod snapshot
 
     card = h.store.get(env.env_id)
     assert card is not None
     assert [s.name for s in card.services] == ["gitproxy", "postgres"]
-    pod = h.core.pods_named[env.env_id]
-    assert "gitproxy" not in {c["name"] for c in pod["spec"]["initContainers"]}
+    assert all(s.state == "pending" for s in card.services)
     assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
 
 

@@ -611,10 +611,14 @@ class EnvironmentBuilder:
         which is the channel that owns it.
 
         That covers the unknown NAMES alone. Composition drops a service for a second reason — its
-        catalog entry declares a key the LIVE catalog does not hold (slice 135) — and this builder
-        cannot see it: resolving the catalog is a cluster read, and the read path deliberately holds
-        no k8s client. Such a service is still listed here, beside the warning saying it was
-        dropped."""
+        catalog entry declares a key the LIVE catalog does not hold (slice 135) — and that decision
+        is not re-derivable here: resolving the catalog is a cluster read, and the read path
+        deliberately holds no k8s client. So it is read back off the **pod** instead (slice 142): a
+        service is listed only when the pod's spec declares the container composition emits for it,
+        which is the catalog container's own ``name`` where it declares one (``_service_sidecar``
+        ``setdefault``s the service name otherwise). An env with **no** pod is not filtered — there
+        is no composition to disagree with, and such an env claims neither ``ready`` nor a reachable
+        port link."""
         if manifest is None:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
@@ -622,6 +626,9 @@ class EnvironmentBuilder:
         for name, expose in _normalize_services(manifest):
             catalog = self._config.services.get(name)
             if catalog is None:
+                continue
+            composed_name = catalog.container.get("name", name)
+            if pod is not None and composed_name not in pod.container_names:
                 continue
             port_types = {p.port: p.type for p in catalog.ports}
             exposed = [
