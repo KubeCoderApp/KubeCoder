@@ -153,7 +153,7 @@ def _fresh_emission(
     """The emitted side as the mirror reads it: emit, then walk unfiltered.
 
     `write` is the seam the planted-output-kind test stands an emitter with a further output kind
-    into, so that test bites on this reader rather than on a helper called in isolation."""
+    into, so that test bites on this reader."""
     write(into)
     return _collect_all_files(into)
 
@@ -189,8 +189,7 @@ def test_committed_artifacts_match_a_fresh_emission(tmp_path: Path) -> None:
 def test_an_emitted_output_kind_the_committed_list_omits_reads_as_missing(tmp_path: Path) -> None:
     # V02: a further output kind added to write_artifacts — a testdata/edge/ set, a second
     # top-level artifact — reds as `missing` until it is committed and named on the committed side
-    # (see _COMMITTED_FILES). The stand-in emitter goes through _fresh_emission, so filtering that
-    # side back through the committed list reds this test.
+    # (see _COMMITTED_FILES).
     def _write_a_further_output_kind(output_dir: Path) -> None:
         write_artifacts(output_dir)
         (output_dir / "testdata" / "edge").mkdir()
