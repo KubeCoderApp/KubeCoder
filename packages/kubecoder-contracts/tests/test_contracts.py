@@ -1619,8 +1619,8 @@ def test_manifest_env_rejects_platform_owned_name(bad_name: str) -> None:
     # silent discard is the drift class this surface exists to avoid. The ValueError names the
     # offending value, so the operator sees which entry is at fault. A contracts ValidationError
     # is wrapped into ManifestInvalid by the controller's read_manifest, which surfaces as 422 on
-    # /sync and a recorded environment.error on create — so this validator is R4's manifest half
-    # in full, with no controller change.
+    # /sync and, on create, brings the env up on the default manifest with this message on its
+    # issues channel — so this validator is R4's manifest half in full, with no controller change.
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate({"env": [{"name": bad_name, "value": "x"}]})
     assert repr(bad_name) in str(exc.value)
@@ -3253,7 +3253,7 @@ def test_extra_repo_underivable_url_without_path_is_a_validation_error(url: str)
 
 def test_manifest_underivable_url_error_carries_the_entry_index() -> None:
     # CT-05: raising inside ExtraRepo lands on the existing read_manifest -> ManifestInvalid
-    # plumbing (422 on sync, async environment.error on create) with the offending entry's
+    # plumbing (422 on sync, default-manifest degrade on create) with the offending entry's
     # index in `loc` for free.
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate(

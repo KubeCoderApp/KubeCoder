@@ -941,7 +941,10 @@ def test_sync_deleted_manifest_is_a_typed_422_and_mutates_nothing(
     # R2: the file is GONE (not invalid) — ManifestNotFound used to escape unmapped and leave the
     # app as a bare 500. It maps to the same 422 validation-error as the invalid arm, with its own
     # title, and sync still refuses: no clone, no pod delete.
-    git = RecordingGit()
+    # The primary checkout is absent as far as the stub is concerned, so _sync_repos WOULD record
+    # a clone for it — that is what makes the empty-syncs leg below pin "the read precedes every
+    # clone" rather than hold vacuously.
+    git = RecordingGit(absent={"DesignAssistant"})
     context, core = _make_running(
         config, settings, metadata_store, on_disk=SAMPLE_MANIFEST, git=git
     )
@@ -961,7 +964,7 @@ def test_sync_deleted_manifest_is_a_typed_422_and_mutates_nothing(
     # ManifestNotFound's own message is the controller's absolute on-disk path — a log detail, not
     # something to hand an operator reading this from inside their pod.
     assert str(metadata_store.env_dir(ENV_ID)) not in f"{problem.title}{problem.detail}"
-    assert git.syncs == []
+    assert git.syncs == []  # the read refused ahead of every clone
     assert ("pod", ENV_ID) not in core.deleted  # a full-sync that refused restarts nothing
 
 
