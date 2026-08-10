@@ -391,6 +391,10 @@ def test_an_unreadable_catalog_enters_recovery_with_a_live_pod(tmp_path: Path) -
     assert _recorded(h, env.env_id) is None  # a mode, not a recorded error
     assert EventType.error not in h.types()
     assert env.env_id in h.core.pods_named  # the pod the old behaviour never created
+    # …and a pod that can actually start: it names no key of the Secret that is missing. Every
+    # catalog reference is a non-optional Secret volume or secretKeyRef, so one here would trade
+    # "no pod at all" for a pod the kubelet holds in ContainerCreating — the same dead env, later.
+    assert CATALOG_SECRET_NAME not in json.dumps(h.core.pods_named[env.env_id])
     meta = h.meta.read(env.env_id)
     assert meta is not None and meta.recovery_refusal is not None
     assert CATALOG_SECRET_NAME in meta.recovery_refusal

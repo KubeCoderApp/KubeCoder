@@ -283,10 +283,10 @@ def _recovery_mode_detail(refusal: str) -> str:
     **full** sync applies the fixed file: the running pod is the floor, so restoring the manifest
     moves the composition fingerprint and a safe-sync refuses with `409 restart-required`."""
     return (
-        "KubeCoder refused this environment's configuration, so it runs a minimal recovery pod — "
-        "its repository checkout, and none of its own services, ports or tools: "
-        f"{refusal}. Fix .kubecoder/config.yaml, then sync the environment with a restart (or "
-        "start it again) to return to normal mode."
+        "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
+        "pod with the repository checkout, and none of the environment's own services, ports or "
+        f"tools: {refusal}. Fix .kubecoder/config.yaml, then sync the environment with a restart "
+        "(or start it again) to return to normal mode."
     )
 
 
@@ -428,7 +428,8 @@ def _assemble_issues(
     # mode and from nothing else — never from the presence of a refusal string, never from the
     # env's status — so the entry rides for exactly as long as the env is in recovery, a stopped one
     # included. It can sit beside the error producer above (a floor pod can fail like any other),
-    # and both are true when it does.
+    # and both are true when it does. The refusal comes off the record unguarded: a `recovery`
+    # record without one does not validate (`EnvMetadata._mode_carries_its_refusal`).
     if meta.mode is EnvMode.recovery:
         live.append(
             EnvIssue(

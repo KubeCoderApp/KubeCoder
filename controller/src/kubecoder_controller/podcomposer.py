@@ -927,6 +927,12 @@ def recovery_manifest(repo: str) -> Manifest:
     declared and gets no token it did not compose for (R4). A future "could recovery also mount X"
     is a decision to re-take, not a gap to fill.
 
+    The two kube write grants are declared ``False`` rather than left to inherit the deployment
+    default: the floor mounts no kubeconfig at all (:meth:`PodComposer._kubeconfig_projections`
+    composes it against an empty catalog-name set), and these are the fields the worker's
+    present-flags read, so declaring them is what keeps the worker from listing a file the pod does
+    not carry (D085).
+
     What still rides is the env's own IDENTITY, which is not configuration input: its repo — hence
     ``cwd``, so the dev lands in the checkout they are here to fix — its display name, its tokens
     and its dataset, all of which the composer applies to every pod regardless of manifest content.
@@ -937,7 +943,9 @@ def recovery_manifest(repo: str) -> Manifest:
     deletes."""
     return Manifest(
         cwd=repo_dir_name(repo),
-        capabilities=ManifestCapabilities(github=GithubLevel.none),
+        capabilities=ManifestCapabilities(
+            github=GithubLevel.none, kube_dev_write=False, kube_prd_write=False
+        ),
     )
 
 
@@ -980,9 +988,9 @@ class PodComposer:
         composed sidecar whose data directory the kubelet then creates root-owned (the hostPath
         mount is ``DirectoryOrCreate``), which no later bring-up repairs.
 
-        The create seam calls it before ``storage.ensure_env`` for the second half of its job: both
-        conditions above are fatal, and ``_bring_up`` must hit them before anything is
-        provisioned."""
+        The create seam calls it inside its manifest ``try``, still ahead of ``storage.ensure_env``:
+        neither condition is fatal — both enter recovery mode (D205) — but the resolution has to
+        precede the provisioning it decides."""
         return self._catalog.names()
 
     def compose(
@@ -1035,7 +1043,13 @@ class PodComposer:
             secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
-            pod=self._pod(env_id, manifest, profile, name),
+            pod=self._pod(
+                env_id,
+                manifest,
+                profile,
+                name,
+                kubeconfigs=self._kubeconfig_projections(manifest, catalog_names),
+            ),
             # Carried OUT of composition rather than recorded from inside it: only a real bring-up
             # may file against the env's startup-issues list, and the composer cannot tell which
             # caller it has. See ``ComposedEnv.issues``.
@@ -1053,10 +1067,13 @@ class PodComposer:
         """Compose the env's objects from the constant floor (:func:`recovery_manifest`) — the pod a
         bring-up applies when it refuses the env's own configuration (slice 151, R3).
 
-        Composed with an **empty** catalog-name set, not with the live one: the floor names nothing
-        catalog-backed, and resolving the catalog is exactly what one of the faults routed here is.
-        The one path that reaches this method with a readable catalog gains nothing from it either,
-        which is what makes the recovery pod identical whatever the catalog happens to hold."""
+        Composed with an **empty** catalog-name set, not with the live one: resolving the catalog is
+        exactly what one of the faults routed here is, so the floor references NO key of the catalog
+        Secret — not the operator's declarations (it names none) and not the controller's own
+        kubeconfigs, which the empty set drops (:meth:`_kubeconfig_projections`). A pod holding a
+        non-optional volume out of a Secret that may not exist would be created and then never
+        started by the kubelet, in the one case the floor exists for. That is what makes the
+        recovery pod identical whatever the catalog happens to hold — or fail to."""
         return self.compose(
             env_id,
             repo,
@@ -1307,8 +1324,17 @@ class PodComposer:
     # --- the env Pod -------------------------------------------------------------------
 
     def _pod(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
+        self,
+        env_id: str,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        name: str | None,
+        *,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
+        # ``kubeconfigs`` is compose()'s one resolution of the catalog-backed kubeconfig files
+        # (:meth:`_kubeconfig_projections`), threaded to the volume builder and to every mount
+        # builder that lands them, so the pod cannot mount a file it has no volume for (D085).
         uid = self._config.storage.home_uid
         # Resolve the toolchain selectors ONCE up front, before any config.toolchains[...]
         # dereference in the emission loop. A selector naming no catalog toolchain is already gone
@@ -1332,10 +1358,14 @@ class PodComposer:
         for entry in _catalog_tools(manifest, self._config):
             if isinstance(entry, ToolchainSelector):
                 init_containers.append(
-                    self._toolchain_sidecar(env_id, manifest, entry.use, selected[entry.use])
+                    self._toolchain_sidecar(
+                        env_id, manifest, entry.use, selected[entry.use], kubeconfigs
+                    )
                 )
             else:
-                init_containers.append(self._tool_sidecar(env_id, manifest, entry))
+                init_containers.append(
+                    self._tool_sidecar(env_id, manifest, entry, kubeconfigs)
+                )
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
@@ -1375,7 +1405,7 @@ class PodComposer:
                 sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
             )
         meta["annotations"] = annotations
-        containers = [self._dev_container(env_id, manifest, profile, name)]
+        containers = [self._dev_container(env_id, manifest, profile, name, kubeconfigs)]
         # The ONE seam every container builder converges on (six of them, four of which never write
         # a ``resources`` key themselves — it rides in from the config/contract raw dict). Zeroing
         # here rather than per-builder means no builder can ship a request-booking container by
@@ -1410,7 +1440,7 @@ class PodComposer:
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
                 "containers": containers,
-                "volumes": self._volumes(env_id, manifest),
+                "volumes": self._volumes(env_id, manifest, kubeconfigs),
             },
         }
 
@@ -1454,7 +1484,12 @@ class PodComposer:
                 )
 
     def _dev_container(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
+        self,
+        env_id: str,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        name: str | None,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
         container["args"] = [WORKER_BINARY]
@@ -1468,7 +1503,7 @@ class PodComposer:
             "periodSeconds": 5,
             "failureThreshold": 60,
         }
-        container["volumeMounts"] = self._dev_mounts(manifest)
+        container["volumeMounts"] = self._dev_mounts(manifest, kubeconfigs)
         return container
 
     def _dev_env(
@@ -1567,7 +1602,9 @@ class PodComposer:
             env.append(self._catalog_ref(env_var, catalog_name))
         return env
 
-    def _dev_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
+    def _dev_mounts(
+        self, manifest: Manifest, kubeconfigs: list[_KubeconfigProjection]
+    ) -> list[dict[str, Any]]:
         # The dev container's base mounts (the two worker-delivery ImageVolumes, env-config, work,
         # the worker-private state dir, the /run/kubecoder emptyDir), then the shared home stack
         # every tool sidecar ALSO mounts (via _home_stack_mounts — the D117 parity seam), then the
@@ -1603,7 +1640,7 @@ class PodComposer:
         ]
         return (
             base
-            + self._home_stack_mounts(manifest)
+            + self._home_stack_mounts(manifest, kubeconfigs)
             + self._shared_runtime_mounts()
             + self._shared_repo_mounts(manifest)
             + self._image_builder_socket_mount(manifest)
@@ -1652,7 +1689,9 @@ class PodComposer:
             for path, slug, _url, _ref in self._normalized_shared_repos(manifest)
         ]
 
-    def _home_stack_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
+    def _home_stack_mounts(
+        self, manifest: Manifest, kubeconfigs: list[_KubeconfigProjection]
+    ) -> list[dict[str, Any]]:
         """The shared home base + its overlay stack, in the exact order the dev container mounts it,
         so BOTH the dev container and every tool/toolchain sidecar consume ONE definition (D117
         parity): the ``home`` base, the per-pod ``.local`` ImageVolume overlay, the per-pod
@@ -1676,9 +1715,9 @@ class PodComposer:
         # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
         # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
         # into it) — projected by reference from the ESO catalog (D085/D031), so extending it to a
-        # tool sidecar is an additive read-only mount, not a new projection. Same projection list as
-        # _volumes, so a mount never lacks its volume.
-        for proj in self._kubeconfig_projections(manifest):
+        # tool sidecar is an additive read-only mount, not a new projection. The SAME list object
+        # _volumes emits volumes from, so a mount never lacks its volume.
+        for proj in kubeconfigs:
             mounts.append(
                 {
                     "name": proj.volume_name,
@@ -1701,7 +1740,9 @@ class PodComposer:
             {"name": RUN_USER_VOLUME, "mountPath": f"/run/user/{uid}"},
         ]
 
-    def _volumes(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
+    def _volumes(
+        self, env_id: str, manifest: Manifest, kubeconfigs: list[_KubeconfigProjection]
+    ) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
         # The env's nested storage root ``<host>/<slug>/envs/<hash>`` — the SAME layout derivation
         # storage provisions, so the pod's hostPaths and the provisioned dirs cannot drift (D122).
@@ -1808,9 +1849,10 @@ class PodComposer:
                 _host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}")
             )
         # Per-file kubeconfig Secret volumes, each selecting exactly its catalog key from the
-        # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031). Same
-        # projection list as _dev_mounts, so a volume never lacks its subPath mount (D085).
-        for proj in self._kubeconfig_projections(manifest):
+        # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031 — which is
+        # why the list is empty for a pod composed against no catalog at all). The SAME list object
+        # _home_stack_mounts mounts from, so a volume never lacks its subPath mount (D085).
+        for proj in kubeconfigs:
             volumes.append(
                 {
                     "name": proj.volume_name,
@@ -2035,7 +2077,11 @@ class PodComposer:
         }
 
     def _sidecar_parity_mounts(
-        self, manifest: Manifest, name: str, shm_size: str | None
+        self,
+        manifest: Manifest,
+        name: str,
+        shm_size: str | None,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> list[dict[str, Any]]:
         """The tool-container parity mount stack every tool/toolchain sidecar carries (D117):
         ``/work``, the ``/run/kubecoder`` worker-scratch emptyDir read-only (slice 119 — the same
@@ -2067,7 +2113,7 @@ class PodComposer:
                 "readOnly": True,
             },
         ]
-        mounts += self._home_stack_mounts(manifest)
+        mounts += self._home_stack_mounts(manifest, kubeconfigs)
         mounts += self._shared_runtime_mounts()
         mounts += self._shared_repo_mounts(manifest)
         if shm_size is not None:
@@ -2117,7 +2163,11 @@ class PodComposer:
         return [*block, *kept]
 
     def _tool_sidecar(
-        self, env_id: str, manifest: Manifest, tool: ManifestTool
+        self,
+        env_id: str,
+        manifest: Manifest,
+        tool: ManifestTool,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
         """A manifest-declared inline tool as a native sidecar (D078): an init container with
         ``restartPolicy: Always`` whose name is the tool name. It now mounts the full tool-container
@@ -2141,7 +2191,9 @@ class PodComposer:
             ),
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
-            "volumeMounts": self._sidecar_parity_mounts(manifest, tool.name, tool.shm_size),
+            "volumeMounts": self._sidecar_parity_mounts(
+                manifest, tool.name, tool.shm_size, kubeconfigs
+            ),
             "env": self._tool_sidecar_env(
                 env_id, tool.name, [{"name": e.name, "value": e.value} for e in tool.env]
             ),
@@ -2151,7 +2203,12 @@ class PodComposer:
         return container
 
     def _toolchain_sidecar(
-        self, env_id: str, manifest: Manifest, name: str, toolchain: ToolchainConfig
+        self,
+        env_id: str,
+        manifest: Manifest,
+        name: str,
+        toolchain: ToolchainConfig,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
         """A selected catalog toolchain as a native sidecar (D115), composed like
         ``_service_sidecar`` (NOT routed through the typed ``_tool_sidecar``): copy the raw
@@ -2173,7 +2230,7 @@ class PodComposer:
         # Keep today's ordering: the raw dict's declared volumeMounts stay PREPENDED to the parity
         # stack (the parity tests compare a name→path map, so order is not load-bearing).
         container["volumeMounts"] = list(container.get("volumeMounts", [])) + (
-            self._sidecar_parity_mounts(manifest, name, toolchain.shm_size)
+            self._sidecar_parity_mounts(manifest, name, toolchain.shm_size, kubeconfigs)
         )
         container["env"] = self._tool_sidecar_env(
             env_id, name, list(container.get("env", []))
@@ -2211,14 +2268,27 @@ class PodComposer:
         effective_prd = cap.kube_prd_write if cap.kube_prd_write is not None else access.prd_write
         return effective_dev, effective_prd
 
-    def _kubeconfig_projections(self, manifest: Manifest) -> list[_KubeconfigProjection]:
-        """The kubeconfig files to project for this env: the base ``config`` always, plus a
-        write file per effective grant. _volumes and _dev_mounts iterate THIS one list so a
-        volume always has its matching subPath mount and vice-versa (D085).
+    def _kubeconfig_projections(
+        self, manifest: Manifest, catalog_names: frozenset[str]
+    ) -> list[_KubeconfigProjection]:
+        """The kubeconfig files to project for this env: the base ``config``, plus a write file per
+        effective grant — each one **only if the composition's catalog-name set offers its key**.
+        Resolved ONCE per compose and handed to the volume and mount builders, so a volume always
+        has its matching subPath mount and vice-versa (D085).
 
         Each lands inside the per-pod ``KUBE_OVERLAY_DIRNAME`` emptyDir the home stack mounts
         first, so the dir's file set equals the projected set on every start — the file for an
-        ungranted cluster is absent, not a zero-byte stub."""
+        ungranted cluster is absent, not a zero-byte stub.
+
+        The catalog-key gate is what makes the RECOVERY floor composable (slice 151, R3): these
+        volumes are plain non-``optional`` Secret volumes selecting a key out of the ESO catalog
+        Secret, and an unreadable catalog is one of the faults that routes an env INTO recovery — so
+        a floor that projected them would be created and then held in ``ContainerCreating`` forever
+        by the kubelet's failed mount, in exactly the case the floor exists for.
+        :meth:`compose_recovery` composes against an empty set and mounts no kubeconfig at all.
+        For the two live resolutions (:meth:`catalog_names`, at the bring-up and sync seams) the set
+        always contains :data:`REQUIRED_CATALOG_KEYS` — a catalog missing one raises rather than
+        answering — so the gate changes nothing there."""
         home = self._config.storage.home_path
         kube = f"{home}/{KUBE_OVERLAY_DIRNAME}"
         projections = [
@@ -2248,7 +2318,7 @@ class PodComposer:
                     volume_name=KUBECONFIG_PRD_WRITE_KEY,
                 )
             )
-        return projections
+        return [proj for proj in projections if proj.catalog_key in catalog_names]
 
     def _meta(self, name: str, env_id: str) -> dict[str, Any]:
         return {"name": name, "namespace": self._namespace, "labels": env_labels(env_id)}

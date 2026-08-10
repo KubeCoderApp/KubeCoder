@@ -1963,7 +1963,9 @@ def test_a_stopped_recovery_env_is_still_in_recovery(
 ) -> None:
     # THE DURABILITY, projected. Unlike the live warnings this entry takes no `running` gate: the
     # mode is stored state, so an env with no pod at all is still in recovery and still owes the
-    # operator the reason — which is why the prose claims no running pod.
+    # operator the reason — which is why the prose claims no running pod. Pinned whole rather than
+    # keyword-checked: only the full sentence shows whether it still reads true for a STOPPED env,
+    # and a keyword check passes over the drift that matters ("runs" vs "running").
     env_id = "e-recovery-stopped"
     _write_recovery_env(metadata_store, env_id, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
@@ -1975,7 +1977,12 @@ def test_a_stopped_recovery_env_is_still_in_recovery(
     assert [(i.severity, i.title) for i in env.issues] == [
         (IssueSeverity.error, store_module._RECOVERY_MODE_TITLE)
     ]
-    assert "running" not in _recovery_error(env).detail
+    assert _recovery_error(env).detail == (
+        "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
+        "pod with the repository checkout, and none of the environment's own services, ports or "
+        f"tools: {_REFUSAL}. Fix .kubecoder/config.yaml, then sync the environment with a restart "
+        "(or start it again) to return to normal mode."
+    )
 
 
 def test_the_two_broken_manifest_populations_read_differently(

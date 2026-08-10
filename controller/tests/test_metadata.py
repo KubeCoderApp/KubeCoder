@@ -471,6 +471,39 @@ def test_a_record_written_before_the_mode_existed_reads_as_normal(tmp_path: Path
     assert "manifestRefusal" not in path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "half", [{"mode": "recovery"}, {"recoveryRefusal": "manifest is not valid YAML"}]
+)
+def test_a_record_carrying_half_the_mode_does_not_validate(
+    tmp_path: Path, half: dict[str, str]
+) -> None:
+    # The pair is ONE fact with ONE writer, and the projection reads the refusal off a `recovery`
+    # record unguarded — so half a pair is a corrupt record, not a state to render. It is repaired
+    # like any other one rather than putting the literal `None` in front of the operator as the
+    # reason their environment was refused.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-1",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T12:00:00Z",
+                "opSetAt": "2026-07-01T12:00:00Z",
+                **half,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    repaired = store.read("e-1")
+
+    assert repaired.has_error  # the poison-record repair, not a tolerated half-state
+    assert repaired.mode is EnvMode.normal and repaired.recovery_refusal is None
+
+
 def test_the_marker_round_trips_camelcase_on_disk(tmp_path: Path) -> None:
     # It is a durable field like its siblings: camelCase on disk, read back as a datetime.
     store = MetadataStore(tmp_path)

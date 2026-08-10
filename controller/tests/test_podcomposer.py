@@ -4982,14 +4982,21 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     # R4: no GitHub grant in recovery, whatever the deployment default says. VS Code forwards the
     # dev's own credentials, and the mounted grant returns with the normal env.
     assert "GH_TOKEN" not in env
+    # …and no kubeconfig either: every one of them is a non-optional Secret volume selecting a key
+    # out of the ESO catalog Secret, and the worker is told the same (D085), so the floor advertises
+    # no cluster access it does not carry.
+    assert "kubeconfig" not in vols
+    assert [m for m in mounts if m.startswith("kubeconfig")] == []
+    worker_env = json.loads(composed.config_map["data"]["env.json"])
+    assert worker_env["kubeDevWrite"] is False
+    assert worker_env["kubePrdWrite"] is False
     # the env's own declarations reach nothing: no service/tool sidecars, no Service, no ports
     assert composed.service is None
     assert composed.front_services == []
     assert "svc-postgres" not in vols
     assert composed.issues == []  # nothing to degrade — the floor names nothing catalog-backed
 
-    tunnel = json.loads(composed.config_map["data"]["env.json"])["codeTunnel"]
-    assert tunnel["tunnelName"] == short_tunnel_name(ENV_ID)
+    assert worker_env["codeTunnel"]["tunnelName"] == short_tunnel_name(ENV_ID)
 
 
 def test_the_recovery_pod_carries_the_envs_identity_but_no_configuration() -> None:
@@ -5006,13 +5013,19 @@ def test_the_recovery_pod_carries_the_envs_identity_but_no_configuration() -> No
     assert worker_env["repoDirs"] == ["DesignAssistant"]
 
 
-def test_the_recovery_pod_is_identical_with_an_unusable_catalog() -> None:
+def test_the_recovery_pod_names_no_catalog_key_and_is_the_same_pod_without_one() -> None:
     # Catalog-independence is load-bearing, not incidental: an unreadable catalog Secret is one of
     # the faults that ROUTES here, so a floor that needed the catalog would be unavailable in the
     # very case it exists for. `compose_recovery` never resolves it, and the pod is the same pod.
+    #
+    # Equality alone cannot see that, though: two identically UNSTARTABLE pods are equal too. What
+    # decides it is that neither names the catalog Secret at all — its volumes are non-optional, so
+    # a floor referencing it would be created and then held in ContainerCreating by the kubelet
+    # exactly when ESO has not materialised the Secret, which is the fault that sent the env here.
     readable = _compose_recovery()
     unreadable = _compose_recovery(catalog=fake_secret_catalog(None))
 
+    assert CATALOG_SECRET_NAME not in json.dumps(readable.pod)
     assert unreadable.pod == readable.pod
     assert unreadable.config_map == readable.config_map
 

@@ -297,6 +297,21 @@ class EnvMetadata(BaseModel):
             object.__setattr__(self, "op_set_at", self.created_at)
         return self
 
+    @model_validator(mode="after")
+    def _mode_carries_its_refusal(self) -> EnvMetadata:
+        # The mode and the refusal are ONE fact, written by ONE call (``set_mode``), so a record
+        # carrying half of it is corrupt rather than a state the controller can render: the
+        # projection reads the refusal straight off a ``recovery`` record and would otherwise put
+        # the literal ``None`` in front of the operator as the reason their environment was refused.
+        # A record that fails this is repaired like any other malformed one (``read``).
+        if (self.mode is EnvMode.recovery) != (self.recovery_refusal is not None):
+            raise ValueError(
+                "metadata.json: 'mode' and 'recoveryRefusal' are written together — "
+                f"got mode={self.mode.value} with "
+                f"recoveryRefusal={'set' if self.recovery_refusal is not None else 'unset'}"
+            )
+        return self
+
 
 class MetadataStore:
     """Reads/writes per-env ``metadata.json`` and the recents MRU on the mounted ZFS share.
