@@ -1775,6 +1775,96 @@ def test_the_manifest_warning_sits_after_stored_warnings(
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 
 
+# --- the default-manifest error (slice 128, R1) ----------------------------------------
+# An env whose own `.kubecoder/config.yaml` the controller REFUSED comes up on the DEFAULT manifest
+# instead of not at all, and `EnvMetadata.manifest_refusal` — stamped by the bring-up that degraded
+# — is what the projection reads to say so. It is the only signal that can: the file itself answers
+# nothing, because a manifest refused by a validator or by `compose` parses perfectly on the read.
+_REFUSAL = "manifest failed validation: tools[0].name: 'dev' is reserved"
+
+
+def _manifest_error(env: Any) -> EnvIssue | None:
+    return next(
+        (i for i in env.issues if i.title == store_module._DEGRADED_MANIFEST_TITLE), None
+    )
+
+
+def test_a_running_env_on_the_default_manifest_errors_and_names_the_refusal(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The projection half of R1. The entry is an `error` — what the operator declared is not
+    # running — carrying the refusal verbatim, and it is LIVE: `has_error` stays False, so the env
+    # derives `running` rather than `error` and the pod is not disowned by its own card.
+    env_id = "e-default-manifest"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert not metadata_store.read(env_id).has_error
+    error = _manifest_error(env)
+    assert error is not None
+    assert error.severity == IssueSeverity.error
+    assert error.time is None  # live re-derived, so no timestamp
+    assert _REFUSAL in error.detail  # the message itself, not a fixed prose stand-in
+    assert ".kubecoder/config.yaml" in error.detail  # names the file to fix
+    # SAMPLE_MANIFEST parses perfectly and declares a ref, services and ports — NONE of which the
+    # pod was built from, so the card describes the default composition it actually has.
+    assert env.services == []
+    assert env.ports == []
+    assert env.ref is None
+
+
+def test_the_default_manifest_error_is_gated_on_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE RUNNING GATE, the same one the warning takes: the marker is stamped mid-attempt, so an env
+    # whose pod is not up yet would carry an entry whose "is running on the default configuration"
+    # prose is not yet true. It also keeps the entry out of `provisioning`/`stopped` cards entirely.
+    env_id = "e-default-manifest-provisioning"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.provisioning  # no pod yet
+    assert env.issues == []
+
+
+def test_the_two_broken_manifest_populations_read_differently(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The ruling this slice turns on. Same broken file on disk, two populations: the env RUNNING ON
+    # DEFAULTS is degraded and gets the `error`, while the env composed from a good manifest that
+    # was broken afterwards is not degraded and keeps slice 110's `warning` (D165's demarcation
+    # unchanged). Each gets exactly one entry — never both.
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    for env_id in ("e-pop-degraded", "e-pop-broken-since"):
+        write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
+        cache.set_pod(
+            env_id,
+            LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID),
+        )
+    metadata_store.set_manifest_refusal("e-pop-degraded", _REFUSAL)
+
+    degraded = store.get("e-pop-degraded")
+    broken_since = store.get("e-pop-broken-since")
+
+    assert [(i.severity, i.title) for i in degraded.issues] == [
+        (IssueSeverity.error, store_module._DEGRADED_MANIFEST_TITLE)
+    ]
+    assert [(i.severity, i.title) for i in broken_since.issues] == [
+        (IssueSeverity.warning, store_module._BROKEN_MANIFEST_TITLE)
+    ]
+
+
 # --- the stale-worker warning (slice 110, D156) ----------------------------------------
 # A running env whose live pod was composed by a PREVIOUS deployment carries an outdated worker
 # against a controller that has no backwards compatibility for it (upgrade-roll.md). The projection

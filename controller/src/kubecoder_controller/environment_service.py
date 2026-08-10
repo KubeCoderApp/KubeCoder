@@ -7,7 +7,8 @@ drives convergence to ``running`` and the event reconciler emits the terminal ev
 
 - **create** — validate (namespace whitelist → admission gate), write ``metadata.json``
   (op=create), schedule bring-up. Bring-up clones the repos (D045), drops in a default
-  manifest if absent (D060), composes the per-env objects (PodComposer) and applies them.
+  manifest if absent (D060) — and composes on that default when the repo's own manifest is
+  REFUSED, rather than leaving the env dead (slice 128) — then applies the per-env objects.
 - **start** — re-check admission, recompose + recreate the pod (Claude ``--resume``). Reuses the
   same bring-up, which **reuses** the env's existing control + self-action tokens against a present
   Secret (minting fresh only on a first create — D128) and a present checkout that is never pulled
@@ -59,6 +60,7 @@ from .gitclient import GitClient, github_repo_url, repo_slug
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
+    build_default_manifest,
     ensure_manifest,
     manifest_path,
     repo_checkout_dir,
@@ -68,6 +70,7 @@ from .metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 from .podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CatalogUnavailable,
+    ComposedEnv,
     PodComposer,
     persistent_overlay_dirs,
     unresolvable_service_secrets,
@@ -368,45 +371,72 @@ class EnvironmentService:
                 primary_dest = repo_checkout_dir(work_root, repo)
                 cloned = self._git.clone_if_absent(github_repo_url(repo), primary_dest)
 
-                manifest = ensure_manifest(
-                    manifest_path(primary_dest), repo, self._config.default_manifest
-                )
-                # The default branch may carry only a redirection (`ref: <branch>`): on a *fresh*
-                # clone, switch to that branch and re-read the real manifest from it (D027). Only on
-                # a fresh clone — a re-bring-up leaves the operator's in-flight checkout alone
-                # (D045).
-                if cloned and manifest.ref:
-                    self._git.checkout(primary_dest, manifest.ref)
+                # The catalog resolution is NOT a manifest check: it fails the attempt when the
+                # catalog Secret cannot be read at all, or omits one of the controller's own
+                # enumerated keys. Both are deployment/ESO faults, so they raise CatalogUnavailable,
+                # NOT ManifestInvalid — the operator's manifest is fine and must not be titled as
+                # though it were at fault, and unlike a refused manifest there is nothing to carry
+                # on with. Caught below. It runs HERE, ahead of the manifest region and of
+                # ensure_env, so a deployment fault fails loudly instead of being masked by the
+                # degrade below; the manifest's OWN catalog-backed names are no longer checked at
+                # this seam at all, because an unknown one no longer refuses anything — compose()
+                # degrades around it and records a warning. The key set it yields is this attempt's
+                # ONLY resolution: it decides the service subfolders below AND is handed to
+                # compose(), which does not read the catalog itself — a second read could answer
+                # differently across the slow region between them (ESO rewrites the Secret
+                # asynchronously) and leave a composed sidecar whose data directory was never
+                # provisioned.
+                catalog_names = self._composer.catalog_names()
+
+                # R1 (slice 128): a `.kubecoder/config.yaml` the controller will not start on no
+                # longer bricks bring-up. Every ManifestInvalid this attempt can raise — the read
+                # here, the three pre-provision validators, and compose() further down — brings the
+                # env up on the DEFAULT manifest instead of leaving it in `error` with no pod, and
+                # `refusal` carries the message onto the metadata marker once the pod exists. The
+                # operator's file is never rewritten (ensure_manifest writes only when it is
+                # ABSENT): that file is the one they are about to fix, which is the point of R1.
+                #
+                # No guard is defeated by degrading. The default manifest declares no overlays, no
+                # shared repos, no extra repos, no services, no tools and no ports, so a refused
+                # declaration is IGNORED, never admitted — nothing refused is provisioned, cloned,
+                # overmounted or composed.
+                refusal: str | None = None
+                try:
                     manifest = ensure_manifest(
                         manifest_path(primary_dest), repo, self._config.default_manifest
                     )
-                # cwd is optional in the manifest (a redirection file omits it); default it to the
-                # repo's own directory name — where Claude launches in the common case (D041).
-                if manifest.cwd is None:
-                    manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
+                    # The default branch may carry only a redirection (`ref: <branch>`): on a
+                    # *fresh* clone, switch to that branch and re-read the real manifest from it
+                    # (D027). Only on a fresh clone — a re-bring-up leaves the operator's in-flight
+                    # checkout alone (D045).
+                    if cloned and manifest.ref:
+                        self._git.checkout(primary_dest, manifest.ref)
+                        manifest = ensure_manifest(
+                            manifest_path(primary_dest), repo, self._config.default_manifest
+                        )
+                    # cwd is optional in the manifest (a redirection file omits it); default it to
+                    # the repo's own directory name — where Claude launches in the common case
+                    # (D041).
+                    if manifest.cwd is None:
+                        manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
-                # Validate the manifest BEFORE provisioning, so a rejected manifest raises
-                # ManifestInvalid (→ environment.error) without ever mkdir'ing a stray dir or
-                # cloning anything (D096/D115/D122). Both validators are pure; compose() re-runs
-                # them, which is why the create path can afford to call them twice.
-                #
-                # The catalog resolution comes first and is NOT a manifest check: it fails the
-                # attempt when the catalog Secret cannot be read at all, or omits one of the
-                # controller's own enumerated keys. Both are deployment/ESO faults, so they raise
-                # CatalogUnavailable, NOT ManifestInvalid — the operator's manifest is fine and must
-                # not be titled as though it were at fault. Caught below. It runs HERE, ahead of
-                # ensure_env, for the same before-provisioning reason as the validators; the
-                # manifest's OWN catalog-backed names are no longer checked at this seam at all,
-                # because an unknown one no longer refuses anything — compose() degrades around it
-                # and records a warning. The key set it yields is this attempt's ONLY resolution:
-                # it decides the service subfolders below AND is handed to compose(), which does not
-                # read the catalog itself — a second read could answer differently across the slow
-                # region between them (ESO rewrites the Secret asynchronously) and leave a composed
-                # sidecar whose data directory was never provisioned.
-                catalog_names = self._composer.catalog_names()
-                validate_home_overlays(manifest, self._config)
-                validate_shared_repos(manifest, self._config)
-                validate_primary_repo_path(manifest, repo)
+                    # Validate the manifest BEFORE provisioning, so a rejected manifest degrades
+                    # here without ever mkdir'ing a stray dir or cloning anything (D096/D115/D122).
+                    # All three validators are pure; compose() re-runs them, which is why the create
+                    # path can afford to call them twice.
+                    validate_home_overlays(manifest, self._config)
+                    validate_shared_repos(manifest, self._config)
+                    validate_primary_repo_path(manifest, repo)
+                except ManifestInvalid as exc:
+                    refusal = str(exc)
+                    logger.warning(
+                        "env %s: .kubecoder/config.yaml refused (%s); bringing the env up on the "
+                        "default manifest",
+                        env_id,
+                        exc,
+                    )
+                    manifest = build_default_manifest(repo, self._config.default_manifest)
+
                 # The authoritative state/ reconcile: the last ensure_env before the pod, so its
                 # chown outcome is the one that decides whether the worker inherits a writable
                 # state/ (slice 110 T3). A False here stores a warning below.
@@ -460,14 +490,14 @@ class EnvironmentService:
                 # read it fresh here. The record exists by bring-up time (written before any
                 # bring-up).
                 meta = self._meta.read(env_id)
-                composed = self._composer.compose(
+                composed, refusal = self._compose_or_default(
                     env_id,
                     repo,
                     manifest,
-                    control_token,
-                    self_action_token,
+                    (control_token, self_action_token),
                     meta.name if meta else None,
-                    catalog_names=catalog_names,
+                    catalog_names,
+                    refusal,
                 )
                 # THE RECORDING SEAM. Composition decides what to drop or substitute for an unknown
                 # catalog-backed name; those decisions become entries on THIS attempt's issue list,
@@ -508,6 +538,14 @@ class EnvironmentService:
                     self._k8s.delete_pod(naming.pod_name(env_id))
                     return
 
+                # R1's marker, stamped only now that the pod it describes exists: this env is
+                # running on the DEFAULT manifest, and the refusal is what the projection puts on
+                # the operator's card as an `error` (store._assemble_issues). Deliberately not a
+                # stored issue — a stored error makes `has_error` true and the env would derive
+                # `error` with a healthy pod under it, which is the outcome R1 exists to end.
+                if refusal is not None:
+                    self._meta.set_manifest_refusal(env_id, refusal)
+
                 # Converge the per-port HTTPS-offload front Services to exactly the env's currently-
                 # offloaded ports (slice 026, D086). UNCONDITIONAL — outside the service-not-None
                 # block above — so a port-less env (composed.service is None, front_services == [])
@@ -518,24 +556,80 @@ class EnvironmentService:
                 self._clear_error_on_success(env_id)
                 logger.info("env %s composed and applied", env_id)
             except CatalogUnavailable as exc:
-                # A THIRD arm, deliberately, rather than folding into either neighbour: the
-                # manifest arm below hardcodes the title ".kubecoder/config.yaml is invalid",
-                # which would send the operator to fix a file that is fine, and the catch-all's
-                # "environment bring-up failed" names nothing they can act on. This is a
+                # Its own arm, deliberately, rather than folding into the catch-all, whose
+                # "environment bring-up failed" names nothing the operator can act on. This is a
                 # deployment/ESO fault and the title says so — the SAME title the sync seam's
-                # 503 carries, taken from one constant so the two cannot drift.
+                # 503 carries, taken from one constant so the two cannot drift. It is also the one
+                # manifest-adjacent fault that still FAILS the attempt: a refused manifest degrades
+                # (R1), an unreadable catalog leaves nothing to compose with.
                 logger.warning("env %s: %s", env_id, exc)
                 self._record_attempt_error(env_id, generation, CATALOG_UNAVAILABLE_TITLE, str(exc))
-            except ManifestInvalid as exc:
-                logger.warning("env %s has an invalid manifest: %s", env_id, exc)
-                self._record_attempt_error(
-                    env_id, generation, ".kubecoder/config.yaml is invalid", str(exc)
-                )
             except Exception:  # noqa: BLE001 — any bring-up failure → recorded error state
                 logger.exception("env %s bring-up failed", env_id)
                 # Title only: what this arm catches is an httpx/k8s repr, which the log above holds
-                # and the wire must not (#268). The two curated arms keep their details.
+                # and the wire must not (#268). The curated catalog arm keeps its detail.
                 self._record_attempt_error(env_id, generation, "environment bring-up failed", None)
+
+    def _compose_or_default(
+        self,
+        env_id: str,
+        repo: str,
+        manifest: Manifest,
+        tokens: tuple[str, str],
+        name: str | None,
+        catalog_names: frozenset[str],
+        refusal: str | None,
+    ) -> tuple[ComposedEnv, str | None]:
+        """Compose the env's objects, falling back to the DEFAULT manifest when ``compose`` refuses
+        this one (slice 128 R1). Returns the composition and the refusal behind it, ``None`` when
+        the env composed from the manifest it was handed.
+
+        ``compose``'s own refusals — a container name colliding with a reserved one, a Service port
+        name that collides only after the tcp/udp split — are the half of R1's fault class that
+        cannot be caught before provisioning: they are reachable only with the clones already on
+        disk. Recomposing IS the whole degrade, because the default manifest needs none of what was
+        provisioned for the refused one.
+
+        ``refusal`` is what the manifest region already had to say: non-None means ``manifest`` is
+        already the default, so there is nothing further to degrade to and a refusal here is a
+        controller-configuration fault rather than the operator's — it fails the attempt like any
+        other bring-up exception."""
+        control_token, self_action_token = tokens
+        if refusal is None:
+            try:
+                return (
+                    self._composer.compose(
+                        env_id,
+                        repo,
+                        manifest,
+                        control_token,
+                        self_action_token,
+                        name,
+                        catalog_names=catalog_names,
+                    ),
+                    None,
+                )
+            except ManifestInvalid as exc:
+                refusal = str(exc)
+                logger.warning(
+                    "env %s: .kubecoder/config.yaml refused by composition (%s); bringing the env "
+                    "up on the default manifest",
+                    env_id,
+                    exc,
+                )
+                manifest = build_default_manifest(repo, self._config.default_manifest)
+        return (
+            self._composer.compose(
+                env_id,
+                repo,
+                manifest,
+                control_token,
+                self_action_token,
+                name,
+                catalog_names=catalog_names,
+            ),
+            refusal,
+        )
 
     def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
         """The env's (control token, self-action token) for compose — **reused** from a present

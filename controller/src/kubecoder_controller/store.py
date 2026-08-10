@@ -242,6 +242,32 @@ _BROKEN_MANIFEST_DETAIL = (
     "The environment is running with no services or ports because its .kubecoder/config.yaml is "
     "invalid. Fix the file to restore them."
 )
+# The default-manifest error (slice 128, R1): an env whose own `.kubecoder/config.yaml` the
+# controller REFUSED came up on the DEFAULT manifest rather than not at all, and this entry is the
+# only thing that says so. `error`, unlike the warning above, and the two are mutually exclusive by
+# construction (`_load_manifest` answers `manifest_invalid=False` for a marked env): this pod is not
+# running what the operator declared, and only they can fix that — D165's demarcation is untouched,
+# because the env that keeps the warning is running the manifest it was composed from and is not
+# degraded. LIVE, not stored: a stored error would make `has_error` true and the env would derive
+# `error` instead of `running` (status.derive_status).
+_DEGRADED_MANIFEST_TITLE = "The environment started on the default configuration"
+
+
+def _degraded_manifest_detail(refusal: str) -> str:
+    """The default-manifest error's prose, carrying the controller's REFUSAL verbatim.
+
+    The refusal — the YAML parse error, pydantic's per-field messages, or a composition refusal —
+    is what names the offending key, so it belongs on the entry the operator reads (VS Code renders
+    the channel) rather than in the controller's log alone. Only a **full** sync applies the fixed
+    file: the running pod was composed on defaults, so restoring the manifest moves the composition
+    fingerprint and a safe-sync refuses with `409 restart-required`."""
+    return (
+        "The environment is running on the default configuration — none of its own services, "
+        f"ports or tools — because .kubecoder/config.yaml was refused: {refusal}. Fix the file, "
+        "then sync the environment with a restart to apply it."
+    )
+
+
 # The stale-worker warning (slice 110): a running env whose live pod was composed by a DIFFERENT
 # KubeCoder deployment than this controller (D156) — its `deployment_id` stamp differs from
 # `Settings.deployment_id`. The upgrade roll recreates every running env's pod under the current
@@ -287,6 +313,15 @@ def _assemble_issues(
     entry. It is re-derived every read like family 2 (the manifest is re-read every projection,
     D045), so fixing the file clears it on the next read.
 
+    A **default-manifest error** joins them on a **running** env whose pod was composed from the
+    default manifest because the controller refused the env's own (``meta.manifest_refusal`` —
+    slice 128, R1). An ``error`` on a running env by the operator's ruling: the pod is up, but
+    nothing they declared is in effect and only they can restore it. It replaces the
+    broken-manifest warning for that population rather than joining it — ``_load_manifest`` reports
+    such an env as not-invalid, because the file it reads describes a composition that was never
+    applied — and it is deliberately live: stored, it would make ``has_error`` true and derive
+    ``error`` for an environment that is running.
+
     A **stale-worker warning** joins them on a **running** env whose live pod carries a
     ``deployment_id`` other than this controller's ``deployment_id`` (D156, slice 110) — including a
     ``None`` (pre-stamp) pod, which is not this controller's id either and is stale for the same
@@ -296,10 +331,11 @@ def _assemble_issues(
     current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
     Ready and its "still running…" prose is true.
 
-    The **error producer** rides in family 2's shape — the one live producer that files an
-    ``error``: when the env derives ``error`` and nothing recorded it, it files the explaining
-    entry, branching on which live shape fired (a Failed-phase corpse vs a wedged-Pending pod —
-    slice 110).
+    The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
+    recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
+    corpse vs a wedged-Pending pod — slice 110). It and the default-manifest error above are the
+    only live producers that file an ``error``, and their gates (``error`` vs ``running``) make
+    them mutually exclusive.
 
     **Ordering (CT-34): every error precedes every warning**, so the operator reads the fatal thing
     first. Within a severity the order is source order — stored entries in append order, then the
@@ -351,6 +387,22 @@ def _assemble_issues(
                     detail=_FAILED_POD_DETAIL_NAMED if named_cause else _FAILED_POD_DETAIL,
                 )
             )
+
+    # THE DEFAULT-MANIFEST ERROR (slice 128 R1). The env is RUNNING on a pod composed from the
+    # default manifest because the controller refused its own (`meta.manifest_refusal` — stamped by
+    # the bring-up that degraded, cleared by the next op), so the operator's declarations are NOT in
+    # effect and the entry carries the refusal that explains why. Gated on `running` like the two
+    # warnings below, so its prose stays true; an env still provisioning carries none.
+    #
+    # It cannot double up with the error producer above: that one is gated on `status is error`.
+    if meta.manifest_refusal is not None and status is EnvStatus.running:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.error,
+                title=_DEGRADED_MANIFEST_TITLE,
+                detail=_degraded_manifest_detail(meta.manifest_refusal),
+            )
+        )
 
     # The broken-manifest warning, first among the live warnings. Gated on `running`:
     # `_load_manifest` is pod-state-agnostic (it reads `work/`, which survives a stop, D099), so a
@@ -647,7 +699,16 @@ class EnvironmentStore:
         (``ManifestInvalid``) project a ``None`` manifest and degrade the env; the second element is
         how the projection tells them apart. A ``(None, True)`` result is precisely "present but
         invalid" — the running-env case the issue channel surfaces as a warning — distinct from
-        ``(None, False)`` "absent (default)", which stays quiet."""
+        ``(None, False)`` "absent (default)", which stays quiet.
+
+        An env whose pod was composed from the DEFAULT manifest (``meta.manifest_refusal``, slice
+        128) is answered ``(None, False)`` **without reading the file at all**: its declarations
+        were never applied, so projecting them would describe a pod that does not exist, and the
+        file is no evidence either way — a manifest refused by a validator or by ``compose`` parses
+        perfectly here. The warning is suppressed with it: that env's entry is the ``error``
+        ``_assemble_issues`` derives from the marker, and the two must not both fire."""
+        if meta.manifest_refusal is not None:
+            return None, False
         work_root = self._meta.env_dir(env_id) / "work"
         path = manifest_path(repo_checkout_dir(work_root, meta.repo))
         try:

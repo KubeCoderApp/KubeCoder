@@ -436,10 +436,11 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     (the sync path composes a candidate but never provisions) AND from ``_bring_up`` *before*
     ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
-    :class:`ManifestInvalid`, surfacing as sync ``422`` / create ``environment.error`` like the
-    other admission guards. A selector naming no catalog toolchain is dropped before it gets here
-    (``_catalog_tools``), so a toolchain the pod never receives cannot refuse the environment on the
-    strength of an overlay it never contributes. The contract layer already
+    :class:`ManifestInvalid`, surfacing as sync ``422`` / a create that degrades to the default
+    manifest (slice 128) like the other admission guards. A selector naming no catalog toolchain is
+    dropped before it gets here (``_catalog_tools``), so a toolchain the pod never receives cannot
+    refuse the environment on the strength of an overlay it never contributes. The contract layer
+    already
     rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
     operator-authored config but the same derived-name + DNS-1123 checks apply so a typo surfaces
     cleanly rather than as an invalid pod.
@@ -502,8 +503,9 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     """Reject a shared-repo set the controller can't realize (CT-03), a free-standing admission
     guard mirroring :func:`validate_home_overlays`: run inside ``_pod`` (the sync path composes a
     candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
-    anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / create
-    ``environment.error`` like the other admission guards. ``config`` is accepted for signature
+    anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / a
+    create that degrades to the default manifest (slice 128) like the other admission guards.
+    ``config`` is accepted for signature
     parity with the other guards (both are called at the same two seams); the checks need only the
     urls.
 
@@ -588,8 +590,9 @@ class CatalogUnavailable(Exception):
 
     Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
     must not reach the ``validation_error`` / ``.kubecoder/config.yaml is invalid`` mapping that
-    exception carries at either seam; it is an upstream dependency failure, which is why the sync
-    seam answers ``503`` rather than ``422``.
+    exception carries on sync, nor the default-manifest degrade it triggers at bring-up — an
+    unreadable catalog leaves nothing to compose with, default manifest or not. It is an upstream
+    dependency failure, which is why the sync seam answers ``503`` rather than ``422``.
 
     Kept strictly separate from "the catalog read fine but a manifest names a key it lacks", which
     stays a ``ManifestInvalid``. Collapsing an unreadable catalog into an empty admissible set would

@@ -4,9 +4,9 @@ The manifest is the source of truth for an environment's *shape* (D045): it is r
 **full** working checkout on the ZFS share (there is no shallow create-time peek — the env is
 built off the clone regardless, so there is nothing to pre-check). When it is absent the
 controller drops a default one in via :func:`ensure_manifest` (D060), so a *missing* config is
-never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; during
-bring-up the controller surfaces that asynchronously as ``environment.error`` (no synchronous
-``422 validation-error`` on create any more).
+never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; at bring-up
+that no longer stops the environment (slice 128) — it comes up on the default manifest with the
+refusal on its issues channel — while on sync it is a ``422 validation-error``.
 """
 
 from __future__ import annotations
@@ -30,13 +30,15 @@ class ManifestNotFound(Exception):
 
 
 class ManifestInvalid(Exception):
-    """The manifest is present but malformed/invalid → ``422 validation-error``.
+    """The manifest is present but malformed/invalid — a ``422 validation-error`` on sync, and a
+    degrade to the default manifest at bring-up (slice 128).
 
     The **message** names each problem and where it sits, because ``str(exc)`` is what both
-    seams pass as the problem ``detail`` (the only part an operator ever sees): sync raises
-    ``ProblemException(422, …, detail=str(exc))`` and bring-up records the same string on the
-    env's error state. ``errors`` carries the same problems structurally (pydantic's error list
-    shape) for a caller that wants them field-by-field."""
+    seams put in front of the operator (the only part they ever see): sync raises
+    ``ProblemException(422, …, detail=str(exc))`` and bring-up stamps the same string on
+    ``EnvMetadata.manifest_refusal``, which the projection renders as the env's ``error`` entry.
+    ``errors`` carries the same problems structurally (pydantic's error list shape) for a caller
+    that wants them field-by-field."""
 
     def __init__(self, message: str, errors: list[dict[str, object]] | None = None) -> None:
         super().__init__(message)
@@ -139,7 +141,8 @@ def build_default_manifest(repo: str, default: DefaultManifestConfig) -> Manifes
 def ensure_manifest(path: Path, repo: str, default: DefaultManifestConfig) -> Manifest:
     """Read the on-disk manifest, or — when absent — **drop a default one in** and return it
     (option 3: onboarding without a hand-authored manifest, never an error). A present but
-    malformed manifest still raises :class:`ManifestInvalid` (→ 422 validation-error)."""
+    malformed manifest still raises :class:`ManifestInvalid`, and is deliberately **not**
+    overwritten by the default: the operator needs that file intact to fix (slice 128)."""
     if path.is_file():
         return read_manifest(path)
     manifest = build_default_manifest(repo, default)

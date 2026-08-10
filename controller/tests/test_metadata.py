@@ -411,6 +411,21 @@ def test_set_op_clears_the_marker_for_every_op(tmp_path: Path, op: EnvOp) -> Non
     assert store.read("e-1").pod_alive_at is None
 
 
+@pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
+def test_set_op_clears_the_default_manifest_marker(tmp_path: Path, op: EnvOp) -> None:
+    # Slice 128: the marker means "the pod composed under the CURRENT op runs on the default
+    # manifest", so a new op invalidates it exactly as it does its two siblings — and `set_op` is
+    # its only clearer, which is what makes the next bring-up re-derive it from the file as it
+    # stands. It round-trips camelCase on disk like every other durable field.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_manifest_refusal("e-1", "manifest is not valid YAML")
+
+    assert '"manifestRefusal"' in store.metadata_path("e-1").read_text(encoding="utf-8")
+    assert store.set_op("e-1", op).manifest_refusal is None
+    assert store.read("e-1").manifest_refusal is None  # …and durably so
+
+
 def test_the_marker_round_trips_camelcase_on_disk(tmp_path: Path) -> None:
     # It is a durable field like its siblings: camelCase on disk, read back as a datetime.
     store = MetadataStore(tmp_path)
