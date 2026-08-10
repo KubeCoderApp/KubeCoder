@@ -1,6 +1,7 @@
 package sessioncli
 
 import (
+	"image/color"
 	"testing"
 
 	"charm.land/lipgloss/v2"
@@ -22,18 +23,33 @@ func TestSelectedTabFollowsTheAccentPalette(t *testing.T) {
 	}
 }
 
-// R3: the accent is LIGHT/DARK ADAPTIVE — a light terminal and a dark one render the accent and the
-// muted colour differently. Lipgloss carries no adaptive colour type, so nothing but this assertion
-// stands between the palette and a fixed colour that reads on only one of the two.
-func TestPaletteDiffersByTerminalBackground(t *testing.T) {
+// R3: the accent and the muted colour are LIGHT/DARK ADAPTIVE, and they are ORIENTED — the colour a
+// LIGHT terminal gets is the darker half of its pair, because that is the half that reads on white.
+// Lipgloss carries no adaptive colour type: v2 binds a pair to its background by ARGUMENT ORDER, so a
+// transposition compiles and renders, and inequality alone would not see it.
+func TestPaletteOrientsToTheTerminalBackground(t *testing.T) {
 	light, dark := newStyleSet(false), newStyleSet(true)
 
-	if got, other := light.selectedTitle.GetForeground(), dark.selectedTitle.GetForeground(); got == other {
-		t.Errorf("accent = %v on both backgrounds, want a light/dark pair (a fixed colour is what R3 retires)", got)
+	for _, pair := range []struct {
+		name    string
+		onLight color.Color
+		onDark  color.Color
+	}{
+		{"accent", light.selectedTitle.GetForeground(), dark.selectedTitle.GetForeground()},
+		{"muted", light.meta.GetForeground(), dark.meta.GetForeground()},
+	} {
+		if luminance(pair.onLight) >= luminance(pair.onDark) {
+			t.Errorf("%s: the light terminal's %v is not darker than the dark terminal's %v — the pair is fixed or transposed",
+				pair.name, pair.onLight, pair.onDark)
+		}
 	}
-	if got, other := light.meta.GetForeground(), dark.meta.GetForeground(); got == other {
-		t.Errorf("muted colour = %v on both backgrounds, want a light/dark pair", got)
-	}
+}
+
+// luminance is perceived brightness (Rec. 709 coefficients), 0 for black and 1 for white — enough to
+// tell which half of a light/dark pair is which.
+func luminance(c color.Color) float64 {
+	r, g, b, _ := c.RGBA()
+	return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 0xffff
 }
 
 // R3: an idle tab is bold ONLY — it carries no colour of its own, so it inherits the terminal's
