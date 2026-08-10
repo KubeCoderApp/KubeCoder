@@ -5,22 +5,30 @@ switched on, and five kinds of *value* complete as well — session names, conta
 names, and the two flags with a fixed set of values — each read live from the environment you are
 standing in.
 
-It is off until you switch it on, and switching it on is one line.
+It is off until you switch it on, and switching it on is three lines.
 
 ## Turning it on
 
 In a shell inside the environment, add this to `~/.bashrc`:
 
 ```bash
-source <(kc completion bash)
+if command -v kc >/dev/null 2>&1; then
+    source <(kc completion bash)
+fi
 ```
 
-Then open a new shell, or run that same line in the one you already have.
+Then open a new shell, or run those same lines in the one you already have.
 
 **You do this once, not once per environment.** Your home directory is
 [shared by every environment on this KubeCoder](../behavior/persistence.md#the-one-home-every-environment-shares),
-shell dotfiles included — so the line you add here is already in place in the next environment you
+shell dotfiles included — so the lines you add here are already in place in the next environment you
 create.
+
+That reach is why the `command -v` guard is worth the two extra lines: the same `~/.bashrc` runs in
+every shell that opens on this home, and a shell that has no `kc` on its `PATH` should start clean
+rather than print an error before its first prompt. Write the guard as `command -v`, not `whereis` —
+`whereis` searches a fixed list of standard directories and exits `0` regardless of what it found,
+so it cannot tell you whether *this* shell can run `kc`.
 
 Using another shell? Ask `kc` for its script instead: `kc completion zsh`, `kc completion fish` or
 `kc completion powershell`. Each one's `--help` prints the install line that shell wants.
