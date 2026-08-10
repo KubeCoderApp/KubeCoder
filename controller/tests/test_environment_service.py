@@ -846,6 +846,35 @@ def test_the_card_drops_a_service_the_pod_does_not_run(tmp_path: Path) -> None:
     assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
 
 
+def test_the_card_drops_a_service_the_starting_pod_does_not_run(tmp_path: Path) -> None:
+    # The same drop while the pod is still coming up: the filter is gated on the pod's PRESENCE, not
+    # on its readiness, so a starting env must not list the dropped service either — `pending` with
+    # port links that reach nothing is the same lie the ready card stopped telling, only quieter.
+    # The services that survive keep the `pending` a not-yet-ready pod gives them.
+    service = {
+        **copy.deepcopy(SECRET_SERVICE_BLOCK),
+        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
+    }
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)
+    _cache_composed_pod(h, env.env_id)  # the pod exists and has not reached Ready
+
+    card = h.store.get(env.env_id)
+    assert card is not None
+    assert [s.name for s in card.services] == ["postgres"]
+    assert card.services[0].state == "pending"
+
+
 def test_the_card_keeps_a_service_whose_container_declares_its_own_name(
     tmp_path: Path,
 ) -> None:

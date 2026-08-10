@@ -973,6 +973,24 @@ def test_the_conditions_are_what_say_the_pod_has_never_been_ready() -> None:
     assert live_pod_from_obj(has_served).crash_loop_restarts == 0
 
 
+def test_a_never_ready_pod_carries_ready_older_than_initialized() -> None:
+    # The ordering every REAL never-Ready pod presents, and the one the test above does not build:
+    # `Ready` is published False at the pod's first status write, while `Initialized` turns True
+    # only once the last regular init container (`home-seed`) finishes, seconds later — so
+    # `ready_at` is the OLDER of the two, not the equal one. A live crash-looping prd pod showed
+    # `Ready 13:23:40Z` against `Initialized 13:23:49Z` with 5 restarts; of the pods carrying both
+    # conditions, only the ones that have served have `ready > init` — what the gate rejects.
+    pod = _pod(
+        ready=False,
+        ready_since=_POD_START,
+        initialized_since="2026-08-10T09:00:09Z",
+        container_statuses=[_crashed(restart_count=3)],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.crash_loop_restarts == 3
+    assert crash_looping(live) is True
+
+
 def test_condition_times_without_a_zone_are_read_as_the_utc_k8s_emits() -> None:
     # The two conditions are compared against each other, so one of them reaching the extraction
     # without its `Z` must not raise "can't compare offset-naive and offset-aware datetimes" on the

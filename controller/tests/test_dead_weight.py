@@ -75,6 +75,23 @@ def test_shadowed_not_reported_for_a_marked_env(tmp_path: Path) -> None:
     assert [(c.kind, c.location) for c in copies] == [(DeadWeightKind.orphaned, "netide-other")]
 
 
+def test_shadowed_not_reported_for_an_unparseable_manifest(tmp_path: Path) -> None:
+    # slice 142 (V15): since the shadowed pass reads the file itself, an UNMARKED env whose own
+    # on-disk config.yaml no longer parses reports nothing — `load_manifest_or_none` degrades it to
+    # None and there is no manifest to name a shared repo, so the leftover checkout stays unreported
+    # (the fail-safe under-report direction, distinct from the marked env's gate above).
+    # `_detect` is called unwrapped on purpose: `detect`'s Q5 fault isolation returns `[]` for a
+    # raise too, so only the bare call tells "nothing to report" from "it blew up".
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+    manifest_path = storage.work_dir("proj-a1b2c3") / "Repo" / ".kubecoder" / "config.yaml"
+    manifest_path.write_text("repos: [oops\n", encoding="utf-8")
+
+    index = detector.build_index(["proj-a1b2c3"])
+    assert detector._detect("proj-a1b2c3", meta.read("proj-a1b2c3"), index) == []
+
+
 @pytest.mark.parametrize("primary_path", ["Repo", "Repo/"])
 def test_primary_checkout_never_shadowed(tmp_path: Path, primary_path: str) -> None:
     # slice 130: an on-disk manifest whose extra path IS the primary repo's checkout dir ('Repo',
