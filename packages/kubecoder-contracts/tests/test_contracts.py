@@ -3367,6 +3367,79 @@ def test_manifest_rejects_duplicate_repo_path_both_derived() -> None:
     assert repr("Lib") in str(exc.value)
 
 
+def test_manifest_rejects_duplicate_repo_path_trailing_slash() -> None:
+    # Slice 149 R2: `'same'` and `'same/'` are two spellings of one /work directory, so the dedup
+    # compares as a posix path. The message names the offending path AS AUTHORED — the comparison
+    # normalizes, the stored value never does.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Alpha", "path": "same"},
+                    {"url": "https://github.com/pvginkel/Beta", "path": "same/"},
+                ]
+            }
+        )
+    assert repr("same/") in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_repo_path_doubled_slash() -> None:
+    # R2: doubled interior separators name the one directory too (`lib//vendor` == `lib/vendor`).
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Alpha", "path": "lib/vendor"},
+                    {"url": "https://github.com/pvginkel/Beta", "path": "lib//vendor"},
+                ]
+            }
+        )
+    assert repr("lib//vendor") in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_repo_path_derived_vs_trailing_slash() -> None:
+    # R2: a DERIVED path participates in the normalized comparison exactly as an authored one does —
+    # `Lib` off the url collides with an authored `Lib/`.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Lib"},
+                    {"url": "https://github.com/other/thing", "path": "Lib/"},
+                ]
+            }
+        )
+    assert repr("Lib/") in str(exc.value)
+
+
+def test_manifest_keeps_repo_path_verbatim_past_the_dedup() -> None:
+    # R2: the dedup compares normalized; it never rewrites what is STORED. `path` keeps its authored
+    # spelling for the clone destination, sync results, repoDirs, shared mounts and the fingerprint.
+    manifest = Manifest.model_validate(
+        {
+            "repos": [
+                {"url": "https://github.com/pvginkel/Lib", "path": "lib/"},
+                {"url": "https://github.com/pvginkel/Other", "path": "vendor//other"},
+            ]
+        }
+    )
+    assert [r.path for r in manifest.repos] == ["lib/", "vendor//other"]
+
+
+def test_manifest_accepts_repo_paths_differing_only_in_whitespace() -> None:
+    # R2: only separator spelling collapses. Trailing whitespace is a legal — and distinct — Linux
+    # directory name, so `'Lib '` and `'Lib'` stay two paths.
+    manifest = Manifest.model_validate(
+        {
+            "repos": [
+                {"url": "https://github.com/pvginkel/Alpha", "path": "Lib"},
+                {"url": "https://github.com/pvginkel/Beta", "path": "Lib "},
+            ]
+        }
+    )
+    assert [r.path for r in manifest.repos] == ["Lib", "Lib "]
+
+
 def test_manifest_accepts_distinct_repo_paths() -> None:
     # R3: distinct effective paths are fine (an empty or single-entry `repos` is never a duplicate).
     manifest = Manifest.model_validate(

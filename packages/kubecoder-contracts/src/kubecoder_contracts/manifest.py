@@ -10,6 +10,7 @@ this model uses field names directly; only multi-word keys are aliased (`codeTun
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -463,14 +464,20 @@ class Manifest(ManifestBase):
     @model_validator(mode="after")
     def _validate_repo_paths(self) -> Manifest:
         # Every repo (shared or ordinary) clones into a distinct `work/<path>`, so two landing the
-        # same path would clobber each other. Compared on the EFFECTIVE path — `_default_path`
-        # (mode="before") has already materialized any derived path by the time this after-validator
-        # runs, so authored and derived paths participate alike. Exact/case-sensitive (Linux paths).
-        seen: set[str] = set()
+        # same path would clobber each other. Compared AS A POSIX PATH, not as a string: the value
+        # is kept as authored and never normalized, so `'Lib'` and `'Lib/'` are two spellings of the
+        # one directory — the same comparison the controller's `is_primary_checkout_dir` makes for
+        # the primary-vs-extras case. Only the comparison normalizes; `path` stays verbatim, and the
+        # message names the offending path as authored. Compared on the EFFECTIVE path —
+        # `_default_path` (mode="before") has already materialized any derived path by the time this
+        # after-validator runs, so authored and derived paths participate alike. Case-sensitive,
+        # like the filesystem it decides about.
+        seen: set[PurePosixPath] = set()
         for repo in self.repos:
-            if repo.path in seen:
+            landing = PurePosixPath(repo.path)
+            if landing in seen:
                 raise ValueError(f"duplicate repo path {repo.path!r}")
-            seen.add(repo.path)
+            seen.add(landing)
         return self
 
     @model_validator(mode="after")

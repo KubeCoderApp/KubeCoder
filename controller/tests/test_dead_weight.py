@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kubecoder_contracts import DeadWeightKind
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.dead_weight import DeadWeightDetector
@@ -58,17 +60,17 @@ def test_shadowed_absent_when_no_checkout(tmp_path: Path) -> None:
     assert copies == []
 
 
-def test_primary_checkout_never_shadowed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("primary_path", ["Repo", "Repo/"])
+def test_primary_checkout_never_shadowed(tmp_path: Path, primary_path: str) -> None:
     # slice 130: an on-disk manifest whose extra path IS the primary repo's checkout dir ('Repo',
     # from 'ns/Repo') must NOT report that checkout as shadowed — reporting it offers the env's own
     # `.kubecoder/config.yaml` to the bot's Delete / EP-01. The detector is handed the raw on-disk
     # manifest by both callers, so an in-pod edit reaches it past no admission guard at all.
+    # Either spelling names that one directory, and the guard compares as a path. One per case: the
+    # contract's own dedup (slice 149) refuses the two spellings inside a single manifest.
     detector, meta, storage = _setup(tmp_path)
-    # Both spellings of that directory: the contract validates `path` as authored and never
-    # normalizes it, so 'Repo' and 'Repo/' parse as two distinct entries naming the one dir.
-    collide = {"url": "https://github.com/pvginkel/Alpha.git", "path": "Repo", "shared": True}
-    slashed = {"url": "https://github.com/pvginkel/Beta.git", "path": "Repo/", "shared": True}
-    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [collide, slashed, _SHARED]})
+    collide = {"url": "https://github.com/pvginkel/Alpha.git", "path": primary_path, "shared": True}
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [collide, _SHARED]})
     (storage.work_dir("proj-a1b2c3") / "Repo" / ".git").mkdir(parents=True)
     (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
 
