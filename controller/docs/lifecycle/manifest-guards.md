@@ -67,12 +67,20 @@ next read. It is stamped only once the pod exists, so it never describes a compo
 applied, and `set_op` clears it beside the other markers: every re-bring-up passes through `set_op`
 or writes a fresh record, so the next attempt re-stamps it only if the manifest is still refused.
 
-The projection reads that marker for two things at once — the env projects the degraded shape (no
-services, no ports, no `ref`), which `_load_manifest` answers **without opening the file**, and it
-carries an `error` naming the refusal in place of the broken-manifest warning
-([issues-channel.md](../state/issues-channel.md)). Applying the corrected file takes a **new pod** —
-a full sync, or a Start after a Stop: the running one was composed on defaults, and no other sync
-mode re-composes ([sync.md](sync.md)).
+The projection reads that marker for everything it has to say about such an env, the file being no
+evidence about the pod. It projects the degraded shape (no services, no ports, no `ref`), which
+`_load_manifest` answers **without opening the file**; it carries an `error` naming the refusal in
+place of the broken-manifest warning ([issues-channel.md](../state/issues-channel.md)); it reports no
+shadowed dead weight, and the cleanup endpoint removes none
+([shared-repos.md](../state/shared-repos.md)); and it takes `capabilities.github` from the **default
+manifest** rather than the `none` a manifest-less env otherwise projects, that manifest being the one
+its pod was composed from. The grant is read through the same `build_default_manifest` the bring-up
+composes with, at the deployment default **in force now** — so a `defaultManifest.github` an operator
+changes under an already-running degraded env moves the card before it moves the pod, like every
+other read-model gap ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)).
+
+Applying the corrected file takes a **new pod** — a full sync, or a Start after a Stop: the running
+one was composed on defaults, and no other sync mode re-composes ([sync.md](sync.md)).
 
 ## An extra repo may not land on the primary checkout (D197)
 

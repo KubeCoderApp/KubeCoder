@@ -28,7 +28,12 @@ Two shapes of leftover are possible, and the controller reports both rather than
 
 - **shadowed** (per-env): a checkout still at `envs/<hash>/work/<path>` for a repo the env marks
   shared. The running pod never sees it — the `/work/<path>` overmount hides it — while it goes on
-  occupying the share.
+  occupying the share. This pass is **skipped entirely** for an env the controller composed from the
+  **default** manifest because it refused the env's own
+  ([manifest-guards.md](../lifecycle/manifest-guards.md)): that manifest declares no `repos`, so such
+  a pod carries no overmount and nothing under its `work/` is shadowing anything — every copy the
+  refused file could name is the live tree the agent is working in. The gate sits inside `detect`,
+  so it binds the cleanup action below exactly as it binds the report.
 - **orphaned** (project-wide): a clone at `repos/<repo-slug>` that **no** env of the project marks
   shared.
 
@@ -39,12 +44,12 @@ the actionability.
 **The primary repo's own checkout is never dead weight**, whatever the on-disk manifest says. It is
 where `.kubecoder/config.yaml` lives, so reporting it hands the environment's defining manifest to the
 deletion path below. A manifest landing an extra there is refused at admission
-([manifest-guards.md](../lifecycle/manifest-guards.md)) — but the detector is handed a manifest read
-straight off disk by both its callers, past no admission seam at all, so the guard alone does not
-reach it: an operator who edits `.kubecoder/config.yaml` in the pod and lists **without syncing** gets
-there, as does any environment created before that guard existed. So the detector skips an extra
-landing on the primary's directory before it applies the shadowed test, deciding from the env's own
-create reference in `EnvMetadata` rather than from the manifest it was handed. Orphaned detection
+([manifest-guards.md](../lifecycle/manifest-guards.md)) — but the detector reads
+`.kubecoder/config.yaml` straight off disk itself, past no admission seam at all, so the guard alone
+does not reach it: an operator who edits `.kubecoder/config.yaml` in the pod and lists **without
+syncing** gets there, as does any environment created before that guard existed. So the detector
+skips an extra landing on the primary's directory before it applies the shadowed test, deciding from
+the env's own create reference in `EnvMetadata` rather than from the file it read. Orphaned detection
 needs no such skip: it only ever reports pool clones under `repos/`.
 
 ## The index is built once per request, and fails safe

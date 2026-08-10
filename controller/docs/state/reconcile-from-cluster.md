@@ -20,7 +20,8 @@ controller's gathering seam — the sources, the join key, and what the projecti
    projecting them would describe a pod that does not exist, and the file is no evidence either way —
    a manifest refused by a validator or by `compose` parses perfectly here.
 3. the live **pod and Service** snapshots from the watch cache (`live.py`) → phase, ready, node, LB IP
-   and DNS name ([watch.md](watch.md)).
+   and DNS name, plus the container names the pod's spec declares
+   ([watch.md](watch.md)).
 4. the worker's **`GET /status`** (surface ③), held in the in-memory `WorkerStatusCache` keyed by
    env-id → Claude session state, tunnel state, advisory setup. The controller **pulls** it — the
    cache is fed on the SSE path ([notifications.md](../surfaces/notifications.md)) and read
@@ -45,7 +46,12 @@ applies its own reachability gate on top.
 
 Its neighbours in `Capabilities` come from elsewhere and must not be assimilated to it: `claudeCode`
 and the tunnel `state` from source 4 (presence-gated), the tunnel's `autoStart` from the manifest's
-override or else the composed profile, `github` from the manifest.
+override or else the composed profile, `github` from the manifest — or, where the controller composed
+the env from the **default** manifest because it refused the env's own
+([manifest-guards.md](../lifecycle/manifest-guards.md)), from that default. Every other manifest-less
+env projects `none`: one whose `config.yaml` was deleted or went invalid *after* compose holds its
+compose-time grant, which nothing records, and projecting the deployment default for a pod composed
+at `github: none` would claim a token it does not carry.
 
 ## The manifest's catalog-backed names are resolved, not trusted
 
@@ -65,10 +71,12 @@ manifests whose names resolve to nothing, and it resolves them **the same way co
 
 That second rule covers unknown **names** only. Composition drops a catalog service for a second
 reason — its catalog entry declares a secret key the live catalog does not hold
-([manifest-guards.md](../lifecycle/manifest-guards.md)) — and this path cannot see it, because
-deciding it takes a cluster read the projection deliberately never makes. Such a service stays
-listed on the card, beside the warning saying it was dropped. The divergence is pinned by test
-rather than closed, and the wire contract states it (`api/controller-api.md`).
+([manifest-guards.md](../lifecycle/manifest-guards.md)) — and *that* decision is not re-derivable
+here, because deciding it takes a cluster read the projection deliberately never makes. It is read
+back off the **pod** instead: a service is listed only when `LivePod.container_names` holds the
+container name composition emits for it — the catalog container's own `name` where its entry
+declares one, the service name otherwise. An env with **no** pod is not filtered, there being no
+composition to disagree with; such an env claims neither `ready` nor a reachable port link.
 
 **The projection re-derives nothing else.** It produces no warning of its own and never reads the
 catalog Secret; the entries naming what was substituted or dropped were written at compose time and
@@ -79,7 +87,8 @@ on its exposed port, would contradict the warning printed beside it.
 The ordinary read-model caveat still applies and is not special to degrading: the manifest is read
 fresh while the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog —
 moves the card before it moves the pod. That gap is what the restart fingerprint reports
-([sync.md](../lifecycle/sync.md)).
+([sync.md](../lifecycle/sync.md)). **Services are the exception**, being filtered against the pod:
+one added since the pod was composed is not listed until the pod that runs it exists.
 
 ## `env-id` is the join key
 

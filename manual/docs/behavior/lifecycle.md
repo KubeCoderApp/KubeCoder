@@ -140,8 +140,9 @@ card in Telegram, and on the [status-bar indicator](tunnel.md#once-you-are-attac
 VS Code window. Every entry is one of two kinds, and the line between them is exactly this:
 
 - an **error** means the environment **cannot run what you asked for** — a build that failed, a pod
-  that terminated for good, a pod that never got off the ground at all, or an environment that came
-  up on the default configuration because KubeCoder would not build from its
+  that terminated for good, a pod that never got off the ground at all, a pod whose container keeps
+  crashing instead of coming ready, or an environment that came up on the default configuration
+  because KubeCoder would not build from its
   `.kubecoder/config.yaml`. Whenever an environment reads `error`, there is an error on that list
   accounting for it; the status never turns up with nothing behind it. It does not run the other
   way: that last case is `running` and carries an error, because nothing you wrote is in effect.
@@ -241,7 +242,7 @@ depends on the status:
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |
 | `deleting` | teardown under way | **Delete** (re-trigger) |
-| `error` | the last build failed, the pod was lost, or the pod cannot start | **Retry**, **Kill**, **Delete**, Rename |
+| `error` | the last build failed, the pod was lost, or the pod cannot start or stay up | **Retry**, **Kill**, **Delete**, Rename |
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a repository that would
 not clone, a secret catalog the deployment could not read) or when its pod goes away without
@@ -266,15 +267,25 @@ never be pulled; or the pod cannot be scheduled, because no node satisfies its r
 requirements. KubeCoder treats those four as dead ends rather than slow starts, which is why the
 environment is failed instead of left looking like it is still coming up. A pod stuck coming up for
 some other reason still reads `provisioning`/`starting`, however long it sits there — that is what
-[Kill](#kill) is for. Fix what the card names, then **Kill it and Start it**: a Start on its own
-leaves a pod that is still standing exactly where it is, so a fix that changes how the pod itself is
-built only takes effect once the old one is gone.
+[Kill](#kill) is for — the one exception being the crashing pod below. Fix what the card names, then
+**Kill it and Start it**: a Start on its own leaves a pod that is still standing exactly where it is,
+so a fix that changes how the pod itself is built only takes effect once the old one is gone.
 
 **A stuck image pull is deliberately not one of them.** An image that is downloading, or failing to
 download, keeps the environment on `provisioning`/`starting` and puts the reason on its status
 header — *Image pull failed: …* — rather than failing it. A pull can come good on its own — a
 registry that was briefly unreachable — and an environment failed for that would only have to be
 un-failed again.
+
+**A pod that comes up and then keeps crashing lands here too.** An environment whose container fails
+and is restarted over and over, without the environment ever becoming ready, reads `error` instead of
+sitting on `provisioning`/`starting`, and the card says its container keeps crashing. A single
+stumble on the way up is not that: an environment that restarts once and then comes ready is never
+failed for it. The card names no cause — the environment's own logs are where that is. Read them,
+fix what they name, then **Kill it and Start it**, as above. Only an environment that has **never**
+been ready is failed this way: once one has come ready, KubeCoder does not fail it over restarts,
+and a pod that restarts and comes back [reports that restart as it
+happens](#errors-and-warnings) instead.
 
 **One kind of failure is not about the pod at all.** Every environment has a small record on
 KubeCoder's storage holding its identity — the repository it was created from, its display name, and

@@ -930,7 +930,11 @@ the deployment's default profile, the deployment's default GitHub level, and not
 image builder, none of your `env`, `secrets`, `packages`, `setup` or `homeOverlays` — and the card
 reflects that, listing no services and no ports. It can also grant **more** than you asked for: the
 deployment's default GitHub level comes with it, so an environment whose `config.yaml` said
-`capabilities.github: none` comes up with whatever the deployment defaults to.
+`capabilities.github: none` comes up with whatever the deployment defaults to — and reports that
+level, so [`kc env describe`](cli/kc-env-describe.md) shows the grant the environment came up on
+rather than the one your file asked for. Nothing under such an environment's own `/work` is offered
+for clean-up either: with none of your `repos:` in effect, what is checked out there is what the
+environment is working in, not a leftover copy.
 
 Fix the file, then **restart** the environment — a [`full-sync`](../behavior/sync.md#the-three-modes),
 or a Stop and a Start. The whole file was set aside when the pod was built, so a sync that does not
@@ -997,12 +1001,10 @@ fixes it — the key has to be added to the deployment's secret catalog, which i
 do. Once it is there, **restart the environment** to pick the service up; as with every warning
 here, the card describes the last startup, not how things stand now.
 
-**This is the one drop the card's service list does not reflect.** A mistyped service name
-disappears from the list; a service dropped for a missing catalog key is still listed there, and on
-a running environment still reads as *ready*, with links for whatever ports you exposed. Those links
-reach nothing — the sidecar was never composed. Trust the warning over the list here: working out
-that the service is absent takes a read of the catalog, and the card is deliberately built without
-one.
+**The card's service list follows the pod, not this file.** A service dropped for a missing catalog
+key disappears from the list exactly as a mistyped name does: a running environment lists — and
+links the ports of — only the services its pod is actually running. So the list and the warning
+cannot contradict each other, and a port link on the card is one that reaches something.
 
 Only the service that declares the missing key is affected. Every other service in your list still
 comes up.

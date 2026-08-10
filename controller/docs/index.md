@@ -79,12 +79,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, why a refused manifest degrades to
-  the default one rather than stopping the env (D204), why an extra repo may not land on
-  the primary checkout (D197), catalog-backed names that degrade rather than refuse, the service
-  dropped whole when the catalog lacks a key its *catalog entry*
-  declares, why a decision sits ahead of the dereference it governs, why an unknown `secrets` value
-  is omitted (and wedges the pod into `error`), the required catalog keys, and the one catalog
-  resolution a bring-up or sync makes.
+  the default one rather than stopping the env (D204) and everything the projection then reads off
+  its marker, why an extra repo may not land on the primary checkout (D197), catalog-backed names
+  that degrade rather than refuse, the service dropped whole when the catalog lacks a key its
+  *catalog entry* declares, why a decision sits ahead of the dereference it governs, why an unknown
+  `secrets` value is omitted (and wedges the pod into `error`), the required catalog keys, and the
+  one catalog resolution a bring-up or sync makes.
 - [lifecycle/provisioning.md](lifecycle/provisioning.md) — bring-up: the controller clones and
   reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
@@ -118,15 +118,18 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 - [state/reconcile-from-cluster.md](state/reconcile-from-cluster.md) — no database (D019/D046): the
   four sources an `Environment` is rebuilt from, the samba capability as a deployment-wide mirror
-  (D170), catalog-backed manifest names resolved rather than trusted, and `env-id` as the join key.
+  (D170), catalog-backed manifest names resolved rather than trusted with the service list filtered
+  against the pod's own containers, where a manifest-less env's `github` grant comes from, and
+  `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
   caches ∪ the durably-known env-ids (D132), the crash-only watchdog, and what `stop()` leaves
   running.
-- [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rule
-  that a wedged-Pending pod derives `error`, `LivePod.deleting` consumed elsewhere (D154), the
-  curated `status_reason` rider (D092), how a Failed-phase pod is explained, and why worker-derived
-  detail is **presence**-based with no suppression step (D092/D099).
+- [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rules
+  that a wedged-Pending pod and a crash-looping one both derive `error` (and what counts as a crash
+  loop), `LivePod.deleting` consumed elsewhere (D154), the curated `status_reason` rider (D092), how
+  a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
+  suppression step (D092/D099).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
   (D165): `error` means the environment can't start, the stored and live producers, the
   `status == error` always-explains-itself invariant, why `errored` does not read the projected
@@ -146,9 +149,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   and nothing else does, and its binding to the op instance — the invariant recovery and departure
   both rest on.
 - [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
-  into `repos/<repo-slug>/`, what makes a copy dead weight and why the primary checkout never is
-  (D197), the project-wide index built once per request that fails safe, bulk cleanup as the only
-  deletion path, and why git in the pod is the collector (D198).
+  into `repos/<repo-slug>/`, what makes a copy dead weight, why the primary checkout never is (D197)
+  and why a degraded env's copies are neither reported nor deleted, the project-wide index built once
+  per request that fails safe, bulk cleanup as the only deletion path, and why git in the pod is the
+  collector (D198).
 
 ## Kubernetes (`kubernetes/`)
 

@@ -103,16 +103,20 @@ every consumer through one generic renderer.
 
 ## `status == error` always explains itself
 
-**A `status` of `error` implies at least one `error`-severity entry.** `derive_status` has three paths
+**A `status` of `error` implies at least one `error`-severity entry.** `derive_status` has four paths
 to `error` and only one — a recorded error — carries its own explanation, so the projection supplies
-the other two: when the status is `error` and the record holds none, it files the explaining entry,
-branching on which live shape fired. A Failed-phase corpse gets the failed-pod entry, enriched when
-the corpse carries a terminal reason; a wedged-Pending pod gets one naming the blocking reason in the
-operator's terms, never the raw Kubernetes token. The branch is taken through the same `wedged_reason`
-predicate that drove the status — one detection, both surfaces — and `errored` is read *before* both
-pod checks, so a stored error can never double up with a live-filed one. The default-manifest entry
-is the channel's other live `error`; its gate (`running`) and this one's (`status == error`) are
-disjoint, so no env carries both.
+the other three: when the status is `error` and the record holds none, it files the explaining entry,
+branching on which live shape fired. A wedged-Pending pod gets one naming the blocking reason in the
+operator's terms, never the raw Kubernetes token; a crash-looping pod gets one saying its container
+keeps crashing and naming the fix-then-Start remedy; a Failed-phase corpse gets the failed-pod entry,
+enriched when the corpse carries a terminal reason. Each branch is taken through the same predicate
+that drove the status ([status-derivation.md](status-derivation.md)) — one detection, both surfaces —
+and `errored` is read *before* every pod check, so a stored error can never double up with a
+live-filed one. The crash-loop branch sits ahead of the corpse because the corpse's prose ("the pod
+terminated and will not come back on its own") is false of a pod that is up and restarting.
+
+The default-manifest entry is the channel's other live `error`; its gate (`running`) and this one's
+(`status == error`) are disjoint, so no env carries both.
 
 **The invariant is one-directional — do not "complete" it.** An env that is *not* in `error` may still
 carry an `error` entry, and that is a feature: `derive_status` reads `delete`/`stop` before `errored`,
