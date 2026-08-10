@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"os"
 	"testing"
 
@@ -121,6 +122,52 @@ func TestRestoreSnapshotsStatusDirBeforeFirstRelaunch(t *testing.T) {
 	}
 	assertNudged(t, l, "claude", true)
 	assertNudged(t, l, "claude-2", true)
+}
+
+// A registry left by the PRE-RENAME worker carries `interrupted` where the row now carries
+// `wasWorking` — the whole reason slice 149's rename shipped no compatibility shim. The row must
+// survive the unknown key (ReadRegistry swallows a decode error into an EMPTY registry, so a
+// tightened decode would lose every session silently), restore without a nudge because the stale key
+// is not evidence, and come back rewritten without it.
+func TestRestoreToleratesPreRenameInterruptedKey(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRawRegistry(t, `{
+  "sessions": [
+    {
+      "name": "claude",
+      "sessionId": "sess-1",
+      "cwd": "/work/p",
+      "lastActivityAt": "2026-06-16T18:40:11Z",
+      "status": "was-running",
+      "interrupted": true
+    }
+  ]
+}
+`)
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+
+	call := lastLaunch(t, l, "claude")
+	if call.sessionID != "sess-1" {
+		t.Errorf("restored sessionID = %q, want sess-1 (the row must survive the unknown key)", call.sessionID)
+	}
+	if call.nudge {
+		t.Error("the pre-rename key is not evidence; the session must resume bare")
+	}
+	if got := ReadRegistry().Sessions; len(got) != 1 || got[0].Name != "claude" || got[0].Status != contracts.SessionRegistryStatusRunning {
+		t.Fatalf("registry = %+v, want the one restored row running", got)
+	}
+
+	data, err := os.ReadFile(RegistryPath())
+	if err != nil {
+		t.Fatalf("read registry: %v", err)
+	}
+	if bytes.Contains(data, []byte("interrupted")) {
+		t.Errorf("the rewritten row still carries the pre-rename key:\n%s", data)
+	}
 }
 
 // Every miss is logged loudly enough that the silence is visible: a row the snapshot cannot answer

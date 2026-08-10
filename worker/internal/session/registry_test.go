@@ -28,6 +28,17 @@ func seedRegistry(t *testing.T, state contracts.RuntimeState) {
 	}
 }
 
+// seedRawRegistry is seedRegistry's raw-bytes twin: it stages runtime-state.json verbatim,
+// bypassing the typed WriteRegistry, which is the only way to put a shape on disk that the current
+// contracts model cannot produce (a row written by an older worker).
+func seedRawRegistry(t *testing.T, body string) {
+	t.Helper()
+	useStateDir(t, t.TempDir())
+	if err := os.WriteFile(RegistryPath(), []byte(body), 0o644); err != nil {
+		t.Fatalf("seedRawRegistry: %v", err)
+	}
+}
+
 func TestRegistryRoundTrip(t *testing.T) { // TS-01-01
 	useStateDir(t, t.TempDir())
 	now := time.Date(2026, 6, 16, 18, 40, 11, 0, time.UTC)
