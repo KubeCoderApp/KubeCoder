@@ -30,16 +30,16 @@ func assertNudged(t *testing.T, l *fakeLauncher, name string, want bool) {
 	}
 }
 
-// assertNoInterruptedClaim asserts the persisted row no longer says its session was interrupted —
+// assertNoWasWorkingClaim asserts the persisted row no longer says its session was working —
 // the restore consumed the evidence, and nothing records that a nudge was delivered.
-func assertNoInterruptedClaim(t *testing.T, name string) {
+func assertNoWasWorkingClaim(t *testing.T, name string) {
 	t.Helper()
 	for _, s := range ReadRegistry().Sessions {
 		if s.Name != name {
 			continue
 		}
-		if s.Interrupted != nil && *s.Interrupted {
-			t.Errorf("row %q still claims its session was interrupted after the restore consumed the evidence", name)
+		if s.WasWorking != nil && *s.WasWorking {
+			t.Errorf("row %q still claims its session was working after the restore consumed the evidence", name)
 		}
 		return
 	}
@@ -48,11 +48,11 @@ func assertNoInterruptedClaim(t *testing.T, name string) {
 
 // A row that says its session was still working when the pod went down is resumed WITH the nudge,
 // and the row the restore persists no longer claims it.
-func TestRestoreNudgesInterruptedSession(t *testing.T) {
+func TestRestoreNudgesWasWorkingSession(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, Interrupted: boolPtr(true)},
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if err := m.RestoreAll(); err != nil {
@@ -63,9 +63,9 @@ func TestRestoreNudgesInterruptedSession(t *testing.T) {
 		t.Errorf("restored sessionID = %q, want sess-1 (the nudge rides a resume)", call.sessionID)
 	}
 	if !call.nudge {
-		t.Errorf("an interrupted session must be resumed with the nudge")
+		t.Errorf("a session that was still working must be resumed with the nudge")
 	}
-	assertNoInterruptedClaim(t, "claude")
+	assertNoWasWorkingClaim(t, "claude")
 }
 
 // No evidence, and evidence that says the session was NOT working, both resume silently — an absent
@@ -74,7 +74,7 @@ func TestRestoreWithoutEvidenceDoesNotNudge(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, Interrupted: boolPtr(false)},
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(false)},
 		{Name: "claude-2", SessionId: "sess-2", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
 
@@ -91,7 +91,7 @@ func TestRestoreWithoutSessionIdDoesNotNudge(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, Interrupted: boolPtr(true)},
+		{Name: "claude", SessionId: "", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if err := m.RestoreAll(); err != nil {
@@ -107,7 +107,7 @@ func TestRestoreClearsEvidenceWhenSessionAlreadyAlive(t *testing.T) {
 	m, _, _ := newManager(t, l)
 	l.setAlive("claude", true)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, Interrupted: boolPtr(true)},
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if err := m.RestoreAll(); err != nil {
@@ -116,7 +116,7 @@ func TestRestoreClearsEvidenceWhenSessionAlreadyAlive(t *testing.T) {
 	if len(l.calls()) != 0 {
 		t.Errorf("launches = %+v, want none (the session was already alive)", l.calls())
 	}
-	assertNoInterruptedClaim(t, "claude")
+	assertNoWasWorkingClaim(t, "claude")
 }
 
 // Clear is a deliberate operator action that relaunches FRESH in the slot: it never nudges, whatever
@@ -126,7 +126,7 @@ func TestClearNeverNudges(t *testing.T) {
 	m, _, _ := newManager(t, l)
 	l.setAlive("claude", true)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning, Interrupted: boolPtr(true)},
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if _, err := m.Clear("claude"); err != nil {

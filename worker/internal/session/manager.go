@@ -587,7 +587,7 @@ func (m *Manager) restoreAll() error {
 	}
 
 	slog.Info("restoring sessions", "count", len(state.Sessions))
-	m.captureCrashInterrupted(&state)
+	m.captureCrashWasWorking(&state)
 	for i := range state.Sessions {
 		if _, err := m.restoreOne(&state, state.Sessions[i]); err != nil {
 			return err
@@ -596,7 +596,7 @@ func (m *Manager) restoreAll() error {
 	return nil
 }
 
-// captureCrashInterrupted records, for every row still persisted RUNNING, whether Claude Code's own
+// captureCrashWasWorking records, for every row still persisted RUNNING, whether Claude Code's own
 // status file says the session was still working when the pod went down. Those rows are exactly the
 // crash path — SIGKILL / OOM / node loss, where no SIGTERM flip ran; a was-running row already
 // carries the flip's authoritative verdict (taken while `claude` was alive and its file current) and
@@ -606,14 +606,14 @@ func (m *Manager) restoreAll() error {
 // directory, so restoring the first row would destroy the evidence for every row behind it in the
 // loop. That is why it takes one snapshot here rather than reading per row. Caller must hold the
 // mutex.
-func (m *Manager) captureCrashInterrupted(state *contracts.RuntimeState) {
+func (m *Manager) captureCrashWasWorking(state *contracts.RuntimeState) {
 	activity := readClaudeActivity(m.cfg.Home)
 	for i := range state.Sessions {
 		if state.Sessions[i].Status != contracts.SessionRegistryStatusRunning {
 			continue
 		}
-		interrupted := activity.interrupted(state.Sessions[i].Name, state.Sessions[i].SessionId)
-		state.Sessions[i].Interrupted = &interrupted
+		working := activity.wasWorking(state.Sessions[i].Name, state.Sessions[i].SessionId)
+		state.Sessions[i].WasWorking = &working
 	}
 }
 
@@ -621,17 +621,17 @@ func (m *Manager) captureCrashInterrupted(state *contracts.RuntimeState) {
 // the slot, force running, fold any waiting hook report), persisting after each so a crash
 // mid-restore leaves a consistent file. Caller must hold the mutex.
 //
-// It is also where the interruption evidence is CONSUMED: a row that says its session was still
+// It is also where the was-working evidence is CONSUMED: a row that says its session was still
 // working when the pod went down is resumed with the nudge, and the row this restore persists no
 // longer claims it. Nothing records that a nudge was delivered — the next shutdown or boot recomputes
-// the evidence from scratch, so a session interrupted a second time is nudged again. The clear is
+// the evidence from scratch, so a session cut off a second time is nudged again. The clear is
 // owed on every path, the skip-if-alive one (which launches nothing) included.
 func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
 	name := entry.Name
 	// The verdict is whatever the capture points stamped BEFORE this loop ran; never re-read the
 	// status directory here — the first relaunch sweeps it.
-	nudge := entry.SessionId != "" && entry.Interrupted != nil && *entry.Interrupted
-	entry.Interrupted = nil
+	nudge := entry.SessionId != "" && entry.WasWorking != nil && *entry.WasWorking
+	entry.WasWorking = nil
 
 	if m.launcher.TmuxAlive(name) {
 		slog.Info("session already alive; skipping restore", "name", name)
@@ -862,8 +862,8 @@ func (m *Manager) FlipRunningToWasRunning() error {
 	for i := range state.Sessions {
 		if state.Sessions[i].Status == contracts.SessionRegistryStatusRunning {
 			state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
-			interrupted := activity.interrupted(state.Sessions[i].Name, state.Sessions[i].SessionId)
-			state.Sessions[i].Interrupted = &interrupted
+			working := activity.wasWorking(state.Sessions[i].Name, state.Sessions[i].SessionId)
+			state.Sessions[i].WasWorking = &working
 			count++
 		}
 	}

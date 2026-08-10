@@ -2251,7 +2251,7 @@ def _sample_runtime_state() -> RuntimeState:
                 cwd="proj",
                 last_activity_at=datetime(2026, 6, 19, 12, 40, 0, tzinfo=UTC),
                 status=SessionRegistryStatus.was_running,
-                interrupted=True,
+                was_working=True,
             ),
         ]
     )
@@ -2267,9 +2267,9 @@ def test_runtime_state_round_trips_camel_case() -> None:
     assert first["status"] == "running"
     assert wire["sessions"][1]["status"] == "was-running"
     # slice 133: the restore-nudge evidence, present-but-null when unset (D083).
-    assert "interrupted" in first
-    assert first["interrupted"] is None
-    assert wire["sessions"][1]["interrupted"] is True
+    assert "wasWorking" in first
+    assert first["wasWorking"] is None
+    assert wire["sessions"][1]["wasWorking"] is True
     assert RuntimeState.model_validate(wire) == state
 
 
@@ -2297,7 +2297,7 @@ def test_runtime_state_empty_registry_is_valid() -> None:
 
 
 def _pre_133_registry_row() -> dict[str, str]:
-    """A registry row as written before slice 133 — no `interrupted` key at all."""
+    """A registry row as written before slice 133 — no evidence key at all."""
     return {
         "name": "claude",
         "sessionId": "sess-abc",
@@ -2307,21 +2307,29 @@ def _pre_133_registry_row() -> dict[str, str]:
     }
 
 
-def test_session_entry_without_interrupted_reads_as_not_interrupted() -> None:
+def test_session_entry_without_was_working_reads_as_not_working() -> None:
     # TS-01-04 (slice 133): a registry file written before the field parses, and its rows read
     # as no evidence — which is what makes the restore leave them un-nudged.
     state = RuntimeState.model_validate({"sessions": [_pre_133_registry_row()]})
-    assert state.sessions[0].interrupted is None
+    assert state.sessions[0].was_working is None
 
 
 @pytest.mark.parametrize("value", [True, False])
-def test_session_entry_interrupted_round_trips(value: bool) -> None:
+def test_session_entry_was_working_round_trips(value: bool) -> None:
     # TS-01-05 (slice 133): both explicit verdicts survive the persist/parse hop. `false` must
     # stay distinguishable from `true` on the wire — the worker rewrites the verdict at every
-    # capture point, so a dropped `false` would leave a stale interruption claim standing.
-    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "interrupted": value})
-    assert entry.interrupted is value
+    # capture point, so a dropped `false` would leave a stale evidence claim standing.
+    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "wasWorking": value})
+    assert entry.was_working is value
     assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
+def test_session_entry_rejects_the_pre_149_evidence_key() -> None:
+    # TS-01-06 (slice 149): the evidence field is `wasWorking`, and the name it used to share
+    # with the unrelated headless `ResultEvent.interrupted` is gone rather than aliased —
+    # `extra="forbid"` is what makes a half-applied rename loud instead of silently ignored.
+    with pytest.raises(ValidationError):
+        SessionEntry.model_validate({**_pre_133_registry_row(), "interrupted": True})
 
 
 def _sample_session_view() -> SessionView:

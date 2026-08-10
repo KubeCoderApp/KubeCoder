@@ -5,7 +5,7 @@ package session
 // working. That file is PRIVATE and undocumented — no contract covers it and its shape is pinned to
 // whatever `claude` the image ships (it has already drifted between versions) — so nothing outside
 // this file may come to depend on it. Everything else consumes only the boolean verdict produced
-// here, which is what the registry row's optional `interrupted` records.
+// here, which is what the registry row's optional `wasWorking` records.
 
 import (
 	"encoding/json"
@@ -95,21 +95,21 @@ func readClaudeActivity(home string) claudeActivity {
 	return activity
 }
 
-// interrupted reports whether the named session was still working, and LOGS the outcome for every
-// row it is asked about so a silent "not interrupted" is always visible. A row with no recorded
+// wasWorking reports whether the named session was still working, and LOGS the outcome for every
+// row it is asked about so a silent "not working" is always visible. A row with no recorded
 // sessionId, and a sessionId with no usable status file (never written, swept by another pod's
 // `claude` start, or dropped by readClaudeActivity), both resolve to false.
-func (a claudeActivity) interrupted(name, sessionID string) bool {
+func (a claudeActivity) wasWorking(name, sessionID string) bool {
 	if sessionID == "" {
-		slog.Warn("session has no recorded sessionId; recording it as not interrupted", "name", name)
+		slog.Warn("session has no recorded sessionId; recording it as not working", "name", name)
 		return false
 	}
 	working, ok := a[sessionID]
 	if !ok {
-		slog.Warn("no usable Claude status for session; recording it as not interrupted",
+		slog.Warn("no usable Claude status for session; recording it as not working",
 			"name", name, "sessionId", sessionID)
 		return false
 	}
-	slog.Info("recorded session interruption evidence", "name", name, "sessionId", sessionID, "interrupted", working)
+	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID, "wasWorking", working)
 	return working
 }

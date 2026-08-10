@@ -65,21 +65,21 @@ func TestClaudeActivityAllowlist(t *testing.T) {
 		"sess-waiting": false,
 		"sess-future":  false,
 	} {
-		if got := activity.interrupted("claude", id); got != want {
-			t.Errorf("interrupted(%q) = %v, want %v", id, got, want)
+		if got := activity.wasWorking("claude", id); got != want {
+			t.Errorf("wasWorking(%q) = %v, want %v", id, got, want)
 		}
 	}
 }
 
-// Every broken shape degrades to "not interrupted" and says so in the log: an absent directory, an
+// Every broken shape degrades to "not working" and says so in the log: an absent directory, an
 // unreadable file, unparseable JSON, a file with no sessionId, and the live shape that carries no
 // status field at all.
 func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 	t.Run("no directory", func(t *testing.T) {
 		h := captureLogs(t)
 		activity := readClaudeActivity(filepath.Join(t.TempDir(), "nothing-here"))
-		if activity.interrupted("claude", "sess-1") {
-			t.Error("a missing status directory must read as not interrupted")
+		if activity.wasWorking("claude", "sess-1") {
+			t.Error("a missing status directory must read as not working")
 		}
 		if len(h.warnings()) == 0 {
 			t.Error("a missing status directory must be logged loudly")
@@ -103,8 +103,8 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 		h := captureLogs(t)
 		activity := readClaudeActivity(cfg.Home)
 		for _, id := range []string{"sess-torn", "sess-nostatus", "sess-txt", "sess-absent"} {
-			if activity.interrupted("claude", id) {
-				t.Errorf("%q must read as not interrupted", id)
+			if activity.wasWorking("claude", id) {
+				t.Errorf("%q must read as not working", id)
 			}
 		}
 		// One warning per broken file (dangling symlink, torn JSON, no sessionId, no status) plus one
@@ -120,8 +120,8 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 		writeStatusFile(t, dir, "31.json", `{"sessionId":"sess-1","status":"busy"}`)
 
 		h := captureLogs(t)
-		if readClaudeActivity(cfg.Home).interrupted("claude", "") {
-			t.Error("a row with no recorded sessionId must read as not interrupted")
+		if readClaudeActivity(cfg.Home).wasWorking("claude", "") {
+			t.Error("a row with no recorded sessionId must read as not working")
 		}
 		if len(h.warnings()) != 1 {
 			t.Errorf("warnings = %d, want 1 (the id-less row)", len(h.warnings()))
@@ -140,8 +140,8 @@ func TestClaudeActivityDuplicateSessionIdPrefersWorking(t *testing.T) {
 	writeStatusFile(t, dir, "44.json", `{"sessionId":"sess-2","status":"idle"}`)
 
 	activity := readClaudeActivity(cfg.Home)
-	if !activity.interrupted("claude", "sess-1") || !activity.interrupted("claude-2", "sess-2") {
-		t.Error("a session with any file claiming work must read as interrupted, whatever the file order")
+	if !activity.wasWorking("claude", "sess-1") || !activity.wasWorking("claude-2", "sess-2") {
+		t.Error("a session with any file claiming work must read as working, whatever the file order")
 	}
 }
 
@@ -153,10 +153,10 @@ func TestClaudeActivityMatchesOnSessionIdNotFilename(t *testing.T) {
 	writeStatusFile(t, dir, "51.json", `{"pid":51,"sessionId":"other-pods-session","status":"busy"}`)
 
 	activity := readClaudeActivity(cfg.Home)
-	if activity.interrupted("claude", "sess-1") {
+	if activity.wasWorking("claude", "sess-1") {
 		t.Error("a foreign session's status file must not answer for this row")
 	}
-	if !activity.interrupted("claude", "other-pods-session") {
+	if !activity.wasWorking("claude", "other-pods-session") {
 		t.Error("the id inside the file is the key")
 	}
 }

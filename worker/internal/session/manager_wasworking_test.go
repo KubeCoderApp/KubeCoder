@@ -9,20 +9,20 @@ import (
 
 func boolPtr(b bool) *bool { return &b }
 
-// assertInterrupted checks the PERSISTED row's restore-nudge verdict: that it was recorded at all
+// assertWasWorking checks the PERSISTED row's restore-nudge verdict: that it was recorded at all
 // (absent is a distinct value — no evidence — that a capture point covering the row must never
 // leave), and that it reads as want.
-func assertInterrupted(t *testing.T, name string, want bool) {
+func assertWasWorking(t *testing.T, name string, want bool) {
 	t.Helper()
 	for _, s := range ReadRegistry().Sessions {
 		if s.Name != name {
 			continue
 		}
-		if s.Interrupted == nil {
-			t.Fatalf("row %q carries no interrupted verdict; want %v", name, want)
+		if s.WasWorking == nil {
+			t.Fatalf("row %q carries no wasWorking verdict; want %v", name, want)
 		}
-		if *s.Interrupted != want {
-			t.Errorf("row %q interrupted = %v, want %v", name, *s.Interrupted, want)
+		if *s.WasWorking != want {
+			t.Errorf("row %q wasWorking = %v, want %v", name, *s.WasWorking, want)
 		}
 		return
 	}
@@ -31,7 +31,7 @@ func assertInterrupted(t *testing.T, name string, want bool) {
 
 // The SIGTERM flip is the authoritative capture: `claude` is still alive, so every row it flips to
 // was-running is stamped with what its own status file says right now.
-func TestFlipCapturesInterruptedEvidence(t *testing.T) {
+func TestFlipCapturesWasWorkingEvidence(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 	dir := useClaudeHome(t, cfg)
@@ -47,9 +47,9 @@ func TestFlipCapturesInterruptedEvidence(t *testing.T) {
 	if err := m.FlipRunningToWasRunning(); err != nil {
 		t.Fatalf("FlipRunningToWasRunning: %v", err)
 	}
-	assertInterrupted(t, "claude", true)
-	assertInterrupted(t, "claude-2", true)
-	assertInterrupted(t, "claude-3", false)
+	assertWasWorking(t, "claude", true)
+	assertWasWorking(t, "claude-2", true)
+	assertWasWorking(t, "claude-3", false)
 }
 
 // Each capture point writes a FRESH verdict for the rows it covers, so a claim from an earlier pod
@@ -59,15 +59,15 @@ func TestFlipOverwritesStaleEvidence(t *testing.T) {
 	m, cfg, _ := newManager(t, l)
 	useClaudeHome(t, cfg) // an EMPTY status directory: no evidence for either row
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Status: contracts.SessionRegistryStatusRunning, Interrupted: boolPtr(true)},
-		{Name: "claude-2", SessionId: "", Status: contracts.SessionRegistryStatusRunning, Interrupted: boolPtr(true)},
+		{Name: "claude", SessionId: "sess-1", Status: contracts.SessionRegistryStatusRunning, WasWorking: boolPtr(true)},
+		{Name: "claude-2", SessionId: "", Status: contracts.SessionRegistryStatusRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if err := m.FlipRunningToWasRunning(); err != nil {
 		t.Fatalf("FlipRunningToWasRunning: %v", err)
 	}
-	assertInterrupted(t, "claude", false)
-	assertInterrupted(t, "claude-2", false)
+	assertWasWorking(t, "claude", false)
+	assertWasWorking(t, "claude-2", false)
 }
 
 // Boot inference covers the CRASH path — the rows still persisted running, where no flip ran — and
@@ -83,9 +83,9 @@ func TestRestoreCapturesCrashPathEvidenceOnly(t *testing.T) {
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", SessionId: "sess-2", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning},
-		// A was-running row: the flip already ruled it interrupted while claude was alive, and its now
+		// A was-running row: the flip already ruled it working while claude was alive, and its now
 		// stale status file must not talk it back down.
-		{Name: "claude-3", SessionId: "sess-3", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, Interrupted: boolPtr(true)},
+		{Name: "claude-3", SessionId: "sess-3", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
 	}})
 
 	if err := m.RestoreAll(); err != nil {
@@ -124,7 +124,7 @@ func TestRestoreSnapshotsStatusDirBeforeFirstRelaunch(t *testing.T) {
 }
 
 // Every miss is logged loudly enough that the silence is visible: a row the snapshot cannot answer
-// for is stamped not-interrupted AND says so.
+// for is stamped not-working AND says so.
 func TestCaptureLogsEveryMiss(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
@@ -139,7 +139,7 @@ func TestCaptureLogsEveryMiss(t *testing.T) {
 	}
 	found := false
 	for _, r := range h.warnings() {
-		if r.Message == "no usable Claude status for session; recording it as not interrupted" {
+		if r.Message == "no usable Claude status for session; recording it as not working" {
 			found = true
 		}
 	}

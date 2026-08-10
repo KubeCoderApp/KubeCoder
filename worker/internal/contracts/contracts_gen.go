@@ -335,25 +335,25 @@ type SessionCwdsResponse struct {
 
 // One persisted registry row (the worker owns the file path + IO).
 //
-// “interrupted“ is the restore-nudge evidence (slice 133): true when the session
+// “wasWorking“ is the restore-nudge evidence (slice 133): true when the session
 // was
-// still working at the moment the pod went down. It is optional because absence is
-// a real
-// value rather than a compatibility concession — a row written before the field
-// existed
-// and a row whose evidence could not be established both read as "was not
-// interrupted",
-// which is what makes every failure mode degrade to *no* nudge instead of a false
-// one.
-// Worker-internal like “status“ itself: never projected onto “SessionView“ or
-// any
-// other northbound shape.
+// still working at the moment the pod went down. It names the evidence, not the
+// consequence — the restore applies a second condition before it actually nudges —
+// and it
+// is deliberately distinct from the unrelated headless “ResultEvent.interrupted“
+// in this
+// same module. It is optional because absence is a real value rather than a
+// compatibility
+// concession — a row written before the field existed and a row whose evidence
+// could not
+// be established both read as "was not working", which is what makes every failure
+// mode
+// degrade to *no* nudge instead of a false one. Worker-internal like “status“
+// itself:
+// never projected onto “SessionView“ or any other northbound shape.
 type SessionEntry struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
-
-	// Interrupted corresponds to the JSON schema field "interrupted".
-	Interrupted *bool `json:"interrupted,omitempty"`
 
 	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
 	LastActivityAt time.Time `json:"lastActivityAt"`
@@ -366,6 +366,9 @@ type SessionEntry struct {
 
 	// Status corresponds to the JSON schema field "status".
 	Status SessionRegistryStatus `json:"status"`
+
+	// WasWorking corresponds to the JSON schema field "wasWorking".
+	WasWorking *bool `json:"wasWorking,omitempty"`
 }
 
 // Concrete (non-generic) list envelope — generics do not project to Go.
