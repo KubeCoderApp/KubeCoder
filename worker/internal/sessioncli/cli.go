@@ -25,7 +25,7 @@ import (
 	"sort"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -107,9 +107,9 @@ type Deps struct {
 	// --attach/--no-attach flags. The zero value is TransportAuto (the default behaviour).
 	Transport Transport
 	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
-	// caller reads the tabApp's outcome). Production wires an alternate-screen
-	// tea.NewProgram(..., tea.WithAltScreen()).Run() (seams.go); tests drive the model headlessly
-	// (Update/View).
+	// caller reads the tabApp's outcome). Production wires tea.NewProgram(...).Run() over the real
+	// stdio (seams.go); the alternate screen rides the model's own View, not the program's options.
+	// Tests drive the model headlessly (Update/View).
 	RunPicker func(m tea.Model) (tea.Model, error)
 	// Out / Err are the picker UI / error sinks (the modes are a CLI, not the worker server —
 	// they print to stdout/stderr, never slog).

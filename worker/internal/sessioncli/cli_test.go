@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
@@ -81,8 +81,9 @@ func recordAttach(attached *[]string, err error) func(string) error {
 }
 
 // scriptedRunner drives the program headlessly through Update with the scripted key strings (no real
-// terminal): it feeds each key as a tea.KeyMsg, executes any command the model returns and feeds the
-// resulting message back the way Bubble Tea's event loop would, and stops as soon as the model quits.
+// terminal): it feeds each key as a key-press message, executes any command the model returns and
+// feeds the resulting message back the way Bubble Tea's event loop would, and stops as soon as the
+// model quits.
 // This is the test analogue of tea.NewProgram(m).Run().
 func scriptedRunner(keys ...string) func(tea.Model) (tea.Model, error) {
 	return func(m tea.Model) (tea.Model, error) {
@@ -112,28 +113,29 @@ func pump(m tea.Model, cmd tea.Cmd) (tea.Model, bool) {
 	return m, false
 }
 
-// keyMsg builds a tea.KeyMsg for a key string ("up"/"down"/"left"/"right"/"enter"/"esc"/"k"/"j"/
-// "ctrl+c"/"ctrl+a").
-func keyMsg(s string) tea.KeyMsg {
+// keyMsg builds the key-press message a terminal sends for a key string ("up"/"down"/"left"/"right"/
+// "enter"/"esc"/"k"/"j"/"ctrl+c"/"ctrl+a"). Every one of them round-trips: the model matches on
+// msg.String(), which reproduces the string handed in here.
+func keyMsg(s string) tea.KeyPressMsg {
 	switch s {
 	case "up":
-		return tea.KeyMsg{Type: tea.KeyUp}
+		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "down":
-		return tea.KeyMsg{Type: tea.KeyDown}
+		return tea.KeyPressMsg{Code: tea.KeyDown}
 	case "left":
-		return tea.KeyMsg{Type: tea.KeyLeft}
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
 	case "right":
-		return tea.KeyMsg{Type: tea.KeyRight}
+		return tea.KeyPressMsg{Code: tea.KeyRight}
 	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
+		return tea.KeyPressMsg{Code: tea.KeyEsc}
 	case "ctrl+c":
-		return tea.KeyMsg{Type: tea.KeyCtrlC}
+		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	case "ctrl+a":
-		return tea.KeyMsg{Type: tea.KeyCtrlA}
+		return tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl}
 	default:
-		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+		return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
 	}
 }
 

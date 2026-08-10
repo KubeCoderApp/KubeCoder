@@ -3,31 +3,43 @@ package sessioncli
 import (
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
-// R3: the selected TAB and the selected ROW render in the same adaptive accent, so the two halves of
-// "what is selected" can never disagree — the property the fixed purple this replaced could not hold
-// against a terminal whose palette rewrote it. The tab's own foreground is black, which reads on both
-// halves of the accent pair.
+// R3: the selected TAB and the selected ROW render in the same accent, on BOTH terminal backgrounds,
+// so the two halves of "what is selected" can never disagree. The tab's own foreground is black,
+// which reads on both halves of the accent pair.
 func TestSelectedTabFollowsTheAccentPalette(t *testing.T) {
-	s := newStyleSet()
+	for _, dark := range []bool{false, true} {
+		s := newStyleSet(dark)
 
-	if got, want := s.tabSelected.GetBackground(), s.selectedTitle.GetForeground(); got != want {
-		t.Errorf("selected tab background = %v, want the selected row's accent %v", got, want)
+		if got, want := s.tabSelected.GetBackground(), s.selectedTitle.GetForeground(); got != want {
+			t.Errorf("dark=%v: selected tab background = %v, want the selected row's accent %v", dark, got, want)
+		}
+		if got := s.tabSelected.GetForeground(); got != lipgloss.Color("#000000") {
+			t.Errorf("dark=%v: selected tab foreground = %v, want #000000", dark, got)
+		}
 	}
-	if got := s.tabSelected.GetForeground(); got != lipgloss.Color("#000000") {
-		t.Errorf("selected tab foreground = %v, want #000000", got)
+}
+
+// R3: the accent is LIGHT/DARK ADAPTIVE — a light terminal and a dark one render the accent and the
+// muted colour differently. Lipgloss carries no adaptive colour type, so nothing but this assertion
+// stands between the palette and a fixed colour that reads on only one of the two.
+func TestPaletteDiffersByTerminalBackground(t *testing.T) {
+	light, dark := newStyleSet(false), newStyleSet(true)
+
+	if got, other := light.selectedTitle.GetForeground(), dark.selectedTitle.GetForeground(); got == other {
+		t.Errorf("accent = %v on both backgrounds, want a light/dark pair (a fixed colour is what R3 retires)", got)
 	}
-	if _, adaptive := s.tabSelected.GetBackground().(lipgloss.AdaptiveColor); !adaptive {
-		t.Errorf("selected tab background = %v, want the ADAPTIVE accent (a fixed colour is what R3 retires)", s.tabSelected.GetBackground())
+	if got, other := light.meta.GetForeground(), dark.meta.GetForeground(); got == other {
+		t.Errorf("muted colour = %v on both backgrounds, want a light/dark pair", got)
 	}
 }
 
 // R3: an idle tab is bold ONLY — it carries no colour of its own, so it inherits the terminal's
 // foreground exactly like an unselected row title.
 func TestIdleTabIsBoldWithNoColour(t *testing.T) {
-	s := newStyleSet()
+	s := newStyleSet(defaultDarkBackground)
 
 	if !s.tabIdle.GetBold() || !s.tabSelected.GetBold() {
 		t.Errorf("tab styles are bold=%v/%v, want both bold", s.tabIdle.GetBold(), s.tabSelected.GetBold())

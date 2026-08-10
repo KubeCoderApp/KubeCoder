@@ -8,32 +8,18 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/exp/teatest"
-	"github.com/muesli/termenv"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/exp/teatest/v2"
 )
 
 // --- harness ---
-
-// tabKey extends the package's key helper with the two arrow keys the tab switch uses (the shared
-// keyMsg would encode them as literal runes, which is not the key a terminal sends).
-func tabKey(s string) tea.KeyMsg {
-	switch s {
-	case "left":
-		return tea.KeyMsg{Type: tea.KeyLeft}
-	case "right":
-		return tea.KeyMsg{Type: tea.KeyRight}
-	default:
-		return keyMsg(s)
-	}
-}
 
 // pressTab feeds ONE key and returns the resulting model together with the command it issued, so a
 // test can tell "the key was ignored" (a nil command, the model unchanged) from "the key ended the
 // program" (a tea.Quit).
 func pressTab(m tabApp, key string) (tabApp, tea.Cmd) {
-	next, cmd := m.Update(tabKey(key))
+	next, cmd := m.Update(keyMsg(key))
 	return next.(tabApp), cmd
 }
 
@@ -42,7 +28,7 @@ func pressTab(m tabApp, key string) (tabApp, tea.Cmd) {
 func driveTab(m tabApp, keys ...string) tabApp {
 	cur := tea.Model(m)
 	for _, k := range keys {
-		next, cmd := cur.Update(tabKey(k))
+		next, cmd := cur.Update(keyMsg(k))
 		cur = next
 		if cmd != nil {
 			if _, quit := cmd().(tea.QuitMsg); quit {
@@ -54,7 +40,7 @@ func driveTab(m tabApp, keys ...string) tabApp {
 }
 
 // ansi strips the SGR escape sequences Lipgloss wraps styled text in, so a test can assert on the
-// TEXT of a line independently of the colour profile the run happens to pick up.
+// TEXT of a line independently of the styling around it.
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func plain(s string) string { return ansi.ReplaceAllString(s, "") }
@@ -228,12 +214,12 @@ func TestTabFooterIsExactlyEscToCancel(t *testing.T) {
 	for _, tab := range []tabKind{tabNew, tabReconnect} {
 		m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
 		m.height = 20
-		lines := plainLines(m.View())
+		lines := plainLines(m.View().Content)
 		if got := lines[len(lines)-1]; got != tabFooter {
 			t.Errorf("tab %v: last line = %q, want exactly %q (no key legend beside it)", tab, got, tabFooter)
 		}
-		if strings.Contains(m.View(), "ctrl+a") {
-			t.Errorf("tab %v: frame = %q, want no Ctrl+A hint anywhere", tab, m.View())
+		if strings.Contains(m.View().Content, "ctrl+a") {
+			t.Errorf("tab %v: frame = %q, want no Ctrl+A hint anywhere", tab, m.View().Content)
 		}
 	}
 }
@@ -246,7 +232,7 @@ func TestTabFrameShapeIsGluedAtBothEdges(t *testing.T) {
 		for _, height := range []int{10, 15, 24, 40} {
 			m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
 			m.height = height
-			lines := plainLines(m.View())
+			lines := plainLines(m.View().Content)
 
 			if len(lines) != height {
 				t.Fatalf("tab %v at height %d: frame is %d lines, want exactly %d (both edges are glued)", tab, height, len(lines), height)
@@ -267,8 +253,8 @@ func TestTabFrameShapeIsGluedAtBothEdges(t *testing.T) {
 				t.Errorf("tab %v at height %d: line above the footer = %q, want a blank line (the shortcuts line is NOT flush against the rows)", tab, height, got)
 			}
 			// The rows sit between the glued edges, not at either of them.
-			if !strings.Contains(m.View(), "folder00") && !strings.Contains(m.View(), "session00") {
-				t.Errorf("tab %v at height %d: frame = %q, want its rows rendered between the glued edges", tab, height, m.View())
+			if !strings.Contains(m.View().Content, "folder00") && !strings.Contains(m.View().Content, "session00") {
+				t.Errorf("tab %v at height %d: frame = %q, want its rows rendered between the glued edges", tab, height, m.View().Content)
 			}
 		}
 	}
@@ -277,9 +263,6 @@ func TestTabFrameShapeIsGluedAtBothEdges(t *testing.T) {
 // Tab chrome: New leftmost then Reconnect, each label space-padded to ` Label `, a single space
 // between the two cells, the selected tab in the selected style and the other in the idle one.
 func TestTabChrome(t *testing.T) {
-	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
-	lipgloss.SetColorProfile(termenv.TrueColor)
-
 	m := tabAppWith(tabFolderRows(2), tabSessionRows(3), tabNew)
 	bar := m.tabBar()
 
@@ -292,7 +275,7 @@ func TestTabChrome(t *testing.T) {
 		t.Errorf("tab bar = %q, want New before Reconnect", plain(bar))
 	}
 
-	styles := newStyleSet()
+	styles := newStyleSet(defaultDarkBackground)
 	wantSelected := styles.tabSelected.Render(" " + tabLabelNew + " ")
 	wantIdle := styles.tabIdle.Render(" " + fmt.Sprintf("%s (%d)", tabLabelReconnect, 3) + " ")
 	if !strings.Contains(bar, wantSelected) {
@@ -336,7 +319,7 @@ func TestTabFrameFitsEveryTerminalHeight(t *testing.T) {
 				m.height = height
 				m.folderCursor, m.sessionCursor = cursor, cursor
 
-				frame := m.View()
+				frame := m.View().Content
 				lines := strings.Split(frame, "\n")
 				if len(lines) > height {
 					t.Errorf("tab %v at height %d cursor %d: frame is %d lines, want <= %d (an alternate screen has no scrollback — the overflow is LOST, not scrolled)",
@@ -395,7 +378,7 @@ func TestTabScrollIndicatorsMarkTheRowBlock(t *testing.T) {
 	m := tabAppWith(tabFolderRows(30), nil, tabNew)
 	m.height = 14
 	m.folderCursor = 15
-	lines := plainLines(m.View())
+	lines := plainLines(m.View().Content)
 
 	if lines[3] != "↑" {
 		t.Errorf("line 3 = %q, want the ↑ indicator immediately above the first row", lines[3])
@@ -419,7 +402,7 @@ func TestTabScrollIndicatorsMarkTheRowBlock(t *testing.T) {
 	// A list that fits shows neither indicator.
 	fits := tabAppWith(tabFolderRows(3), nil, tabNew)
 	fits.height = 24
-	if frame := plain(fits.View()); strings.Contains(frame, "↑") || strings.Contains(frame, "↓") {
+	if frame := plain(fits.View().Content); strings.Contains(frame, "↑") || strings.Contains(frame, "↓") {
 		t.Errorf("frame = %q, want no scroll indicator when every row fits", frame)
 	}
 
@@ -427,7 +410,7 @@ func TestTabScrollIndicatorsMarkTheRowBlock(t *testing.T) {
 	rec := tabAppWith(nil, tabSessionRows(30), tabReconnect)
 	rec.height = 16
 	rec.sessionCursor = 20
-	frame := plain(rec.View())
+	frame := plain(rec.View().Content)
 	if !strings.Contains(frame, "session20") {
 		t.Errorf("frame = %q, want the selected row session20 inside the window", frame)
 	}
@@ -445,16 +428,13 @@ func TestTabScrollIndicatorsMarkTheRowBlock(t *testing.T) {
 // INJECTED reference instant (not the wall clock) and the cwd rendered relative-under-/work. The
 // selected row carries the accent chevron; an unselected one indents to align.
 func TestTabSessionRowRender(t *testing.T) {
-	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
-	lipgloss.SetColorProfile(termenv.TrueColor)
-
 	rows := []sessionRow{
 		{title: "fix the bug", cwd: "/work/proj", lastActivityAt: fixedNow.Add(-2 * time.Hour), name: "claude"},
 		{title: "claude-2", cwd: "/work/other", lastActivityAt: fixedNow.Add(-25 * time.Hour), name: "claude-2"},
 	}
 	m := tabAppWith(nil, rows, tabReconnect)
 	m.height = 24
-	lines := m.View()
+	lines := m.View().Content
 	plainL := plainLines(lines)
 
 	// Rows start on line 3 (blank, tab bar, blank), two lines each with a blank separator between.
@@ -494,10 +474,10 @@ func TestTabSessionRowUsesTheInjectedInstant(t *testing.T) {
 	late := newTabApp(tabAppInput{sessions: rows, tab: tabReconnect, now: fixedNow.Add(48 * time.Hour)})
 	early.height, late.height = 24, 24
 
-	if got := plain(early.View()); !strings.Contains(got, "1 hour ago") {
+	if got := plain(early.View().Content); !strings.Contains(got, "1 hour ago") {
 		t.Errorf("frame = %q, want `1 hour ago` against the injected now", got)
 	}
-	if got := plain(late.View()); !strings.Contains(got, "2 days ago") {
+	if got := plain(late.View().Content); !strings.Contains(got, "2 days ago") {
 		t.Errorf("frame = %q, want `2 days ago` against an injected now two days later", got)
 	}
 }
@@ -507,7 +487,7 @@ func TestTabSessionRowUsesTheInjectedInstant(t *testing.T) {
 func TestTabFolderRowRender(t *testing.T) {
 	m := tabAppWith(tabFolderRows(3), nil, tabNew)
 	m.height = 24
-	lines := plainLines(m.View())
+	lines := plainLines(m.View().Content)
 
 	if lines[3] != chevron+"folder00" {
 		t.Errorf("line 3 = %q, want the selected folder row %q", lines[3], chevron+"folder00")
@@ -528,14 +508,14 @@ func TestTabEmptyReconnectTab(t *testing.T) {
 	m := tabAppWith(tabFolderRows(2), nil, tabReconnect)
 	m.height = 20
 
-	frame := plain(m.View())
+	frame := plain(m.View().Content)
 	if !strings.Contains(frame, "Reconnect (0)") {
 		t.Errorf("frame = %q, want the Reconnect label to show a count of 0", frame)
 	}
 	if !strings.Contains(frame, tabFooter) {
 		t.Errorf("frame = %q, want the footer on an empty tab", frame)
 	}
-	if lines := plainLines(m.View()); len(lines) != 20 {
+	if lines := plainLines(m.View().Content); len(lines) != 20 {
 		t.Errorf("empty tab frame is %d lines, want the viewport's 20 (still glued at both edges)", len(lines))
 	}
 
@@ -575,14 +555,14 @@ func TestTabEmptyNewTabRendersTheEmptyState(t *testing.T) {
 	m := tabAppWith(nil, tabSessionRows(2), tabNew)
 	m.height = 20
 
-	frame := plain(m.View())
+	frame := plain(m.View().Content)
 	if !strings.Contains(frame, folderEmptyMessage) {
 		t.Errorf("frame = %q, want the %q empty state", frame, folderEmptyMessage)
 	}
 	if !strings.Contains(frame, tabFooter) {
 		t.Errorf("frame = %q, want the footer on an empty tab", frame)
 	}
-	if lines := plainLines(m.View()); len(lines) != 20 {
+	if lines := plainLines(m.View().Content); len(lines) != 20 {
 		t.Errorf("empty New tab frame is %d lines, want the viewport's 20 (still glued at both edges)", len(lines))
 	}
 
@@ -595,7 +575,7 @@ func TestTabEmptyNewTabRendersTheEmptyState(t *testing.T) {
 	}
 
 	// The empty state belongs to the New tab alone: switching to Reconnect leaves it behind.
-	if got := plain(driveTab(m, "right").View()); strings.Contains(got, folderEmptyMessage) {
+	if got := plain(driveTab(m, "right").View().Content); strings.Contains(got, folderEmptyMessage) {
 		t.Errorf("Reconnect frame = %q, want no New-tab empty state", got)
 	}
 }
@@ -605,7 +585,7 @@ func TestTabEmptyNewTabRendersTheEmptyState(t *testing.T) {
 // stays.
 func TestTabHeightZeroRendersUnboundedAndUnpadded(t *testing.T) {
 	m := tabAppWith(tabFolderRows(12), nil, tabNew) // height stays 0
-	lines := plainLines(m.View())
+	lines := plainLines(m.View().Content)
 
 	// blank + tab bar + blank + 12 rows + blank + footer = 17 lines, with no filler beyond the one.
 	if len(lines) != 17 {
@@ -626,8 +606,46 @@ func TestTabHeightZeroRendersUnboundedAndUnpadded(t *testing.T) {
 func TestTabViewIndependentFrames(t *testing.T) {
 	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabReconnect)
 	m.height = 20
-	if first, second := m.View(), m.View(); first != second {
+	if first, second := m.View().Content, m.View().Content; first != second {
 		t.Errorf("two renders of the same state must be identical full frames:\n%q\n%q", first, second)
+	}
+}
+
+// D163 lives in the MODEL: every frame the picker renders is an alternate-screen view, on either tab
+// and whether or not the viewport is known.
+func TestTabViewIsAlwaysAlternateScreen(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		for _, height := range []int{0, 24} {
+			m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
+			m.height = height
+			if !m.View().AltScreen {
+				t.Errorf("tab %v at height %d: view is not alt-screen, want the picker to hold the whole screen", tab, height)
+			}
+		}
+	}
+}
+
+// The picker asks the terminal for its background colour — the ONE thing it needs the terminal to
+// tell it — and rebuilds its whole palette from the answer. Until the answer lands, and forever when
+// none comes (`kc session > file` is a permanent no-answer case), it renders on the stated default.
+func TestTabPaletteDefaultsDarkAndRebuildsOnTheAnswer(t *testing.T) {
+	m := tabAppWith(tabFolderRows(2), tabSessionRows(2), tabNew)
+
+	cmd := m.Init()
+	if cmd == nil || cmd() != tea.RequestBackgroundColor() {
+		t.Fatalf("Init issued %v, want the background-colour query", cmd)
+	}
+	if got, want := m.styles.selectedTitle.GetForeground(), newStyleSet(defaultDarkBackground).selectedTitle.GetForeground(); got != want {
+		t.Errorf("accent before any answer = %v, want the default palette's %v", got, want)
+	}
+
+	lit, _ := m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	if got, want := lit.(tabApp).styles.selectedTitle.GetForeground(), newStyleSet(false).selectedTitle.GetForeground(); got != want {
+		t.Errorf("accent after a LIGHT background answer = %v, want the light palette's %v", got, want)
+	}
+	dark, _ := m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#000000")})
+	if got, want := dark.(tabApp).styles.selectedTitle.GetForeground(), newStyleSet(true).selectedTitle.GetForeground(); got != want {
+		t.Errorf("accent after a DARK background answer = %v, want the dark palette's %v", got, want)
 	}
 }
 
@@ -642,25 +660,36 @@ func TestTabHeightCrossesTabSwitch(t *testing.T) {
 	if switched.height != height {
 		t.Errorf("height after the tab switch = %d, want %d", switched.height, height)
 	}
-	if lines := strings.Split(switched.View(), "\n"); len(lines) != height {
+	if lines := strings.Split(switched.View().Content, "\n"); len(lines) != height {
 		t.Errorf("Reconnect frame after the switch is %d lines, want %d (30 rows must be windowed, not dumped)", len(lines), height)
 	}
 }
 
+// altScreenEnter / altScreenLeave are the DECSET/DECRST sequences for the alternate screen buffer
+// (mode 1049 — save the cursor, switch to the alternate buffer, and back). Asserted as literals
+// because they are what the terminal actually receives.
+const (
+	altScreenEnter = "\x1b[?1049h"
+	altScreenLeave = "\x1b[?1049l"
+)
+
 // Drive the program through the REAL Bubble Tea event loop (teatest) headlessly — a tab switch, a
 // move and Enter — and assert it finishes with the expected outcome and that the renderer emitted
-// both tabs' chrome. The teatest harness builds its own program with the standard in-place renderer,
-// so this proves the model integrates with a real program runner; alt-screen entry and the restored
-// scrollback are a program option and are operator-verified live (LV-01), never asserted here.
+// both tabs' chrome.
+//
+// The alternate screen D163 asks for is asserted here too: it is a property of what the model
+// renders rather than a program option a RunPicker fake could not see, so the sandbox can hold it.
+// The program enters the alternate screen and leaves it again before quitting, which is what lets
+// applyOutcome exec `tmux attach` on a restored terminal.
 //
 // Re-homed from the program this one replaces, which carried the same proof.
 func TestTabProgramTeatest(t *testing.T) {
 	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
 
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight}) // New -> Reconnect
-	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
-	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	tm.Send(keyMsg("right")) // New -> Reconnect
+	tm.Send(keyMsg("down"))
+	tm.Send(keyMsg("enter"))
 
 	final := tm.FinalModel(t, teatest.WithFinalTimeout(3*time.Second)).(tabApp)
 	if final.outcome.kind != outcomeOpen || final.outcome.name != "claude-01" {
@@ -673,5 +702,11 @@ func TestTabProgramTeatest(t *testing.T) {
 	}
 	if !strings.Contains(plain(string(out)), tabLabelNew) || !strings.Contains(plain(string(out)), tabLabelReconnect) {
 		t.Errorf("program output must have rendered the tab bar; got %q", out)
+	}
+	if !strings.Contains(string(out), altScreenEnter) {
+		t.Errorf("program output = %q, want it to have entered the alternate screen (%q)", out, altScreenEnter)
+	}
+	if !strings.Contains(string(out), altScreenLeave) {
+		t.Errorf("program output = %q, want the alternate screen left before the program quit (%q)", out, altScreenLeave)
 	}
 }

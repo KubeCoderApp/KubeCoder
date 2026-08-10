@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -53,16 +53,13 @@ func NewDeps(transport Transport) Deps {
 		Client:         localclient.New(),
 		Transport:      transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {
-			// The interactive views are an alternate-screen TUI application (D163): the program
-			// takes the whole screen for its lifetime and leaves the operator's scrollback
-			// untouched. Bubble Tea enters the alternate screen BEFORE the first frame is written
-			// and restores the main screen buffer plus raw mode on quit, so nothing is left behind
-			// and Attach execs on a clean tty (it replaces the process image on success).
-			//
-			// Alt-screen entry is a program option here, so it is exercised live (LV-01) rather
-			// than in the sandbox: a RunPicker fake sees only a tea.Model and learns nothing about
-			// the program's options.
-			return tea.NewProgram(m, tea.WithAltScreen(), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
+			// The seam wires the terminal and nothing else: the alternate screen D163 asks for is a
+			// property of what the model renders (tabApp.View sets it), so the program carries no
+			// option that a RunPicker fake could miss. Bubble Tea enters the alternate screen before
+			// the first frame is written and restores the main screen buffer plus raw mode on quit,
+			// so nothing is left behind and Attach execs on a clean tty (it replaces the process
+			// image on success).
+			return tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		},
 		Out:    os.Stdout,
 		Err:    os.Stderr,

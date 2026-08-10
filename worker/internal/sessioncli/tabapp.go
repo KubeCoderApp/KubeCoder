@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // tabApp is the two-tab (New | Reconnect) alternate-screen Bubble Tea program behind the reworked
@@ -55,7 +55,12 @@ type tabApp struct {
 	// renders every row unbounded and unpadded; see tabWindow() and View().
 	height  int
 	outcome outcome
-	styles  styleSet
+
+	// styles is the rendered palette, held as MODEL STATE because Lip Gloss has no adaptive colour
+	// type: it starts on defaultDarkBackground and is rebuilt when the terminal answers the
+	// background-colour query Init asks (tea.BackgroundColorMsg). The picker is the only `kc` surface
+	// that asks — the query rides the program, so no other verb pays for it.
+	styles styleSet
 }
 
 // tabKind is which of the two tabs is selected. The order IS the on-screen order: New is leftmost
@@ -135,21 +140,29 @@ func newTabApp(in tabAppInput) tabApp {
 		sessionCursor: in.sessionCursor,
 		now:           in.now,
 		warning:       in.warning,
-		styles:        newStyleSet(),
+		styles:        newStyleSet(defaultDarkBackground),
 	}
 }
 
-func (m tabApp) Init() tea.Cmd { return nil }
+// Init asks the terminal for its background colour, the one thing the picker needs the terminal to
+// tell it: Lip Gloss resolves a light/dark pair from a bool rather than at render time, so the
+// answer arrives as a message and rebuilds the style set (Update). An unanswered query leaves the
+// default palette standing, which is the whole of what happens when the output is not a terminal.
+func (m tabApp) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 // Update is the Elm loop: the size message records the viewport height (one height for both tabs,
-// so a tab switch cannot reach a frame that does not know its viewport) and the keymap is shared.
-// There is no third message kind — the program issues no commands but tea.Quit.
+// so a tab switch cannot reach a frame that does not know its viewport), the background-colour
+// answer rebuilds the palette, and the keymap is shared. The program issues no commands but
+// tea.Quit.
 func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.height = msg.Height
 		return m, nil
-	case tea.KeyMsg:
+	case tea.BackgroundColorMsg:
+		m.styles = newStyleSet(msg.IsDark())
+		return m, nil
+	case tea.KeyPressMsg:
 		return m.onKey(msg)
 	}
 	return m, nil
@@ -162,7 +175,7 @@ func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // up/down keep their k/j aliases from the program this replaces, so the rework removes no binding
 // the operator already has. The tab switch has no vim alias because there was no tab switch to
 // alias: inventing one is a new binding, not a preserved one.
-func (m tabApp) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m tabApp) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "left":
 		return m.switchTab(-1), nil
@@ -374,8 +387,12 @@ const tabFooter = "Esc to cancel"
 // The Reconnect tab has no such line: its count in the tab bar already says it is empty.
 const folderEmptyMessage = "no repositories found"
 
-// View renders the selected tab's frame, glued at both edges.
-func (m tabApp) View() string {
+// View renders the selected tab's frame, glued at both edges, into an ALTERNATE-SCREEN view: the
+// alt screen is a property of what the model renders rather than a program option, so the model —
+// not the RunPicker seam — is what asserts D163's "the picker takes the whole screen for its
+// lifetime and leaves the operator's scrollback untouched". Bubble Tea restores the main screen
+// buffer on quit, so applyOutcome execs `tmux attach` on a clean tty.
+func (m tabApp) View() tea.View {
 	rows, scrollUp, scrollDown := m.rowLines()
 
 	lines := make([]string, 0, len(rows)+tabFrameFixedRows)
@@ -418,7 +435,10 @@ func (m tabApp) View() string {
 	if m.height > 0 && len(lines) > m.height {
 		lines = lines[len(lines)-m.height:]
 	}
-	return strings.Join(lines, "\n")
+
+	v := tea.NewView(strings.Join(lines, "\n"))
+	v.AltScreen = true
+	return v
 }
 
 // rowLines renders the selected tab's windowed row block and reports whether rows are hidden above
