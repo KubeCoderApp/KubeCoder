@@ -528,7 +528,8 @@ class EnvironmentBuilder:
         # The trust level the env's POD holds, which for a manifest-less env the manifest cannot
         # answer. A MARKED (degraded) env's pod was composed from the deployment's DEFAULT manifest
         # (slice 128), so that manifest's grant is the true one — read through the same builder the
-        # bring-up composed from, so the projection cannot drift from the composition. Every other
+        # bring-up composes from, at the deployment default in force NOW: a `defaultManifest.github`
+        # changed under an already-running degraded env is projected before its pod is. Every other
         # manifest-less env (its `config.yaml` deleted, or gone invalid, AFTER compose) holds its
         # COMPOSE-TIME grant, which nothing records: `none` under-reports it, while claiming the
         # deployment default would OVER-report a pod composed at `github: none`, which carries no
