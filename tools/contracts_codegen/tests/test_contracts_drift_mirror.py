@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -146,8 +147,14 @@ def _doctored_projection_source(replacement: str) -> str:
     return source.replace(_DOCTOR_ANCHOR, replacement)
 
 
-def _fresh_emission(into: Path) -> dict[str, bytes]:
-    write_artifacts(into)
+def _fresh_emission(
+    into: Path, write: Callable[[Path], None] = write_artifacts
+) -> dict[str, bytes]:
+    """The emitted side as the mirror reads it: emit, then walk unfiltered.
+
+    `write` is the seam the planted-output-kind test stands an emitter with a further output kind
+    into, so that test bites on this reader rather than on a helper called in isolation."""
+    write(into)
     return _collect_all_files(into)
 
 
@@ -173,23 +180,26 @@ def test_committed_artifacts_match_a_fresh_emission(tmp_path: Path) -> None:
     )
     assert (changed, missing, surplus) == ([], [], []), (
         f"contracts drift — differs: {changed}; emitted but not committed: {missing}; "
-        f"committed but no longer emitted: {surplus}\n{_REGEN_HINT}"
+        f"committed but no longer emitted: {surplus}\n"
+        "A file that IS committed and still reads as missing is a new output kind: name it in "
+        f"_COMMITTED_FILES / _COMMITTED_GLOBS in this file.\n{_REGEN_HINT}"
     )
 
 
 def test_an_emitted_output_kind_the_committed_list_omits_reads_as_missing(tmp_path: Path) -> None:
-    # V02: the emitted side is an unfiltered walk, so a further output kind added to
-    # write_artifacts — a testdata/edge/ set, a second top-level artifact — reds as `missing`
-    # until it is committed and named on the committed side. Filtering both sides through the same
-    # list would drop it from `emitted` AND `committed`, leaving it unchecked here while CI's
-    # staged diff still bounced the push.
-    emitted_dir = tmp_path / "emitted"
-    write_artifacts(emitted_dir)
-    (emitted_dir / "testdata" / "edge").mkdir()
-    (emitted_dir / "testdata" / "edge" / "Thing.json").write_bytes(b"{}\n")
-    (emitted_dir / "second_gen.go").write_bytes(b"package contracts\n")
+    # V02: a further output kind added to write_artifacts — a testdata/edge/ set, a second
+    # top-level artifact — reds as `missing` until it is committed and named on the committed side
+    # (see _COMMITTED_FILES). The stand-in emitter goes through _fresh_emission, so filtering that
+    # side back through the committed list reds this test.
+    def _write_a_further_output_kind(output_dir: Path) -> None:
+        write_artifacts(output_dir)
+        (output_dir / "testdata" / "edge").mkdir()
+        (output_dir / "testdata" / "edge" / "Thing.json").write_bytes(b"{}\n")
+        (output_dir / "second_gen.go").write_bytes(b"package contracts\n")
+
     changed, missing, surplus = _artifact_drift(
-        _collect_all_files(emitted_dir), _collect_committed_artifacts(default_output_dir())
+        _fresh_emission(tmp_path / "emitted", _write_a_further_output_kind),
+        _collect_committed_artifacts(default_output_dir()),
     )
     assert missing == ["second_gen.go", "testdata/edge/Thing.json"]
     assert (changed, surplus) == ([], [])
