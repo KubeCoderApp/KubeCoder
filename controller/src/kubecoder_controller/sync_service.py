@@ -54,6 +54,7 @@ from .gitclient import GitClient, github_repo_url, repo_slug
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
+    ManifestNotFound,
     manifest_path,
     read_manifest,
     repo_checkout_dir,
@@ -225,6 +226,21 @@ class SyncService:
         primary = repo_checkout_dir(work_root, repo)
         try:
             manifest = read_manifest(manifest_path(primary))
+        except ManifestNotFound as exc:
+            # No `detail=str(exc)` here, unlike the invalid arm below: ManifestNotFound's message
+            # is the controller's absolute on-disk path, which means nothing to the operator
+            # reading it from inside their pod. Sync refuses rather than falling back to the
+            # default manifest — degrading here would drop a running env's repos, services and
+            # tools; the bring-up path is the one that degrades.
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is missing",
+                detail=(
+                    "the environment is running, but .kubecoder/config.yaml is no longer "
+                    "present in the primary repo checkout; restore it and sync again"
+                ),
+            ) from exc
         except ManifestInvalid as exc:
             raise ProblemException(
                 422,

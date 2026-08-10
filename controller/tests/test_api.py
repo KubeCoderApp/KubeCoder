@@ -1064,6 +1064,32 @@ def test_sync_catalog_missing_an_enumerated_key_is_503_through_the_route(
     assert "kubeconfig" in resp.json()["detail"]
 
 
+def test_sync_deleted_manifest_is_422_through_the_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 128 / R2, driven THROUGH THE ROUTE for the same reason as the 503 pair above: the bug
+    # was a Starlette escape — `_read_manifest` mapped ManifestInvalid and nothing else, so a
+    # manifest deleted from the checkout left the app as a plain-text 500. Assert the status AND
+    # the type; "not 2xx" passes on exactly that 500.
+    client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    (
+        metadata_store.env_dir("pvginkel-da-abc")
+        / "work"
+        / "DesignAssistant"
+        / ".kubecoder"
+        / "config.yaml"
+    ).unlink()
+
+    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+
+    assert resp.status_code == 422
+    assert resp.headers["content-type"] == "application/problem+json"
+    body = resp.json()
+    assert body["type"] == "validation-error"
+    assert ".kubecoder/config.yaml" in body["title"]
+    assert ".kubecoder/config.yaml" in body["detail"]
+
+
 def test_the_read_path_never_resolves_the_catalog(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

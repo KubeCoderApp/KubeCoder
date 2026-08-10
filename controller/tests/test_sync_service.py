@@ -932,6 +932,39 @@ def test_sync_genuine_manifest_problem_is_still_422(
     assert problem.title == ".kubecoder/config.yaml is invalid"
 
 
+# --- slice 128: a manifest deleted out from under a running env ---------------------------
+
+
+def test_sync_deleted_manifest_is_a_typed_422_and_mutates_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R2: the file is GONE (not invalid) — ManifestNotFound used to escape unmapped and leave the
+    # app as a bare 500. It maps to the same 422 validation-error as the invalid arm, with its own
+    # title, and sync still refuses: no clone, no pod delete.
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=SAMPLE_MANIFEST, git=git
+    )
+    manifest_file = (
+        metadata_store.env_dir(ENV_ID) / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml"
+    )
+    manifest_file.unlink()
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    problem = exc.value.problem
+    assert problem.status == 422
+    assert problem.type == "validation-error"
+    assert problem.title == ".kubecoder/config.yaml is missing"
+    assert problem.detail is not None and ".kubecoder/config.yaml" in problem.detail
+    # ManifestNotFound's own message is the controller's absolute on-disk path — a log detail, not
+    # something to hand an operator reading this from inside their pod.
+    assert str(metadata_store.env_dir(ENV_ID)) not in f"{problem.title}{problem.detail}"
+    assert git.syncs == []
+    assert ("pod", ENV_ID) not in core.deleted  # a full-sync that refused restarts nothing
+
+
 # --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
 
 
