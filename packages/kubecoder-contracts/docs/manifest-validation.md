@@ -22,7 +22,7 @@ aggregate.
 | --- | --- | --- |
 | `repos[].path` defaults from `url` by git-clone convention | `ExtraRepo` (before) | the url has no path segment to derive a folder from |
 | **filesystem-landing path** shape — `ExtraRepo.path`, `Manifest.cwd` | `ExtraRepo` / `Manifest` | blank, absolute, or a `.`/`..` segment |
-| `repos[].path` uniqueness, on the *effective* path | `Manifest` | two repos land the same checkout dir |
+| `repos[].path` uniqueness — the *effective* path, compared as a directory | `Manifest` | two repos land the same checkout dir |
 | tool / port `name` is an RFC 1123 DNS label | `ManifestTool` / `ManifestPort` | malformed, or longer than 63 chars |
 | tool `resources.limits.memory` present and non-blank | `ManifestTool` | missing or empty |
 | tool `shmSize` is a positive Kubernetes quantity | `ManifestTool` | malformed, or zero/negative |
@@ -54,6 +54,13 @@ but it **allows a `/`**: a multi-segment `lib/vendor` is a legitimate nested che
 rejected outright. The two rules differ because the keys land different things. Both keep the value
 **verbatim**: no trim, no normalization, since a backslash is a legal Linux filename character and
 only `/` is a separator.
+
+Only the `repos[].path` uniqueness comparison normalizes, and it normalizes nothing but its own
+lookup key: the dedup compares the values **as posix paths**, so `lib` and `lib/` — or `lib/vendor`
+and `lib//vendor` — are one landing directory and the second entry is refused, with the error naming
+the path as authored. Case is significant, like the filesystem it decides about, and so is
+whitespace, a leading or trailing space being part of a Linux filename. The controller-side guard for
+the collision this one cannot see compares the same way (below).
 
 `cwd` is optional. Absent (`None`) stays valid and means "the controller defaults it to the repo's own
 directory name". A blank *string* is not absent, and is rejected.

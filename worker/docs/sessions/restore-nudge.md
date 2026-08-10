@@ -32,8 +32,11 @@ is the single place in the worker that knows it exists, and only a boolean verdi
 
 ## The two capture points
 
-The verdict is stamped on the registry row's optional `interrupted`
-([registry-and-tmux.md](registry-and-tmux.md)) at exactly two moments; nothing else writes it.
+The verdict is stamped on the registry row's optional `wasWorking`
+([registry-and-tmux.md](registry-and-tmux.md)) at exactly two moments; nothing else writes it. The
+field names the **evidence**, not the consequence — `restoreOne` weighs a second condition before it
+actually nudges — which is also what keeps it clear of the unrelated headless `ResultEvent.interrupted`
+on surface ③.
 
 - **Inside the SIGTERM transaction**, alongside the running → `was-running` flip
   ([status-machine.md](status-machine.md)). This is the authoritative capture: `claude` is still

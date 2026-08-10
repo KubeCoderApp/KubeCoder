@@ -8,8 +8,8 @@ event union, a manifest invariant, or an enum closure without a corresponding te
 Three suites guard the contracts, and they do **not** all run from one command:
 
 - **`tests/test_contracts.py`** — the package's own behaviour. ~275 test functions; this doc's focus.
-- **`tools/contracts_codegen/tests/`** — the emitter and its schema guards
-  ([go-codegen.md](go-codegen.md)).
+- **`tools/contracts_codegen/tests/`** — the emitter, its schema guards, and the local mirror of the
+  Go drift gate ([go-codegen.md](go-codegen.md)).
 - **`worker/internal/contracts/contracts_roundtrip_test.go`** — Go wire fidelity.
 
 The first two are in the root `testpaths` and run under `uv run pytest`. The third is Go, outside the

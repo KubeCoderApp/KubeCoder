@@ -45,10 +45,14 @@ is unreachable transitively. Adding a `ProblemType` slug or touching a worker-pr
 requires a regen; the controller↔bot event and REST types (`EventType`, `EventEnvelope`,
 `Environment`, `EnvStatus`, `PortType`) are not in `ROOT_MODELS` and produce zero Go diff.
 
-The Python suite and ruff cannot catch this — it is a CI-only Go regeneration step, and a
-controller- or bot-scoped dev agent will never have run it. **After any worker-shared contracts
-change, regenerate and commit the Go contracts before pushing.** Reproduce the six commands above
-locally first so the push does not bounce off CI.
+**The root pytest suite mirrors the front half of this gate**, so drift that reaches an emitted
+artifact or a projection field name reds where the model was edited rather than on the push. What
+stays CI's alone is the pinned generator itself and the `gofmt` / `go vet` / `go test` passes over
+the package — everything the mirror cannot run
+([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)). Drift that never reaches a
+field name — a changed type, an `omitempty` tag, an enum value — passes the mirror and bounces here
+instead. **After any worker-shared contracts change, regenerate and commit the Go contracts before
+pushing**: reproduce the six commands above locally first.
 
 ## Package the VS Code extension
 

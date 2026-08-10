@@ -35,9 +35,10 @@ incomplete. Patterns and what the suites assert: [`docs/testing.md`](docs/testin
 
 ## Verification commands
 
-The Python and the Go half are **separate gates, and neither covers the other**. The worker is a
-standalone Go module outside the uv workspace, so `uv run pytest` never touches it — a contract change
-that breaks the worker passes the Python suite green.
+The Python and the Go half are **separate gates**. The worker is a standalone Go module outside the uv
+workspace, so `uv run pytest` never compiles it: the codegen suite reds when the committed Go
+projection no longer matches a fresh emission, but past that field-level check a contract change that
+breaks a worker call site passes the Python suite green.
 
 ```bash
 # from the repo root

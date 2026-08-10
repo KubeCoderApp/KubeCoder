@@ -274,8 +274,9 @@ write lands verbatim as the folder name, but it has to be a **relative, traversa
 absolute, no `.` or `..` segment (a nested `lib/vendor` is fine). A value like `/work`, `a/../b` or
 `./Lib` is rejected when the file is parsed — an absolute or traversing path would otherwise clone
 outside `/work`. This is the **same rule** as [`cwd`](#cwd); neither key is special. No two entries
-may land the **same** `path` either — across shared and ordinary repos, whether written or derived —
-and a collision is a parse error too.
+may land in the **same folder** either — across shared and ordinary repos, whether written or derived
+— and a collision is a parse error too. It is the folder that has to differ, not the spelling: `lib`
+and `lib/` land the same place. Capitals do count, so `Lib` and `lib` are two folders.
 
 **And no entry may land on the primary repository's own folder.** `/work/<RepoName>` is where the
 environment's *own* repository is checked out — the folder [`cwd`](#cwd) defaults to, and the one
@@ -878,8 +879,10 @@ The file is rejected in two places. Start here:
   `.` or `..`).
 - A `repos:` `path` and [`cwd`](#cwd) must be **relative and traversal-free** — not absolute, no `.`
   or `..` segment (a nested `lib/vendor` is fine). The same rule applies to both keys.
-- No two `repos:` entries may land the **same** `path` — across shared and ordinary repos, whether
-  each wrote it or each derived it from the URL.
+- No two `repos:` entries may land in the **same directory** — across shared and ordinary repos,
+  whether each wrote its `path` or each derived it from the URL. What has to differ is the directory,
+  not the spelling: `lib` and `lib/` are the same place, and so are `lib/vendor` and `lib//vendor`.
+  Capitalisation is part of the name, so `Lib` and `lib` are two directories.
 - No two `services:` entries may name the **same** service (two bare names, or a bare name and a
   `use:` selector for it).
 - A `ports:` `port`, and every `expose:` number, must be **1–65535**; and no two ports may resolve to
@@ -900,7 +903,7 @@ rejected here:
   persistent one). By the same rule, two entries that reduce to the same name — yours `gradle` and a
   selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
-  shared repo's. (Two repos landing on the same `path` are caught **earlier**, when the file is
+  shared repo's. (Two repos landing in the same directory are caught **earlier**, when the file is
   parsed — see the list above.)
 - A [`repos:`](#repos) entry landing on the **primary repository's own folder** — shared or ordinary,
   `path` written or derived. The environment's own repository is checked out there, this file

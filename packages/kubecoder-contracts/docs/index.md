@@ -37,8 +37,8 @@ per doc — read the entry for the area you are changing.
 ## The Go projection
 
 - [go-codegen.md](go-codegen.md) — the generated Go projection of the worker subset (D067): the
-  emitter and its two normalization passes, the emitted artifacts, the CI drift gate and the guards
-  riding with it (D133), and what a worker-closure change costs you.
+  emitter and its two normalization passes, the emitted artifacts, the CI drift gate with its local
+  pytest mirror and the guards riding with it (D133), and what a worker-closure change costs you.
 
 ## Style and testing
 

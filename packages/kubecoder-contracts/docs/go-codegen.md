@@ -5,7 +5,8 @@ The worker is Go, but the wire contracts are Pydantic. A subset of these models 
 without a second hand-maintained source of truth. The Go is a **normalized projection** —
 parse-compatible, not byte-identical (D067) — and it is output, never hand-edited. The constraint you
 hit while editing a model: a change inside the worker closure is not done until the projection is
-regenerated and committed, or CI's drift gate fails.
+regenerated and committed, or the drift gate fails — its local mirror in the root pytest suite first,
+CI's stage after.
 
 ## How the projection is built
 
@@ -58,9 +59,39 @@ and `go test ./internal/contracts/...` (which includes the Go round-trip) to pas
 The **staging step is load-bearing**: a plain `git diff` ignores untracked files and would miss a
 *new* fixture the author forgot to commit.
 
+### The local mirror, and where it stops
+
+CI is not the first thing that reds. `tools/contracts_codegen/tests/test_contracts_drift_mirror.py`
+re-emits into a tmpdir and compares against the committed directory, inside the root `uv run pytest`
+a controller- or bot-scoped agent already runs — so a model edit that was never regenerated fails
+where it was made rather than on the push. It covers two things:
+
+- **Byte-equality over everything `write_artifacts` emits** — the schema, `tooldefs.json` and its
+  embed shim, both fixture sets — in both directions, the surplus one being the deleted model's
+  leftover fixture.
+- **Field correspondence on `contracts_gen.go`**: every field of every object def in the freshly
+  emitted schema has a matching Go struct tag and every struct tag answers to a schema field, struct
+  names included. Enums project to string constants rather than structs, so they carry no fields and
+  stand outside it.
+
+It runs the emitter only, never the pinned generator, so everything past the projection's field names
+— types, pointer-ness, `omitempty`, enum value sets, the generated doc comments — and the `gofmt` /
+`go vet` / `go test` passes belong to the CI stage alone. Drift confined to those survives a green
+mirror, which is why every failure it raises quotes **both** regeneration commands rather than the
+Python one the reader can run on its own.
+
+Two properties it is built to keep: it emits into a tmpdir and never writes the committed directory,
+so it cannot silently repair the drift it reports, and it has no skip guard — an absent committed
+directory reds as every artifact missing. The committed side is read through a list of the emitter's
+output shapes so the hand-maintained neighbours there (`contracts_gen.go`, which answers to the
+structural check and nothing else, and `contracts_roundtrip_test.go`) never read as surplus; the
+emitted side is walked unfiltered. Give `write_artifacts` a further output kind and it reads as
+*missing* until it is both committed and named in that list.
+
 ## The guards riding with the gate (D133)
 
-Pytests in `tools/contracts_codegen/tests/`, run against the schema and fixtures the emitter builds.
+The other pytests in `tools/contracts_codegen/tests/`, run against the schema and fixtures the
+emitter builds rather than against the committed copies the mirror above reads.
 
 - **Fixture coverage (CN-03).** A bijection between the object-typed schema `$defs` (enums excluded)
   and the `FIXTURE_MODELS` keys: it fails if an object def has no full fixture *and* if a fixture maps

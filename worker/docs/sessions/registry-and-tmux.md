@@ -14,10 +14,12 @@ components reach it only through the worker's HTTP surfaces, never by an off-dis
 Two occupants, and only one is durable:
 
 - **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
-  last-activity, status, and the optional `interrupted` restore-nudge evidence —
+  last-activity, status, and the optional `wasWorking` restore-nudge evidence —
   [restore-nudge.md](restore-nudge.md)). The **worker is the sole reader and writer**, persisting it
   atomically with 2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the
-  monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no sessions yet".
+  monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no
+  sessions yet", and the decode is not strict, so a key no longer on the model is dropped rather than
+  failing the row — and the next write, a typed marshal, retires it.
 - **`headless-logs/`**, a subdirectory holding one append-only condensed log per headless session.
   Those are process-lifetime state, not durable record: the boot sweep deletes every file in that
   subdirectory and only that subdirectory ([headless-engine.md](headless-engine.md)).

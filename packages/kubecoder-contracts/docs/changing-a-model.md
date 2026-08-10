@@ -28,7 +28,7 @@ rather than softened — the window and what bounds it are
 
 ## What actually proves you found them all
 
-Two languages, two gates. Neither one covers the other.
+Two languages, two gates. Run both.
 
 ```bash
 # from the repo root — the Python half
@@ -40,9 +40,11 @@ gofmt -l . && go vet ./... && go build ./... && go test ./...
 ```
 
 `uv run pytest` collects `packages`, `controller`, `bot`, `mcp-server` and the codegen tooling's
-tests. **The worker is not in the uv workspace** — it is a standalone Go module — so the Python suite
-cannot see it, and a contract change that breaks the worker passes it green. Running only the Python
-half is the failure mode this section exists to prevent.
+tests — the last of which reads the committed Go projection and reds when its artifacts or its field
+names no longer match a fresh emission ([go-codegen.md](go-codegen.md)). Past that the worker is
+invisible to it: **it is not in the uv workspace** — it is a standalone Go module — so nothing
+Python-side compiles or runs the Go, and a contract change that breaks a worker call site passes
+green. Running only the Python half is the failure mode this section exists to prevent.
 
 When the change touches a worker-closure model, the Go half is preceded by regenerating and
 committing the projection; the CI drift gate re-emits and fails on any difference
