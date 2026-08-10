@@ -35,6 +35,7 @@ func fullEnv() controllerclient.Environment {
 	return controllerclient.Environment{
 		Name:   strptr("my-env"),
 		Status: "running",
+		Mode:   "normal",
 		Services: []controllerclient.ServiceStatus{
 			{Name: "postgres", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 5432, Type: "tcp"}}},
 			{Name: "minio", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 9000, Type: "http", URL: "http://my-env.home:9000"}}},
@@ -115,6 +116,7 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 		EnvId        string `json:"envId"`
 		Name         string `json:"name"`
 		Status       string `json:"status"`
+		Mode         string `json:"mode"`
 		MemoryLimit  string `json:"memoryLimit"`
 		DNSName      string `json:"dnsName"`
 		Instructions string `json:"instructions"`
@@ -147,7 +149,7 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, raw)
 	}
 
-	if view.EnvId != "env-abc" || view.Status != "running" || view.MemoryLimit != "8Gi" || view.DNSName != "my-env.home" {
+	if view.EnvId != "env-abc" || view.Status != "running" || view.Mode != "normal" || view.MemoryLimit != "8Gi" || view.DNSName != "my-env.home" {
 		t.Errorf("projected header wrong: %+v", view)
 	}
 	if view.Instructions != "env blurb" {
@@ -210,10 +212,10 @@ func TestMemoryInCPUOut(t *testing.T) {
 	}
 }
 
-// An env with no instructions and empty services/ports renders empty sections, not errors: human
-// prints `(none)`, JSON emits `[]` (non-nil slices), exit 0.
+// An env with no instructions and empty services/ports/issues renders empty sections, not errors:
+// human prints `(none)`, JSON emits `[]` (non-nil slices), exit 0.
 func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
-	empty := controllerclient.Environment{Name: nil, Status: "stopped"}
+	empty := controllerclient.Environment{Name: nil, Status: "stopped", Mode: "normal"}
 	d, _, out, _ := depsFor(empty, "", nil)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("human exit = %d, want 0", code)
@@ -230,8 +232,68 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	if code := Run(d2, true); code != 0 {
 		t.Fatalf("json exit = %d, want 0", code)
 	}
-	if !strings.Contains(out2.String(), `"sections": []`) || !strings.Contains(out2.String(), `"services": []`) || !strings.Contains(out2.String(), `"ports": []`) {
+	if !strings.Contains(out2.String(), `"sections": []`) || !strings.Contains(out2.String(), `"services": []`) ||
+		!strings.Contains(out2.String(), `"ports": []`) || !strings.Contains(out2.String(), `"issues": []`) {
 		t.Errorf("empty projected slices must render []; got:\n%s", out2.String())
+	}
+}
+
+// A recovery env (D205): the rundown names the mode in its header and carries the controller's
+// refusal through the issues channel (D165), rendered generically — severity, title, detail
+// verbatim. The three `(none)` sections below it are the floor pod's real shape, and the mode plus
+// the entry are the only things that say why an in-pod agent sees no services and no tools.
+func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
+	const refusal = "services.web.port: value is not a valid integer"
+	recovery := controllerclient.Environment{
+		Name:   strptr("my-env"),
+		Status: "running",
+		Mode:   "recovery",
+		Issues: []controllerclient.Issue{{
+			Severity: "error",
+			Title:    "The environment is in recovery mode",
+			Detail:   "KubeCoder refused this environment's configuration: " + refusal + ". Fix .kubecoder/config.yaml, then sync the environment with a restart.",
+		}},
+	}
+
+	d, _, out, _ := depsFor(recovery, "", nil)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"mode:", "recovery",
+		"[error]", "The environment is in recovery mode",
+		refusal, ".kubecoder/config.yaml",
+		"(none)", // the floor's empty tools/services/ports sections still render
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("human view missing %q; got:\n%s", want, s)
+		}
+	}
+
+	d2, _, out2, _ := depsFor(recovery, "", nil)
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	var view struct {
+		Mode   string `json:"mode"`
+		Status string `json:"status"`
+		Issues []struct {
+			Severity string `json:"severity"`
+			Title    string `json:"title"`
+			Detail   string `json:"detail"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	if view.Mode != "recovery" || view.Status != "running" {
+		t.Errorf("projected mode/status = %q/%q, want recovery/running", view.Mode, view.Status)
+	}
+	if len(view.Issues) != 1 || view.Issues[0].Severity != "error" ||
+		view.Issues[0].Title != "The environment is in recovery mode" ||
+		!strings.Contains(view.Issues[0].Detail, refusal) {
+		t.Errorf("projected issues wrong: %+v", view.Issues)
 	}
 }
 

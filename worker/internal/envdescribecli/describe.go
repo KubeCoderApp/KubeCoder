@@ -5,7 +5,7 @@
 // `instructionSections`, D147) and the controller's env self-read (`GET /environments/{envId}`, D184)
 // presented with the per-env self-action token. It adds NO new wire surface and NO env.json extension
 // (slice.md §3 #1): the self-read facts (services, ports, endpoints.dnsName, capabilities, status,
-// memoryLimit) come from what the self-read already exposes.
+// memoryLimit, the mode and the issues channel) come from what the self-read already exposes.
 //
 // It is a short-lived foreground CLI process, off the worker server's serve path. It prints to Out/Err
 // (never slog — the CLI convention, D155) and returns a process exit code; it NEVER calls os.Exit. Dev
@@ -52,16 +52,30 @@ type Deps struct {
 // repoDirs/packages are excluded and the shape matches the `kc project list` / `kc session status`
 // projection idiom. Its json tags double as `--output=json`'s render shape.
 type describeView struct {
-	EnvId        string           `json:"envId"`
-	Name         string           `json:"name"`
+	EnvId string `json:"envId"`
+	Name  string `json:"name"`
+	// Status and Mode are two independent facts: a recovery env (D205) derives `running` like any
+	// other, and the mode is the only thing that says its pod is the constant floor — which is why
+	// the sections below it are empty.
+	Mode         string           `json:"mode"`
 	Status       string           `json:"status"`
 	MemoryLimit  string           `json:"memoryLimit"`
 	DNSName      string           `json:"dnsName"`
+	Issues       []issueView      `json:"issues"`
 	Capabilities capabilitiesView `json:"capabilities"`
 	Instructions string           `json:"instructions"`
 	Sections     []sectionView    `json:"sections"`
 	Services     []serviceView    `json:"services"`
 	Ports        []appPortView    `json:"ports"`
+}
+
+// issueView is one entry of the env's error/warning channel (D165), projected verbatim. The channel
+// carries no discriminator, so the view holds no per-issue meaning either: the recovery-mode entry
+// whose detail is the controller's refusal is projected and rendered like every other entry.
+type issueView struct {
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
 }
 
 type capabilitiesView struct {
@@ -164,6 +178,11 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: p.Type, URL: p.URL})
 	}
 
+	issues := make([]issueView, 0, len(env.Issues))
+	for _, i := range env.Issues {
+		issues = append(issues, issueView{Severity: i.Severity, Title: i.Title, Detail: i.Detail})
+	}
+
 	name := ""
 	if env.Name != nil {
 		name = *env.Name
@@ -172,9 +191,11 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 	return describeView{
 		EnvId:       d.EnvId,
 		Name:        name,
+		Mode:        env.Mode,
 		Status:      env.Status,
 		MemoryLimit: env.MemoryLimit,
 		DNSName:     env.Endpoints.DNSName,
+		Issues:      issues,
 		Capabilities: capabilitiesView{
 			Github:     env.Capabilities.Github.Level,
 			CodeTunnel: tunnelView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
@@ -206,10 +227,10 @@ func toPortViews(ports []controllerclient.ExposedPort) []portView {
 	return out
 }
 
-// renderHuman writes the readable rundown: a header block (name/status/memory/dns), the capabilities,
-// the env-level instructions, then three sections — the joined tool/service blurbs, the self-read
-// services with their state, and the application ports. An empty section renders `(none)`, never an
-// error.
+// renderHuman writes the readable rundown: a header block (name/status/mode/memory/dns), the issues
+// channel, the capabilities, the env-level instructions, then three sections — the joined
+// tool/service blurbs, the self-read services with their state, and the application ports. An empty
+// section renders `(none)`, never an error.
 func renderHuman(out io.Writer, v describeView) {
 	name := v.Name
 	if name == "" {
@@ -217,8 +238,23 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 	fmt.Fprintf(out, "environment:  %s (%s)\n", name, v.EnvId)
 	fmt.Fprintf(out, "status:       %s\n", v.Status)
+	fmt.Fprintf(out, "mode:         %s\n", v.Mode)
 	fmt.Fprintf(out, "memory limit: %s\n", orNone(v.MemoryLimit))
 	fmt.Fprintf(out, "dns name:     %s\n", orNone(v.DNSName))
+
+	// The issues channel rides directly under the header, ahead of the rundown it explains: on a
+	// recovery env every section below is empty, and this is the only thing that says why.
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "issues:")
+	if len(v.Issues) == 0 {
+		fmt.Fprintln(out, "  (none)")
+	}
+	for _, i := range v.Issues {
+		fmt.Fprintf(out, "  [%s] %s\n", i.Severity, i.Title)
+		if i.Detail != "" {
+			renderBlurb(out, "    ", i.Detail)
+		}
+	}
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "capabilities:")

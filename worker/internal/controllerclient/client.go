@@ -266,16 +266,33 @@ type Capabilities struct {
 	Samba      SambaCapability  `json:"samba"`
 }
 
+// Issue is the worker-local decode of one entry in the env's single error/warning channel (D165).
+// An entry is pure prose with no machine-readable discriminator, so every `kc` surface renders the
+// channel generically and NEVER branches on issue identity — the recovery-mode refusal arrives as
+// one of these entries and is rendered, not parsed. `time` is deliberately not decoded: no kc
+// surface prints it.
+type Issue struct {
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+}
+
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
 // type — the SyncResult precedent). It is a TOLERANT subset: only the fields the `kc` introspection
-// commands render. `kc status` reads only Name + Status; `kc env describe` additionally reads
-// Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding those fields leaves the
+// commands render. `kc status` reads Name + Status + Mode + Issues; `kc env describe` additionally
+// reads Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding fields leaves the
 // name+status decode `kc status` depends on unchanged.
 type Environment struct {
 	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
 	// to the env-id.
-	Name         *string         `json:"name"`
-	Status       string          `json:"status"`
+	Name   *string `json:"name"`
+	Status string  `json:"status"`
+	// Mode is the env's declared mode (D205), "normal" or "recovery". A recovery env's pod is the
+	// constant floor, which is why an in-pod agent sees no services, no ports and `github: none`
+	// whatever this env's config.yaml says; the Issues entry the controller derives from the mode
+	// carries the refusal that put it there.
+	Mode         string          `json:"mode"`
+	Issues       []Issue         `json:"issues"`
 	Services     []ServiceStatus `json:"services"`
 	Ports        []Port          `json:"ports"`
 	Endpoints    Endpoints       `json:"endpoints"`

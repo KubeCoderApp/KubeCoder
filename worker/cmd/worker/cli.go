@@ -589,11 +589,12 @@ func newEnvDescribeCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "describe",
-		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, and memory limit; --output=json emits the projected view",
+		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, and memory limit; --output=json emits the projected view",
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
 			"carries) joined with the controller's live env facts — service and application ports, the env " +
-			"DNS name, capabilities (github / code-tunnel / samba), status, and the memory limit. It reads the " +
+			"DNS name, capabilities (github / code-tunnel / samba), status, the environment's mode (normal or " +
+			"recovery), its outstanding errors and warnings, and the memory limit. It reads the " +
 			"local env.json fields and self-reads the controller with this env's self-action token, adding no " +
 			"new wire surface. --output=json emits kc's own projected describe view.",
 		Args: cobra.NoArgs,
@@ -730,7 +731,8 @@ func newTopStatusCmd() *cobra.Command {
 		Short: "Check system health: the worker daemon and the controller (reachable + authenticated)",
 		Long: "status checks whether this environment is healthy: the worker daemon is reached with one loopback " +
 			"probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both " +
-			"checks always run and print; exit 0 when both pass, non-zero when either fails.",
+			"checks always run and print; exit 0 when both pass, non-zero when either fails. The report also names " +
+			"the environment's mode (normal or recovery) and its outstanding errors and warnings.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(statusRun(statusDeps()))

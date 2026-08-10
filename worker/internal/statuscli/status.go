@@ -7,7 +7,9 @@
 // The two checks are (a) ONE loopback probe of the daemon's unauthenticated GET /healthz on the
 // surface-③ control port (127.0.0.1:{ControlPort}, no token) and (b) the authenticated env self-read
 // GET /environments/{envId} (D184) with the per-env self-action token — success proves the
-// controller reachable AND the token accepted, and yields this env's name + phase to display. BOTH
+// controller reachable AND the token accepted, and yields this env's name, phase, mode (D205) and
+// issue channel (D165) to display, so an in-pod agent learns from the report alone that its
+// environment is in recovery mode and what the controller refused. BOTH
 // checks always run and always print: a failing first check never suppresses the second, and the
 // two outcomes "controller unreachable" and "controller reachable but not authenticated" are
 // distinct in both the text and the exit behaviour.
@@ -16,6 +18,7 @@ package statuscli
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -69,6 +72,8 @@ func Run(d Deps) int {
 	case controllerclient.EnvReadOK:
 		fmt.Fprintln(d.Out, "controller:     ok (reachable, authenticated)")
 		fmt.Fprintf(d.Out, "environment:    %s (%s)\n", displayName(res.Env, d.EnvId), res.Env.Status)
+		fmt.Fprintf(d.Out, "mode:           %s\n", res.Env.Mode)
+		printIssues(d.Out, res.Env.Issues)
 	case controllerclient.EnvReadUnauthenticated:
 		fmt.Fprintf(d.Out, "controller:     FAILED (reachable but not authenticated: HTTP %d)\n", res.HTTPStatus)
 	case controllerclient.EnvReadTransport:
@@ -81,6 +86,28 @@ func Run(d Deps) int {
 		return 1
 	}
 	return 0
+}
+
+// printIssues renders the env's error/warning channel (D165) under the health report: severity and
+// title per entry, with the detail's lines indented below it. It is generic — nothing branches on
+// issue identity, so the recovery-mode entry that carries the controller's refusal prints like any
+// other. An env with no issues prints no block at all: the block is the report's variable tail,
+// unlike the two check lines and the mode, which always print.
+func printIssues(out io.Writer, issues []controllerclient.Issue) {
+	if len(issues) == 0 {
+		return
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "issues:")
+	for _, issue := range issues {
+		fmt.Fprintf(out, "  [%s] %s\n", issue.Severity, issue.Title)
+		if issue.Detail == "" {
+			continue
+		}
+		for _, line := range strings.Split(issue.Detail, "\n") {
+			fmt.Fprintf(out, "    %s\n", line)
+		}
+	}
 }
 
 // displayName is the env's display name when set (D112), else the env-id — the same fall-back every

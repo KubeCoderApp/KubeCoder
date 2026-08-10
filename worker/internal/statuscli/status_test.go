@@ -37,11 +37,12 @@ func newDeps(probe func() error, c controllerclient.EnvReadClient) (Deps, *bytes
 	return Deps{EnvId: "env-abc", WorkerProbe: probe, Client: c, Out: &out, Err: &errb}, &out, &errb
 }
 
-// Both checks pass: exit 0, both `ok` lines, and the env name + phase from the self-read.
+// Both checks pass: exit 0, both `ok` lines, the env name + phase from the self-read, and the mode.
+// A healthy env has no issues, and then the report grows no issues block at all.
 func TestBothPass(t *testing.T) {
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
 		Status: controllerclient.EnvReadOK,
-		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running"},
+		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running", Mode: "normal"},
 	}}
 	d, out, _ := newDeps(probeOK, fc)
 
@@ -52,10 +53,80 @@ func TestBothPass(t *testing.T) {
 		t.Errorf("self-read called %d times with %q; want 1 with env-abc", fc.calls, fc.gotEnvId)
 	}
 	s := out.String()
-	for _, want := range []string{"worker daemon:", "ok", "controller:", "my-env", "running"} {
+	for _, want := range []string{"worker daemon:", "ok", "controller:", "my-env", "running", "mode:", "normal"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("report missing %q; got:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, "issues:") {
+		t.Errorf("an env with no issues must print no issues block; got:\n%s", s)
+	}
+}
+
+// A recovery env (D205) says so on its own line, and the refusal that put it there reaches the pod
+// through the issues channel (D165) — the entry printed generically, severity and title and the
+// detail verbatim. `kc status` is a health check of the two connections: both passed here, so the
+// exit code is still 0 — the mode is a fact the report carries, not a third check.
+func TestRecoveryModeAndItsRefusalPrint(t *testing.T) {
+	const refusal = "services.web.port: value is not a valid integer"
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadOK,
+		Env: controllerclient.Environment{
+			Name:   strptr("my-env"),
+			Status: "running",
+			Mode:   "recovery",
+			Issues: []controllerclient.Issue{{
+				Severity: "error",
+				Title:    "The environment is in recovery mode",
+				Detail:   "KubeCoder refused this environment's configuration: " + refusal + ". Fix .kubecoder/config.yaml, then sync the environment with a restart.",
+			}},
+		},
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 0 {
+		t.Fatalf("exit = %d, want 0 (both health checks passed)", code)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"mode:", "recovery",
+		"issues:", "[error]", "The environment is in recovery mode",
+		refusal, ".kubecoder/config.yaml",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("report missing %q; got:\n%s", want, s)
+		}
+	}
+}
+
+// The issues channel is rendered generically: a warning on a normal env prints exactly like the
+// recovery entry does, so nothing in the report branches on issue identity or prose (D165).
+func TestIssuesRenderGenericallyOnANormalEnv(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadOK,
+		Env: controllerclient.Environment{
+			Name:   strptr("my-env"),
+			Status: "running",
+			Mode:   "normal",
+			Issues: []controllerclient.Issue{
+				{Severity: "warning", Title: "Dead weight on disk", Detail: "One shared clone is left over."},
+				{Severity: "warning", Title: "A title-only entry"},
+			},
+		},
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	s := out.String()
+	for _, want := range []string{"normal", "[warning] Dead weight on disk", "One shared clone is left over.", "[warning] A title-only entry"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("report missing %q; got:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "recovery") {
+		t.Errorf("a normal env must never read as recovery; got:\n%s", s)
 	}
 }
 
@@ -64,7 +135,7 @@ func TestBothPass(t *testing.T) {
 func TestWorkerDownControllerUpStillRunsBoth(t *testing.T) {
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
 		Status: controllerclient.EnvReadOK,
-		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running"},
+		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running", Mode: "normal"},
 	}}
 	d, out, _ := newDeps(probeFail, fc)
 
@@ -124,7 +195,7 @@ func TestControllerUnauthenticatedDistinctFromUnreachable(t *testing.T) {
 func TestEnvNameFallsBackToEnvId(t *testing.T) {
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
 		Status: controllerclient.EnvReadOK,
-		Env:    controllerclient.Environment{Name: nil, Status: "stopped"},
+		Env:    controllerclient.Environment{Name: nil, Status: "stopped", Mode: "normal"},
 	}}
 	d, out, _ := newDeps(probeOK, fc)
 

@@ -3,6 +3,7 @@ package controllerclient_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
@@ -167,6 +168,8 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 			"envId": "` + testEnvID + `",
 			"name": "my-env",
 			"status": "running",
+			"mode": "normal",
+			"issues": [],
 			"capabilities": {
 				"claudeCode": { "sessionState": "running" },
 				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
@@ -195,6 +198,9 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	if env.Name == nil || *env.Name != "my-env" || env.Status != "running" {
 		t.Errorf("name/status = %v/%q, want my-env/running", env.Name, env.Status)
 	}
+	if env.Mode != "normal" || len(env.Issues) != 0 {
+		t.Errorf("mode/issues = %q/%+v, want normal with no issues", env.Mode, env.Issues)
+	}
 	if env.MemoryLimit != "8Gi" {
 		t.Errorf("memoryLimit = %q, want 8Gi", env.MemoryLimit)
 	}
@@ -214,6 +220,45 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	}
 	if len(env.Ports) != 1 || env.Ports[0].Name != "web" || env.Ports[0].Port != 5000 {
 		t.Errorf("ports = %+v, want one web:5000", env.Ports)
+	}
+}
+
+// A recovery env's 200 decodes the mode (D205) and the issues channel (D165) that carries the
+// refusal behind it, alongside the floor pod's empty services/ports. The decode is a subset, so the
+// entry's `time` and the payload's other keys are ignored without failing it.
+func TestSelfReadDecodesRecoveryModeAndIssues(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"envId": "` + testEnvID + `",
+			"name": "my-env",
+			"status": "running",
+			"mode": "recovery",
+			"issues": [
+				{ "severity": "error", "title": "The environment is in recovery mode", "detail": "KubeCoder refused this environment's configuration: services.web.port: value is not a valid integer.", "time": "2026-08-10T09:00:00Z" }
+			],
+			"services": [],
+			"ports": [],
+			"capabilities": { "github": { "level": "none" } }
+		}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, testToken).SelfRead(testEnvID)
+	if res.Status != controllerclient.EnvReadOK {
+		t.Fatalf("status = %v, want EnvReadOK", res.Status)
+	}
+	env := res.Env
+	if env.Mode != "recovery" || env.Status != "running" {
+		t.Errorf("mode/status = %q/%q, want recovery/running", env.Mode, env.Status)
+	}
+	if len(env.Issues) != 1 || env.Issues[0].Severity != "error" ||
+		env.Issues[0].Title != "The environment is in recovery mode" ||
+		!strings.Contains(env.Issues[0].Detail, "services.web.port") {
+		t.Fatalf("issues = %+v, want the one recovery-mode error with its refusal", env.Issues)
+	}
+	if env.Capabilities.Github.Level != "none" {
+		t.Errorf("github level = %q, want none (the floor's constant grant)", env.Capabilities.Github.Level)
 	}
 }
 

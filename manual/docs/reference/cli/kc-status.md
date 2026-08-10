@@ -4,7 +4,7 @@
 # kc status
 
 ```text
-status checks whether this environment is healthy: the worker daemon is reached with one loopback probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both checks always run and print; exit 0 when both pass, non-zero when either fails.
+status checks whether this environment is healthy: the worker daemon is reached with one loopback probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both checks always run and print; exit 0 when both pass, non-zero when either fails. The report also names the environment's mode (normal or recovery) and its outstanding errors and warnings.
 
 Usage:
   kc status [flags]
