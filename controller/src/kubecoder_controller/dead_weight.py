@@ -5,7 +5,7 @@ Two kinds (contracts ``DeadWeightKind``):
 
 - **shadowed** (per-env): a per-env checkout still at ``<slug>/envs/<hash>/work/<path>`` for a repo
   the env now marks ``shared`` (hidden under the ``/work/<path>`` overmount in the running pod).
-  Never reported for a **marked** (degraded) env — see :meth:`DeadWeightDetector._detect`.
+  Never reported for an env in ``recovery`` mode — see :meth:`DeadWeightDetector._detect`.
 - **orphaned** (project-wide): a shared clone still at ``<slug>/repos/<repo-slug>`` that **no** env
   of the project marks ``shared``.
 
@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from kubecoder_contracts import DeadWeightCopy, DeadWeightKind
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, EnvMode
 
 from . import naming
 from .gitclient import parse_github_repo, repo_slug
@@ -46,8 +46,8 @@ logger = logging.getLogger(__name__)
 class ProjectShare:
     """One project's shared-repo union (M1): the shared clones every env of the project declares,
     plus a completeness flag. ``shared`` maps ``repo_slug -> url``; ``complete`` is False iff ANY
-    env of the project has an unreadable/invalid/absent (or unparseable-url) manifest — which
-    suppresses orphaned detection for the whole project."""
+    env of the project has an unreadable/invalid/absent (or unparseable-url) manifest, or is in
+    ``recovery`` mode — which suppresses orphaned detection for the whole project."""
 
     shared: dict[str, str] = field(default_factory=dict)
     complete: bool = True
@@ -61,17 +61,23 @@ class DeadWeightDetector:
     def build_index(self, env_ids: list[str]) -> dict[str, ProjectShare]:
         """The per-project shared-union over ``env_ids`` (computed ONCE per request, Q5). Groups by
         slug; for each env reads its manifest and unions each ``shared`` extra's
-        ``repo_slug -> url`` into that slug's set. A read failure — missing meta, an
-        unreadable/invalid/absent manifest, or an unparseable shared url — sets that slug's
+        ``repo_slug -> url`` into that slug's set. Anything that leaves an env's shared set unknown
+        — missing meta, an unreadable/invalid/absent manifest, an unparseable shared url, or a
+        sibling in ``recovery`` mode whose file is void as evidence — sets that slug's
         ``complete = False`` (M1 fail-safe) and NEVER narrows ``shared``."""
         index: dict[str, ProjectShare] = {}
         for env_id in env_ids:
             slug, _hash = naming.split_env_id(env_id)
             share = index.setdefault(slug, ProjectShare())
             meta = self._meta.read(env_id)
+            # A RECOVERY env's config.yaml is void as evidence (D205): its pod was composed from
+            # the constant floor, so the file describes nothing that is mounted and cannot say
+            # which repos this env still shares. Reading it anyway would put a shared clone's fate
+            # on a declaration nothing applied — so it is treated exactly like an unreadable
+            # sibling and widens the uncertainty instead.
             manifest = (
                 load_manifest_or_none(self._storage.work_dir(env_id), meta.repo)
-                if meta is not None
+                if meta is not None and meta.mode is EnvMode.normal
                 else None
             )
             if manifest is None:
@@ -98,8 +104,8 @@ class DeadWeightDetector:
 
         ``meta`` supplies the env's create reference — which locates both the on-disk manifest this
         reads and the primary checkout's directory, the one location that is never dead weight —
-        and its manifest-refusal marker (see :meth:`_detect` for both). The detection is otherwise
-        off disk (the env's ``work/`` + the project ``repos/``)."""
+        and its declared mode (see :meth:`_detect` for both). The detection is otherwise off disk
+        (the env's ``work/`` + the project ``repos/``)."""
         try:
             return self._detect(env_id, meta, index)
         except Exception:  # noqa: BLE001 — Q5: one env's failure degrades only its own list
@@ -120,12 +126,13 @@ class DeadWeightDetector:
 
         # shadowed (per-env): a leftover work/<path>/.git for a repo THIS env marks shared.
         #
-        # Skipped entirely for a MARKED (degraded) env, whose `.kubecoder/config.yaml` was refused
-        # (slice 128): its pod was composed from the default manifest, which declares no `repos`, so
-        # it carries no `/work/<path>` overmount and nothing there is shadowing anything. The copy
-        # the refused file would name is the live tree the agent is working in — reporting it offers
-        # that tree to the bot's Clean up button, and EP-01 re-detects through here and deletes it
-        # (slice 142, R4). The manifest is read HERE rather than handed in so that this gate is the
+        # Skipped entirely for an env in RECOVERY mode (D205), whose configuration was refused: its
+        # pod is the constant floor, which declares no `repos`, so it carries no `/work/<path>`
+        # overmount and nothing there is shadowing anything. The copy the refused file would name is
+        # the live tree the agent is working in — reporting it offers that tree to the bot's Clean
+        # up button, and EP-01 re-detects through here and deletes it. Keyed on the DURABLE mode, so
+        # a merely stopped recovery env is skipped too rather than becoming deletable the moment its
+        # pod goes away. The manifest is read HERE rather than handed in so that this gate is the
         # ONE place both callers — the projection and EP-01 — decide it.
         #
         # The primary repo's own checkout is NEVER dead weight, whatever the on-disk manifest says
@@ -136,9 +143,9 @@ class DeadWeightDetector:
         # before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
         manifest = (
-            None
-            if meta.manifest_refusal is not None
-            else load_manifest_or_none(work_root, meta.repo)
+            load_manifest_or_none(work_root, meta.repo)
+            if meta.mode is EnvMode.normal
+            else None
         )
         if manifest is not None:
             for extra in manifest.repos:

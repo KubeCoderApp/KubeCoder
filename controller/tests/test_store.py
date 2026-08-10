@@ -8,6 +8,7 @@ import pytest
 
 from kubecoder_contracts import (
     EnvIssue,
+    EnvMode,
     EnvStatus,
     GithubLevel,
     IssueSeverity,
@@ -1907,29 +1908,31 @@ def test_the_manifest_warning_sits_after_stored_warnings(
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 
 
-# --- the default-manifest error (slice 128, R1) ----------------------------------------
-# An env whose own `.kubecoder/config.yaml` the controller REFUSED comes up on the DEFAULT manifest
-# instead of not at all, and `EnvMetadata.manifest_refusal` — stamped by the bring-up that degraded
-# — is what the projection reads to say so. It is the only signal that can: the file itself answers
-# nothing, because a manifest refused by a validator or by `compose` parses perfectly on the read.
+# --- recovery mode (slice 151, D205) ---------------------------------------------------
+# An env whose own `.kubecoder/config.yaml` the controller REFUSED runs the constant floor instead
+# of not at all, and its DECLARED mode — written by the bring-up that composed the floor — is what
+# the projection reads to say so. The file itself answers nothing: a manifest refused by a
+# validator or by `compose` parses perfectly on the read.
 _REFUSAL = "manifest failed validation: tools[0].name: 'dev' is reserved"
 
 
-def _manifest_error(env: Any) -> EnvIssue | None:
-    return next(
-        (i for i in env.issues if i.title == store_module._DEGRADED_MANIFEST_TITLE), None
-    )
+def _recovery_error(env: Any) -> EnvIssue | None:
+    return next((i for i in env.issues if i.title == store_module._RECOVERY_MODE_TITLE), None)
 
 
-def test_a_running_env_on_the_default_manifest_errors_and_names_the_refusal(
+def _write_recovery_env(metadata_store: MetadataStore, env_id: str, **kwargs: Any) -> None:
+    write_env(metadata_store, env_id, "pvginkel/DA", **kwargs)
+    metadata_store.set_mode(env_id, EnvMode.recovery, _REFUSAL)
+
+
+def test_a_recovery_env_errors_and_names_the_refusal(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The projection half of R1. The entry is an `error` — what the operator declared is not
-    # running — carrying the refusal verbatim, and it is LIVE: `has_error` stays False, so the env
-    # derives `running` rather than `error` and the pod is not disowned by its own card.
-    env_id = "e-default-manifest"
-    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    # The projection half. The entry is an `error` — what the operator declared is not running —
+    # carrying the refusal verbatim, and it is LIVE: `has_error` stays False, so the env derives
+    # `running` rather than `error` and the pod is not disowned by its own card.
+    env_id = "e-recovery"
+    _write_recovery_env(metadata_store, env_id, manifest=SAMPLE_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
@@ -1940,86 +1943,92 @@ def test_a_running_env_on_the_default_manifest_errors_and_names_the_refusal(
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running
+    assert env.mode is EnvMode.recovery  # …and the mode is on the wire beside it
     assert not metadata_store.read(env_id).has_error
-    error = _manifest_error(env)
+    error = _recovery_error(env)
     assert error is not None
     assert error.severity == IssueSeverity.error
     assert error.time is None  # live re-derived, so no timestamp
     assert _REFUSAL in error.detail  # the message itself, not a fixed prose stand-in
     assert ".kubecoder/config.yaml" in error.detail  # names the file to fix
     # SAMPLE_MANIFEST parses perfectly and declares a ref, services and ports — NONE of which the
-    # pod was built from, so the card describes the default composition it actually has.
+    # pod was built from, so the card describes the floor it actually has.
     assert env.services == []
     assert env.ports == []
     assert env.ref is None
 
 
-def test_the_default_manifest_error_is_gated_on_running(
+def test_a_stopped_recovery_env_is_still_in_recovery(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # THE RUNNING GATE, the same one the warning takes: the marker is stamped mid-attempt, so an env
-    # whose pod is not up yet would carry an entry whose "is running on the default configuration"
-    # prose is not yet true. It also keeps the entry out of `provisioning`/`stopped` cards entirely.
-    env_id = "e-default-manifest-provisioning"
-    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    # THE DURABILITY, projected. Unlike the live warnings this entry takes no `running` gate: the
+    # mode is stored state, so an env with no pod at all is still in recovery and still owes the
+    # operator the reason — which is why the prose claims no running pod.
+    env_id = "e-recovery-stopped"
+    _write_recovery_env(metadata_store, env_id, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     env = store.get(env_id)
-    assert env.status == EnvStatus.provisioning  # no pod yet
-    assert env.issues == []
+
+    assert env.status == EnvStatus.stopped  # no pod
+    assert env.mode is EnvMode.recovery
+    assert [(i.severity, i.title) for i in env.issues] == [
+        (IssueSeverity.error, store_module._RECOVERY_MODE_TITLE)
+    ]
+    assert "running" not in _recovery_error(env).detail
 
 
 def test_the_two_broken_manifest_populations_read_differently(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The ruling this slice turns on. Same broken file on disk, two populations: the env RUNNING ON
-    # DEFAULTS is degraded and gets the `error`, while the env composed from a good manifest that
-    # was broken afterwards is not degraded and keeps slice 110's `warning` (D165's demarcation
+    # The demarcation this rests on. Same broken file on disk, two populations: the RECOVERY env
+    # gets the `error`, while the env composed from a good manifest that was broken afterwards is
+    # running what it was composed from and keeps slice 110's `warning` (D165's demarcation
     # unchanged). Each gets exactly one entry — never both.
     store, cache, _wsc = _store(config, settings, metadata_store)
-    for env_id in ("e-pop-degraded", "e-pop-broken-since"):
+    for env_id in ("e-pop-recovery", "e-pop-broken-since"):
         write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
         cache.set_pod(
             env_id,
             LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID),
         )
-    metadata_store.set_manifest_refusal("e-pop-degraded", _REFUSAL)
+    metadata_store.set_mode("e-pop-recovery", EnvMode.recovery, _REFUSAL)
 
-    degraded = store.get("e-pop-degraded")
+    recovery = store.get("e-pop-recovery")
     broken_since = store.get("e-pop-broken-since")
 
-    assert [(i.severity, i.title) for i in degraded.issues] == [
-        (IssueSeverity.error, store_module._DEGRADED_MANIFEST_TITLE)
+    assert [(i.severity, i.title) for i in recovery.issues] == [
+        (IssueSeverity.error, store_module._RECOVERY_MODE_TITLE)
     ]
     assert [(i.severity, i.title) for i in broken_since.issues] == [
         (IssueSeverity.warning, store_module._BROKEN_MANIFEST_TITLE)
     ]
+    assert broken_since.mode is EnvMode.normal
 
 
-# --- what a MARKED (degraded) env projects (slice 142, R3 + R4) ------------------------
-# Both fixes below are consequences of the same seam: `_load_manifest` resolves a marked env's
-# manifest to None, and the projection then flattens or short-circuits on it. What that None must
-# NOT do is misstate the pod — which was composed from the deployment's DEFAULT manifest, so that
-# manifest's grant is the one it holds and its `repos` (there are none) are the ones it mounts.
+# --- what a RECOVERY env projects (slice 151, R6) --------------------------------------
+# Both assertions below are consequences of the same seam: `_load_manifest` resolves a recovery
+# env's manifest to None WITHOUT reading the file, and the projection then flattens on it. What
+# that None must NOT do is misstate the pod — which is the constant floor, so `none` is the grant it
+# holds and it mounts no shared repo at all.
 
 
 @pytest.mark.parametrize("default_level", [GithubLevel.rw, GithubLevel.none])
-def test_a_degraded_env_projects_the_deployments_default_github_grant(
+def test_a_recovery_env_projects_no_github_grant(
     settings: Settings, metadata_store: MetadataStore, default_level: GithubLevel
 ) -> None:
-    # R3 (#535). Parametrized over BOTH deployment defaults, with the on-disk file always declaring
-    # the OTHER level: the projection must equal the deployment's configured default in both
-    # directions, so neither a constant nor the (never-applied) file can pass this.
-    env_id = "e-degraded-grant"
-    on_disk = GithubLevel.none if default_level is GithubLevel.rw else GithubLevel.rw
-    write_env(
+    # R6's NAMED OUTCOME, asserted rather than argued: the projected grant is two-way, so a
+    # recovery env is `none` — the level its floor pod was composed with — whatever the deployment
+    # default says and whatever the never-applied file on disk declares. That is what makes #549's
+    # over-report population (an operator raising `defaultManifest.github` under an already-running
+    # recovery env and seeing the new level projected before that pod is recomposed) structurally
+    # impossible rather than merely unlikely: nothing here reads deployment config.
+    env_id = "e-recovery-grant"
+    _write_recovery_env(
         metadata_store,
         env_id,
-        "pvginkel/DA",
-        manifest={**SAMPLE_MANIFEST, "capabilities": {"github": on_disk.value}},
+        manifest={**SAMPLE_MANIFEST, "capabilities": {"github": GithubLevel.rw.value}},
     )
-    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
     config = ControllerConfig.model_validate(
         {**SAMPLE_CONFIG, "defaultManifest": {"github": default_level.value}}
     )
@@ -2030,12 +2039,12 @@ def test_a_degraded_env_projects_the_deployments_default_github_grant(
 
     env = store.get(env_id)
 
-    assert env.capabilities.github.level is default_level
-    # …and slice 128's degrade semantics are untouched: the refused file still projects nothing.
+    assert env.capabilities.github.level is GithubLevel.none
+    # …and the rest of the recovery projection is untouched: the refused file projects nothing.
     assert env.services == [] and env.ports == [] and env.ref is None
 
 
-def test_a_manifest_less_env_that_is_not_marked_keeps_projecting_none(
+def test_a_manifest_less_env_in_normal_mode_keeps_projecting_none(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The ruling's confinement. The other two populations reaching the same flattening — a
@@ -2054,19 +2063,19 @@ def test_a_manifest_less_env_that_is_not_marked_keeps_projecting_none(
         assert store.get(env_id).capabilities.github.level is GithubLevel.none
 
 
-def test_a_degraded_env_reports_no_shadowed_dead_weight(
+def test_a_recovery_env_reports_no_shadowed_dead_weight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # R4 (#536), as ruled. A marked env's pod composes no shared-repo overmount at all, so the copy
-    # its refused file declares `shared` is the live tree the agent sees at /work/libs/thing.
-    # Reporting it would put the bot's Clean up button in front of that tree — and EP-01 re-detects
-    # through the same detector, so the endpoint stops deleting it too. Only the degrade's own
-    # `error` rides; the identical unmarked env still reports the copy
+    # #536, as ruled. A recovery env's pod composes no shared-repo overmount at all, so the copy its
+    # refused file declares `shared` is the live tree the agent sees at /work/libs/thing. Reporting
+    # it would put the bot's Clean up button in front of that tree — and EP-01 re-detects through
+    # the same detector, so the endpoint stops deleting it too. Only the recovery `error` rides; the
+    # identical normal env still reports the copy
     # (`test_dead_weight_projects_a_warning_and_sets_cleanup_pending`, same fixtures).
     env_id = "proj-a1b2c3"
     write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
     _leave_shadowed_copy(metadata_store, env_id)
-    metadata_store.set_manifest_refusal(env_id, _REFUSAL)
+    metadata_store.set_mode(env_id, EnvMode.recovery, _REFUSAL)
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
@@ -2076,7 +2085,7 @@ def test_a_degraded_env_reports_no_shadowed_dead_weight(
 
     assert env.cleanup_pending is False
     assert [(i.severity, i.title) for i in env.issues] == [
-        (IssueSeverity.error, store_module._DEGRADED_MANIFEST_TITLE),
+        (IssueSeverity.error, store_module._RECOVERY_MODE_TITLE),
     ]
     assert env.services == [] and env.ports == [] and env.ref is None
 

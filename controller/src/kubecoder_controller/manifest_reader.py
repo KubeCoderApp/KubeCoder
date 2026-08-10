@@ -5,8 +5,8 @@ The manifest is the source of truth for an environment's *shape* (D045): it is r
 built off the clone regardless, so there is nothing to pre-check). When it is absent the
 controller drops a default one in via :func:`ensure_manifest` (D060), so a *missing* config is
 never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; at bring-up
-that no longer stops the environment (slice 128) — it comes up on the default manifest with the
-refusal on its issues channel — while on sync it is a ``422 validation-error``.
+that no longer stops the environment (D205) — it comes up in recovery mode with the refusal on its
+issues channel — while on sync it is a ``422 validation-error``.
 """
 
 from __future__ import annotations
@@ -30,13 +30,13 @@ class ManifestNotFound(Exception):
 
 
 class ManifestInvalid(Exception):
-    """The manifest is present but malformed/invalid — a ``422 validation-error`` on sync, and a
-    degrade to the default manifest at bring-up (slice 128).
+    """The manifest is present but malformed/invalid — a ``422 validation-error`` on sync, and
+    RECOVERY MODE at bring-up (D205).
 
     The **message** names each problem and where it sits, because ``str(exc)`` is what both
     seams put in front of the operator (the only part they ever see): sync raises
-    ``ProblemException(422, …, detail=str(exc))`` and bring-up stamps the same string on
-    ``EnvMetadata.manifest_refusal``, which the projection renders as the env's ``error`` entry.
+    ``ProblemException(422, …, detail=str(exc))`` and bring-up stores the same string as
+    ``EnvMetadata.recovery_refusal``, which the projection renders as the env's ``error`` entry.
     ``errors`` carries the same problems structurally (pydantic's error list shape) for a caller
     that wants them field-by-field."""
 
@@ -130,7 +130,11 @@ def load_manifest_or_none(work_root: Path, repo: str) -> Manifest | None:
 
 def build_default_manifest(repo: str, default: DefaultManifestConfig) -> Manifest:
     """A sensible default manifest for a repo with no ``.kubecoder/config.yaml``: launch in
-    the repo's own directory, the configured trust level + profile, nothing else."""
+    the repo's own directory, the configured trust level + profile, nothing else.
+
+    D060's ONBOARDING manifest, and only that: it is per-deployment configuration, so it is not the
+    shape a refused environment falls back to — that is the constant floor
+    (``podcomposer.recovery_manifest``)."""
     return Manifest(
         profile=default.profile,
         cwd=repo.split("/")[-1],
@@ -142,7 +146,7 @@ def ensure_manifest(path: Path, repo: str, default: DefaultManifestConfig) -> Ma
     """Read the on-disk manifest, or — when absent — **drop a default one in** and return it
     (option 3: onboarding without a hand-authored manifest, never an error). A present but
     malformed manifest still raises :class:`ManifestInvalid`, and is deliberately **not**
-    overwritten by the default: the operator needs that file intact to fix (slice 128)."""
+    overwritten by the default: the operator needs that file intact to fix (D205)."""
     if path.is_file():
         return read_manifest(path)
     manifest = build_default_manifest(repo, default)

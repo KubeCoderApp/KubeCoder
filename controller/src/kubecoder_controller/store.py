@@ -34,6 +34,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     ExposedPort,
     GithubCapability,
@@ -66,7 +67,6 @@ from .live import (
 from .manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
-    build_default_manifest,
     manifest_path,
     read_manifest,
     repo_checkout_dir,
@@ -257,29 +257,36 @@ _BROKEN_MANIFEST_DETAIL = (
     "The environment is running with no services or ports because its .kubecoder/config.yaml is "
     "invalid. Fix the file to restore them."
 )
-# The default-manifest error (slice 128, R1): an env whose own `.kubecoder/config.yaml` the
-# controller REFUSED came up on the DEFAULT manifest rather than not at all, and this entry is the
-# only thing that says so. `error`, unlike the warning above, and the two are mutually exclusive by
-# construction (`_load_manifest` answers `manifest_invalid=False` for a marked env): this pod is not
-# running what the operator declared, and only they can fix that — D165's demarcation is untouched,
-# because the env that keeps the warning is running the manifest it was composed from and is not
-# degraded. LIVE, not stored: a stored error would make `has_error` true and the env would derive
-# `error` instead of `running` (status.derive_status).
-_DEGRADED_MANIFEST_TITLE = "The environment started on the default configuration"
+# The recovery-mode error (slice 151, D205): an env whose own `.kubecoder/config.yaml` the
+# controller REFUSED runs the constant floor rather than not at all, and this entry is the only
+# thing that says WHY. `error`, unlike the warning above, and the two are mutually exclusive by
+# construction (`_load_manifest` answers `manifest_invalid=False` for a recovery env): this pod is
+# not running what the operator declared, and only they can fix that — D165's demarcation is
+# untouched, because the env that keeps the warning is running the manifest it was composed from.
+# LIVE, not stored: a stored error would make `has_error` true and the env would derive `error`
+# instead of `running` (status.derive_status).
+#
+# ONE producer for every situation that reaches recovery — a broken file, a refused declaration, a
+# composition refusal, an unusable catalog — because the mode is the one source and the refusal
+# itself is what varies. It is NOT gated on `running`: the mode is durable, so a stopped recovery
+# env is still in recovery and still owes the operator the reason; the prose is written to stay true
+# with no pod under it.
+_RECOVERY_MODE_TITLE = "The environment is in recovery mode"
 
 
-def _degraded_manifest_detail(refusal: str) -> str:
-    """The default-manifest error's prose, carrying the controller's REFUSAL verbatim.
+def _recovery_mode_detail(refusal: str) -> str:
+    """The recovery-mode error's prose, carrying the controller's REFUSAL verbatim.
 
-    The refusal — the YAML parse error, pydantic's per-field messages, or a composition refusal —
-    is what names the offending key, so it belongs on the entry the operator reads (VS Code renders
-    the channel) rather than in the controller's log alone. Only a **full** sync applies the fixed
-    file: the running pod was composed on defaults, so restoring the manifest moves the composition
-    fingerprint and a safe-sync refuses with `409 restart-required`."""
+    The refusal — the YAML parse error, pydantic's per-field messages, a composition refusal or the
+    catalog fault — is what names the offending key, so it belongs on the entry the operator reads
+    (VS Code and the bot render the channel) rather than in the controller's log alone. Only a
+    **full** sync applies the fixed file: the running pod is the floor, so restoring the manifest
+    moves the composition fingerprint and a safe-sync refuses with `409 restart-required`."""
     return (
-        "The environment is running on the default configuration — none of its own services, "
-        f"ports or tools — because .kubecoder/config.yaml was refused: {refusal}. Fix the file, "
-        "then sync the environment with a restart to apply it."
+        "KubeCoder refused this environment's configuration, so it runs a minimal recovery pod — "
+        "its repository checkout, and none of its own services, ports or tools: "
+        f"{refusal}. Fix .kubecoder/config.yaml, then sync the environment with a restart (or "
+        "start it again) to return to normal mode."
     )
 
 
@@ -328,14 +335,16 @@ def _assemble_issues(
     entry. It is re-derived every read like family 2 (the manifest is re-read every projection,
     D045), so fixing the file clears it on the next read.
 
-    A **default-manifest error** joins them on a **running** env whose pod was composed from the
-    default manifest because the controller refused the env's own (``meta.manifest_refusal`` —
-    slice 128, R1). An ``error`` on a running env by the operator's ruling: the pod is up, but
-    nothing they declared is in effect and only they can restore it. It replaces the
-    broken-manifest warning for that population rather than joining it — ``_load_manifest`` reports
-    such an env as not-invalid, because the file it reads describes a composition that was never
-    applied — and it is deliberately live: stored, it would make ``has_error`` true and derive
-    ``error`` for an environment that is running.
+    A **recovery-mode error** joins them on an env whose declared mode is ``recovery`` (D205): its
+    pod is the constant floor, because the controller refused the env's own configuration, and
+    ``meta.recovery_refusal`` says what it refused. An ``error`` on a running env by the operator's
+    ruling: the pod is up, but nothing they declared is in effect and only they can restore it. It
+    replaces the broken-manifest warning for that population rather than joining it —
+    ``_load_manifest`` reports such an env as not-invalid, because the file it reads describes a
+    composition that was never applied — and it is deliberately live: stored, it would make
+    ``has_error`` true and derive ``error`` for an environment that is running. Unlike the warnings
+    below it takes **no** ``running`` gate: the mode is durable state, so a stopped recovery env is
+    still in recovery and its entry (whose prose claims no pod) says so.
 
     A **stale-worker warning** joins them on a **running** env whose live pod carries a
     ``deployment_id`` other than this controller's ``deployment_id`` (D156, slice 110) — including a
@@ -349,8 +358,8 @@ def _assemble_issues(
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
     corpse, a wedged-Pending pod — slice 110 — or a crash-looping one, slice 142). It and the
-    default-manifest error above are the only live producers that file an ``error``, and their
-    gates (``error`` vs ``running``) make them mutually exclusive.
+    recovery-mode error above are the only live producers that file an ``error``; a recovery env
+    whose floor pod is itself failing carries both, and both are true of it.
 
     **Ordering (CT-34): every error precedes every warning**, so the operator reads the fatal thing
     first. Within a severity the order is source order — stored entries in append order, then the
@@ -415,15 +424,17 @@ def _assemble_issues(
                 )
             )
 
-    # THE DEFAULT-MANIFEST ERROR (slice 128 R1), argued in the docstring above. Gated on `running`
-    # like the two warnings below so its prose stays true — an env still provisioning carries none —
-    # and it cannot double up with the error producer above, which is gated on `status is error`.
-    if meta.manifest_refusal is not None and status is EnvStatus.running:
+    # THE RECOVERY-MODE ERROR (slice 151), argued in the docstring above. Derived from the DECLARED
+    # mode and from nothing else — never from the presence of a refusal string, never from the
+    # env's status — so the entry rides for exactly as long as the env is in recovery, a stopped one
+    # included. It can sit beside the error producer above (a floor pod can fail like any other),
+    # and both are true when it does.
+    if meta.mode is EnvMode.recovery:
         live.append(
             EnvIssue(
                 severity=IssueSeverity.error,
-                title=_DEGRADED_MANIFEST_TITLE,
-                detail=_degraded_manifest_detail(meta.manifest_refusal),
+                title=_RECOVERY_MODE_TITLE,
+                detail=_recovery_mode_detail(meta.recovery_refusal),
             )
         )
 
@@ -525,23 +536,15 @@ class EnvironmentBuilder:
             else profile_cfg.code_tunnel.auto_start
         )
 
-        # The trust level the env's POD holds, which for a manifest-less env the manifest cannot
-        # answer. A MARKED (degraded) env's pod was composed from the deployment's DEFAULT manifest
-        # (slice 128), so that manifest's grant is the true one — read through the same builder the
-        # bring-up composes from, at the deployment default in force NOW: a `defaultManifest.github`
-        # changed under an already-running degraded env is projected before its pod is. Every other
-        # manifest-less env (its `config.yaml` deleted, or gone invalid, AFTER compose) holds its
-        # COMPOSE-TIME grant, which nothing records: `none` under-reports it, while claiming the
-        # deployment default would OVER-report a pod composed at `github: none`, which carries no
-        # token at all (slice 142, R3).
-        if manifest is not None:
-            github_level = manifest.capabilities.github
-        elif meta.manifest_refusal is not None:
-            github_level = build_default_manifest(
-                meta.repo, self._config.default_manifest
-            ).capabilities.github
-        else:
-            github_level = GithubLevel.none
+        # The trust level the env's POD holds — TWO-WAY, not three (slice 151, R6): a manifest the
+        # projection could read answers it, and every manifest-less env is `none`. A RECOVERY env is
+        # manifest-less by construction (`_load_manifest` never reads its file) and `none` is the
+        # grant its floor pod was composed with, so the answer is a table lookup rather than an
+        # inference — nothing here re-derives a level from deployment config that could differ from
+        # the one the running pod holds. The other manifest-less envs (a `config.yaml` deleted, or
+        # gone invalid, AFTER compose) hold their COMPOSE-TIME grant, which nothing records: `none`
+        # under-reports it, and that residual is accepted rather than guessed around (D045).
+        github_level = manifest.capabilities.github if manifest else GithubLevel.none
 
         # Worker-derived detail is gated on cache-entry *presence* (no status gate): a stopped /
         # unreachable env has no entry (``ws is None``) and projects no session/tunnel/setup; a
@@ -599,6 +602,9 @@ class EnvironmentBuilder:
             ref=manifest.ref if manifest else None,
             profile=profile_name,
             status=status,
+            # The DECLARED mode, straight off the record — the projection reports it, never derives
+            # it (D205). Every consumer's recovery banner keys off this field.
+            mode=meta.mode,
             pod=pod_info,
             capabilities=capabilities,
             services=services,
@@ -747,13 +753,13 @@ class EnvironmentStore:
         invalid" — the running-env case the issue channel surfaces as a warning — distinct from
         ``(None, False)`` "absent (default)", which stays quiet.
 
-        An env whose pod was composed from the DEFAULT manifest (``meta.manifest_refusal``, slice
-        128) is answered ``(None, False)`` **without reading the file at all**: its declarations
-        were never applied, so projecting them would describe a pod that does not exist, and the
-        file is no evidence either way — a manifest refused by a validator or by ``compose`` parses
-        perfectly here. The warning is suppressed with it: that env's entry is the ``error``
-        ``_assemble_issues`` derives from the marker, and the two must not both fire."""
-        if meta.manifest_refusal is not None:
+        An env in ``recovery`` mode (D205) is answered ``(None, False)`` **without reading the file
+        at all**: its pod is the constant floor, so projecting the file's declarations would
+        describe a pod that does not exist, and the file is no evidence either way — a manifest
+        refused by a validator or by ``compose`` parses perfectly here. The warning is suppressed
+        with it: that env's entry is the ``error`` ``_assemble_issues`` derives from the mode, and
+        the two must not both fire."""
+        if meta.mode is EnvMode.recovery:
             return None, False
         work_root = self._meta.env_dir(env_id) / "work"
         path = manifest_path(repo_checkout_dir(work_root, meta.repo))

@@ -36,6 +36,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentDeletedData,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     EventEnvelope,
     EventType,
@@ -166,10 +167,11 @@ def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | No
 
 
 # The projected env-detail fields the detail-re-render trigger compares, in this order: setup,
-# status_reason, tunnel state, tunnel url, session state, issues, cleanup_pending.
+# status_reason, mode, tunnel state, tunnel url, session state, issues, cleanup_pending.
 _EnvDetail = tuple[
     SetupStatus | None,
     str | None,
+    EnvMode,
     TunnelState,
     str | None,
     SessionState | None,
@@ -183,7 +185,11 @@ def _detail_for(env: Environment) -> _EnvDetail:
     that drive a card re-render — not "the worker-status projection": four members are
     worker-status-derived (setup, tunnel state/url, session state) and project ``None``/inactive
     when the env has no cache entry (``None`` is a valid tracked value), while ``status_reason``,
-    ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+    ``mode``, ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+
+    ``mode`` is tracked in its own right, not because the recovery entry it derives already moves
+    ``issues`` with it: consumers render the mode as a card fact and key their banner off THAT
+    field, so a card whose mode moved is a card to re-render.
 
     ``issues`` is assembled PROSE: the gate stays quiet across repeat reconciles only because an
     unchanged env re-derives an identical list — live entries carry ``time=None`` and the ordering
@@ -192,6 +198,7 @@ def _detail_for(env: Environment) -> _EnvDetail:
     return (
         env.setup,
         env.status_reason,
+        env.mode,
         env.capabilities.code_tunnel.state,
         env.capabilities.code_tunnel.url,
         env.capabilities.claude_code.session_state,

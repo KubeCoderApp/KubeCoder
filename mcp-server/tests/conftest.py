@@ -87,13 +87,16 @@ def make_context(
     )
 
 
-def env_json(env_id: str = "e-1", status: str = "running", **extra: Any) -> dict[str, Any]:
+def env_json(
+    env_id: str = "e-1", status: str = "running", mode: str = "normal", **extra: Any
+) -> dict[str, Any]:
     """A minimal valid ``Environment`` wire body (camelCase), mirroring the bot's test fixture."""
     return {
         "envId": env_id,
         "repo": "pvginkel/DesignAssistant",
         "profile": "claude-dev",
         "status": status,
+        "mode": mode,
         "capabilities": {
             "claudeCode": {},
             "codeTunnel": {"state": "inactive"},

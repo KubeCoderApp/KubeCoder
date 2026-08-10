@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import DeadWeightCopy, DeadWeightKind
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, EnvMode
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.metadata import MetadataStore
@@ -159,16 +159,18 @@ def test_cleanup_never_reaches_a_live_work_tree(
     assert env.issues == []  # and neither was ever reported as dead weight
 
 
-def test_cleanup_never_reaches_a_degraded_envs_work_tree(
+def test_cleanup_never_reaches_a_recovery_envs_work_tree(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # slice 142 (R4): the same bound, for a MARKED (degraded) env. Its `.kubecoder/config.yaml` was
-    # refused, so the pod was composed from the default manifest — no `repos`, so no overmount hides
-    # that checkout and it is the tree the agent is working in. EP-01 re-detects through the same
-    # detector, so the tree it used to delete with nothing ever reporting it now survives.
+    # The same bound, for an env in RECOVERY mode (slice 151, R7). Its `.kubecoder/config.yaml` was
+    # refused, so its pod is the floor — no `repos`, so no overmount hides that checkout and it is
+    # the tree the agent is working in. EP-01 re-detects through the same detector, so the tree it
+    # used to delete with nothing ever reporting it now survives.
     svc = _svc(config, settings, metadata_store)
     copy = _seed_shadowed(metadata_store)
-    metadata_store.set_manifest_refusal("proj-a1b2c3", "tools[0].name: 'dev' is reserved")
+    metadata_store.set_mode(
+        "proj-a1b2c3", EnvMode.recovery, "tools[0].name: 'dev' is reserved"
+    )
 
     env = svc.cleanup("proj-a1b2c3")
 

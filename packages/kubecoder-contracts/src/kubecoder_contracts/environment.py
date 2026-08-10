@@ -37,6 +37,19 @@ class EnvStatus(StrEnum):
         return self in {EnvStatus.provisioning, EnvStatus.starting, EnvStatus.running}
 
 
+class EnvMode(StrEnum):
+    """Which shape an environment's pod is composed from (D205).
+
+    Two modes, and no third: an env is either running its own declared configuration or the
+    constant floor. ``recovery`` is what a config fault costs — a pod that is still there, still
+    reachable and still holding the checkout — instead of a dead environment or one silently
+    pretending to be normal.
+    """
+
+    normal = "normal"  # composed from the env's own .kubecoder/config.yaml
+    recovery = "recovery"  # composed from the constant floor, because that file was refused
+
+
 class PortType(StrEnum):
     http = "http"
     https = "https"
@@ -228,6 +241,13 @@ class Environment(CamelModel):
     profile: str
     status: EnvStatus
     status_reason: str | None = None
+    # THE ENVIRONMENT'S MODE (D205) — durable declared state, written by bring-up from its own
+    # outcome and by nothing else, so it survives a stop and every op transition and is left only
+    # by a successful normal bring-up. A `recovery` env's pod is the constant floor: the refusal
+    # behind it rides the `issues` channel (D165 binds that channel, so there is no second prose
+    # field for it), and the env projects no services, no ports and `github: none` whatever the
+    # file on disk says. Consumers branch on THIS, never on issue prose.
+    mode: EnvMode
 
     pod: PodInfo | None = None  # null while stopped/deleting
     # advisory setup status, the SAME SetupStatus shape as WorkerStatus.setup (D-1); absent

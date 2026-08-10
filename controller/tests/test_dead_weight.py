@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import DeadWeightKind
+from kubecoder_contracts import DeadWeightKind, EnvMode
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.dead_weight import DeadWeightDetector
-from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.storage import StorageManager
 
 from .conftest import SAMPLE_CONFIG, write_env
@@ -58,21 +58,37 @@ def test_shadowed_absent_when_no_checkout(tmp_path: Path) -> None:
     assert copies == []
 
 
-def test_shadowed_not_reported_for_a_marked_env(tmp_path: Path) -> None:
-    # slice 142 (R4): a MARKED (degraded) env's config.yaml was refused, so its pod was composed
-    # from the DEFAULT manifest — which declares no `repos`, hence no /work/libs/thing overmount.
-    # The checkout the refused file would name is the live tree the agent sees there, so the
-    # shadowed pass skips it (and EP-01, re-detecting through here, stops deleting it). The
-    # project-wide orphaned pass is untouched by the gate.
+def test_a_recovery_env_reports_neither_kind(tmp_path: Path) -> None:
+    # BOTH passes read the declared mode (slice 151, R7). A recovery env's config.yaml was refused,
+    # so its pod is the floor — no `repos`, hence no /work/libs/thing overmount — and the checkout
+    # the refused file would name is the live tree the agent sees there: the shadowed pass skips it
+    # (and EP-01, re-detecting through here, stops deleting it). The same file is void as evidence
+    # for the project's shared-repo union, so the orphaned pass's fail-safe suppresses it too: the
+    # env cannot say which clones it still shares, and a clone is never deleted on a guess.
     detector, meta, storage = _setup(tmp_path)
     write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
     (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
     (storage.shared_repo_dir("proj-a1b2c3", "netide-other") / ".git").mkdir(parents=True)
-    meta.set_manifest_refusal("proj-a1b2c3", "tools[0].name: 'dev' is reserved")
+    meta.set_mode("proj-a1b2c3", EnvMode.recovery, "tools[0].name: 'dev' is reserved")
 
     copies = _detect(detector, meta, "proj-a1b2c3", ["proj-a1b2c3"])
 
-    assert [(c.kind, c.location) for c in copies] == [(DeadWeightKind.orphaned, "netide-other")]
+    assert copies == []
+    assert detector.build_index(["proj-a1b2c3"])["proj"].complete is False
+
+
+def test_a_stopped_recovery_env_is_still_skipped(tmp_path: Path) -> None:
+    # THE WINDOW THIS CLOSES. The marker this replaced described the pod composed under the current
+    # op, so a stop erased it and the very same checkout became deletable while the env sat idle —
+    # the state most environments spend most of their life in. The mode is durable, so the skip is
+    # too: the op is `stop` here and nothing is offered.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+    meta.set_mode("proj-a1b2c3", EnvMode.recovery, "tools[0].name: 'dev' is reserved")
+    meta.set_op("proj-a1b2c3", EnvOp.stop)
+
+    assert _detect(detector, meta, "proj-a1b2c3", ["proj-a1b2c3"]) == []
 
 
 def test_shadowed_not_reported_for_an_unparseable_manifest(tmp_path: Path) -> None:

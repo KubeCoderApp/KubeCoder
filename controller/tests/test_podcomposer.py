@@ -4932,3 +4932,102 @@ def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
         name,
         catalog_names=composer.catalog_names(),
     )
+
+
+# --- the recovery shape (slice 151, D205) ----------------------------------------------
+# THE STANDING TEST the design's first risk asks for. The floor is exercised only during config
+# faults, so a deployment-values or image change that breaks it would otherwise surface exactly
+# when the safety net is needed and nowhere else. Composing and validating it on every suite run is
+# what turns that into a red here instead.
+
+
+def _compose_recovery(*, config_dict=None, catalog=None, name=None):
+    config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
+    composer = PodComposer(
+        config,
+        "kubecoder-prd",
+        catalog if catalog is not None else fake_secret_catalog(),
+        SAMPLE_DEPLOYMENT_ID,
+    )
+    return composer.compose_recovery(
+        ENV_ID, "pvginkel/DesignAssistant", "control-tok", f"{ENV_ID}.self-tok", name
+    )
+
+
+def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
+    # R3's list, asserted item by item: the dev container from the DEPLOYMENT's default profile
+    # (image + resources), the env's own dataset (work/ + state/), the tokens Secret, the worker
+    # daemon and the tunnel — and nothing else. No sidecars, no Service, no ports.
+    composed = _compose_recovery()
+    pod = composed.pod
+    main = SAMPLE_CONFIG["profiles"]["claude-dev"]["mainContainer"]
+
+    assert [c["name"] for c in pod["spec"]["containers"]] == ["dev"]
+    dev = pod["spec"]["containers"][0]
+    assert dev["image"] == main["image"]
+    assert dev["resources"]["limits"]["memory"] == main["resources"]["limits"]["memory"]
+    assert dev["args"] == ["/opt/kubecoder/bin/worker"]  # the worker daemon, as on any env pod
+
+    mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
+    assert mounts["work"] == "/work"  # the checkout the dev is here to fix
+    assert mounts["state"] == "/var/lib/kubecoder-worker"
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["work"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/work"
+
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["KUBECODER_CONTROL_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": f"{ENV_ID}-control",
+        "key": "controlToken",
+    }
+    # R4: no GitHub grant in recovery, whatever the deployment default says. VS Code forwards the
+    # dev's own credentials, and the mounted grant returns with the normal env.
+    assert "GH_TOKEN" not in env
+    # the env's own declarations reach nothing: no service/tool sidecars, no Service, no ports
+    assert composed.service is None
+    assert composed.front_services == []
+    assert "svc-postgres" not in vols
+    assert composed.issues == []  # nothing to degrade — the floor names nothing catalog-backed
+
+    tunnel = json.loads(composed.config_map["data"]["env.json"])["codeTunnel"]
+    assert tunnel["tunnelName"] == short_tunnel_name(ENV_ID)
+
+
+def test_the_recovery_pod_carries_the_envs_identity_but_no_configuration() -> None:
+    # What "derived from nothing the repo or the catalog says" excludes is the CONFIG FILE and the
+    # catalog — not the env's own identity. The dev still lands in their checkout, and the card
+    # still names the environment.
+    composed = _compose_recovery(name="My Env")
+    worker_env = json.loads(composed.config_map["data"]["env.json"])
+    dev_env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+
+    assert worker_env["cwd"] == "DesignAssistant"
+    assert dev_env["KUBECODER_ENVIRONMENT_ID"]["value"] == ENV_ID
+    assert dev_env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "My Env"
+    assert worker_env["repoDirs"] == ["DesignAssistant"]
+
+
+def test_the_recovery_pod_is_identical_with_an_unusable_catalog() -> None:
+    # Catalog-independence is load-bearing, not incidental: an unreadable catalog Secret is one of
+    # the faults that ROUTES here, so a floor that needed the catalog would be unavailable in the
+    # very case it exists for. `compose_recovery` never resolves it, and the pod is the same pod.
+    readable = _compose_recovery()
+    unreadable = _compose_recovery(catalog=fake_secret_catalog(None))
+
+    assert unreadable.pod == readable.pod
+    assert unreadable.config_map == readable.config_map
+
+
+def test_the_recovery_shape_follows_the_deployments_default_profile() -> None:
+    # The one thing the floor DOES read from deployment values — image and resources — is read
+    # through the default profile, so a deployment that changes it moves the recovery pod with it
+    # (and a deployment that breaks it reds this test rather than the safety net).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["image"] = "registry:5000/other:v9"
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "3Gi"}
+    }
+
+    dev = _compose_recovery(config_dict=config_dict).pod["spec"]["containers"][0]
+
+    assert dev["image"] == "registry:5000/other:v9"
+    assert dev["resources"]["limits"]["memory"] == "3Gi"

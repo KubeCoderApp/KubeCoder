@@ -13,7 +13,14 @@ from typing import Any
 import pytest
 import yaml
 
-from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity, ProblemType
+from kubecoder_contracts import (
+    EnvIssue,
+    EnvMode,
+    EnvStatus,
+    EventType,
+    IssueSeverity,
+    ProblemType,
+)
 from kubecoder_controller import naming
 from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
@@ -27,7 +34,6 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import (
-    CATALOG_UNAVAILABLE_TITLE,
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
     SecretCatalog,
@@ -365,12 +371,12 @@ def test_create_provisions_toolchain_overlays(tmp_path: Path) -> None:
     assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay still provisioned
 
 
-def test_create_with_unreadable_catalog_records_a_catalog_error(tmp_path: Path) -> None:
-    # CT-07 + CT-08 + CT-33 on the CREATE seam. The refusal rides the same recorded-error path
-    # today's rejection uses (this task adds no recording machinery), so it lands as an
-    # `error`-severity entry on slice 103's stored list and the env derives `error` status.
-    # Crucially it is titled for the CATALOG, not the manifest: the operator's config.yaml is fine
-    # and a title saying otherwise sends them to fix the wrong thing.
+def test_an_unreadable_catalog_enters_recovery_with_a_live_pod(tmp_path: Path) -> None:
+    # The first of the two "no pod at all" holes this slice closes (slice 151, R3). An unreadable
+    # catalog Secret used to leave a dead environment with a recorded error and nothing to connect
+    # to; it now lands the floor pod and the env declares `recovery`, so the operator can reach the
+    # environment while ESO catches up. The refusal still names the CATALOG, not the manifest —
+    # their config.yaml is fine, and prose saying otherwise sends them to fix the wrong thing.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}}
     core = FakeCoreV1()
     h = _harness(tmp_path, git=WritingGit(manifest), core=core)
@@ -379,25 +385,21 @@ def test_create_with_unreadable_catalog_records_a_catalog_error(tmp_path: Path) 
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
-    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
-    assert refreshed.status == EnvStatus.error
-    assert recorded is not None
-    assert recorded.severity == IssueSeverity.error
-    # ONE wording, shared with the sync seam's 503 — asserted against the constant, not a literal
-    assert recorded.title == CATALOG_UNAVAILABLE_TITLE
-    assert "config.yaml" not in recorded.title
-    assert recorded.detail is not None and CATALOG_SECRET_NAME in recorded.detail
-    assert EventType.error in h.types()
-    assert env.env_id not in h.core.pods_named  # refused before any pod was applied
-    assert not (h.meta.env_dir(env.env_id) / "home").exists()  # and before provisioning
+    assert refreshed.status != EnvStatus.error
+    assert refreshed.mode is EnvMode.recovery
+    assert _recorded(h, env.env_id) is None  # a mode, not a recorded error
+    assert EventType.error not in h.types()
+    assert env.env_id in h.core.pods_named  # the pod the old behaviour never created
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.recovery_refusal is not None
+    assert CATALOG_SECRET_NAME in meta.recovery_refusal
+    assert "config.yaml" not in meta.recovery_refusal
 
 
-def test_create_with_catalog_missing_an_enumerated_key_records_a_catalog_error(
-    tmp_path: Path,
-) -> None:
-    # CT-09 on the create seam: the deployment invariant is checked here too, and it fails the
-    # bring-up with the same catalog-naming title rather than a manifest verdict.
+def test_a_catalog_missing_an_enumerated_key_enters_recovery(tmp_path: Path) -> None:
+    # The deployment invariant is checked at the same seam, and takes the same route: the
+    # environment comes up on the floor with the missing key named, rather than not at all.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}}
     core = FakeCoreV1()
     h = _harness(tmp_path, git=WritingGit(manifest), core=core)
@@ -408,12 +410,10 @@ def test_create_with_catalog_missing_an_enumerated_key_records_a_catalog_error(
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
-    recorded = _recorded(h, env.env_id)
-    assert refreshed is not None and refreshed.status == EnvStatus.error
-    assert recorded is not None
-    assert recorded.title == CATALOG_UNAVAILABLE_TITLE
-    assert "github-rw" in (recorded.detail or "")
-    assert env.env_id not in h.core.pods_named
+    assert refreshed is not None and refreshed.status != EnvStatus.error
+    assert refreshed.mode is EnvMode.recovery
+    assert "github-rw" in (h.meta.read(env.env_id).recovery_refusal or "")
+    assert env.env_id in h.core.pods_named
 
 
 def test_create_unknown_toolchain_use_degrades_and_provisions_no_overlay_dir(
@@ -512,12 +512,12 @@ def test_create_unknown_catalog_name_degrades_and_the_env_starts(
 def test_a_refused_manifest_supersedes_the_degradable_names_it_also_carries(
     tmp_path: Path,
 ) -> None:
-    # Re-pointed twice: task 03a made this test's former fatal half (an unknown toolchain `use`) a
-    # degrade, and slice 128 makes the refusal itself one — an unrealizable homeOverlays entry now
-    # brings the env up on the DEFAULT manifest instead of leaving it dead. What must not blur is
-    # WHICH degrade the operator is told about: validate_home_overlays refuses before composition
-    # is ever reached, so compose never sees the 'ghost-profile' this manifest also asks for and
-    # records no substitution. The refusal is the whole story, and it names the overlay.
+    # Re-pointed three times: task 03a made this test's former fatal half (an unknown toolchain
+    # `use`) a degrade, slice 128 made the refusal itself one, and slice 151 makes it RECOVERY. What
+    # must not blur is WHICH problem the operator is told about: validate_home_overlays refuses
+    # before composition is ever reached, so compose never sees the 'ghost-profile' this manifest
+    # also asks for and records no substitution. The refusal is the whole story, and it names the
+    # overlay.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -529,13 +529,14 @@ def test_a_refused_manifest_supersedes_the_degradable_names_it_also_carries(
     env = h.service.create(REPO)
 
     meta = h.meta.read(env.env_id)
-    assert env.env_id in h.core.pods_named  # the environment runs, on the default manifest
+    assert env.env_id in h.core.pods_named  # the environment runs, on the floor
     assert _recorded(h, env.env_id) is None
     assert meta is not None
     assert meta.issues == []  # composition never ran, so it filed no substitution warning
-    assert meta.manifest_refusal is not None
-    assert "home-Foo" in meta.manifest_refusal
-    assert "ghost-profile" not in meta.manifest_refusal
+    assert meta.mode is EnvMode.recovery
+    assert meta.recovery_refusal is not None
+    assert "home-Foo" in meta.recovery_refusal
+    assert "ghost-profile" not in meta.recovery_refusal
 
 
 def test_a_degrade_warning_survives_a_successful_bring_up(tmp_path: Path) -> None:
@@ -954,14 +955,14 @@ def test_a_pod_less_env_still_lists_a_service_dropped_for_a_missing_catalog_key(
 # tier. 'npm-global' is NO LONGER here — .npm-global left the system list (slice 116), so the
 # spelling collides with nothing and is a valid ordinary overlay.
 @pytest.mark.parametrize("bad_overlay", ["...", "cache", ".local"])
-def test_create_invalid_overlay_degrades_and_persists_no_refused_overlay(
+def test_create_invalid_overlay_enters_recovery_and_persists_no_refused_overlay(
     tmp_path: Path, bad_overlay: str
 ) -> None:
-    # TS-05-03 (Major #1), inverted by slice 128 R1: a create whose manifest carries an
-    # unrealizable home_overlays entry no longer sits in `error` with no pod — it comes up on the
-    # DEFAULT manifest. The GUARD is what must not regress with it: the default manifest declares
-    # no overlays, so the refused one is ignored rather than admitted — no <env-id>/home/<bad> dir
-    # on disk, and nothing but the controller's own system tier mounted into the pod.
+    # TS-05-03 (Major #1), under slice 151: a create whose manifest carries an unrealizable
+    # home_overlays entry no longer sits in `error` with no pod — it comes up on the floor. The
+    # GUARD is what must not regress with it: the floor declares no overlays, so the refused one is
+    # ignored rather than admitted — no <env-id>/home/<bad> dir on disk, and nothing but the
+    # controller's own system tier mounted into the pod.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -981,8 +982,8 @@ def test_create_invalid_overlay_degrades_and_persists_no_refused_overlay(
     assert EventType.error not in h.types()
     assert env_id in h.core.pods_named  # the environment runs
     meta = h.meta.read(env_id)
-    assert meta is not None and meta.manifest_refusal is not None
-    assert bad_overlay in meta.manifest_refusal
+    assert meta is not None and meta.mode is EnvMode.recovery
+    assert bad_overlay in (meta.recovery_refusal or "")
     # no stray home/<bad> dir was mkdir'd, and the pod mounts the system tier and nothing else
     assert not (env_dir / "home" / bad_overlay).exists()
     pod = h.core.pods_named[env_id]
@@ -1031,11 +1032,11 @@ def test_create_defaults_cwd_to_repo_dir_when_manifest_omits_it(tmp_path: Path) 
     assert env_json["cwd"] == "DesignAssistant"
 
 
-def test_create_degrades_to_the_default_manifest_on_a_corrupt_one(tmp_path: Path) -> None:
-    # R1 (slice 128), the headline inversion: a corrupt .kubecoder/config.yaml no longer prevents
-    # the environment from loading. The env comes up on the default manifest, and the parse error
-    # rides the marker rather than a STORED error entry — a stored one makes `has_error` true and
-    # the env would derive `error` with a healthy pod under it, which is what R1 exists to end.
+def test_create_enters_recovery_on_a_corrupt_manifest(tmp_path: Path) -> None:
+    # The headline: a corrupt .kubecoder/config.yaml no longer prevents the environment from
+    # loading. The env comes up in recovery mode, and the parse error rides the DECLARED mode
+    # rather than a STORED error entry — a stored one makes `has_error` true and the env would
+    # derive `error` with a healthy pod under it, which is what recovery mode exists to end.
     git = WritingGit("this: [is not: valid")  # malformed YAML in the clone
     h = _harness(tmp_path, git=git)
 
@@ -1048,8 +1049,9 @@ def test_create_degrades_to_the_default_manifest_on_a_corrupt_one(tmp_path: Path
     assert EventType.error not in h.types()
     assert env.env_id in h.core.pods_named  # the pod the old behaviour never created
     meta = h.meta.read(env.env_id)
-    assert meta is not None and meta.manifest_refusal is not None
-    assert "not valid YAML" in meta.manifest_refusal  # the message, not a fixed prose stand-in
+    assert meta is not None and meta.mode is EnvMode.recovery
+    # the message itself, not a fixed prose stand-in
+    assert "not valid YAML" in (meta.recovery_refusal or "")
 
 
 def test_a_refused_manifest_is_left_on_disk_exactly_as_written(tmp_path: Path) -> None:
@@ -1067,16 +1069,14 @@ def test_a_refused_manifest_is_left_on_disk_exactly_as_written(tmp_path: Path) -
     assert on_disk.read_text(encoding="utf-8") == corrupt
 
 
-def test_a_fixed_manifest_takes_effect_on_the_next_bring_up(tmp_path: Path) -> None:
-    # R1's journey, tail half: the operator reads the refusal, fixes the file, and full-syncs —
-    # which is the stop → start restart, the only sync mode that recomposes. The re-drive composes
-    # the file as it now stands (its port reaches the Service) and the env stops reading as
-    # degraded, because `set_op` clears the marker and the attempt re-stamps it only if the
-    # manifest is refused again. A re-bring-up never re-clones, so the fixed file is read straight
-    # from the checkout (D045).
+def test_a_fixed_manifest_leaves_recovery_on_the_next_bring_up(tmp_path: Path) -> None:
+    # The journey's tail half: the dev reads the refusal, fixes the file, and the next bring-up
+    # composes it as it now stands (its port reaches the Service) — which is the ONLY way out of
+    # recovery. A re-bring-up never re-clones, so the fixed file is read straight from the checkout
+    # (D045).
     h = _harness(tmp_path, git=WritingGit("this: [is not: valid"))
     env_id = h.service.create(REPO).env_id
-    assert h.meta.read(env_id).manifest_refusal is not None
+    assert h.meta.read(env_id).mode is EnvMode.recovery
 
     _write_manifest(
         h.meta.env_dir(env_id) / "work" / "DesignAssistant",
@@ -1085,22 +1085,77 @@ def test_a_fixed_manifest_takes_effect_on_the_next_bring_up(tmp_path: Path) -> N
     h.meta.set_op(env_id, EnvOp.stop)
     h.service.start(env_id)
 
-    assert h.meta.read(env_id).manifest_refusal is None
+    meta = h.meta.read(env_id)
+    assert meta.mode is EnvMode.normal
+    assert meta.recovery_refusal is None  # the refusal goes with the mode it explained
     assert h.store.get(env_id).ports[0].port == 5000
     assert env_id in h.core.services_named  # the declared port reached a real Service
 
 
-def test_a_still_refused_manifest_is_re_stamped_by_the_next_bring_up(tmp_path: Path) -> None:
-    # The other side of the same clear: a start whose manifest is STILL refused comes up degraded
-    # again, so the marker is present after the attempt rather than cleared by its `set_op`.
+def test_the_mode_survives_an_op_transition_and_a_still_refused_manifest(
+    tmp_path: Path,
+) -> None:
+    # THE LOAD-BEARING RULE (R2), from the other side: nothing but a bring-up writes the mode. A
+    # `stop` — which is what a restart's first half is — leaves the env in recovery, so a merely
+    # stopped recovery env never reads as a normal one, and the next attempt over a still-broken
+    # file re-declares the same mode from its own outcome.
     h = _harness(tmp_path, git=WritingGit("this: [is not: valid"))
     env_id = h.service.create(REPO).env_id
     h.meta.set_op(env_id, EnvOp.stop)
-    assert h.meta.read(env_id).manifest_refusal is None  # set_op is the clearer
+    assert h.meta.read(env_id).mode is EnvMode.recovery  # set_op is NOT a clearer
 
     h.service.start(env_id)
 
-    assert h.meta.read(env_id).manifest_refusal is not None
+    assert h.meta.read(env_id).mode is EnvMode.recovery
+
+
+def test_a_refused_manifest_lands_the_constant_floor_pod(tmp_path: Path) -> None:
+    # R3 END TO END, through a real bring-up: a manifest that declares a service, a port, a tool, a
+    # home overlay and a shared repo — and ONE unrealizable overlay, so the whole file is refused
+    # before provisioning. What the pod holds is the floor and only the floor: nothing the file
+    # declared is provisioned, cloned or composed, and the checkout the dev has to fix is on disk
+    # under the mount.
+    git = WritingGit(
+        {
+            "cwd": "DesignAssistant",
+            "capabilities": {"github": "rw"},
+            "homeOverlays": [".gradle", ".."],  # the second entry refuses the file
+            "services": ["postgres"],
+            "ports": [{"name": "web", "port": 5000, "type": "http"}],
+            "repos": [_SHARED_EXTRA],
+        }
+    )
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+    pod = h.core.pods_named[env.env_id]
+
+    assert h.meta.read(env.env_id).mode is EnvMode.recovery
+    assert [c["name"] for c in pod["spec"]["containers"]] == ["dev"]  # no service/tool sidecars
+    assert env.env_id not in h.core.services_named  # no ports → no Service
+    assert not (env_dir / "sidecars" / "postgres").exists()  # no service data directory
+    assert not (env_dir / "home" / ".gradle").exists()  # no declared overlay
+    assert len(git.clones) == 1  # the primary only — the shared repo was never cloned
+    # …and the file the dev is here to fix is on disk, under the /work mount the floor carries
+    assert (env_dir / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml").is_file()
+    dev = pod["spec"]["containers"][0]
+    assert "/work" in [m["mountPath"] for m in dev["volumeMounts"]]
+    assert "GH_TOKEN" not in [e["name"] for e in dev["env"]]  # R4: no grant in recovery
+
+
+def test_a_clean_bring_up_declares_normal_mode(tmp_path: Path) -> None:
+    # The other half of R2's one write: every bring-up declares its own outcome, so the ordinary
+    # path is not "leaves the mode alone" but "writes `normal`" — which is what makes a successful
+    # attempt the ONLY exit from recovery.
+    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}))
+
+    env = h.service.create(REPO)
+
+    meta = h.meta.read(env.env_id)
+    assert meta.mode is EnvMode.normal
+    assert meta.recovery_refusal is None
+    assert h.store.get(env.env_id).mode is EnvMode.normal
 
 
 def test_create_records_error_on_clone_failure(tmp_path: Path) -> None:
@@ -1112,13 +1167,13 @@ def test_create_records_error_on_clone_failure(tmp_path: Path) -> None:
     assert recorded.title == "environment bring-up failed"
 
 
-def test_bring_up_reserved_tool_name_degrades_to_the_default_manifest(tmp_path: Path) -> None:
-    # compose()'s OWN refusal — the half of R1's fault class that cannot be caught before
+def test_bring_up_reserved_tool_name_enters_recovery(tmp_path: Path) -> None:
+    # compose()'s OWN refusal — the half of the fault class that cannot be caught before
     # provisioning, since it is only reachable with the clones already on disk. A tool whose name
     # collides with a controller-reserved container name ('dev', the SAMPLE_CONFIG dev/main
     # container — NOT a service name, which would trip the contract validator at manifest-read
-    # instead) makes compose() raise ManifestInvalid; the env is recomposed on the default
-    # manifest, which declares no tools, so no refused container reaches the pod that is applied.
+    # instead) makes compose() raise ManifestInvalid; the env is recomposed on the floor, which
+    # declares no tools, so no refused container reaches the pod that is applied.
     git = WritingGit(
         {
             "cwd": "DesignAssistant",
@@ -1140,19 +1195,17 @@ def test_bring_up_reserved_tool_name_degrades_to_the_default_manifest(tmp_path: 
     assert refreshed.status != EnvStatus.error
     assert _recorded(h, env.env_id) is None
     meta = h.meta.read(env.env_id)
-    assert meta is not None and meta.manifest_refusal is not None
+    assert meta is not None and meta.mode is EnvMode.recovery
     pod = h.core.pods_named[env.env_id]
     assert [c["name"] for c in pod["spec"]["containers"]] == ["dev"]  # the tool never composed
 
 
-def test_bring_up_colliding_service_ports_degrades_to_the_default_manifest(
-    tmp_path: Path,
-) -> None:
-    # CT-04 under R1: a manifest whose emitted Service-port-name set collides only after the
+def test_bring_up_colliding_service_ports_enters_recovery(tmp_path: Path) -> None:
+    # CT-04 under slice 151: a manifest whose emitted Service-port-name set collides only after the
     # tcp/udp split ('dual-tcp' app port + a 'dual' tcp/udp app port → two 'dual-tcp' entries)
-    # makes compose() raise ManifestInvalid inside _bring_up. The degrade recomposes on the default
-    # manifest, which declares no ports at all — so the env runs and the colliding port set still
-    # never reaches a k8s Service create/replace.
+    # makes compose() raise ManifestInvalid inside _bring_up. Recovery recomposes on the floor,
+    # which declares no ports at all — so the env runs and the colliding port set still never
+    # reaches a k8s Service create/replace.
     git = WritingGit(
         {
             "cwd": "DesignAssistant",
@@ -1171,9 +1224,9 @@ def test_bring_up_colliding_service_ports_degrades_to_the_default_manifest(
     assert refreshed.status != EnvStatus.error
     assert _recorded(h, env.env_id) is None
     meta = h.meta.read(env.env_id)
-    assert meta is not None and meta.manifest_refusal is not None
+    assert meta is not None and meta.mode is EnvMode.recovery
     assert env.env_id in h.core.pods_named  # the environment runs…
-    # …port-less, on the default manifest: the colliding set reached no Service
+    # …port-less, on the floor: the colliding set reached no Service
     assert env.env_id not in h.core.services_named
 
 
@@ -2227,11 +2280,11 @@ def test_shared_repo_deduped_per_project_second_clone_is_noop(tmp_path: Path) ->
     assert shared_clones == [str(shared_a)]
 
 
-def test_unsafe_shared_url_degrades_before_provision(tmp_path: Path) -> None:
-    # TS-07-04 (CT-03) under R1: an unparseable shared url still fails validate_shared_repos BEFORE
-    # any clone — and now degrades to the default manifest instead of failing the attempt. The
-    # guard's hazard is what must not regress: the default manifest declares no shared repos, so
-    # the refused url is never cloned.
+def test_unsafe_shared_url_enters_recovery_before_provision(tmp_path: Path) -> None:
+    # TS-07-04 (CT-03) under slice 151: an unparseable shared url still fails validate_shared_repos
+    # BEFORE any clone — and now enters recovery instead of failing the attempt. The guard's hazard
+    # is what must not regress: the floor declares no shared repos, so the refused url is never
+    # cloned.
     manifest = {
         "cwd": "DesignAssistant",
         "repos": [{"url": "git@github.com:o/r.git", "path": "x", "shared": True}],
@@ -2243,20 +2296,20 @@ def test_unsafe_shared_url_degrades_before_provision(tmp_path: Path) -> None:
     refreshed = h.store.get(env.env_id)
     assert refreshed.status != EnvStatus.error
     assert _recorded(h, env.env_id) is None
-    assert h.meta.read(env.env_id).manifest_refusal is not None
+    assert h.meta.read(env.env_id).mode is EnvMode.recovery
     assert env.env_id in h.core.pods_named  # the environment runs
     assert len(git.clones) == 1  # the primary only — the refused url never reached a clone
 
 
 @pytest.mark.parametrize("shared", [True, False])
-def test_extra_on_primary_repo_path_degrades_before_provision(
+def test_extra_on_primary_repo_path_enters_recovery_before_provision(
     tmp_path: Path, shared: bool
 ) -> None:
-    # slice 130's guard under R1: an extra whose path IS the primary repo's checkout dir
+    # slice 130's guard under slice 151: an extra whose path IS the primary repo's checkout dir
     # ('DesignAssistant', from REPO) is still refused at the create seam BEFORE any clone — the
     # shared clone never overmounts the primary checkout and the ordinary one never silently skips
-    # its own clone. The env now degrades to the default manifest rather than dying, and the
-    # default declares no extras, so the refusal is ignored rather than admitted.
+    # its own clone. The env now enters recovery rather than dying, and the floor declares no
+    # extras, so the refusal is ignored rather than admitted.
     extra = {
         "url": "https://github.com/netide/Thing.git",
         "path": "DesignAssistant",
@@ -2266,7 +2319,7 @@ def test_extra_on_primary_repo_path_degrades_before_provision(
     h = _harness(tmp_path, git=git)
 
     env = h.service.create(REPO)
-    refusal = h.meta.read(env.env_id).manifest_refusal
+    refusal = h.meta.read(env.env_id).recovery_refusal
     assert h.store.get(env.env_id).status != EnvStatus.error
     assert _recorded(h, env.env_id) is None
     assert refusal is not None and "primary repo's checkout directory" in refusal
@@ -2505,15 +2558,22 @@ def test_a_recorded_error_reaches_the_wire_through_the_channel_and_the_rider(
     # recorded error actually surfaces: the channel, and the curated `status_reason` rider that was
     # re-sourced onto the stored list rather than removed with the field (CT-33).
     #
-    # Driven through the CURATED catalog arm, because the catch-all arm records no detail at all —
-    # against it the rider assertion below would hold vacuously, None == None. That split is the
-    # ruling: the withholding is per exception class, and a detail naming which deployment-side key
-    # is missing is exactly the kind that stays on both surfaces. (The invalid-manifest arm this
-    # used to drive is gone: slice 128 degrades that fault instead of recording it.)
-    core = FakeCoreV1()
-    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}), core=core)
-    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised the catalog
+    # Driven through an OUT-OF-BAND recorder (the shape recovery.py, departure.py and the upgrade
+    # roll file), because the bring-up's own catch-all records no detail at all — against it the
+    # rider assertion below would hold vacuously, None == None. That withholding is per exception
+    # class: a curated detail is exactly the kind that stays on both surfaces. (The two arms this
+    # used to drive are both gone — an invalid manifest and an unusable catalog now enter recovery
+    # instead of recording an error.)
+    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}))
     env = h.service.create(REPO)
+    h.meta.append_issue(
+        env.env_id,
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="the environment's pod went away",
+            detail="Kubernetes removed the pod out of band. Start the environment again.",
+        ),
+    )
 
     projected = h.store.get(env.env_id)
     assert projected.status == EnvStatus.error  # the failure IS recorded…

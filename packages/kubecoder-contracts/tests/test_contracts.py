@@ -33,6 +33,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentDeletedData,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     EventEnvelope,
     EventType,
@@ -109,6 +110,7 @@ def _sample_environment() -> Environment:
         ref="develop",
         profile="claude-dev",
         status=EnvStatus.running,
+        mode=EnvMode.normal,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(session_state="running"),
             code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
@@ -140,6 +142,23 @@ def test_environment_round_trips_from_camel_case() -> None:
     wire = env.model_dump(by_alias=True)
     again = Environment.model_validate(wire)
     assert again == env
+
+
+def test_environment_mode_is_required_and_closed() -> None:
+    # The env's declared mode (D205) is a REQUIRED wire field, not an optional-with-default: the
+    # controller↔bot contract is deploy-sequenced, and a default would let a snapshot claim `normal`
+    # for an env nobody asked. The enum is closed at two — a third mode is a decision, not an
+    # omission — and it serializes as the plain string both markdown contracts show.
+    env = _sample_environment()
+    assert env.model_dump(by_alias=True)["mode"] == "normal"
+    assert [m.value for m in EnvMode] == ["normal", "recovery"]
+
+    wire = env.model_dump(by_alias=True)
+    del wire["mode"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+    with pytest.raises(ValidationError):
+        Environment.model_validate({**env.model_dump(by_alias=True), "mode": "degraded"})
 
 
 def test_capabilities_wire_shape_drops_the_value_free_enabled_flags() -> None:

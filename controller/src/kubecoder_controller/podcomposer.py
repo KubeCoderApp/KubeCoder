@@ -87,6 +87,7 @@ from kubecoder_contracts import (
     InstructionSection,
     IssueSeverity,
     Manifest,
+    ManifestCapabilities,
     ManifestTool,
     PortType,
     ServiceSelector,
@@ -436,8 +437,8 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     (the sync path composes a candidate but never provisions) AND from ``_bring_up`` *before*
     ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
-    :class:`ManifestInvalid`, surfacing as sync ``422`` / a create that degrades to the default
-    manifest (slice 128) like the other admission guards. A selector naming no catalog toolchain is
+    :class:`ManifestInvalid`, surfacing as sync ``422`` / a create that enters recovery mode
+    (D205) like the other admission guards. A selector naming no catalog toolchain is
     dropped before it gets here (``_catalog_tools``), so a toolchain the pod never receives cannot
     refuse the environment on the strength of an overlay it never contributes. The contract layer
     already rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
@@ -503,7 +504,7 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     guard mirroring :func:`validate_home_overlays`: run inside ``_pod`` (the sync path composes a
     candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
     anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / a
-    create that degrades to the default manifest (slice 128) like the other admission guards.
+    create that enters recovery mode (D205) like the other admission guards.
     ``config`` is accepted for signature parity with the other guards (both are called at the same
     two seams); the checks need only the urls.
 
@@ -588,9 +589,10 @@ class CatalogUnavailable(Exception):
 
     Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
     must not reach the ``validation_error`` / ``.kubecoder/config.yaml is invalid`` mapping that
-    exception carries on sync, nor the default-manifest degrade it triggers at bring-up — an
-    unreadable catalog leaves nothing to compose with, default manifest or not. It is an upstream
-    dependency failure, which is why the sync seam answers ``503`` rather than ``422``.
+    exception carries on sync, and the two are titled apart wherever they surface. At bring-up they
+    share ONE outcome — the environment enters recovery mode (D205) rather than dying, because a
+    catalog nobody can read leaves nothing to compose with and the floor needs none of it. It is an
+    upstream dependency failure, which is why the sync seam answers ``503`` rather than ``422``.
 
     Kept strictly separate from "the catalog read fine but a manifest names a key it lacks", which
     stays a ``ManifestInvalid``. Collapsing an unreadable catalog into an empty admissible set would
@@ -913,6 +915,32 @@ def _zero_memory_request(container: dict[str, Any]) -> None:
     container["resources"] = {**resources, "requests": {**requests, "memory": "0"}}
 
 
+def recovery_manifest(repo: str) -> Manifest:
+    """THE RECOVERY SHAPE (slice 151, D205): the constant manifest a ``recovery`` env is composed
+    from — a floor derived from nothing the repo or the catalog says.
+
+    Config- and catalog-independence **is** the load-bearing property here, not an implementation
+    detail: the floor is the safety net a broken configuration falls into, so anything it read from
+    that configuration could break it exactly when it is needed. Hence no profile (the deployment's
+    default resolves), no services, no tools, no ports, no home overlays, no extra or shared repos,
+    no secrets — and ``github: none``, because a recovery pod is not the environment the operator
+    declared and gets no token it did not compose for (R4). A future "could recovery also mount X"
+    is a decision to re-take, not a gap to fill.
+
+    What still rides is the env's own IDENTITY, which is not configuration input: its repo — hence
+    ``cwd``, so the dev lands in the checkout they are here to fix — its display name, its tokens
+    and its dataset, all of which the composer applies to every pod regardless of manifest content.
+
+    Deliberately NOT :func:`manifest_reader.build_default_manifest`: that is D060's absent-file
+    onboarding manifest, it is per-deployment configuration (``defaultManifest.github`` is ``rw`` on
+    this deployment), and composing the floor through it would rebuild the inference this design
+    deletes."""
+    return Manifest(
+        cwd=repo_dir_name(repo),
+        capabilities=ManifestCapabilities(github=GithubLevel.none),
+    )
+
+
 class PodComposer:
     def __init__(
         self,
@@ -1012,6 +1040,31 @@ class PodComposer:
             # may file against the env's startup-issues list, and the composer cannot tell which
             # caller it has. See ``ComposedEnv.issues``.
             issues=degraded.issues,
+        )
+
+    def compose_recovery(
+        self,
+        env_id: str,
+        repo: str,
+        control_token: str,
+        self_action_token: str,
+        name: str | None,
+    ) -> ComposedEnv:
+        """Compose the env's objects from the constant floor (:func:`recovery_manifest`) — the pod a
+        bring-up applies when it refuses the env's own configuration (slice 151, R3).
+
+        Composed with an **empty** catalog-name set, not with the live one: the floor names nothing
+        catalog-backed, and resolving the catalog is exactly what one of the faults routed here is.
+        The one path that reaches this method with a readable catalog gains nothing from it either,
+        which is what makes the recovery pod identical whatever the catalog happens to hold."""
+        return self.compose(
+            env_id,
+            repo,
+            recovery_manifest(repo),
+            control_token,
+            self_action_token,
+            name,
+            catalog_names=frozenset(),
         )
 
     # --- env.json ConfigMap (the worker input contract) -------------------------------

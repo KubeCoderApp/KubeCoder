@@ -16,6 +16,7 @@ import pytest
 
 from kubecoder_contracts import (
     EnvIssue,
+    EnvMode,
     EnvStatus,
     IssueSeverity,
     Manifest,
@@ -1396,3 +1397,81 @@ def test_safe_sync_unchanged_mount_members_do_not_409(
     assert result.restart_reason is None
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- the way out of recovery mode (slice 151) -------------------------------------------
+# THE JOURNEY THE SLICE PROMISES, against TODAY's verbs: a dev connected to a recovery env fixes
+# `.kubecoder/config.yaml` and re-enters normal mode WITHOUT leaving the environment. `full-sync`
+# is the only verb the in-pod self-action principal holds that produces a new pod (auth.py), and it
+# restarts unconditionally — so this pins that it works against a FLOOR pod, which is not a shape
+# any other sync test drives.
+
+_RECOVERY_REFUSAL = "manifest failed validation: tools[0].name: 'dev' is reserved"
+
+
+def _make_recovery(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    on_disk: dict[str, Any],
+):
+    """A RUNNING env whose live pod is the recovery floor and whose record declares `recovery`,
+    with ``on_disk`` as the file the dev has just edited."""
+    write_env(metadata_store, ENV_ID, REPO, manifest=on_disk)
+    metadata_store.set_mode(ENV_ID, EnvMode.recovery, _RECOVERY_REFUSAL)
+    composer = PodComposer(
+        ControllerConfig.model_validate(SAMPLE_CONFIG),
+        "kubecoder-prd",
+        fake_secret_catalog(),
+        SAMPLE_DEPLOYMENT_ID,
+    )
+    floor = composer.compose_recovery(ENV_ID, REPO, "tok", f"{ENV_ID}.self-tok", None)
+    core = FakeCoreV1()
+    core.pods_named[ENV_ID] = floor.pod
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, git=RecordingGit()
+    )
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return context, core
+
+
+def test_a_fixed_file_full_syncs_a_recovery_env_back_to_normal(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The dev fixes the file and hits Sync & Restart from inside the environment. The floor pod is
+    # replaced by one composed from their own manifest, and the env leaves recovery — the only
+    # exit there is. The fingerprint tolerates the floor pod (it matches no manifest at all), which
+    # is what lets the restart be decided rather than crash.
+    context, core = _make_recovery(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.restart_performed is True
+    assert ("pod", ENV_ID) in core.deleted  # the floor pod went…
+    assert ENV_ID in core.pods_named  # …and the manifest's pod came up in its place
+    assert metadata_store.read(ENV_ID).mode is EnvMode.normal
+    assert metadata_store.read(ENV_ID).recovery_refusal is None
+    env = context.store.get(ENV_ID)
+    assert env.mode is EnvMode.normal
+    assert [p.port for p in env.ports] == [5000]  # what they declared is in effect
+
+
+def test_a_still_broken_file_is_refused_with_the_floor_pod_left_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other side of the same journey: a second bad edit is refused BEFORE anything is torn
+    # down, so the environment the dev is working inside stays up and they get the refusal where
+    # they are — the 422's detail is what the IDE renders. "Never leaves you without a pod" is the
+    # invariant, and a re-refusal is exactly where it would otherwise break.
+    context, core = _make_recovery(config, settings, metadata_store, on_disk={"bogus": 1})
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert exc.value.problem.status == 422
+    assert "config.yaml" in exc.value.problem.title
+    assert "bogus" in exc.value.problem.detail  # the refusal itself, not a stand-in
+    assert ("pod", ENV_ID) not in core.deleted  # the floor pod is untouched…
+    assert ENV_ID in core.pods_named
+    assert metadata_store.read(ENV_ID).mode is EnvMode.recovery  # …and the env is still declared

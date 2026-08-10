@@ -22,6 +22,7 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
         "repo": "pvginkel/DesignAssistant",
         "profile": "claude-dev",
         "status": status,
+        "mode": "normal",
         "capabilities": {
             "claudeCode": {},
             "codeTunnel": {"state": "inactive"},

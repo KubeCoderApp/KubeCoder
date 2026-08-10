@@ -50,6 +50,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentDeletedData,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     EventEnvelope,
     EventType,
@@ -383,6 +384,9 @@ def make_env(
     # a controller with no `headlampLogsUrl` configured projects — so a test that wants the link
     # puts it on the snapshot, which is the only place the bot can get one.
     logs_url: str | None = None,
+    # The env's declared mode (D205). Defaults to `normal` — the shape every existing render test
+    # means — so a test that wants the recovery banner asks for it explicitly.
+    mode: EnvMode = EnvMode.normal,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -391,6 +395,7 @@ def make_env(
         ref="develop",
         profile="claude-dev",
         status=status,
+        mode=mode,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(session_state="running"),
             code_tunnel=CodeTunnelCapability(state=tunnel_state, url=tunnel_url),

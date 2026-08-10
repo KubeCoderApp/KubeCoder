@@ -50,7 +50,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import EnvIssue, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvMode, IssueSeverity
 
 from . import layout, naming
 from .config import SYSTEM_SUBDIR
@@ -167,25 +167,27 @@ class EnvMetadata(BaseModel):
     # waiting for, and after it the record is the operator's, not the repair's. An old
     # ``metadata.json`` loads as unmarked (``extra="ignore"``).
     quarantined_at: datetime | None = None
-    # THE DEFAULT-MANIFEST MARKER (slice 128): *the pod composed under the current ``op`` was built
-    # from the DEFAULT manifest, because the controller REFUSED this env's own
-    # ``.kubecoder/config.yaml``* — and the value is the refusal itself (the YAML parse error,
-    # pydantic's per-field messages, or a composition refusal), which the projection puts on the
-    # env's ``error`` entry so the operator reads it in VS Code rather than in the controller's log.
+    # THE MODE (slice 151, D205), and the refusal that explains it. NOT a marker and NOT a presence
+    # test: an env is *declared* ``normal`` or ``recovery``, and ``recovery`` means its pod is the
+    # constant floor because the controller refused this env's own ``.kubecoder/config.yaml`` (or
+    # could not read the secret catalog). ``recovery_refusal`` is that refusal itself — the YAML
+    # parse error, pydantic's per-field messages, a composition refusal, or the catalog fault —
+    # which the projection renders as the env's one ``error`` entry so the operator reads it in VS
+    # Code rather than in the controller's log.
     #
-    # It is the projection's ONLY way to tell the two broken-manifest populations apart: an env
-    # *running on defaults* (this marker → ``error``, and the degraded no-services/no-ports shape,
-    # because its declarations were never applied) versus one composed from a good manifest that was
-    # broken afterwards (no marker → slice 110's ``warning``, D165's demarcation unchanged). The
-    # on-disk file cannot answer that — a manifest refused by a *validator* or by ``compose`` parses
-    # perfectly on the next read.
+    # DURABLE, with ONE writer: ``set_mode``, called by ``EnvironmentService._bring_up`` from its
+    # own outcome once the pod exists. Nothing else touches it — not ``set_op``, unlike the three
+    # markers above — so it survives a stop and every op transition and is left only by a bring-up
+    # that composes the env's own manifest successfully. That is what makes the projection a table
+    # lookup rather than an inference, and what keeps a merely stopped recovery env from reading as
+    # a normal one.
     #
-    # A marker, not a stored ``error`` entry: a stored error makes :attr:`has_error` true and the
-    # env would derive ``error`` with a healthy pod running (``status.derive_status``), which is
-    # exactly what R1 exists to stop. Stamped once the pod exists (``EnvironmentService._bring_up``)
-    # and cleared by ``set_op`` like the two markers above, so it never outlives the composition it
-    # describes. An old ``metadata.json`` loads as unmarked (``extra="ignore"``).
-    manifest_refusal: str | None = None
+    # A declared mode, not a stored ``error`` entry: a stored error makes :attr:`has_error` true and
+    # the env would derive ``error`` with a healthy floor pod running (``status.derive_status``),
+    # which is the outcome recovery mode exists to end. An old ``metadata.json`` loads as ``normal``
+    # (``extra="ignore"`` plus these defaults), which is what it was.
+    mode: EnvMode = EnvMode.normal
+    recovery_refusal: str | None = None
 
     @property
     def op_instance(self) -> tuple[EnvOp, datetime]:
@@ -568,11 +570,10 @@ class MetadataStore:
         waiting for. Every op reaches this method operator-first — the one automatic re-drive
         (``upgrade_roll``) declines a marked record before it gets here.
 
-        And the ONE clearer of the default-manifest marker (slice 128), by the same definition: it
-        describes the pod composed under the *current* op, and every bring-up that could compose a
-        new one arrives here first (``/start``, ``/reset``, the full-sync stop→start) or writes a
-        brand-new record (``/create``). The attempt re-stamps it if the manifest is still
-        refused."""
+        It does **not** touch the mode (slice 151, R2). The mode is not a statement about the
+        current op's pod — it is the environment's declared state — so an operator recording a stop
+        must not quietly take an env out of recovery. Only a bring-up writes it
+        (:meth:`set_mode`)."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
@@ -585,7 +586,6 @@ class MetadataStore:
                     "op_set_at": datetime.now(UTC),
                     "pod_alive_at": None,
                     "quarantined_at": None,
-                    "manifest_refusal": None,
                 }
             )
             self.write(updated)
@@ -642,18 +642,21 @@ class MetadataStore:
             self.write(updated)
             return updated
 
-    def set_manifest_refusal(self, env_id: str, refusal: str) -> EnvMetadata:
-        """Stamp the default-manifest marker (slice 128): this env's pod was composed from the
-        default manifest because ``refusal`` is what the controller had to say about its own
-        ``.kubecoder/config.yaml``.
+    def set_mode(self, env_id: str, mode: EnvMode, refusal: str | None) -> EnvMetadata:
+        """Declare the env's mode (slice 151, R2) — the ONE writer of :attr:`EnvMetadata.mode`.
 
-        Written by the bring-up once the pod exists, so the marker never describes a composition
-        that was not applied; ``set_op`` is its only clearer (:meth:`set_op`)."""
+        Called by ``EnvironmentService._bring_up`` from that attempt's own outcome, once the pod it
+        describes exists: composed from the env's manifest → ``normal`` with no refusal, refused →
+        ``recovery`` carrying the refusal. Both halves are written every time, so a bring-up that
+        succeeds takes an env out of recovery by the same call that put it in.
+
+        Nothing else writes it — ``set_op`` deliberately does not — which is what makes the mode
+        survive a stop and every op transition."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
                 raise KeyError(env_id)
-            updated = meta.model_copy(update={"manifest_refusal": refusal})
+            updated = meta.model_copy(update={"mode": mode, "recovery_refusal": refusal})
             self.write(updated)
             return updated
 

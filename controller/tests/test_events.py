@@ -14,6 +14,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentDeletedData,
     EnvIssue,
+    EnvMode,
     EnvStatus,
     EventEnvelope,
     EventType,
@@ -954,6 +955,31 @@ def test_cleanup_pending_change_alone_emits_one_updated(
     assert new[0].data.cleanup_pending is True
 
     rec.reconcile("t-5")  # unchanged dead weight → quiet
+    assert emitter.events[baseline:] == new
+
+
+def test_entering_recovery_mode_emits_one_updated_carrying_the_mode(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The mode is a tracked env-detail field (D166) and rides surface ② on the same snapshot
+    # surface ① returns, so a bot tracking the card learns about recovery without polling. One
+    # envelope, and the payload carries the mode itself — the field consumers key their banner off.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-7", "pvginkel/DA", op=EnvOp.create, manifest=SAMPLE_MANIFEST)
+    cache.set_pod("t-7", _ready_pod())
+    rec.reconcile("t-7")
+    assert emitter.events[-1].data.mode is EnvMode.normal
+    baseline = len(emitter.events)
+
+    metadata_store.set_mode("t-7", EnvMode.recovery, "manifest is not valid YAML")
+    rec.reconcile("t-7")
+
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.mode is EnvMode.recovery
+    assert new[0].data.status == EnvStatus.running  # the pod is up; only the mode moved
+
+    rec.reconcile("t-7")  # unchanged mode → quiet
     assert emitter.events[baseline:] == new
 
 

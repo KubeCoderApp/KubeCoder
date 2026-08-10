@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvMode, EnvStatus, IssueSeverity
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
     UNKNOWN_CREATED_AT,
@@ -412,18 +412,63 @@ def test_set_op_clears_the_marker_for_every_op(tmp_path: Path, op: EnvOp) -> Non
 
 
 @pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
-def test_set_op_clears_the_default_manifest_marker(tmp_path: Path, op: EnvOp) -> None:
-    # Slice 128: the marker means "the pod composed under the CURRENT op runs on the default
-    # manifest", so a new op invalidates it exactly as it does its two siblings — and `set_op` is
-    # its only clearer, which is what makes the next bring-up re-derive it from the file as it
-    # stands. It round-trips camelCase on disk like every other durable field.
+def test_set_op_leaves_the_mode_and_its_refusal_alone(tmp_path: Path, op: EnvOp) -> None:
+    # THE INVERSION of the marker this replaced (slice 151, R2). The mode is not a statement about
+    # the current op's pod — it is the environment's declared state — so recording ANY op leaves it
+    # standing, and a merely stopped recovery env is still a recovery env. Only a bring-up writes
+    # it. Both halves round-trip camelCase on disk like every other durable field.
     store = MetadataStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))
-    store.set_manifest_refusal("e-1", "manifest is not valid YAML")
+    store.set_mode("e-1", EnvMode.recovery, "manifest is not valid YAML")
 
-    assert '"manifestRefusal"' in store.metadata_path("e-1").read_text(encoding="utf-8")
-    assert store.set_op("e-1", op).manifest_refusal is None
-    assert store.read("e-1").manifest_refusal is None  # …and durably so
+    raw = store.metadata_path("e-1").read_text(encoding="utf-8")
+    assert '"mode"' in raw and '"recoveryRefusal"' in raw
+    assert store.set_op("e-1", op).mode is EnvMode.recovery
+    reread = store.read("e-1")
+    assert reread.mode is EnvMode.recovery  # …and durably so
+    assert reread.recovery_refusal == "manifest is not valid YAML"
+
+
+def test_set_mode_normal_drops_the_refusal_with_it(tmp_path: Path) -> None:
+    # The one writer writes BOTH halves every time, so a successful bring-up cannot leave a stale
+    # refusal beside a `normal` mode for the projection to trip over.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_mode("e-1", EnvMode.recovery, "manifest is not valid YAML")
+
+    updated = store.set_mode("e-1", EnvMode.normal, None)
+
+    assert updated.mode is EnvMode.normal and updated.recovery_refusal is None
+    assert store.read("e-1").recovery_refusal is None
+
+
+def test_a_record_written_before_the_mode_existed_reads_as_normal(tmp_path: Path) -> None:
+    # The migration, which is the absence of one (change-discipline: a read that tolerates the old
+    # shape until it is re-written). A live `metadata.json` predating this slice carries no `mode`
+    # and may still carry the retired `manifestRefusal`; it loads as the `normal` env it was, the
+    # stale key is ignored, and the first write erases it for good.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-1",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T12:00:00Z",
+                "opSetAt": "2026-07-01T12:00:00Z",
+                "manifestRefusal": "manifest is not valid YAML",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert store.read("e-1").mode is EnvMode.normal
+
+    store.set_op("e-1", EnvOp.stop)
+
+    assert "manifestRefusal" not in path.read_text(encoding="utf-8")
 
 
 def test_the_marker_round_trips_camelcase_on_disk(tmp_path: Path) -> None:
