@@ -1580,6 +1580,130 @@ def test_the_terminal_set_has_one_definition_with_full_prose_coverage() -> None:
         assert token not in detail
 
 
+def _looping_pod(**overrides: Any) -> LivePod:
+    """A pod that is up and crash-looping: Running, never Ready, the counted signal at the line."""
+    fields: dict[str, Any] = {
+        "phase": "Running",
+        "ready": False,
+        "restart_count": live_module.CRASH_LOOP_RESTART_THRESHOLD,
+        "max_restart_count": live_module.CRASH_LOOP_RESTART_THRESHOLD,
+        "restart_reason": "CrashLoopBackOff",
+        "waiting_reason": "CrashLoopBackOff",
+        # This deployment's stamp, so a read taken once the pod recovers is not also carrying the
+        # stale-worker warning (which is gated on `running`).
+        "deployment_id": SAMPLE_DEPLOYMENT_ID,
+    }
+    return LivePod(**{**fields, **overrides})
+
+
+def test_a_crash_looping_pod_explains_itself(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The error producer's CRASH-LOOP branch (slice 142, #531): this env used to derive `starting`,
+    # ride the reassuring "Starting pod" rider and project `issues == []` — a diagnosis on no
+    # surface at all. It now derives `error` (status.py) and this entry explains it, so CT-11 holds
+    # for the third live shape too.
+    env_id = "e-crash-loop"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _looping_pod())
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    # The reassuring rider goes with the pending status it was gated on (_SETUP_PENDING_STATUSES).
+    assert env.status_reason is None
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1
+    assert errors[0].time is None  # live re-derived, so no timestamp (CT-20)
+    assert errors[0].title == store_module._CRASH_LOOP_TITLE
+    assert errors[0].detail == store_module._CRASH_LOOP_DETAIL
+    assert "start the environment again" in errors[0].detail  # the remedy is named
+    # NOT the corpse's prose: "will not come back on its own" is false of a pod that is restarting.
+    assert errors[0].detail != store_module._FAILED_POD_DETAIL
+
+
+def test_a_crash_looping_sidecar_gets_the_same_diagnosis(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A crash-looping SERVICE SIDECAR is the same shape — up, never Ready, undiagnosed — and it
+    # contributes nothing to `restart_count` (main containers only). The new counted signal is what
+    # reaches it, and the wire field keeps its meaning: `pod.restartCount` still reads 0 here.
+    env_id = "e-crash-loop-sidecar"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _looping_pod(restart_count=0, restart_reason=None))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert env.pod is not None and env.pod.restart_count == 0
+    assert [i.title for i in env.issues] == [store_module._CRASH_LOOP_TITLE]
+
+
+def test_a_recovered_pod_keeps_nothing_of_the_crash_loop(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Live-derived, never stored (the #349 sticky-entry constraint): the SAME env, read once while
+    # looping and again once its pod is Ready, keeps no trace of the diagnosis — no entry, no
+    # status_reason, and nothing written to metadata.json for the next read to pick up.
+    env_id = "e-crash-loop-recovered"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _looping_pod())
+    assert store.get(env_id).status == EnvStatus.error
+
+    cache.set_pod(env_id, _looping_pod(ready=True, waiting_reason=None))
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert env.issues == []
+    assert env.status_reason is None
+    assert metadata_store.read(env_id).issues == []
+
+
+def test_a_crash_looping_pod_does_not_double_up_with_a_stored_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Same guarantee the other two live shapes have: `derive_status` short-circuits on the recorded
+    # error before it reads the pod, so family 1 carries the explanation and this entry stands down.
+    env_id = "e-crash-loop-and-recorded"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(severity=IssueSeverity.error, title="Bring-up failed", detail="clone failed"),
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _looping_pod())
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert [i.title for i in env.issues if i.severity == IssueSeverity.error] == ["Bring-up failed"]
+
+
+def test_a_pod_below_the_crash_loop_line_keeps_its_bring_up_rider(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The complement of the diagnosis, at the projection: a bring-up that has stumbled once is
+    # still coming up, so it keeps `starting` + the "Starting pod" rider and files NO error — the
+    # tightness the predicate exists for, seen from the surfaces the operator reads.
+    env_id = "e-one-restart"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _looping_pod(restart_count=1, max_restart_count=1))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.starting
+    assert env.status_reason == store_module._STARTING_POD_PHRASE
+    assert env.issues == []
+
+
+def test_the_crash_loop_has_one_definition_and_curated_prose() -> None:
+    # No drift, exactly as the wedge: both readers resolve through the ONE predicate in live.py …
+    assert status_module.crash_looping is live_module.crash_looping
+    assert store_module.crash_looping is live_module.crash_looping
+    # … and the raw k8s token never reaches the card (the wedge details' contract).
+    assert "CrashLoopBackOff" not in store_module._CRASH_LOOP_TITLE
+    assert "CrashLoopBackOff" not in store_module._CRASH_LOOP_DETAIL
+
+
 def test_the_projection_keeps_a_stopped_envs_error_entry(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

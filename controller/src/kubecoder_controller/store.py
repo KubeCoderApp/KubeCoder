@@ -60,6 +60,7 @@ from .live import (
     LivePod,
     LiveService,
     WorkerStatusCache,
+    crash_looping,
     wedged_reason,
 )
 from .manifest_reader import (
@@ -231,6 +232,19 @@ _WEDGED_POD_DETAILS = {
         "start the environment again."
     ),
 }
+# The crash-loop entry (slice 142, #531): a pod that came up and then keeps restarting a container
+# without ever reaching Ready derives `error` (status.py, `live.crash_looping`) and this branch is
+# what explains it. Curated like the wedge details above — the raw `CrashLoopBackOff` token stays
+# off the card — and it names the remedy: fix the cause, then Start, which recomposes and recreates
+# the pod (environment_service.py). It carries NO restart count and no other per-read-varying value
+# ON PURPOSE: `events._detail_for` compares this assembled prose to decide whether to re-render the
+# card, so a counter in this text would re-render it on every crash.
+_CRASH_LOOP_TITLE = "The environment's container keeps crashing"
+_CRASH_LOOP_DETAIL = (
+    "The environment's pod started, but one of its containers keeps crashing and being restarted, "
+    "so the environment never becomes ready. Check the environment's logs for the cause, then "
+    "start the environment again."
+)
 # The broken-manifest warning (slice 110): a running env whose on-disk ``.kubecoder/config.yaml`` is
 # present but invalid is projected degraded — no services, no ports, ``ref=None`` — because
 # ``_load_manifest`` returns a None manifest for it (exactly as for an absent one). This entry is
@@ -333,9 +347,9 @@ def _assemble_issues(
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
-    corpse vs a wedged-Pending pod — slice 110). It and the default-manifest error above are the
-    only live producers that file an ``error``, and their gates (``error`` vs ``running``) make
-    them mutually exclusive.
+    corpse, a wedged-Pending pod — slice 110 — or a crash-looping one, slice 142). It and the
+    default-manifest error above are the only live producers that file an ``error``, and their
+    gates (``error`` vs ``running``) make them mutually exclusive.
 
     **Ordering (CT-34): every error precedes every warning**, so the operator reads the fatal thing
     first. Within a severity the order is source order — stored entries in append order, then the
@@ -346,18 +360,18 @@ def _assemble_issues(
 
     # THE ERROR PRODUCER, and the invariant it exists for (CT-11): `status == error` must imply at
     # least one `error`-severity entry, so an env can never read `error` and explain nothing.
-    # `derive_status` has exactly three paths to `error` — a recorded error (family 1 already
-    # carries its entry) and two LIVE pod shapes that record NOTHING: a Failed-phase corpse and a
-    # wedged-Pending pod (slice 110). `not meta.has_error` is precisely "a live path is the one
-    # that fired": the recorded-error branch short-circuits ahead of both pod checks (status.py),
-    # so a stored error can never double up with a live-filed entry.
+    # `derive_status` has exactly four paths to `error` — a recorded error (family 1 already
+    # carries its entry) and three LIVE pod shapes that record NOTHING: a Failed-phase corpse, a
+    # wedged-Pending pod (slice 110) and a crash-looping one (slice 142). `not meta.has_error` is
+    # precisely "a live path is the one that fired": the recorded-error branch short-circuits ahead
+    # of every pod check (status.py), so a stored error can never double up with a live-filed entry.
     #
-    # Both entries are LIVE re-derived, like the two warnings and unlike the stored list: no `time`
-    # (a timestamp of "now" on a value recomputed every read is noise, CT-20), no storage, and they
-    # clear the moment the condition stops being derived — the pod replaced (corpse) or unblocked/
-    # replaced (wedge). Not by an attempt, and not by /reset.
+    # All three entries are LIVE re-derived, like the two warnings and unlike the stored list: no
+    # `time` (a timestamp of "now" on a value recomputed every read is noise, CT-20), no storage,
+    # and they clear the moment the condition stops being derived — the pod replaced (corpse),
+    # unblocked/replaced (wedge), or Ready (crash loop). Not by an attempt, and not by /reset.
     if status is EnvStatus.error and not meta.has_error:
-        # WHICH live path fired is re-derived from the live pod through the SAME shared predicate
+        # WHICH live path fired is re-derived from the live pod through the SAME shared predicates
         # that drove `derive_status` (never from `status`, which only says `error`) — one
         # detection, both surfaces (slice 110, Q5), so the status and its explanation cannot
         # disagree.
@@ -372,6 +386,18 @@ def _assemble_issues(
                     severity=IssueSeverity.error,
                     title=_WEDGED_POD_TITLE,
                     detail=_WEDGED_POD_DETAILS[wedge],
+                )
+            )
+        elif pod is not None and crash_looping(pod):
+            # The crash loop: a pod that is up and restarting a container over and over, so the
+            # Failed-phase prose below ("the pod terminated and will not come back on its own")
+            # would be false of it. Its rider stays silent for the wedge's reason — this env
+            # derives `error`, and `_curated_status_reason` is gated on the PENDING statuses.
+            live.append(
+                EnvIssue(
+                    severity=IssueSeverity.error,
+                    title=_CRASH_LOOP_TITLE,
+                    detail=_CRASH_LOOP_DETAIL,
                 )
             )
         else:

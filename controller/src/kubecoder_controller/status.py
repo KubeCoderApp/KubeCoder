@@ -12,20 +12,22 @@ Truth table (op × pod)::
     op=create , pod present, Failed    → error
     op=create , pod present, Ready     → running
     op=create , pod present, wedged    → error   (Pending, blocked on a terminal reason — live.py)
+    op=create , pod present, looping   → error   (Running, never Ready, restarts piling up)
     op=create , pod present, not-ready → provisioning
     op=start  , … (as create, but the pending label is `starting`)
 
 The ``provisioning``/``starting`` split mirrors the two creation paths in the API state
 machine: the first build vs. a resume (D012). Sticky-running across an involuntary pod
 restart is intentionally *not* modelled here (it would need stored history); a briefly
-not-ready pod reads as provisioning/starting, which is accurate enough for the MVP.
+not-ready pod reads as provisioning/starting, until its restarts pile up past the crash-loop
+threshold and it reads ``error`` instead.
 """
 
 from __future__ import annotations
 
 from kubecoder_contracts import EnvStatus
 
-from .live import FAILED_PHASES, LivePod, wedged_reason
+from .live import FAILED_PHASES, LivePod, crash_looping, wedged_reason
 from .metadata import EnvOp
 
 
@@ -56,5 +58,11 @@ def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvS
     # predicate; this function still never reads the projected issues channel (circular — see
     # docs/state/status-derivation.md).
     if wedged_reason(pod) is not None:
+        return EnvStatus.error
+    # A pod that came up and then keeps restarting a container without ever reaching Ready is not
+    # coming up either (slice 142), so the reassuring pending status — and the "Starting pod" rider
+    # gated on it — would misreport it. Same one-predicate-two-surfaces arrangement as the wedge
+    # above: the store's error producer files the explaining entry from this same call.
+    if crash_looping(pod):
         return EnvStatus.error
     return pending

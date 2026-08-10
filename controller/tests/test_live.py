@@ -836,3 +836,58 @@ def test_container_names_lifted_from_the_model_object_shape() -> None:
         ),
     )
     assert live_pod_from_obj(as_model).container_names == {"dev", "postgres"}
+
+
+# --- slice 142: the counted crash-loop signal (#531) ------------------------------------
+#
+# `crash_looping` needs a count that separates a permanent loop from a bring-up hiccup, and
+# `restart_count` cannot be it: that one rides the wire as `pod.restartCount` and feeds the
+# `environment.restarted` fingerprint, so its meaning is fixed.
+
+
+def test_max_restart_count_is_the_worst_container_not_the_sum() -> None:
+    # One container restarting three times is a loop; three containers restarting once each is
+    # not, and the summing field cannot tell them apart. It keeps summing regardless.
+    pod = _pod(ready=False, container_statuses=[{"restart_count": 2}, {"restart_count": 3}])
+    live = live_pod_from_obj(pod)
+    assert live.restart_count == 5
+    assert live.max_restart_count == 3
+
+
+def test_max_restart_count_sees_a_crash_looping_native_sidecar() -> None:
+    # The reason this signal is new rather than a widened `restart_count`: a service sidecar is a
+    # native sidecar (an init container), so its restarts never reach the main-container sum — and
+    # an env whose sidecar loops is the same shape, up and never Ready.
+    pod = _pod(
+        ready=False,
+        container_statuses=[{"restart_count": 0}],
+        init_container_statuses=[
+            {"restart_count": 4, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.restart_count == 0  # the wire field is untouched
+    assert live.max_restart_count == 4
+
+
+def test_max_restart_count_of_a_clean_pod_is_zero() -> None:
+    assert live_pod_from_obj(_pod()).max_restart_count == 0
+    assert live_pod_from_obj({}).max_restart_count == 0
+
+
+def test_max_restart_count_lifted_from_the_model_object_shape() -> None:
+    # The production shape: attribute access over both status lists.
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(
+            phase="Running",
+            reason=None,
+            conditions=[],
+            container_statuses=[SimpleNamespace(restart_count=1, state=None, last_state=None)],
+            init_container_statuses=[
+                SimpleNamespace(restart_count=6, state=None, last_state=None)
+            ],
+        ),
+        spec=SimpleNamespace(node_name=None),
+    )
+    assert live_pod_from_obj(as_model).max_restart_count == 6

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from kubecoder_contracts import EnvStatus
-from kubecoder_controller.live import LivePod
+from kubecoder_controller.live import CRASH_LOOP_RESTART_THRESHOLD, LivePod
 from kubecoder_controller.metadata import EnvOp
 from kubecoder_controller.status import derive_status
 
@@ -130,6 +132,76 @@ def test_the_wedge_branch_is_pure_and_self_clearing() -> None:
     assert derive_status(EnvOp.start, WEDGED[0]) == derive_status(EnvOp.start, WEDGED[0])
     unblocked = LivePod(phase="Pending", ready=False, waiting_reason="ContainerCreating")
     assert derive_status(EnvOp.start, unblocked) == EnvStatus.starting
+
+
+# --- slice 142: the crash loop (#531) ----------------------------------------------------
+#
+# A pod that came up and then keeps restarting a container without ever reaching Ready is not
+# provisioning either — it derives `error` instead of riding the reassuring `Starting pod` rider
+# with `issues == []`. The classifier is `live.crash_looping`, ONE predicate shared with the
+# store's error producer (test_store pins the sharing), and its branch sits last.
+
+LOOPING = LivePod(
+    phase="Running",
+    ready=False,
+    restart_count=CRASH_LOOP_RESTART_THRESHOLD,
+    max_restart_count=CRASH_LOOP_RESTART_THRESHOLD,
+    restart_reason="CrashLoopBackOff",
+    waiting_reason="CrashLoopBackOff",
+)
+
+
+def test_a_crash_looping_pod_derives_error() -> None:
+    assert derive_status(EnvOp.create, LOOPING) == EnvStatus.error
+    assert derive_status(EnvOp.start, LOOPING) == EnvStatus.error
+
+
+def test_the_crash_loop_threshold_is_pinned_on_both_sides() -> None:
+    # The count is the ONLY discriminator: in its first back-off window a pod on its way up
+    # presents this exact snapshot — Running, not Ready, CrashLoopBackOff on both reason fields —
+    # so one restart short of the line has to stay pending …
+    below = replace(LOOPING, max_restart_count=CRASH_LOOP_RESTART_THRESHOLD - 1)
+    assert derive_status(EnvOp.create, below) == EnvStatus.provisioning
+    assert derive_status(EnvOp.start, below) == EnvStatus.starting
+    # … and the line itself is the loop.
+    assert derive_status(EnvOp.start, LOOPING) == EnvStatus.error
+
+
+def test_a_bring_up_that_restarts_once_never_reads_error() -> None:
+    # The whole sequence, not one snapshot: `error` fans out (an `environment.error` event and the
+    # bot's Retry/Kill keyboard), so a healthy bring-up that stumbles once must never touch it.
+    stumbled = replace(LOOPING, max_restart_count=1, restart_count=1)
+    sequence = [
+        LivePod(phase="Pending", ready=False, waiting_reason="ContainerCreating"),
+        stumbled,
+        replace(stumbled, ready=True, waiting_reason=None),
+    ]
+    assert [derive_status(EnvOp.start, pod) for pod in sequence] == [
+        EnvStatus.starting,
+        EnvStatus.starting,
+        EnvStatus.running,
+    ]
+
+
+def test_the_crash_loop_verdict_clears_the_moment_the_pod_is_ready() -> None:
+    # Live-derived and nothing stored (the #349 constraint): the same restart count on a Ready pod
+    # is simply `running`, so the diagnosis is gone on the first read after recovery.
+    assert derive_status(EnvOp.start, replace(LOOPING, ready=True)) == EnvStatus.running
+
+
+def test_the_crash_loop_is_gated_on_the_running_phase() -> None:
+    # A Pending pod stays the wedge's territory (slice 110), which leaves CrashLoopBackOff out by
+    # ruling: a container backing off before the pod ever reports Running keeps today's derivation.
+    assert derive_status(EnvOp.start, replace(LOOPING, phase="Pending")) == EnvStatus.starting
+
+
+def test_the_earlier_rows_still_outrank_the_crash_loop() -> None:
+    # Same ordering guarantee the wedge has: a terminal op answers first and a recorded error
+    # short-circuits ahead, which is what lets the error producer read `not meta.has_error` as
+    # "a live path fired".
+    assert derive_status(EnvOp.stop, LOOPING) == EnvStatus.stopping
+    assert derive_status(EnvOp.delete, LOOPING) == EnvStatus.deleting
+    assert derive_status(EnvOp.start, LOOPING, errored=True) == EnvStatus.error
 
 
 def test_the_earlier_rows_still_outrank_the_wedge() -> None:
