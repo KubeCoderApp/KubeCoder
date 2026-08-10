@@ -35,28 +35,41 @@ _REGEN_HINT = (
     "      -o internal/contracts/contracts_gen.go internal/contracts/contracts.schema.json"
 )
 
-# Exactly what `write_artifacts` emits. Scoping the comparison to the emitter's own output is what
-# keeps the hand-maintained neighbours in that directory (contracts_gen.go, which answers to the
-# structural check below and to nothing else here, and contracts_roundtrip_test.go) from reading
-# as surplus.
-_EMITTED_FILES = ("contracts.schema.json", "tooldefs.json", "tooldefs_gen.go")
-_EMITTED_GLOBS = ("testdata/*.json", "testdata/minimal/*.json")
+# The COMMITTED side only. worker/internal/contracts/ mixes the emitter's output with
+# hand-maintained neighbours (contracts_gen.go, which answers to the structural check below and to
+# nothing else here, and contracts_roundtrip_test.go) and carries no marker to tell the two apart,
+# so the committed side is read through this list to keep those from reading as surplus. The
+# emitted side is NOT filtered — a fresh tmpdir holds exactly what write_artifacts wrote. Give the
+# emitter a further output kind and it reads as `missing` until it is both committed and named
+# here; that nag is the point, and the alternative is an output kind silently unchecked on both
+# sides while CI's staged diff still bounces the push.
+_COMMITTED_FILES = ("contracts.schema.json", "tooldefs.json", "tooldefs_gen.go")
+_COMMITTED_GLOBS = ("testdata/*.json", "testdata/minimal/*.json")
 
 
-def _collect_emitter_artifacts(root: Path) -> dict[str, bytes]:
-    """The emitter-owned files under `root`, keyed by posix path relative to it.
+def _collect_committed_artifacts(root: Path) -> dict[str, bytes]:
+    """The emitter-owned files under a committed `root`, keyed by posix path relative to it.
 
     A missing `root` yields an empty mapping rather than raising, so an absent or unreadable
     committed directory surfaces as every artifact missing — never as a skip."""
     collected: dict[str, bytes] = {}
-    for name in _EMITTED_FILES:
+    for name in _COMMITTED_FILES:
         path = root / name
         if path.is_file():
             collected[name] = path.read_bytes()
-    for pattern in _EMITTED_GLOBS:
+    for pattern in _COMMITTED_GLOBS:
         for path in sorted(root.glob(pattern)):
             collected[path.relative_to(root).as_posix()] = path.read_bytes()
     return collected
+
+
+def _collect_all_files(root: Path) -> dict[str, bytes]:
+    """Every file under `root`, keyed by posix path relative to it — no filter."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
 
 
 def _artifact_drift(
@@ -135,7 +148,7 @@ def _doctored_projection_source(replacement: str) -> str:
 
 def _fresh_emission(into: Path) -> dict[str, bytes]:
     write_artifacts(into)
-    return _collect_emitter_artifacts(into)
+    return _collect_all_files(into)
 
 
 def _committed_copy(into: Path) -> Path:
@@ -156,7 +169,7 @@ def test_committed_artifacts_match_a_fresh_emission(tmp_path: Path) -> None:
     committed_dir = default_output_dir()
     assert committed_dir.is_dir(), f"{committed_dir} is missing.\n{_REGEN_HINT}"
     changed, missing, surplus = _artifact_drift(
-        _fresh_emission(tmp_path / "emitted"), _collect_emitter_artifacts(committed_dir)
+        _fresh_emission(tmp_path / "emitted"), _collect_committed_artifacts(committed_dir)
     )
     assert (changed, missing, surplus) == ([], [], []), (
         f"contracts drift — differs: {changed}; emitted but not committed: {missing}; "
@@ -164,19 +177,38 @@ def test_committed_artifacts_match_a_fresh_emission(tmp_path: Path) -> None:
     )
 
 
+def test_an_emitted_output_kind_the_committed_list_omits_reads_as_missing(tmp_path: Path) -> None:
+    # V02: the emitted side is an unfiltered walk, so a further output kind added to
+    # write_artifacts — a testdata/edge/ set, a second top-level artifact — reds as `missing`
+    # until it is committed and named on the committed side. Filtering both sides through the same
+    # list would drop it from `emitted` AND `committed`, leaving it unchecked here while CI's
+    # staged diff still bounced the push.
+    emitted_dir = tmp_path / "emitted"
+    write_artifacts(emitted_dir)
+    (emitted_dir / "testdata" / "edge").mkdir()
+    (emitted_dir / "testdata" / "edge" / "Thing.json").write_bytes(b"{}\n")
+    (emitted_dir / "second_gen.go").write_bytes(b"package contracts\n")
+    changed, missing, surplus = _artifact_drift(
+        _collect_all_files(emitted_dir), _collect_committed_artifacts(default_output_dir())
+    )
+    assert missing == ["second_gen.go", "testdata/edge/Thing.json"]
+    assert (changed, surplus) == ([], [])
+
+
 def test_emitting_leaves_the_committed_artifacts_untouched(tmp_path: Path) -> None:
     # V06: write_artifacts honours its output_dir seam, so the mirror can never silently repair
-    # the drift it exists to report. Only main() writes to default_output_dir().
-    before = _collect_emitter_artifacts(default_output_dir())
+    # the drift it exists to report. Only main() writes to default_output_dir(). Compared over the
+    # whole committed directory, hand-maintained neighbours included.
+    before = _collect_all_files(default_output_dir())
     write_artifacts(tmp_path)
-    assert _collect_emitter_artifacts(default_output_dir()) == before
+    assert _collect_all_files(default_output_dir()) == before
 
 
 def test_absent_committed_directory_reports_every_artifact_missing(tmp_path: Path) -> None:
     # V08: no skip guard. An unreadable or absent committed directory reds the gate with every
     # emitted artifact missing — silent-green is the one outcome that makes the mirror worthless.
     _, missing, surplus = _artifact_drift(
-        _fresh_emission(tmp_path / "emitted"), _collect_emitter_artifacts(tmp_path / "absent")
+        _fresh_emission(tmp_path / "emitted"), _collect_committed_artifacts(tmp_path / "absent")
     )
     assert "contracts.schema.json" in missing
     assert "testdata/minimal/SessionEntry.json" in missing
@@ -192,7 +224,7 @@ def test_artifact_drift_flags_a_changed_artifact(tmp_path: Path) -> None:
     doctored = _committed_copy(tmp_path / "committed")
     (doctored / "testdata" / "SessionEntry.json").write_bytes(b"{}\n")
     changed, missing, surplus = _artifact_drift(
-        _fresh_emission(tmp_path / "emitted"), _collect_emitter_artifacts(doctored)
+        _fresh_emission(tmp_path / "emitted"), _collect_committed_artifacts(doctored)
     )
     assert changed == ["testdata/SessionEntry.json"]
     assert (missing, surplus) == ([], [])
@@ -206,7 +238,7 @@ def test_artifact_drift_flags_an_emitted_artifact_that_was_never_committed(
     doctored = _committed_copy(tmp_path / "committed")
     (doctored / "testdata" / "minimal" / "SessionEntry.json").unlink()
     changed, missing, surplus = _artifact_drift(
-        _fresh_emission(tmp_path / "emitted"), _collect_emitter_artifacts(doctored)
+        _fresh_emission(tmp_path / "emitted"), _collect_committed_artifacts(doctored)
     )
     assert missing == ["testdata/minimal/SessionEntry.json"]
     assert (changed, surplus) == ([], [])
@@ -219,7 +251,7 @@ def test_artifact_drift_flags_a_committed_artifact_the_emitter_no_longer_produce
     doctored = _committed_copy(tmp_path / "committed")
     (doctored / "testdata" / "DeletedModel.json").write_bytes(b"{}\n")
     changed, missing, surplus = _artifact_drift(
-        _fresh_emission(tmp_path / "emitted"), _collect_emitter_artifacts(doctored)
+        _fresh_emission(tmp_path / "emitted"), _collect_committed_artifacts(doctored)
     )
     assert surplus == ["testdata/DeletedModel.json"]
     assert (changed, missing) == ([], [])

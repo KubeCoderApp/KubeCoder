@@ -3448,6 +3448,20 @@ def test_manifest_accepts_repo_paths_differing_only_in_whitespace() -> None:
     assert [r.path for r in manifest.repos] == ["Lib", "Lib "]
 
 
+def test_manifest_accepts_repo_paths_differing_only_in_case() -> None:
+    # R2: Linux directory names are case-sensitive and the dedup is too — `Lib` and `lib` are two
+    # directories. A case-folding comparison would make that pair unauthorable.
+    manifest = Manifest.model_validate(
+        {
+            "repos": [
+                {"url": "https://github.com/pvginkel/Alpha", "path": "Lib"},
+                {"url": "https://github.com/pvginkel/Beta", "path": "lib"},
+            ]
+        }
+    )
+    assert [r.path for r in manifest.repos] == ["Lib", "lib"]
+
+
 def test_manifest_accepts_distinct_repo_paths() -> None:
     # R3: distinct effective paths are fine (an empty or single-entry `repos` is never a duplicate).
     manifest = Manifest.model_validate(
