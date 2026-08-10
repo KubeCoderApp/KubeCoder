@@ -77,9 +77,11 @@ name **falls back to `env_id`** everywhere it is shown; clearing reverts to `env
 `create`/`start`/`reset` share one `_bring_up` and `delete` runs `_teardown`; both catch
 **everything**. A failure in the async half has no pod to read a Failed phase from, so it is appended
 to the env's stored issue list at `error` severity (status `error`) and emitted as
-`environment.error`, never left as an uncaught worker-thread exception. An unusable secret catalog and
-an invalid manifest each get their own title so the operator is sent to the right file
-([manifest-guards.md](manifest-guards.md)); anything else is recorded as the generic bring-up or
-teardown failure. The env is retained for the operator to inspect and Retry, which re-runs the
-idempotent bring-up — see [imperative-client.md](../kubernetes/imperative-client.md) and
+`environment.error`, never left as an uncaught worker-thread exception. An unusable secret catalog
+gets its own title, so the operator is sent at the deployment rather than at their own manifest; a
+manifest the controller refuses never reaches here at all, because the bring-up degrades to the
+default manifest instead of failing ([manifest-guards.md](manifest-guards.md)). Anything else is
+recorded as the generic bring-up or teardown failure. The env is retained for the operator to
+inspect and Retry, which re-runs the idempotent bring-up — see
+[imperative-client.md](../kubernetes/imperative-client.md) and
 [recovery.md](recovery.md).

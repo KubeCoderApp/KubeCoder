@@ -32,6 +32,10 @@ file is never an error — the environment just comes up plain.
 
 That file is in your checkout, so commit it and edit from there.
 
+The same default configuration stands in when KubeCoder **refuses** a file you did write — see
+[validation](#validation-and-where-the-errors-show-up). It is only composed from in that case, never
+written over: the file you have to fix stays exactly as you left it.
+
 ## When an edit takes effect
 
 This is the half of the file that is not visible in the keys, and the half that surprises people.
@@ -909,11 +913,25 @@ is its own section, below.
 
 Either way, where a genuine rejection lands depends on what you were doing:
 
-- **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment goes
-  to **error**, and the reported problem says `.kubecoder/config.yaml is invalid`, with what was
-  wrong with it as detail.
-- **Syncing** a running environment with a bad `config.yaml` → the sync **fails** with the same
-  message and **nothing is applied**. The running environment is untouched.
+- **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment
+  **comes up anyway**, on the default configuration rather than on yours, and an **error** on its
+  card says so and quotes what was wrong with the file. Your file is left exactly as you wrote it —
+  nothing overwrites it, because it is the file you are about to fix.
+- **Syncing** a running environment with a bad `config.yaml` → the sync **fails**, reporting what
+  was wrong with the file, and **nothing is applied**. The running environment is untouched.
+
+**What the default configuration costs you.** It is the same one a repository with [no
+`config.yaml` at all](#you-do-not-have-to-write-one) gets: launch in the repository's own directory,
+the deployment's default profile, the deployment's default GitHub level, and nothing else.
+**Nothing you wrote applies** — no extra repositories, no services, no tool sidecars, no ports, no
+image builder, none of your `env`, `secrets`, `packages`, `setup` or `homeOverlays` — and the card
+reflects that, listing no services and no ports. It can also grant **more** than you asked for: the
+deployment's default GitHub level comes with it, so an environment whose `config.yaml` said
+`capabilities.github: none` comes up with whatever the deployment defaults to.
+
+Fix the file, then **restart** the environment — a [`full-sync`](../behavior/sync.md#the-three-modes),
+or a Stop and a Start. The whole file was set aside when the pod was built, so a sync that does not
+rebuild the pod puts none of it back, whatever it reports.
 
 ### A mistyped catalog name
 
@@ -955,9 +973,11 @@ Two things about those warnings:
 
 Fix the name — the live list is your deployment's, not this manual's — then restart the environment.
 
-**Everything else on this page still refuses.** An unknown key, a bad `homeOverlays` entry, a tool
-name colliding with a service, a `shared:` repo whose URL will not parse: those still put the
-environment in **error** and still fail a sync. Degrading is specific to the four catalog names.
+**Everything else on this page still refuses the file.** An unknown key, a bad `homeOverlays` entry,
+a tool name colliding with a service, a `shared:` repo whose URL will not parse: those still fail a
+sync, and at startup they cost you the **whole** file — the environment comes up on the default
+configuration, [as above](#validation-and-where-the-errors-show-up), with an error on its card.
+Coming up with everything else you wrote intact is what is specific to the four catalog names.
 
 ### A service dropped by the deployment
 

@@ -14,7 +14,11 @@ controller's gathering seam — the sources, the join key, and what the projecti
    ([metadata-record.md](metadata-record.md)).
 2. the on-disk **`.kubecoder/config.yaml`** manifest in the primary checkout → the env's *shape*
    (profile, services, ports, capabilities, ref). Read **fresh every time** (D045), so an ad-hoc edit
-   takes effect on the next read.
+   takes effect on the next read. The one env whose file is *not* read is one composed from the
+   default manifest because the controller refused its own
+   ([manifest-guards.md](../lifecycle/manifest-guards.md)): its declarations were never applied, so
+   projecting them would describe a pod that does not exist, and the file is no evidence either way —
+   a manifest refused by a validator or by `compose` parses perfectly here.
 3. the live **pod and Service** snapshots from the watch cache (`live.py`) → phase, ready, node, LB IP
    and DNS name ([watch.md](watch.md)).
 4. the worker's **`GET /status`** (surface ③), held in the in-memory `WorkerStatusCache` keyed by

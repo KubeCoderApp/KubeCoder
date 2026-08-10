@@ -53,7 +53,9 @@ GitHub-HTTPS-only by design, which would narrow which urls an ordinary extra rep
 The manifest is read fresh from the checkout at `.kubecoder/config.yaml` (D038, superseding D021) by
 `manifest_reader.py`. When it is **absent**, the controller drops a default one in — the configured
 default profile and github level, launching in the repo's own directory — so any whitelisted repo
-onboards without a hand-authored manifest and a missing config is never an error (D060). On a
+onboards without a hand-authored manifest and a missing config is never an error (D060). A config
+that is *present* and refused is not an error either — the env is composed on that same default
+manifest, without the file being overwritten ([manifest-guards.md](manifest-guards.md), D204). On a
 **fresh** clone only, a default branch carrying just a redirection (`ref: <branch>`) is followed:
 switch to that branch and re-read the real manifest from it (D064), so the real config can live off
 the default branch. The full clone already holds every branch's objects, so the switch needs no

@@ -85,8 +85,8 @@ The card is the environment's home screen:
   but only until the card next refreshes itself, after which it reads the plain status again;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
-- anything the environment is reporting — **errors** when it cannot start, **warnings** for
-  everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings));
+- anything the environment is reporting — **errors** when it cannot run what you asked for,
+  **warnings** for everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings));
 - on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
   serves the file share at all — a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
   [mounting its `/work` from your desktop](files.md);

@@ -84,7 +84,8 @@ Every check is on the **derived** volume name (`home-<dir stripped of its leadin
 that — not the authored string — becomes a Kubernetes object name, and a duplicate makes the pod
 invalid. `validate_home_overlays` runs both inside `_pod` (so the sync path, which provisions
 nothing, surfaces a `422`) and in bring-up before `ensure_env` (so a rejected create leaves no stray
-dir on disk); it raises `ManifestInvalid`, surfacing as sync `422` or create `environment.error`.
+dir on disk); it raises `ManifestInvalid`, surfacing as a sync `422` or, at bring-up, a degrade to
+the default manifest ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 An exact-dirname repeat across sources — including a verbatim system-list dir like
 `.vscode-cli-data` — is a **silent dedup**, one volume each. The three rejections are: a

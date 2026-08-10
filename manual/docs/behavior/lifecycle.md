@@ -139,9 +139,12 @@ Alongside its status, an environment reports the problems it knows about — a l
 card in Telegram, and on the [status-bar indicator](tunnel.md#once-you-are-attached) in an attached
 VS Code window. Every entry is one of two kinds, and the line between them is exactly this:
 
-- an **error** means the environment **cannot start** — a build that failed, a pod that terminated
-  for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there
-  is an error on that list accounting for it; the status never turns up with nothing behind it.
+- an **error** means the environment **cannot run what you asked for** — a build that failed, a pod
+  that terminated for good, a pod that never got off the ground at all, or an environment that came
+  up on the default configuration because KubeCoder would not build from its
+  `.kubecoder/config.yaml`. Whenever an environment reads `error`, there is an error on that list
+  accounting for it; the status never turns up with nothing behind it. It does not run the other
+  way: that last case is `running` and carries an error, because nothing you wrote is in effect.
 - a **warning** is everything else. The environment is *running*, but something about it is not
   right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
@@ -158,11 +161,12 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 
 Three warnings ask something specific of you:
 
-- **the environment's manifest is invalid** — `.kubecoder/config.yaml` is there on disk, but
-  KubeCoder cannot read it, so the environment is reported with **no services and no ports** until
-  it can. The file is read afresh on every read of the environment, so fixing it clears this warning
-  with no restart — but what the card then lists is what the file says now, not what the running
-  pod was built from ([when an edit takes effect](../reference/config-yaml.md#when-an-edit-takes-effect)).
+- **the environment's manifest is invalid** — the environment was built from a `config.yaml`
+  KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
+  and no ports** until it can be read again. The file is read afresh on every read of the
+  environment, so fixing it clears this warning with no restart — but what the card then lists is
+  what the file says now, not what the running pod was built from ([when an edit takes
+  effect](../reference/config-yaml.md#when-an-edit-takes-effect)).
   (A *missing* manifest is not this: it is the supported default, and says nothing.)
 - **ownership was not applied at start-up** — KubeCoder could not hand the environment's own user
   ownership of the worker's private state directory, or of the `/work` checkout. The pod comes up
@@ -172,6 +176,15 @@ Three warnings ask something specific of you:
   deployment and never replaced. **Stop it and then Start it again**: a Start on its own does
   nothing to a running environment ([above](#start)), so the old pod has to go before a current one
   can take its place.
+
+**One error asks something of you on an environment that is running.** *The environment started on
+the default configuration* means KubeCoder would not build from your `.kubecoder/config.yaml` at
+all, so it built the environment on the deployment's defaults instead — none of your services,
+ports, tools, extra repositories or `setup`. The entry quotes what was wrong with the file, and your
+file is untouched on disk. Fix it, then **restart** the environment: a `full-sync`, or a Stop and a
+Start. A sync that does not rebuild the pod puts none of the file back, and nothing takes this entry
+off the card until a new pod is built. What KubeCoder refuses a file for is
+[validation](../reference/config-yaml.md#validation-and-where-the-errors-show-up).
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
@@ -199,10 +212,12 @@ They stay until you act on the environment: a Start or a Reset clears all of the
 Kill clears the errors among them, as [above](#kill).
 
 The rest are **read from the environment as it stands right now** — the leftover copies, the
-unreadable manifest, the outdated worker — and are worked out afresh on every read, so they stop
-being reported the moment they stop being true. Clean the copies up and that warning is gone from
-the next read; the manifest warning goes when the file parses again; the outdated-worker warning
-goes when the pod is replaced, on the next Stop and Start, or a Reset.
+unreadable manifest, the outdated worker, the default-configuration error — and are worked out
+afresh on every read, so they stop being reported the moment they stop being true. Clean the copies
+up and that warning is gone from the next read; the manifest warning goes when the file parses
+again; the outdated-worker warning and the default-configuration error go when the pod is replaced,
+on the next Stop and Start, or a Reset — and the second of those comes straight back if the file is
+still one KubeCoder will not build from.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder works out at
 the moment the list is read, whatever its severity — errors included.
@@ -228,19 +243,20 @@ depends on the status:
 | `deleting` | teardown under way | **Delete** (re-trigger) |
 | `error` | the last build failed, the pod was lost, or the pod cannot start | **Retry**, **Kill**, **Delete**, Rename |
 
-**Retry is a Start.** An environment lands in `error` when a build fails (a
-`.kubecoder/config.yaml` KubeCoder cannot build from, a clone that would not clone) or when its pod
-goes away without KubeCoder asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder
-deliberately **never recreates
-the pod for you**: it tells you, and waits — and a pod lost that way is not a silent `error`, the
-card says what happened to it. Fix what broke, then Retry — the recorded error is dropped as the
-Retry starts, and the environment converges to `running` if the build works, or back to `error` —
-carrying *that* attempt's explanation — if it does not.
+**Retry is a Start.** An environment lands in `error` when a build fails (a repository that would
+not clone, a secret catalog the deployment could not read) or when its pod goes away without
+KubeCoder asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately
+**never recreates the pod for you**: it tells you, and waits — and a pod lost that way is not a
+silent `error`, the card says what happened to it. Fix what broke, then Retry — the recorded error
+is dropped as the Retry starts, and the environment converges to `running` if the build works, or
+back to `error` — carrying *that* attempt's explanation — if it does not.
 
-A [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) is **not** one of the
-things that lands an environment here. It builds without whatever the name was for and comes up
-`running`, carrying a warning rather than an error — so there is nothing to Retry, and a restart is
-what applies the correction once you have made it.
+A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here. A
+[mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) builds without whatever
+the name was for; a file KubeCoder [refuses
+outright](../reference/config-yaml.md#validation-and-where-the-errors-show-up) builds on the default
+configuration. Either way the environment comes up `running` — so there is nothing to Retry, and a
+restart is what applies the correction once you have made it.
 
 **Four ways a pod can fail before it ever runs land here too.** An environment whose pod is blocked
 by one of them reads `error` rather than `provisioning`/`starting`, and the card says which it is —
@@ -284,7 +300,8 @@ allows. That is how every `error` behaves, and it is the reason to clear one out
 sitting: fix it and Retry, or Delete it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
-a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
-and Reset is offered only on a `stopped` environment. **Kill** is how you get there from `error`: it
+a clone that failed halfway and left the directory behind, say, which the next build will not clone
+over — the operation you want is [Reset](#reset), and Reset is offered only on a `stopped`
+environment. **Kill** is how you get there from `error`: it
 lands the environment on `stopped`, keeping everything on disk, and Reset takes it from there.
 

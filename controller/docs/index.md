@@ -78,7 +78,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
-  repo's `.kubecoder/config.yaml`: the two seams that must agree, why an extra repo may not land on
+  repo's `.kubecoder/config.yaml`: the two seams that must agree, why a refused manifest degrades to
+  the default one rather than stopping the env (D204), why an extra repo may not land on
   the primary checkout (D197), catalog-backed names that degrade rather than refuse, the service
   dropped whole when the catalog lacks a key its *catalog entry*
   declares, why a decision sits ahead of the dereference it governs, why an unknown `secrets` value

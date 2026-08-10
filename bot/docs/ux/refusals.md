@@ -56,9 +56,9 @@ snapshot's `issues` carry, clamped but otherwise verbatim, so what protects it i
 own discipline rather than anything the bot does: a recorded `detail` is
 [curated operator prose or nothing](../../../controller/docs/state/issues-channel.md): the bring-up
 and teardown catch-all arms, whose exception is an httpx/Kubernetes repr, record a title alone and
-leave that text to the log, while the arms that do carry a detail pass the message of an exception
-the controller itself raises and words for the operator — the `.kubecoder/config.yaml` one naming
-what will not parse.
+leave that text to the log, while the arm that does carry a detail passes the message of an exception
+the controller itself raises and words for the operator — the secret-catalog one naming what the
+deployment could not read.
 
 That discipline is per producer, not a property of the channel, and one producer still embeds what it
 caught: the [upgrade roll](../../../controller/docs/lifecycle/upgrade-roll-failures.md) reduces a

@@ -39,7 +39,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `restart-required` | 409 | a safe-sync whose manifest changes need a pod restart; carries a `restartReason` extension — the prose reason, whose **presence** is what tells this 409 from the env-not-running `conflict` |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the env's manifest leaves the capability off, and the worker's own slug is kept |
-| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; an invalid `.kubecoder/config.yaml` |
+| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a sync whose `.kubecoder/config.yaml` is invalid, or gone from the checkout — one slug, told apart by `title` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env that vanished after its own write — or a worker-origin status with no mapping |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the shared reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |

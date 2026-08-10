@@ -11,10 +11,17 @@ the channel explains is [status-derivation.md](status-derivation.md).
 ## `error` means the environment can't start
 
 One demarcation classifies every entry, the same one `IssueSeverity` encodes: **`error` = this
-environment can't start**, everything else is a `warning`. A running, serving pod never justifies an
-`error` however unhappy the thing being reported — a stale worker, a broken manifest, a leftover clone
-are all warnings — and a bring-up step that failed fatally is always an `error`, even though nothing
-is on fire yet.
+environment can't start**, everything else is a `warning`. A bring-up step that failed fatally is
+always an `error`, even though nothing is on fire yet, and a running, serving pod carries warnings
+however unhappy the thing being reported — a stale worker, a broken manifest under the composition
+it is still serving, a leftover clone.
+
+**One `error` does ride a running pod**, and it reads as the demarcation rather than an exception to
+it: an env the controller brought up on the **default** manifest is running, but the environment the
+operator declared never started — nothing they wrote is in effect
+([manifest-guards.md](../lifecycle/manifest-guards.md)). That is the line against the catalog-name
+degrades, which lose one declaration and keep the rest, and against a running env whose file was
+broken *after* it was composed, which is still serving exactly what it was built from.
 
 Severity is what every gate reads, never the shape of the list. `EnvMetadata.has_error` — an
 `error`-severity entry exists — is **the** predicate for *"has this env recorded a failure"*, and
@@ -42,15 +49,16 @@ untouched.
 | the [upgrade roll](../lifecycle/upgrade-roll.md) failing to recreate an env | `error` |
 | the [poison-record repair](metadata-repair.md), whose reseeded record *is* one `error` entry | `error` |
 
-**A `detail` is curated operator prose, or nothing at all** (#268). Both prose fields are read off a
-card by the operator, and a recorded error's `detail` is additionally promoted to the env's
-`status_reason` rider, so whatever a producer passes reaches the chat on two surfaces. A `str(exc)`
-is right only where the exception is one this tree raises and words for the operator — a
-`.kubecoder/config.yaml` whose message names what will not parse, a catalog the deployment could not
-reach. The catch-all arms of bring-up and teardown record the **title alone**: what they catch is an
-httpx/Kubernetes repr, which belongs to the `logger.exception` beside them. A title-only entry is a
-valid entry, and an env whose newest error carries no detail rides no `status_reason` — the designed
-outcome, not a hole to backfill from the title.
+**A `detail` is curated operator prose, or nothing at all** (#268), on both halves of the channel.
+Both prose fields are read off a card by the operator, and a recorded error's `detail` is
+additionally promoted to the env's `status_reason` rider, so whatever a producer passes reaches the
+chat on two surfaces. A `str(exc)` is right only where the exception is one this tree raises and
+words for the operator — a `.kubecoder/config.yaml` whose message names what will not parse, a
+catalog the deployment could not reach. The catch-all arms of bring-up and teardown record the
+**title alone**: what they catch is an httpx/Kubernetes repr, which belongs to the
+`logger.exception` beside them. A title-only entry is a valid entry, and an env whose newest error
+carries no detail rides no `status_reason` — the designed outcome, not a hole to backfill from the
+title.
 
 ## Live producers
 
@@ -61,14 +69,18 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | Producer | Severity | Gate |
 |---|---|---|
 | [dead-weight repo copies](shared-repos.md) | `warning` | any status |
+| an env composed from the **default** manifest because the controller refused its own ([manifest-guards.md](../lifecycle/manifest-guards.md)), carrying the refusal as its `detail` | `error` | `running` only |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
-The two `running`-gated warnings are gated because their prose asserts it. An absent manifest is the
-supported default and stays quiet; only a present-but-invalid one is named. The stale-worker entry
-names Stop → Start as its remedy, because a bare Start no-ops a `running` env and so cannot swap a
-live pod.
+The three `running`-gated entries are gated because their prose asserts it — an env still
+provisioning carries none of them. An absent manifest is the supported default and stays quiet; only
+a present-but-invalid one is named, and only for an env still serving the composition it was built
+from, because an env running on the default manifest takes the `error` above instead — the marker
+decides that, without its file being consulted. The stale-worker entry names Stop → Start as its
+remedy, because a bare Start
+no-ops a `running` env and so cannot swap a live pod.
 
 **A transient fact does not file here.** An entry on this channel stands until something clears it —
 a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that
@@ -98,7 +110,9 @@ branching on which live shape fired. A Failed-phase corpse gets the failed-pod e
 the corpse carries a terminal reason; a wedged-Pending pod gets one naming the blocking reason in the
 operator's terms, never the raw Kubernetes token. The branch is taken through the same `wedged_reason`
 predicate that drove the status — one detection, both surfaces — and `errored` is read *before* both
-pod checks, so a stored error can never double up with a live-filed one.
+pod checks, so a stored error can never double up with a live-filed one. The default-manifest entry
+is the channel's other live `error`; its gate (`running`) and this one's (`status == error`) are
+disjoint, so no env carries both.
 
 **The invariant is one-directional — do not "complete" it.** An env that is *not* in `error` may still
 carry an `error` entry, and that is a feature: `derive_status` reads `delete`/`stop` before `errored`,
@@ -115,9 +129,10 @@ not a filter on the read.
 `derive_status`'s `errored` argument is sourced from **stored** state (`EnvMetadata.has_error`) at
 every call site, and stays there. Feeding the projected channel back would be **circular**: the
 explaining entries exist *because* `derive_status` returned `error`, so using them as its input closes
-a loop. Nothing is lost by keeping the input stored-only — the live warning families can never
-contribute an `error`, and the failed-phase and wedge entries are a consequence of the status rather
-than a cause of it.
+a loop. Nothing is lost by keeping the input stored-only: the failed-phase and wedge entries are a
+consequence of the status rather than a cause of it, and the default-manifest `error` is live
+*precisely* so it cannot turn the status — the env it describes is running, and a stored error would
+derive `error` under a healthy pod, which is the outcome degrading exists to end.
 
 ## Clearing the stored list
 

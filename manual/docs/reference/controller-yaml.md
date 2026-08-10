@@ -755,6 +755,11 @@ What the controller writes into a repository that has **no** `.kubecoder/config.
 manifest is never an error: the controller drops a default one into the checkout so any whitelisted
 repository onboards without anyone authoring a file first.
 
+It is also what an environment is built on when the controller **refuses** the manifest it does have
+([validation](config-yaml.md#validation-and-where-the-errors-show-up)) — composed from, but not
+written to the checkout, since that file is the operator's to fix. So `github` below is the trust
+level such an environment gets, whatever its own file asked for.
+
 | Key | Meaning |
 | --- | --- |
 | `github` | the GitHub trust level for those auto-onboarded environments: `none` or `rw`. Default `rw` |

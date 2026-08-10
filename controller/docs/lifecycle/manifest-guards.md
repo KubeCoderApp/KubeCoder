@@ -9,13 +9,16 @@ environment may run at all is [admission.md](admission.md).
 ## Two seams read a manifest, and both must reach the same verdict
 
 - **create / start / reset** — `environment_service._bring_up` reads the manifest off the clone, then
-  composes and applies. A `ManifestInvalid` here is *recorded, not raised* (the bring-up is async and
-  has no pod to read a phase from) — see [operations.md](operations.md).
+  composes and applies. A `ManifestInvalid` here neither raises nor fails the attempt: the env comes
+  up on the **default** manifest instead ([below](#a-refused-manifest-degrades-to-the-default-d204)).
 - **sync** — `sync_service.sync` composes its *candidate* **first**, ahead of the repo clones, the
   `full_sync` stop→start and the front-Service reconcile, so a manifest refused at compose leaves the
-  running env untouched. It maps `ManifestInvalid` to `422 validation-error` and `CatalogUnavailable`
-  to `503 secret-catalog-unavailable`, and maps **nothing else** — anything else the composer raises
-  escapes to Starlette as a plain 500.
+  running env untouched. It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted from
+  the checkout under a live env — to `422 validation-error`, told apart by `title` rather than by
+  slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
+  anything else the composer raises escapes to Starlette as a plain 500. Sync refuses on both
+  manifest faults rather than degrading — falling back here would drop a running env's repos,
+  services and tools over a typo; only the bring-up degrades.
 
 Hence the shape every guard shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method), raising `ManifestInvalid`, callable from both seams.
@@ -29,8 +32,47 @@ same terms: a tool name shadowing a container the composer emits, and a Service 
 server would reject as a duplicate.
 
 On the create path the guards run **after the clone** (the manifest comes from the clone) and
-**before** `storage.ensure_env`, so a rejected manifest mkdirs no overlay or service dir and applies
-no pod. `compose()` re-runs them; they are pure, so the second call is free.
+**before** `storage.ensure_env`, so a refused declaration mkdirs no overlay or service dir and
+reaches no pod. `compose()` re-runs them; they are pure, so the second call is free.
+
+## A refused manifest degrades to the default (D204)
+
+A `.kubecoder/config.yaml` the controller will not start on brings the env up on the **default**
+manifest — the same one a repo carrying no manifest at all gets (D060,
+[provisioning.md](provisioning.md)) — rather than leaving it in `error` with no pod ever created.
+Fixing a manifest takes a running environment to fix it *from*, which a dead env denies. The fault
+class is **every** `ManifestInvalid` a bring-up can raise: the read, the three validators above, and
+`compose()`'s own refusals.
+
+Two regions catch it, because those sites do not all fire at one point. `_bring_up` wraps the read,
+the `ref` redirect and the three validators in one `try`; `_compose_or_default` wraps `compose()`,
+which is reachable only with the clones already on disk. The helper is handed the refusal so far, so
+a *default* manifest that then fails to compose is a controller-configuration fault and propagates
+like any other bring-up exception. `CatalogUnavailable` is the one manifest-adjacent fault that
+still fails the attempt outright — an unreadable catalog leaves nothing to compose with, default
+manifest or not.
+
+**No guard is defeated by degrading.** The default manifest declares no overlays, no shared repos,
+no extra repos, no services, no tools and no ports, so a refused declaration is *ignored*, never
+admitted: nothing refused is provisioned, cloned, overmounted or composed.
+
+**The operator's file is not rewritten.** `ensure_manifest` writes the default back to disk only
+when the file is **absent**; a present-but-invalid one is left exactly as authored, because it is
+the file they are about to fix.
+
+**`EnvMetadata.manifest_refusal` is what carries it** ([metadata-record.md](../state/metadata-record.md)):
+the refusal message itself, so presence is the marker. It has to hold the message rather than let a
+reader re-derive one — a manifest refused by a validator or by `compose` parses perfectly on the
+next read. It is stamped only once the pod exists, so it never describes a composition that was not
+applied, and `set_op` clears it beside the other markers: every re-bring-up passes through `set_op`
+or writes a fresh record, so the next attempt re-stamps it only if the manifest is still refused.
+
+The projection reads that marker for two things at once — the env projects the degraded shape (no
+services, no ports, no `ref`), which `_load_manifest` answers **without opening the file**, and it
+carries an `error` naming the refusal in place of the broken-manifest warning
+([issues-channel.md](../state/issues-channel.md)). Applying the corrected file takes a **new pod** —
+a full sync, or a Start after a Stop: the running one was composed on defaults, and no other sync
+mode re-composes ([sync.md](sync.md)).
 
 ## An extra repo may not land on the primary checkout (D197)
 

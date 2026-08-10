@@ -4,7 +4,9 @@
 when `Manifest.model_validate` runs, rather than at Kubernetes pod or Service admission. The
 controller's reader turns the pydantic `ValidationError` into a `ManifestInvalid` carrying each
 validator's message and an addressable `loc` (`repos[0].path`), and surfaces it as a
-`422 validation-error` on sync and an async `environment.error` on create.
+`422 validation-error` on sync. At bring-up it stops nothing: the environment comes up on the
+controller's default manifest and the message reaches the operator on the env's issues channel
+([manifest-guards.md](../../../controller/docs/lifecycle/manifest-guards.md)).
 
 The point of validating here is that the operator gets one crisp, located error instead of a
 confusing late failure — a Pending pod, a rejected Service, or, for the filesystem-landing paths, a
