@@ -50,7 +50,8 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
 - The same extension carries the environment's **errors and warnings** into the window. When the
   environment reports any as your editor attaches, a **status-bar indicator** appears — *KubeCoder:
-  1 error and 2 warnings* — and hovering it lists the entries in full: each one's severity and
+  1 error and 2 warnings*, or *KubeCoder: Recovery mode* when the environment is in
+  [one](recovery-mode.md) — and hovering it lists the entries in full: each one's severity and
   title, plus the detail and the time on the entries that carry them. These are the environment's
   own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings) describes. One
   message appears with it, carrying the first entry and a `(+N more)` tail when there are others.

@@ -10,15 +10,15 @@ environment may run at all is [admission.md](admission.md).
 
 - **create / start / reset** — `environment_service._bring_up` reads the manifest off the clone, then
   composes and applies. A `ManifestInvalid` here neither raises nor fails the attempt: the env comes
-  up on the **default** manifest instead ([below](#a-refused-manifest-degrades-to-the-default-d204)).
+  up in **recovery mode** instead ([below](#a-refused-configuration-enters-recovery-mode-d205)).
 - **sync** — `sync_service.sync` composes its *candidate* **first**, ahead of the repo clones, the
   `full_sync` stop→start and the front-Service reconcile, so a manifest refused at compose leaves the
   running env untouched. It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted from
   the checkout under a live env — to `422 validation-error`, told apart by `title` rather than by
   slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
-  anything else the composer raises escapes to Starlette as a plain 500. Sync refuses on both
-  manifest faults rather than degrading — falling back here would drop a running env's repos,
-  services and tools over a typo; only the bring-up degrades.
+  anything else the composer raises escapes to Starlette as a plain 500. Sync **refuses** on both
+  manifest faults rather than falling back — swapping a running env onto the floor would drop its
+  repos, services and tools over a typo; only a bring-up enters recovery mode.
 
 Hence the shape every guard shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method), raising `ManifestInvalid`, callable from both seams.
@@ -35,52 +35,35 @@ On the create path the guards run **after the clone** (the manifest comes from t
 **before** `storage.ensure_env`, so a refused declaration mkdirs no overlay or service dir and
 reaches no pod. `compose()` re-runs them; they are pure, so the second call is free.
 
-## A refused manifest degrades to the default (D204)
+## A refused configuration enters recovery mode (D205)
 
-A `.kubecoder/config.yaml` the controller will not start on brings the env up on the **default**
-manifest — the same one a repo carrying no manifest at all gets (D060,
-[provisioning.md](provisioning.md)) — rather than leaving it in `error` with no pod ever created.
-Fixing a manifest takes a running environment to fix it *from*, which a dead env denies. The fault
-class is **every** `ManifestInvalid` a bring-up can raise: the read, the three validators above, and
-`compose()`'s own refusals.
+A `.kubecoder/config.yaml` the controller will not start on brings the env up on the **constant
+recovery floor** rather than leaving it in `error` with no pod ever created. Fixing a manifest takes
+a running environment to fix it *from*, which a dead env denies. What that floor is, and what the
+mode then means to every reader downstream, is [recovery-mode.md](recovery-mode.md); what belongs
+here is which faults reach it, and from where.
 
-Two regions catch it, because those sites do not all fire at one point. `_bring_up` wraps the read,
-the `ref` redirect and the three validators in one `try`; `_compose_or_default` wraps `compose()`,
-which is reachable only with the clones already on disk. The helper is handed the refusal so far, so
-a *default* manifest that then fails to compose is a controller-configuration fault and propagates
-like any other bring-up exception. `CatalogUnavailable` is the one manifest-adjacent fault that
-still fails the attempt outright — an unreadable catalog leaves nothing to compose with, default
-manifest or not.
+The fault class is **every** `ManifestInvalid` a bring-up can raise — the read, the three validators
+above, and `compose()`'s own refusals — **plus `CatalogUnavailable`**, which shares the outcome
+without sharing the blame: a catalog nobody can read leaves nothing to compose with, and the floor
+needs none of it.
 
-**No guard is defeated by degrading.** The default manifest declares no overlays, no shared repos,
-no extra repos, no services, no tools and no ports, so a refused declaration is *ignored*, never
-admitted: nothing refused is provisioned, cloned, overmounted or composed.
+Two regions catch it, because those sites do not all fire at one point. One `try` wraps the catalog
+resolution, the manifest read, the `ref` redirect and the three validators, rebinding the manifest to
+the floor and the catalog-name set to empty; `compose()` is caught separately, being reachable only
+with the clones already on disk. Both land on the same composition, so there is no third outcome for
+a refused file to fall to.
+
+**No guard is defeated by entering recovery.** The floor declares no overlays, no shared repos, no
+extra repos, no services, no tools and no ports, so a refused declaration is *ignored*, never
+admitted: nothing refused is provisioned, cloned, overmounted or composed. What a refusal raised by
+`compose()` cannot un-do is what the provisioning region already wrote to disk under the manifest it
+was still trying, D090 forbidding the removal — so the guarantee is about what the **pod** holds,
+not what the folder holds.
 
 **The operator's file is not rewritten.** `ensure_manifest` writes the default back to disk only
 when the file is **absent**; a present-but-invalid one is left exactly as authored, because it is
 the file they are about to fix.
-
-**`EnvMetadata.manifest_refusal` is what carries it** ([metadata-record.md](../state/metadata-record.md)):
-the refusal message itself, so presence is the marker. It has to hold the message rather than let a
-reader re-derive one — a manifest refused by a validator or by `compose` parses perfectly on the
-next read. It is stamped only once the pod exists, so it never describes a composition that was not
-applied, and `set_op` clears it beside the other markers: every re-bring-up passes through `set_op`
-or writes a fresh record, so the next attempt re-stamps it only if the manifest is still refused.
-
-The projection reads that marker for everything it has to say about such an env, the file being no
-evidence about the pod. It projects the degraded shape (no services, no ports, no `ref`), which
-`_load_manifest` answers **without opening the file**; it carries an `error` naming the refusal in
-place of the broken-manifest warning ([issues-channel.md](../state/issues-channel.md)); it reports no
-shadowed dead weight, and the cleanup endpoint removes none
-([shared-repos.md](../state/shared-repos.md)); and it takes `capabilities.github` from the **default
-manifest** rather than the `none` a manifest-less env otherwise projects, that manifest being the one
-its pod was composed from. The grant is read through the same `build_default_manifest` the bring-up
-composes with, at the deployment default **in force now** — so a `defaultManifest.github` an operator
-changes under an already-running degraded env moves the card before it moves the pod, like every
-other read-model gap ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)).
-
-Applying the corrected file takes a **new pod** — a full sync, or a Start after a Stop: the running
-one was composed on defaults, and no other sync mode re-composes ([sync.md](sync.md)).
 
 ## An extra repo may not land on the primary checkout (D197)
 
@@ -201,7 +184,7 @@ It is the one name whose absence the cluster never reports in advance, so droppi
 applied, and only the **kubelet** discovers the key is missing. The pod then wedges `Pending` on
 `CreateContainerConfigError` and the environment derives `error`
 ([status-derivation.md](../state/status-derivation.md) owns the wedge rule) — an environment that
-cannot start, which is exactly what the degrade posture exists to avoid. Omitting the env var stops
+cannot start, which is exactly what the degrade posture exists to prevent. Omitting the env var stops
 that pod from ever being applied, because the blind reference is never emitted, and leaves the
 operator a running environment to fix the manifest from.
 
@@ -219,21 +202,26 @@ one, even though three of them are projected only under some manifest/config con
 key is a deployment fault: the kubeconfig volumes are not `optional`, so it is a hard pod failure
 regardless, and checking at composition turns it into a refusal that says what is wrong.
 
-A catalog that **cannot be read at all** — absent, or any non-404 API error — is the other fatal
-condition, and it is deliberately not collapsed into an empty admissible set. Since an unknown
+A catalog that **cannot be read at all** — absent, or any non-404 API error — raises the same
+refusal, and it is deliberately not collapsed into an empty admissible set. Since an unknown
 `secrets` value degrades, an empty set would bring every environment in the fleet up on its next
 bring-up with *every* secret silently omitted and a pile of warnings blaming ESO, from one hiccup in
-a single read; failing composition keeps the blast radius at "nothing starts until the catalog is
-back", which is the truth. A Secret that reads fine but carries no keys is not unreadable — it is
-read-OK-with-no-keys, and fails the required-key check above. Neither condition is a fault in the
-operator's `.kubecoder/config.yaml`, so both carry one shared title naming the *catalog*, taken from
-a single constant so the recorded error and the sync `503` cannot drift into separate wordings.
+a single read; refusing keeps the blast radius at "no environment comes up as itself until the
+catalog is back", which is the truth. A Secret that reads fine but carries no keys is not unreadable
+— it is read-OK-with-no-keys, and fails the required-key check above.
+
+Neither condition is a fault in the operator's `.kubecoder/config.yaml`, and the two seams say so
+differently because they can afford to. Sync answers a `503` under a title naming the *catalog*,
+kept in one constant. A bring-up has an environment to deliver, so it takes the refusal into
+[recovery mode](recovery-mode.md) instead, where the message rides the mode's own error entry — the
+`503`'s title has no second user, and the operator reads the catalog's name in the refusal text
+either way.
 
 **Resolving the admissible names costs a cluster round trip** — a live read of the Secret's key set,
 never its values — and a bring-up attempt or a sync makes exactly **one**.
 `PodComposer.catalog_names()` is that read, called at the seam rather than inside composition: the
-create path calls it before `storage.ensure_env`, so an unusable catalog fails the attempt before
-anything is provisioned, and both seams hand the resolved set to `compose()`, which never reads the
+create path calls it ahead of `storage.ensure_env`, so the set is settled before anything is
+provisioned from it, and both seams hand the resolved set to `compose()`, which never reads the
 catalog itself.
 
 **One read rather than two is a correctness property, not a saving.** The create path's two

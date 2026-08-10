@@ -576,10 +576,11 @@ REQUIRED_CATALOG_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# ONE title for both fatal catalog conditions, used at BOTH seams (the create path's recorded error
-# and the sync path's 503), settled here so the two cannot drift into separate wordings. It names
-# the CATALOG: neither condition is a fault in the operator's ``.kubecoder/config.yaml``, and a
-# title saying so would send them to fix a file that is fine.
+# ONE title for both unusable-catalog conditions on the SYNC seam's 503, settled here so the two
+# cannot drift into separate wordings. It names the CATALOG: neither condition is a fault in the
+# operator's ``.kubecoder/config.yaml``, and a title saying so would send them to fix a file that is
+# fine. The bring-up seam has no use for it — it takes the same refusal into recovery mode (D205),
+# where the message rides that mode's own error entry.
 CATALOG_UNAVAILABLE_TITLE = "the secret catalog is unavailable"
 
 

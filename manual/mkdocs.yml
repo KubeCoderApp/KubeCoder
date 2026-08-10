@@ -109,6 +109,7 @@ nav:
   - Behavior:
       - Syncing an environment: behavior/sync.md
       - Stopping, resetting, deleting: behavior/lifecycle.md
+      - Recovery mode: behavior/recovery-mode.md
       - What survives, and what does not: behavior/persistence.md
       - Claude sessions: behavior/sessions.md
       - The VS Code tunnel: behavior/tunnel.md

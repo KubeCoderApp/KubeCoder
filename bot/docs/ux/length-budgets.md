@@ -14,9 +14,9 @@ One **button label** is clamped: the Sessions-list row, labelled with the sessio
 sibling `_clamp_plain(raw, budget)` — that helper's only call site. Telegram button text is plain,
 never `parse_mode=HTML`, so it clamps without escaping — an escaped label would put a literal
 `&amp;` on the button. Same visible contract otherwise: keep the start, mark the cut with one
-trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}`, the repo
-picker's repo name and the launch-folder picker's candidate path are all unbounded by the render
-layer.
+trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}` row (with
+its ` · recovery` suffix), the repo picker's repo name and the launch-folder picker's candidate path
+are all unbounded by the render layer.
 
 Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
 the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And it
@@ -82,9 +82,8 @@ top of it.
 This is not tidiness. A per-section budget only adds up while the sections are **mutually exclusive** —
 the port links render under `running` only, so they never share a card with an error-only section. The
 issues channel is not gated on status at all, which is the entire point of it, so the running branch
-carries the port links, the samba line *and* the issues at once. Add the issues on top of the setup
-ceiling and that branch measures **4188** rendered characters; do the same with the Headlamp link and
-the error branch measures **4205**. Both are unsendable.
+carries the port links, the samba line *and* the issues at once. Adding the issues on top of the setup
+ceiling, or the Headlamp link on top of it, puts both branches past the 4096 limit.
 
 Charging both against the setup ceiling inverts what gives way: however long the surfaced link and the
 env's issues run, it is the **failed steps** that get summarised, never the 4096 limit. The steps are
@@ -98,9 +97,10 @@ renderer can produce: a link sized exactly at `_HEADLAMP_LINK_BUDGET` (the longe
 emitted, since anything past it is dropped whole), the realistic ~85-character link the controller
 mints, and no link at all.
 
-The branch maxima are **3087** (error) and **3613** (running), reachable with a link and without one
+The branch maxima are **3110** (error) and **3636** (running), reachable with a link and without one
 alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
-one is passed.
+one is passed. The worst-case env is a **recovery** one, which is what makes those the maxima: the
+mode rider is 23 rendered characters of fixed chrome on the header that a normal env does not pay.
 
 The sync result view carries arithmetic of its own, guarded the same way: 15 clamped repo paths
 (1470) + the header, whose label is a display name of up to 64 raw characters escaped at `esc()`'s

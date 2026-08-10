@@ -48,8 +48,8 @@ it by narrowing the remit above.
   nothing more — the `window.title` template stays the operator's:
   [window-title.md](window-title.md).
 - **Environment warnings.** The controller records an environment's issues on the environment
-  itself, and a window attached to a degraded pod showed none of them. The extension reads that list
-  once at activation and stands up a status-bar item and a startup notification; both carry the Sync
+  itself, and a window attached to an unhappy pod showed none of them. The extension reads the
+  environment once at activation and stands up a status-bar item and a startup notification; both carry the Sync
   button that runs a sync against this environment — the extension acting back, on the operator's
   press: [environment-warnings.md](environment-warnings.md).
 - **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to

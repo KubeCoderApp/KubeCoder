@@ -23,7 +23,9 @@ decides what belongs on the wire at all. The base classes themselves are
 A field is left **required** when a default would let a wrong value pass quietly.
 `Capabilities.samba.enabled` (D170) has no default anywhere on its path for exactly that reason: a
 defaulted `False` would let some later `Capabilities` construction report "no samba", vanish the
-operator's share line, and still leave the suite green. `SessionView.mode` is required for a second
+operator's share line, and still leave the suite green. `Environment.mode` (D205) is required for the
+same reason: the safe-looking default is `normal`, and a projection that forgot to fill it would hand
+every consumer an environment that looks like it is running what its operator declared. `SessionView.mode` is required for a second
 reason — its natural default `interactive` is a non-Go-zero string, which the codegen's
 non-Go-zero-default guard rejects (see [go-codegen.md](go-codegen.md)).
 
@@ -66,6 +68,10 @@ The sets are closed, and some are closed *against each other*:
   marker in the persisted registry and must never surface on a live session list.
 - **`SetupStepStatus` and `StepStatus` are separate enums** covering separate concerns: readiness
   `failed` is fatal and holds `ready=false`, advisory setup `failed` is non-blocking.
+- **`EnvMode` has exactly two members** — `normal` and `recovery` — because there are exactly two
+  shapes a pod is composed from: the environment's own configuration, or the constant floor
+  ([the controller's recovery-mode doc](../../../controller/docs/lifecycle/recovery-mode.md), D205).
+  A third value would mean a third shape, which is a design decision, not a wire change.
 - **`IssueSeverity` has exactly two members**, and their *definition* lives on the enum rather than
   in prose a producer would have to hunt for: `error` means the environment can't start, `warning` is
   everything else. There is deliberately no `info` — a level nobody acts on gets ignored, and an
@@ -91,6 +97,13 @@ operator should do about it, and their consumer is a transient event (`environme
 reports the fact and is gone — not a card entry that would have to be cleared. What must not grow is
 a per-detection-mechanism *advisory* field beside `issues`; the nested `PodRestart` advisory that
 retirement removed stays removed.
+
+`Environment.mode` (D205) is the other thing the rule does not bind, and for a reason worth naming:
+it is the environment's **declared state**, written by the controller and read back, not a detection
+some producer made about it. Consumers branch on it — every recovery banner keys off `mode` — so that
+they never have to parse the prose of the entry that explains it, which the no-discriminator rule
+below would otherwise force. A field earns that place by being state the environment carries, never
+by being a second, machine-readable way to say what an entry already says.
 
 - **`Environment.issues: list[EnvIssue]`** is that channel, always present, `[]` when empty.
 - **An entry is pure prose** — `severity`, `title`, optional `detail`, optional `time`. No `kind`, no

@@ -6,8 +6,8 @@ of formatters that normalise raw contract values. What the env-detail *body* is 
 
 ## The status header
 
-The status is a **single header line** — `{icon} <b>{Word}</b>` — and nothing else. There is no
-separate status line, so the icon and the word each appear exactly once.
+The status is a **single header line** — `{icon} <b>{Word}</b>`, plus at most two riders — and there
+is no separate status line, so the icon and the word each appear exactly once.
 
 | Status       | Icon (`_STATUS_EMOJI`) | Word (`_STATUS_WORD`) |
 | ------------ | ---------------------- | --------------------- |
@@ -38,9 +38,24 @@ carried by the word alone, so it lasts exactly that long — both re-head as `Ru
 create handler's `Creating…` gives way to `Provisioning`. Only the word moves: the icon rule above is
 unchanged, and so is the rest of the card.
 
-When the controller supplies a curated `status_reason`, it rides the **same header line** after the
-word, joined by ` — `, clamped to `_STATUS_REASON_BUDGET`. Absent ⇒ no rider and no dangling
-separator.
+## The two header riders
+
+Both ride the header line, in this order, and both are absent when they do not apply — no dangling
+separator either way:
+
+1. **The mode.** An env whose `Environment.mode` is `recovery` carries ` · <b>Recovery mode</b>`
+   directly after the word: its pod is a minimal stand-in rather than the environment its operator
+   declared ([the controller's recovery-mode doc](../../../controller/docs/lifecycle/recovery-mode.md)).
+   It is a plain branch on the wire field — never a match against the prose of the issue that
+   explains it, which renders through the generic channel like any other entry
+   ([env-card.md](env-card.md)). Placing it **after** the caller's word is what stops an
+   `environment.ready` edit from heading a floor pod's card `✅ Ready` with nothing qualifying it: it
+   reads `✅ Ready · Recovery mode` instead.
+2. **The curated `status_reason`**, joined by ` — ` and clamped to `_STATUS_REASON_BUDGET`.
+
+The **env-list row** carries the mode too, as ` · recovery` appended to `{icon} {label} · {status}`.
+Button text is plain and never HTML, so the row spells the wire's own value — and it reads *beside*
+the status rather than replacing it, a recovery env being stopped or running like any other.
 
 ## The display label
 

@@ -14,11 +14,10 @@ controller's gathering seam — the sources, the join key, and what the projecti
    ([metadata-record.md](metadata-record.md)).
 2. the on-disk **`.kubecoder/config.yaml`** manifest in the primary checkout → the env's *shape*
    (profile, services, ports, capabilities, ref). Read **fresh every time** (D045), so an ad-hoc edit
-   takes effect on the next read. The one env whose file is *not* read is one composed from the
-   default manifest because the controller refused its own
-   ([manifest-guards.md](../lifecycle/manifest-guards.md)): its declarations were never applied, so
-   projecting them would describe a pod that does not exist, and the file is no evidence either way —
-   a manifest refused by a validator or by `compose` parses perfectly here.
+   takes effect on the next read. The one env whose file is *not* read is one in
+   [recovery mode](../lifecycle/recovery-mode.md), whose pod is the constant floor: its declarations
+   were never applied, so projecting them would describe a pod that does not exist, and the file is
+   no evidence either way — a manifest refused by a validator or by `compose` parses perfectly here.
 3. the live **pod and Service** snapshots from the watch cache (`live.py`) → phase, ready, node, LB IP
    and DNS name, plus the container names the pod's spec declares
    ([watch.md](watch.md)).
@@ -46,12 +45,13 @@ applies its own reachability gate on top.
 
 Its neighbours in `Capabilities` come from elsewhere and must not be assimilated to it: `claudeCode`
 and the tunnel `state` from source 4 (presence-gated), the tunnel's `autoStart` from the manifest's
-override or else the composed profile, `github` from the manifest — or, where the controller composed
-the env from the **default** manifest because it refused the env's own
-([manifest-guards.md](../lifecycle/manifest-guards.md)), from that default. Every other manifest-less
-env projects `none`: one whose `config.yaml` was deleted or went invalid *after* compose holds its
-compose-time grant, which nothing records, and projecting the deployment default for a pod composed
-at `github: none` would claim a token it does not carry.
+override or else the composed profile, `github` from the manifest. The grant is **two-way**: a
+manifest source 2 could read answers it, and every manifest-less env projects `none`. That is exact
+for an env in [recovery mode](../lifecycle/recovery-mode.md), whose floor pod was composed at
+`github: none`, and it under-reports the one whose `config.yaml` was deleted or went invalid *after*
+compose — that pod holds its compose-time grant, which nothing records (D045). The residual is
+accepted rather than guessed around: projecting a deployment default for a pod possibly composed at
+`github: none` would claim a token it does not carry.
 
 ## The manifest's catalog-backed names are resolved, not trusted
 
@@ -84,7 +84,7 @@ are projected as recorded. The decision is recorded where it is made, and the re
 agree with it — a card naming the requested-but-unknown profile, or listing a dropped service as ready
 on its exposed port, would contradict the warning printed beside it.
 
-The ordinary read-model caveat still applies and is not special to degrading: the manifest is read
+The ordinary read-model caveat still applies and is not special to a degrade: the manifest is read
 fresh while the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog —
 moves the card before it moves the pod. That gap is what the restart fingerprint reports
 ([sync.md](../lifecycle/sync.md)). **Services are the exception**, being filtered against the pod:

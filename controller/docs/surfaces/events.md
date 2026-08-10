@@ -71,12 +71,13 @@ first seen in a state that cannot emit be swallowed silently.
   emit, an advanced fingerprint first seen while the env is not running stays pending, and the later
   running reconcile fires it exactly once.
 - **Detail re-render** (`_last_detail`) — one value-comparison over a per-env tuple of the projected
-  env-detail fields: `setup`, `status_reason`, the tunnel state and url, the session state,
+  env-detail fields: `setup`, `status_reason`, `mode`, the tunnel state and url, the session state,
   `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying the full
   refreshed detail. This is what keeps the card moving where the status is pinned — an advancing
   setup line on a `running`→`running` env (D097), the curated bring-up phrase (`Downloading
   <image>` → `Starting pod`) during a long image pull, the tunnel coming up, a session opening or
-  dying, an issue appearing.
+  dying, an issue appearing, an env entering or leaving
+  [recovery mode](../lifecycle/recovery-mode.md).
 
 `None` is a valid tracked value throughout the detail tuple — a stopped or unreachable env has no
 worker-status cache entry and projects no setup, session or tunnel detail. Absence is a state, not
@@ -94,8 +95,10 @@ receive side: **every** projected env-detail field is in the tuple, so the next 
 joins a comparison instead of needing a block someone forgets to write.
 
 Name the set accurately — never "the worker-status projection". Four members are
-worker-status-derived (`setup`, tunnel state, tunnel url, session state); `status_reason`, `issues`
-and `cleanupPending` are pod/metadata-derived.
+worker-status-derived (`setup`, tunnel state, tunnel url, session state); `status_reason`, `mode`,
+`issues` and `cleanupPending` are pod/metadata-derived. `mode` earns its place in its own right
+rather than riding the entry it derives: consumers render it as a card fact and key their banner off
+that field, so a card whose mode moved is a card to re-render.
 
 Tracking `issues` and `cleanupPending` **overrules D165's rule that the issues channel adds no
 trigger of its own** ([below](#the-envelope-carries-the-whole-projection)). It also means the gate

@@ -78,13 +78,17 @@ changing. Plan-writers assemble a slice's required reading from here.
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
-  repo's `.kubecoder/config.yaml`: the two seams that must agree, why a refused manifest degrades to
-  the default one rather than stopping the env (D204) and everything the projection then reads off
-  its marker, why an extra repo may not land on the primary checkout (D197), catalog-backed names
-  that degrade rather than refuse, the service dropped whole when the catalog lacks a key its
-  *catalog entry* declares, why a decision sits ahead of the dereference it governs, why an unknown
-  `secrets` value is omitted (and wedges the pod into `error`), the required catalog keys, and the
-  one catalog resolution a bring-up or sync makes.
+  repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up into
+  recovery mode and where they are caught, why an extra repo may not land on the primary checkout
+  (D197), catalog-backed names that degrade rather than refuse, the service dropped whole when the
+  catalog lacks a key its *catalog entry* declares, why a decision sits ahead of the dereference it
+  governs, why an unknown `secrets` value is omitted (and wedges the pod into `error`), the required
+  catalog keys, and the one catalog resolution a bring-up or sync makes.
+- [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
+  (D205): the two modes, the constant floor and why config- and catalog-independence is the property
+  rather than a detail, the durable mode's single writer and the paired refusal that validates with
+  it, the projection as a table lookup (no services, `github: none`, one derived `error`), the
+  dead-weight passes reading the mode, and the bring-up that is the only way out.
 - [lifecycle/provisioning.md](lifecycle/provisioning.md) — bring-up: the controller clones and
   reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
@@ -150,7 +154,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   both rest on.
 - [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
   into `repos/<repo-slug>/`, what makes a copy dead weight, why the primary checkout never is (D197)
-  and why a degraded env's copies are neither reported nor deleted, the project-wide index built once
+  and why a recovery env's copies are neither reported nor deleted, the project-wide index built once
   per request that fails safe, bulk cleanup as the only deletion path, and why git in the pod is the
   collector (D198).
 

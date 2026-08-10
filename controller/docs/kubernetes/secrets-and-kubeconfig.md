@@ -46,9 +46,17 @@ pod, and how the catalog behind it is read.
 ## Kubeconfig files (D085)
 
 Kubernetes access is granted to an env as projected kubeconfig **files**, not env vars. The base
-`config` is projected for every env; the two write files (`config-dev-write`, `config-prd-write`) are
-projected only when the env's effective grant for that cluster is on. Each is a Secret volume
-selecting exactly its catalog key, subPath-mounted as a single file under `~/.kube`.
+`config` is projected for an env composed against the catalog; the two write files
+(`config-dev-write`, `config-prd-write`) are projected only when the env's effective grant for that
+cluster is on. Each is a Secret volume selecting exactly its catalog key, subPath-mounted as a single
+file under `~/.kube`.
+
+Every one of them is filtered against the composition's own catalog-name set, and a key that set does
+not offer is not projected. For a live composition that changes nothing — the resolved set always
+carries `REQUIRED_CATALOG_KEYS`, a catalog short one refusing instead of answering — but it is what
+makes a [recovery](../lifecycle/recovery-mode.md) pod composable: these volumes are not `optional`, so
+a floor composed against an empty set has to mount none of them rather than wedge on a Secret that may
+not be there.
 
 `~/.kube` is itself a per-pod `emptyDir` mounted ahead of those three, so the directory the pod sees
 holds **exactly** what was projected: an ungranted cluster's file is absent, not present-and-empty

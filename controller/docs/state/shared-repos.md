@@ -28,12 +28,12 @@ Two shapes of leftover are possible, and the controller reports both rather than
 
 - **shadowed** (per-env): a checkout still at `envs/<hash>/work/<path>` for a repo the env marks
   shared. The running pod never sees it — the `/work/<path>` overmount hides it — while it goes on
-  occupying the share. This pass is **skipped entirely** for an env the controller composed from the
-  **default** manifest because it refused the env's own
-  ([manifest-guards.md](../lifecycle/manifest-guards.md)): that manifest declares no `repos`, so such
-  a pod carries no overmount and nothing under its `work/` is shadowing anything — every copy the
-  refused file could name is the live tree the agent is working in. The gate sits inside `detect`,
-  so it binds the cleanup action below exactly as it binds the report.
+  occupying the share. This pass is **skipped entirely** for an env in
+  [recovery mode](../lifecycle/recovery-mode.md): the floor its pod was composed from declares no
+  `repos`, so that pod carries no overmount and nothing under its `work/` is shadowing anything —
+  every copy the refused file could name is the live tree the agent is working in. The skip reads
+  the durable mode, so a merely *stopped* recovery env is skipped too. The gate sits inside
+  `detect`, so it binds the cleanup action below exactly as it binds the report.
 - **orphaned** (project-wide): a clone at `repos/<repo-slug>` that **no** env of the project marks
   shared.
 
@@ -58,9 +58,11 @@ Orphaned detection is a claim about *every* env of a project, so it runs off a p
 `DeadWeightDetector.build_index(env_ids)` groups the ids by slug and, per project, unions each env's
 `shared` extra-repos into a `ProjectShare` — a `repo_slug → url` map plus a `complete` flag.
 
-**A read failure widens the uncertainty rather than narrowing the union.** A missing record, an
-unreadable, invalid or absent manifest, or an unparseable shared URL sets `complete = False` for that
-project; the flag starts true and only ever flips false, and it never removes an entry from `shared`.
+**Anything that leaves an env's shared set unknown widens the uncertainty rather than narrowing the
+union.** A missing record, an unreadable, invalid or absent manifest, an unparseable shared URL, or a
+sibling in [recovery mode](../lifecycle/recovery-mode.md) — whose file describes nothing that is
+mounted and so is void as evidence — sets `complete = False` for that project; the flag starts true
+and only ever flips false, and it never removes an entry from `shared`.
 An incomplete union **suppresses all orphaned detection** for the project, so a clone another env
 still shares can never be reported orphaned — and therefore never deleted. The window this closes is
 routine, not theoretical: a sibling env mid-reset has its `work/` wiped for a multi-second window,

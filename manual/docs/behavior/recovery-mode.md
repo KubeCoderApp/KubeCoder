@@ -1,0 +1,105 @@
+# Recovery mode
+
+When KubeCoder will not build an environment from its `.kubecoder/config.yaml`, it does not leave you
+without one. It brings the environment up on a **minimal stand-in pod** and marks it **recovery
+mode**: you connect to it, fix the file that broke, restart, and you are back in the environment you
+meant to have — without ever leaving it.
+
+An environment is in one of two modes, and the card, the CLI and VS Code all say which:
+
+- **normal** — built from your `.kubecoder/config.yaml`. Everything this manual describes elsewhere.
+- **recovery** — built from a fixed minimal shape instead, because that file was refused.
+
+## What a recovery environment gives you
+
+The stand-in pod is the **same for every recovery environment**, whatever your file says — nothing
+about it depends on the configuration that broke. You get:
+
+- **Your repository, checked out** at `/work/<repository>` where it always is — including the
+  `.kubecoder/config.yaml` you are here to fix. It is cloned before anything can be refused, so it is
+  there even on a *create* that never got past the file.
+- **Everything else on the environment's disk** — the rest of `/work`, and the environment's home
+  directory, with whatever was in them.
+- **The VS Code tunnel**, so you can attach and edit.
+- **The [file share](../using/files.md)** where this KubeCoder serves one, so you can reach the files
+  from your desktop too.
+- **The deployment's default profile** — its image, and its CPU and memory limits.
+
+And nothing else. **None of what your file declares is in effect**: no services, no tool containers,
+no exposed ports, no image builder, no extra or shared repositories, no home overlays, none of your
+`env`, `secrets`, `packages` or `setup`. The card lists no services and no ports, and
+[`kc env describe`](../reference/cli/kc-env-describe.md) prints `(none)` for every section below the
+header.
+
+Two absences are worth calling out because they are not simply "your file, ignored":
+
+- **No GitHub token.** A recovery environment's GitHub level is `none`, whatever your file asked for
+  — it is not the environment you declared, so it gets no token you did not build it with. VS Code
+  forwards your own Git credentials into the session, so you can still pull and push from the
+  terminal; what is missing is the token an agent would use. It comes back with the normal
+  environment.
+- **No kubeconfig files.** `~/.kube` is empty, so nothing in the environment holds credentials for a
+  cluster.
+
+Nothing under a recovery environment's `/work` is offered for clean-up, either: with none of your
+`repos:` in effect, what is checked out there is what you are working in, not a leftover copy.
+
+## How you know
+
+Every surface says it, in the same words:
+
+- **The Telegram card** heads with the mode beside the status — `✅ Running · Recovery mode` — and
+  the environment's row in the **Envs** list reads `· recovery` after its status.
+- **An attached VS Code window** shows `KubeCoder: Recovery mode` in the status bar, and the dialog
+  behind it opens with *Environment "…" is in recovery mode*.
+- **[`kc status`](../reference/cli/kc-status.md)** prints a `mode:` line, and
+  **[`kc env describe`](../reference/cli/kc-env-describe.md)** prints one under the status.
+
+All of them also carry the same **error** on the environment's issues list, quoting exactly what
+KubeCoder refused — the key it would not accept, the parse error, or the catalog it could not reach.
+That entry is the thing to read: it is what tells you which edit to make. `kc status` and
+`kc env describe` print it too, so you can read it from inside the environment.
+
+## What puts an environment here
+
+Anything that stops KubeCoder building the environment from your file:
+
+- a `.kubecoder/config.yaml` that does not parse, or that
+  [fails validation](../reference/config-yaml.md#validation-and-where-the-errors-show-up) — an
+  unknown key, a bad `homeOverlays` entry, a tool name colliding with a reserved container, a
+  `shared:` repository whose URL will not parse, a `repos:` entry landing on the primary repository's
+  own folder;
+- a **secret catalog the deployment cannot read**, which is not your file's fault at all — the error
+  entry says so, and it is one to take to whoever runs the deployment.
+
+Two things that look similar are **not** this:
+
+- A [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) — a `profile`,
+  `services` entry, `tools[].use` or `secrets` value the catalog does not hold. The environment comes
+  up on the *rest* of your file with a **warning**, not in recovery mode.
+- A `config.yaml` that went bad **after** the pod was built. That environment is still running what it
+  was built from; it carries a warning saying the file cannot be read, and is reported with no
+  services and no ports until it can.
+
+## Getting back to normal
+
+1. **Fix `.kubecoder/config.yaml`.** Your file was never overwritten — it is exactly as you wrote it.
+2. **Restart the environment.** From inside it, `kc env sync --mode full-sync`; from Telegram, **Sync
+   & Restart**, or a Stop and a Start.
+
+Only a restart applies the fix. A [`safe-sync` or a `partial-sync`](sync.md#the-three-modes) leaves
+the stand-in pod exactly where it is, so none of your file comes back whatever the sync reports.
+
+If the fix is still wrong, the restart lands you back in recovery mode with the *new* complaint, and
+the stand-in pod keeps running. There is no way to get stuck without an environment this way.
+
+## An environment stays in recovery until a build succeeds
+
+The mode is not a passing note about the last attempt. It **survives a Stop**: a stopped recovery
+environment still reads as one, so an environment waiting on a fix cannot quietly look normal while
+it is down. Nothing but a build that succeeds on your own file takes it back to normal — and every
+route that builds a pod does exactly that: Start, Reset, a `full-sync`'s restart, and the restart a
+new KubeCoder version rolls out across running environments.
+
+There is no way to put an environment into recovery mode on purpose, and no way to force it out other
+than fixing the file.

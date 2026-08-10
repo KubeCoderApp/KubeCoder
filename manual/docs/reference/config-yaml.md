@@ -32,9 +32,10 @@ file is never an error — the environment just comes up plain.
 
 That file is in your checkout, so commit it and edit from there.
 
-The same default configuration stands in when KubeCoder **refuses** a file you did write — see
-[validation](#validation-and-where-the-errors-show-up). It is only composed from in that case, never
-written over: the file you have to fix stays exactly as you left it.
+This default is for a repository that has **no** file. A file you did write and KubeCoder
+**refuses** does not fall back to it: that environment comes up in [recovery
+mode](../behavior/recovery-mode.md), on a minimal stand-in pod, with your file left exactly as you
+wrote it — see [validation](#validation-and-where-the-errors-show-up).
 
 ## When an edit takes effect
 
@@ -917,23 +918,21 @@ is its own section, below.
 Either way, where a genuine rejection lands depends on what you were doing:
 
 - **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment
-  **comes up anyway**, on the default configuration rather than on yours, and an **error** on its
-  card says so and quotes what was wrong with the file. Your file is left exactly as you wrote it —
-  nothing overwrites it, because it is the file you are about to fix.
+  **comes up anyway**, in [recovery mode](../behavior/recovery-mode.md) rather than on your file, and
+  an **error** on its card says so and quotes what was wrong. Your file is left exactly as you wrote
+  it — nothing overwrites it, because it is the file you are about to fix.
 - **Syncing** a running environment with a bad `config.yaml` → the sync **fails**, reporting what
   was wrong with the file, and **nothing is applied**. The running environment is untouched.
 
-**What the default configuration costs you.** It is the same one a repository with [no
-`config.yaml` at all](#you-do-not-have-to-write-one) gets: launch in the repository's own directory,
-the deployment's default profile, the deployment's default GitHub level, and nothing else.
-**Nothing you wrote applies** — no extra repositories, no services, no tool sidecars, no ports, no
-image builder, none of your `env`, `secrets`, `packages`, `setup` or `homeOverlays` — and the card
-reflects that, listing no services and no ports. It can also grant **more** than you asked for: the
-deployment's default GitHub level comes with it, so an environment whose `config.yaml` said
-`capabilities.github: none` comes up with whatever the deployment defaults to — and reports that
-level, so [`kc env describe`](cli/kc-env-describe.md) shows the grant the environment came up on
-rather than the one your file asked for. Nothing under such an environment's own `/work` is offered
-for clean-up either: with none of your `repos:` in effect, what is checked out there is what the
+**What recovery mode costs you.** The environment comes up on a minimal stand-in pod: your
+repository checked out where it always is, the environment's disk, the VS Code tunnel and the file
+share, on the deployment's default profile. **Nothing you wrote applies** — no extra repositories, no
+services, no tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `packages`,
+`setup` or `homeOverlays` — and the card reflects that, listing no services and no ports. It never
+grants **more** than you asked for either: a recovery environment's GitHub level is `none` whatever
+your file said and whatever the deployment defaults to, so [`kc env describe`](cli/kc-env-describe.md)
+never reports a token the environment is not holding. Nothing under such an environment's own `/work`
+is offered for clean-up: with none of your `repos:` in effect, what is checked out there is what the
 environment is working in, not a leftover copy.
 
 Fix the file, then **restart** the environment — a [`full-sync`](../behavior/sync.md#the-three-modes),
@@ -955,10 +954,10 @@ It is resolved away, the environment comes up, and a **warning** on its card say
 | a `use:` in `tools:` | the toolchain is **dropped**: no sidecar, no ports, none of its home overlays or instructions |
 | a **value** in `secrets:` | that one environment variable is **not set**. Every other one still is |
 
-There is no exception among the four: a mistyped secret name is degraded on the same terms as a
+There is no exception among the four: a mistyped secret name is resolved away on the same terms as a
 mistyped profile.
 
-**The environment is up, but it is degraded, not fine.** A program that needed the missing variable
+**The environment is up, but it is not fine.** A program that needed the missing variable
 still fails when you run it — then, not at startup. A substituted profile is a different image with
 different limits, not a cosmetic fallback. Read the warnings on the card before concluding the
 environment is healthy.
@@ -982,9 +981,10 @@ Fix the name — the live list is your deployment's, not this manual's — then 
 
 **Everything else on this page still refuses the file.** An unknown key, a bad `homeOverlays` entry,
 a tool name colliding with a service, a `shared:` repo whose URL will not parse: those still fail a
-sync, and at startup they cost you the **whole** file — the environment comes up on the default
-configuration, [as above](#validation-and-where-the-errors-show-up), with an error on its card.
-Coming up with everything else you wrote intact is what is specific to the four catalog names.
+sync, and at startup they cost you the **whole** file — the environment comes up in [recovery
+mode](../behavior/recovery-mode.md), [as above](#validation-and-where-the-errors-show-up), with an
+error on its card. Coming up with everything else you wrote intact is what is specific to the four
+catalog names.
 
 ### A service dropped by the deployment
 

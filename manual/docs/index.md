@@ -41,8 +41,9 @@ The navigation on the left is the complete list of what exists today. It is orga
   and the deployment's own `controller.yaml`) and one for the `kc` command line: every key, every
   command, what it does and what it defaults to.
 - **Behavior** — how an environment behaves once it is running: sync modes, the difference between
-  resetting and deleting, [what survives a restart and what does not](behavior/persistence.md), how
-  sessions live and die, how the tunnel comes and goes.
+  resetting and deleting, [what survives a restart and what does not](behavior/persistence.md),
+  [what happens when your `config.yaml` is refused](behavior/recovery-mode.md), how sessions live and
+  die, how the tunnel comes and goes.
 - **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,
   completing `kc` in a pod shell, and automation.
 

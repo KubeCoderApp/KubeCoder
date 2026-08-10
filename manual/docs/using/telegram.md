@@ -74,15 +74,17 @@ deployment change rather than anything you can do from the chat.
 
 ## The environment list and the card
 
-**Envs** lists every environment as a button — status icon, name, status — plus a **Create**
-button at the bottom. Tap one to open its **card**.
+**Envs** lists every environment as a button — status icon, name, status, and `· recovery` when the
+environment is in [recovery mode](../behavior/recovery-mode.md) — plus a **Create** button at the
+bottom. Tap one to open its **card**.
 
 The card is the environment's home screen:
 
 - a status header — normally the environment's own status (**Provisioning**, **Running**,
-  **Stopped**, **Error**, …), with the reason when there is one. A lifecycle moment puts a more
-  specific word there instead — **Creating…**, **Ready**, **Resumed**, **Restarted**, **Failed** —
-  but only until the card next refreshes itself, after which it reads the plain status again;
+  **Stopped**, **Error**, …), with **Recovery mode** beside it when it is in one, and the reason when
+  there is one. A lifecycle moment puts a more specific word in place of the status — **Creating…**,
+  **Ready**, **Resumed**, **Restarted**, **Failed** — but only until the card next refreshes itself,
+  after which it reads the plain status again;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
 - anything the environment is reporting — **errors** when it cannot run what you asked for,

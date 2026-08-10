@@ -58,7 +58,10 @@ controller URL or env id).
 - **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. `status` exits 0 iff **both**
   health checks pass; both always run and print, so "worker down", "controller unreachable" and
   "controller reachable but not authenticated" are distinguishable in the *text* while the code stays
-  the scriptable 0-iff-healthy signal.
+  the scriptable 0-iff-healthy signal. The env facts a successful self-read adds to that report —
+  the name and phase, the `mode:` line, the `issues:` block — are **facts it carries, not a third
+  check**: an environment in [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) whose
+  two connections are healthy still exits 0.
 
 Local commands:
 

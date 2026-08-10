@@ -89,8 +89,8 @@ that mounts it starts. The volume is named `sharedrepo-<repo-slug>` — delibera
 prefix, which would false-match the `shared-tmp` runtime volume in any name-based classification.
 
 `validate_shared_repos` runs at the compose seam, before any of those reads, and raises
-`ManifestInvalid` (sync `422`; at bring-up the env degrades to the default manifest,
-[manifest-guards.md](../lifecycle/manifest-guards.md)) for an unparseable url, a derived slug
+`ManifestInvalid` (sync `422`; at bring-up the env enters
+[recovery mode](../lifecycle/recovery-mode.md)) for an unparseable url, a derived slug
 that is not a valid DNS-1123 label, or two shared repos deriving one clone folder. A duplicate mount
 `path` is already rejected across *all* repos by the manifest contract, which is strictly broader.
 The one collision the contract cannot see is a `path` naming the **primary** repo's checkout

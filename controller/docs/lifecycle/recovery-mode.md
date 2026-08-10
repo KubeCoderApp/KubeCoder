@@ -1,0 +1,114 @@
+# Recovery mode (D205)
+
+Every environment is in one of two modes and no third: **`normal`** — its pod composed from its own
+`.kubecoder/config.yaml` — or **`recovery`**, its pod a *constant floor* composed from nothing that
+file or the secret catalog says. Recovery is what a configuration fault costs: an environment that
+is still up, still reachable and still holding its checkout, instead of a dead one or one silently
+pretending to be normal. What the controller refuses in the first place is
+[manifest-guards.md](manifest-guards.md); this doc is what a refusal then costs, and what every
+reader downstream is allowed to conclude from it.
+
+## Config- and catalog-independence is the load-bearing property
+
+The floor is `podcomposer.recovery_manifest(repo)`: a `Manifest` naming the repo's own checkout
+directory as `cwd`, `github: none`, both kube write grants `false`, and nothing else — no profile
+(so the deployment's `defaultProfile` resolves), no services, no tools, no ports, no home overlays,
+no extra or shared repos, no secrets. `PodComposer.compose_recovery` composes it against an
+**empty** catalog-name set.
+
+That constant-ness is the property, not an implementation detail. The floor is the net a broken
+configuration falls into, so anything it read from that configuration could break it in exactly the
+case it exists for — and "could recovery also mount X" is a decision to re-take, never a gap to
+fill. The empty catalog set is the sharpest instance: the per-file kubeconfig volumes are plain
+non-`optional` Secret volumes selecting keys out of the ESO catalog
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), and an unreadable catalog is
+itself one of the faults that routes an env here, so a floor that projected them would be created
+and then held in `ContainerCreating` forever by the kubelet's failed mount. `_kubeconfig_projections`
+therefore takes the composition's catalog-name set and emits only keys that set offers, and the
+recovery manifest declares the two kube write grants `false` so the worker's present-flags describe
+a pod that mounts no kubeconfig at all.
+
+The floor is deliberately **not** `build_default_manifest`. That is D060's absent-file onboarding
+manifest ([provisioning.md](provisioning.md)): it is per-deployment configuration, and its
+`defaultManifest.github` hands out a token the operator never composed for.
+
+What still rides is the environment's own **identity**, which is not configuration input: its repo —
+hence the `cwd`, so a dev lands in the checkout they are here to fix — its display name, its tokens,
+its dataset, the worker daemon and the code tunnel, all of which the composer applies to every pod
+regardless of manifest content. The primary clone runs *before* anything can refuse, so the checkout
+is on disk under every route into recovery, the create path included.
+
+## The mode is declared state with one writer
+
+`EnvMetadata.mode` and its sibling `recoveryRefusal` are the durable record
+([metadata-record.md](../state/metadata-record.md)), and `MetadataStore.set_mode` is their only
+writer. `_bring_up` calls it from that attempt's own outcome, once the pod it describes exists:
+composed from the env's own manifest → `normal` with no refusal; refused → `recovery` carrying the
+refusal message. A successful attempt takes an env back out of recovery by the same call that put it
+in.
+
+Nothing else writes it — `set_op` deliberately does not, unlike the two markers it clears — so the
+mode survives a Stop and every op transition, and is left only by a bring-up that composes the env's
+own manifest successfully. Entry is automatic on every bring-up path, because there is only one:
+create, start and reset's re-bring-up all reach `_bring_up`, and everything that restarts an env —
+a full sync, the upgrade roll — reaches it through `start`. There is no `--force` and no deliberate
+"enter recovery" verb.
+
+Declared state rather than "recovery iff a refusal string is set" is what makes every reader below a
+lookup instead of an inference, and it is why a *stopped* recovery env still reads as one.
+
+Both halves are written on every call, so a record carrying one without the other is corrupt rather
+than a state the controller can render — and `EnvMetadata` validates exactly that, a `recovery`
+record with no refusal (or a `normal` one carrying one) failing validation and taking the
+[poison-record repair](../state/metadata-repair.md) like any other malformed record. That is what
+lets the projection read the refusal off a `recovery` record unguarded, instead of putting a literal
+`None` in front of the operator as the reason their environment was refused.
+
+## The projection reports the mode; it never derives one
+
+Everything the projection says about a recovery env comes off `meta.mode`, and the file on disk is
+not read at all:
+
+- **`_load_manifest` answers "absent" without opening the file.** Its declarations were never
+  applied, so projecting them would describe a pod that does not exist — and the file is no evidence
+  either way, a manifest refused by a validator or by `compose` parsing perfectly on the next read.
+  No services, no ports and no `ref` follow from that, and the broken-manifest `warning` is
+  suppressed with it ([issues-channel.md](../state/issues-channel.md)).
+- **`capabilities.github` is `none`**, the grant the floor pod was actually composed with. The
+  projection's grant is **two-way, not three**: a manifest it could read answers it, and every
+  manifest-less env is `none`. Nothing re-derives a level from deployment configuration, so no
+  `defaultManifest.github` an operator raises under a running recovery env can move that env's card
+  ahead of its pod ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)).
+- **One `error`-severity entry** carrying the refusal verbatim, derived from the mode and from
+  nothing else — not from the presence of a refusal string, and not from the env's status, so it
+  rides for exactly as long as the env is in recovery.
+- **`Environment.mode` on the wire.** Every consumer's recovery banner keys off that field, never
+  off the prose of the entry; the entry renders through the one generic issues channel like any
+  other (D165).
+
+`mode` is also a member of the tracked-detail tuple the event reconciler compares
+([../surfaces/events.md](../surfaces/events.md)), so a card whose mode moved is a card to re-render
+in its own right rather than by way of the issue it derives.
+
+## A recovery env's config is void as evidence for dead weight
+
+Both [dead-weight](../state/shared-repos.md) passes read the mode rather than the file:
+
+- **Shadowed** (per-env) is skipped entirely. The floor declares no `repos`, so the env carries no
+  `/work/<path>` overmount and nothing there is shadowing anything; the copy the refused file would
+  name is the live tree the dev is working in, and reporting it would offer that tree to the bulk
+  Clean up. Keyed on the durable mode, a merely *stopped* recovery env is skipped too, rather than
+  becoming deletable the moment its pod goes away.
+- **Orphaned** (project-wide) is suppressed for the whole project, through the existing fail-safe
+  rather than a second rule: the index cannot learn which repos a recovery env still shares, so that
+  env is treated exactly like an unreadable sibling and marks the project's share union incomplete.
+
+## Leaving recovery takes a new pod
+
+The fix is made from inside the environment — that is what the floor buys — and applying it takes a
+bring-up: a **full** sync (which stops and starts the env), or a Stop followed by a Start. No other
+sync mode replaces the pod, so none of them can leave the mode; and because the running pod is the
+floor, a restored manifest that declares anything at all moves the composition fingerprint, so a
+safe-sync refuses with `409 restart-required` rather than reporting a clean no-op
+([sync.md](sync.md)). The next bring-up writes the mode from its own outcome, so a file that is still
+refused simply stays in recovery with its floor pod running.

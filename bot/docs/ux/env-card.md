@@ -7,7 +7,7 @@ keyboard is in [button-rows.md](button-rows.md).
 The card is composed from **the snapshot alone**. It takes no extra arguments beyond the optional
 header word, so every call site is identical and there is nothing to configure per view.
 
-1. **The status header**, plus the `status_reason` rider when present.
+1. **The status header**, plus its recovery-mode and `status_reason` riders when present.
 2. **The bold display label**, and the `env_id` on a secondary line when a name is set.
 3. **The meta line** — `repo · ref · profile`, each field clamped, the `ref` omitted when unset.
 4. **The issues section** — always, when non-empty.
@@ -19,7 +19,10 @@ header word, so every call site is identical and there is nothing to configure p
 
 Everything the card says is *wrong* with an env comes from one place: `Environment.issues`, the env's
 single error/warning channel, rendered by `_issues_section`. There is no per-mechanism block, and the
-bot reads no per-mechanism field.
+bot reads no per-mechanism field. `Environment.mode` is not one: it is the env's own declared state
+and it renders as a header rider ([status-formatting.md](status-formatting.md)), not as a section
+here — the refusal that put the env in recovery arrives as an ordinary entry on this channel and is
+rendered like every other.
 
 An entry is **pure prose** — a severity, a title, an optional detail, an optional time. It carries no
 `kind`, no id, and no machine-readable discriminator, so **the renderer never branches on issue
@@ -112,6 +115,10 @@ being folded into it.
 `<b>{label}</b>` + body shape the agent notification uses. There is no bespoke per-mechanism copy, so
 an issue's own prose is the operator's only route to what is wrong and what to do about it; an env with
 nothing left to report renders `No outstanding issues.` rather than a bare label.
+
+The one fact here that is not an issue is the env's **mode**, which takes the card's header slot —
+its own bold line between the label and the body. This message names an environment too, and the bot
+renders what it is handed rather than deciding which snapshots are allowed to be in recovery.
 
 It carries exactly **one** control, `Clean up`, and only while `cleanup_pending` — so the post-cleanup
 re-render is a terminal, button-less line. When it is posted and why it stays untracked are in

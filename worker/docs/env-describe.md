@@ -29,17 +29,32 @@ These fields do not reach the eager preamble; the preamble carries a short point
 
 The command reads `GET /environments/{envId}` with this env's self-action token (D184) to add the
 facts `env.json` does not carry: each service's state and exposed ports, the application ports, the
-DNS name, the capabilities (GitHub level, code-tunnel, samba), the status, and the memory limit. A
-section's ports come from the self-read service that shares its name.
+DNS name, the capabilities (GitHub level, code-tunnel, samba), the status, the environment's **mode**
+and its **issues channel**, and the memory limit. A section's ports come from the self-read service
+that shares its name.
+
+The mode and the issues are what let an agent inside the pod learn *why* the rundown looks the way it
+does. An environment in [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) is running
+a minimal stand-in pod, so every section below the header reads `(none)` — and the one error entry
+the controller derives from the mode, carrying the refusal verbatim, is the only thing that says so.
+Both are rendered **generically**: nothing selects an entry by title and nothing parses a detail
+(D165).
 
 Dev credentials appear **only** where the operator-authored blurb already carries them. There is no
 structured credentials field, and nothing is sourced from ESO or Secrets.
 
 ## Output
 
-The human render is sectioned. `--output=json` emits **kc's own projected view**, not the raw
-controller `Environment` — a deliberately narrower shape that excludes the repo dirs and packages. The
-decision logic lives in `internal/envdescribecli`; the worker-local tolerant decode of the controller's
-document is in `internal/controllerclient` ([contracts.md](contracts.md)).
+The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then
+the `issues:` block, then the capabilities, the env-level instructions, and the three joined
+sections — tool/service blurbs, services with their state, application ports. The issues block sits
+directly under the header, ahead of the rundown it explains, and renders `(none)` when the channel is
+empty, like every other section.
+
+`--output=json` emits **kc's own projected view**, not the raw controller `Environment` — a
+deliberately narrower shape that excludes the repo dirs and packages, and that carries `mode` and
+`issues[]` in the same positions the human render puts them. The decision logic lives in
+`internal/envdescribecli`; the worker-local tolerant decode of the controller's document is in
+`internal/controllerclient` ([contracts.md](contracts.md)).
 
 Exit codes and the shared controller-facing shape: [cli-exit-codes.md](cli-exit-codes.md).

@@ -108,8 +108,12 @@ in `error` when you killed it. You get the stopped controls (Start, Reset, Delet
 wrote down about it — a start that failed, a pod it saw go away without being asked — are dropped as
 it goes down, so an environment you deliberately shut down reads clean rather than sitting there
 still showing you what went wrong before it. Its **warnings** are untouched: whatever was merely
-degraded about it is still on the card to read. [Errors and warnings](#errors-and-warnings) draws
-that line.
+short of what you asked for is still on the card to read. [Errors and warnings](#errors-and-warnings)
+draws that line.
+
+**[Recovery mode](recovery-mode.md) is not cleared by a Stop.** A stopped environment that was in
+recovery still reads as one, and still carries the error saying why — only a build that succeeds
+takes it back to normal.
 
 A Start or a Reset goes further and clears **everything** written down, errors and warnings alike —
 the moment you press it, not held back until the build works. So a Start that fails does not leave
@@ -141,11 +145,11 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 
 - an **error** means the environment **cannot run what you asked for** — a build that failed, a pod
   that terminated for good, a pod that never got off the ground at all, a pod whose container keeps
-  crashing instead of coming ready, or an environment that came up on the default configuration
-  because KubeCoder would not build from its
-  `.kubecoder/config.yaml`. Whenever an environment reads `error`, there is an error on that list
-  accounting for it; the status never turns up with nothing behind it. It does not run the other
-  way: that last case is `running` and carries an error, because nothing you wrote is in effect.
+  crashing instead of coming ready, or an environment in [recovery mode](recovery-mode.md) because
+  KubeCoder would not build from its `.kubecoder/config.yaml`. Whenever an environment reads `error`,
+  there is an error on that list accounting for it; the status never turns up with nothing behind it.
+  It does not run the other way: a recovery environment reads `running` and carries an error, because
+  nothing you wrote is in effect.
 - a **warning** is everything else. The environment is *running*, but something about it is not
   right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
@@ -157,8 +161,8 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   environment, which is the point of having them: the status alone would not.
 
   "Running" is not the same as "doing what you asked for": an environment that came up without a
-  secret, on a substituted profile, or minus a service is running *degraded*, and the warning is
-  the only thing that says so.
+  secret, on a substituted profile, or minus a service is running with less than you asked for, and
+  the warning is the only thing that says so.
 
 Three warnings ask something specific of you:
 
@@ -178,14 +182,14 @@ Three warnings ask something specific of you:
   nothing to a running environment ([above](#start)), so the old pod has to go before a current one
   can take its place.
 
-**One error asks something of you on an environment that is running.** *The environment started on
-the default configuration* means KubeCoder would not build from your `.kubecoder/config.yaml` at
-all, so it built the environment on the deployment's defaults instead — none of your services,
-ports, tools, extra repositories or `setup`. The entry quotes what was wrong with the file, and your
-file is untouched on disk. Fix it, then **restart** the environment: a `full-sync`, or a Stop and a
-Start. A sync that does not rebuild the pod puts none of the file back, and nothing takes this entry
-off the card until a new pod is built. What KubeCoder refuses a file for is
-[validation](../reference/config-yaml.md#validation-and-where-the-errors-show-up).
+**One error asks something of you on an environment that is running.** *The environment is in
+recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it
+brought the environment up on a minimal stand-in pod instead — your repository checked out, and none
+of your services, ports, tools, extra repositories or `setup`. The entry quotes what was wrong with
+the file, and your file is untouched on disk. Fix it, then **restart** the environment: a
+`full-sync`, or a Stop and a Start. A sync that does not rebuild the pod puts none of the file back,
+and nothing takes this entry off the card until a new pod is built. [Recovery
+mode](recovery-mode.md) is the whole of it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
@@ -245,19 +249,20 @@ depends on the status:
 | `error` | the last build failed, the pod was lost, or the pod cannot start or stay up | **Retry**, **Kill**, **Delete**, Rename |
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a repository that would
-not clone, a secret catalog the deployment could not read) or when its pod goes away without
-KubeCoder asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately
+not clone, for instance) or when its pod goes away without KubeCoder asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately
 **never recreates the pod for you**: it tells you, and waits — and a pod lost that way is not a
 silent `error`, the card says what happened to it. Fix what broke, then Retry — the recorded error
 is dropped as the Retry starts, and the environment converges to `running` if the build works, or
 back to `error` — carrying *that* attempt's explanation — if it does not.
 
-A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here. A
+A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here, and
+neither is a secret catalog the deployment cannot read. A
 [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) builds without whatever
 the name was for; a file KubeCoder [refuses
-outright](../reference/config-yaml.md#validation-and-where-the-errors-show-up) builds on the default
-configuration. Either way the environment comes up `running` — so there is nothing to Retry, and a
-restart is what applies the correction once you have made it.
+outright](../reference/config-yaml.md#validation-and-where-the-errors-show-up) builds in [recovery
+mode](recovery-mode.md), and so does an unreadable catalog. Either way the environment comes up
+`running` — so there is nothing to Retry, and a restart is what applies the correction once you have
+made it.
 
 **Four ways a pod can fail before it ever runs land here too.** An environment whose pod is blocked
 by one of them reads `error` rather than `provisioning`/`starting`, and the card says which it is —

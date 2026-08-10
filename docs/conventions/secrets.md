@@ -82,9 +82,11 @@ important the key is, and not which mechanism projects it.
 So is a catalog that cannot be read **at all** — absent, or any API failure. That case is
 deliberately never collapsed into an empty key set, which would silently strip every secret from
 every environment in the fleet on one bad read. A Secret that reads fine with no keys is the
-missing-key case, not the unreadable one. Either way the create path records the error and the sync
-path answers `503 secret-catalog-unavailable`
-([errors.md](../../controller/docs/architecture/errors.md)).
+missing-key case, not the unreadable one. The sync path answers `503 secret-catalog-unavailable`
+([errors.md](../../controller/docs/architecture/errors.md)); a bring-up has an environment to deliver
+and takes the refusal into
+[recovery mode](../../controller/docs/lifecycle/recovery-mode.md) instead, the floor pod it composes
+needing no catalog key at all.
 
 This **amends D031** rather than replacing it: ESO still materialises the catalog, the controller
 still projects by reference and still holds no OpenBao identity. What is new is that the declaration

@@ -28,7 +28,8 @@ The post-sync re-read below is the only other controller read this extension mak
 ## The two surfaces
 
 - **The status-bar item** stands for as long as the last read's list is non-empty. Its text reads
-  `$(error) KubeCoder: 1 error and 2 warnings`; the codicon and the item background
+  `$(error) KubeCoder: 1 error and 2 warnings`, or `$(error) KubeCoder: Recovery mode` when the
+  environment is in one (below); the codicon and the item background
   (`statusBarItem.errorBackground`, else `statusBarItem.warningBackground`) follow whether the list
   holds an error at all, and the summary counts each severity present. Its tooltip is the issue list,
   one line per issue.
@@ -44,6 +45,33 @@ rendering branches on the severity and on the presence of the two optional field
 else. The vocabulary stays VS Code's own — its two severity backgrounds and its built-in codicons —
 and none is invented here.
 
+## Recovery mode is the one thing this surface says in its own voice
+
+An environment KubeCoder refused the configuration of comes up on a minimal stand-in pod
+([the controller's recovery-mode doc](../../controller/docs/lifecycle/recovery-mode.md)), and the dev
+sitting in that pod is the whole audience for saying so. Two places say it, both a plain branch on
+`Environment.mode` — the declared wire field, never the prose of the entry that explains it:
+
+- **The standing item** reads `KubeCoder: Recovery mode` **in place of** the severity summary. The
+  counts stay one hover away in the tooltip; the mode is what belongs standing in front of the dev
+  for the life of the window. The codicon and background are unbranched, because a recovery
+  environment always carries the controller's error entry and `errors > 0` already holds.
+- **The first dialog's lead line** becomes `Environment "X" is in recovery mode and reports …`.
+
+The **notification deliberately does not** carry it: it quotes the channel and nothing else, and the
+controller's recovery entry *is* the fat warning, refusal and remedy included, so a mode prefix there
+would only restate the title it is already printing. That is also why the standing item is the mode's
+home — the recovery entry is not guaranteed to be first in the list, so the notification can
+legitimately lead with something else.
+
+Because the surface takes the whole snapshot rather than the issue list, this stays keyed both ways:
+a recovery environment carrying only some unrelated producer's error still says Recovery mode, and a
+normal environment carrying the recovery entry's exact prose does not. The second is not a producible
+state — it is the pin that nothing here parses issue text.
+
+The restart explanation the dialogs carry needs no recovery variant, because a restart is exactly
+what takes a fixed file back out of recovery.
+
 Both surfaces are entry points into one flow and neither syncs on its own. The command behind the
 item's click, `kubecoder.environmentWarnings`, is registered in code and deliberately **not**
 declared in `contributes` — alone among this extension's commands
@@ -55,9 +83,9 @@ this window at all.
 
 The first dialog is shown **always**, from either entry point, before anything is sent: no pre-sync
 signal says whether this environment needs a restart, so there is nothing to branch on. It names the
-environment — its display name, or its env id when it has none — summarises the severities, appends
-`statusReason` when the environment carries one, quotes the issues, and explains that clearing them
-needs the environment restarted. It claims nothing it cannot know — not which pending changes force a restart,
+environment — its display name, or its env id when it has none — states the mode when it is
+`recovery`, summarises the severities, appends `statusReason` when the environment carries one,
+quotes the issues, and explains that clearing them needs the environment restarted. It claims nothing it cannot know — not which pending changes force a restart,
 not whether one is pending at all, not that syncing will fix anything.
 
 | Button | Mode sent |

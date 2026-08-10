@@ -39,7 +39,7 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc project list [--output=json]` | the component-keyed introspection primitive |
 | `kc project info` | the human capability report |
 | `kc catalog [--output=json]` | the deploy-time catalog names for authoring `config.yaml`; a **token-less** read of the controller's open endpoint |
-| `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass |
+| `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass. The report also names the env's `mode:` and, when the channel is non-empty, its `issues:` |
 | `kc cexec <container> [-s \| <cmd>…]` | exec into a sibling container ([cexec.md](cexec.md)) |
 
 `env` and `project` are **runnable** category parents: each carries `Args: cobra.NoArgs` **and** a

@@ -51,8 +51,8 @@ fields:
   catalog (`ServiceConfig.instructions` / `ToolchainConfig.instructions`), so the same blurb renders
   in every env that uses that entry; an inline `ManifestTool` carries its own.
 
-The order is pinned and load-bearing — it is the order `kc env describe` prints the sections in:
-**services in manifest order, then tools in `tools` declaration order**, with inline tools and
+The order is pinned and load-bearing — it is the order `kc env describe` prints the instruction
+sections in: **services in manifest order, then tools in `tools` declaration order**, with inline tools and
 toolchain selectors interleaved exactly as authored. A single ordered pass over the composed tool list
 produces it, so a selector naming no catalog toolchain leaves no gap and shifts nothing. Empty (`""`)
 instructions contribute no section at all.

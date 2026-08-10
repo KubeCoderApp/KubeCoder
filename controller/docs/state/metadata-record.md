@@ -21,7 +21,7 @@ a file the operator edits.
 | `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
 | `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
 | `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
-| `manifestRefusal` | the default-manifest marker, and the refusal behind it — [manifest-guards.md](../lifecycle/manifest-guards.md) |
+| `mode`, `recoveryRefusal` | the env's declared `normal`/`recovery` mode and the refusal behind it — [recovery-mode.md](../lifecycle/recovery-mode.md) |
 
 `op` plus the live pod is the whole input to [status derivation](status-derivation.md); the record
 stores no status of its own.
@@ -66,8 +66,8 @@ of scope.
 
 ## Mutations are serialised per env
 
-Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`,
-`set_manifest_refusal`, `set_name` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
+Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_mode`,
+`set_name` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
 atomic write, where `model_copy` carries the writer's *whole* snapshot of the record. The atomic
 write makes each **write** atomic; it does not serialise the **pair**, so two interleaved mutators
 lose an update. Four kinds of thread mutate

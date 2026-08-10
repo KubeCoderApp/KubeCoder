@@ -17,11 +17,12 @@ however unhappy the thing being reported — a stale worker, a broken manifest u
 it is still serving, a leftover clone.
 
 **One `error` does ride a running pod**, and it reads as the demarcation rather than an exception to
-it: an env the controller brought up on the **default** manifest is running, but the environment the
-operator declared never started — nothing they wrote is in effect
-([manifest-guards.md](../lifecycle/manifest-guards.md)). That is the line against the catalog-name
-degrades, which lose one declaration and keep the rest, and against a running env whose file was
-broken *after* it was composed, which is still serving exactly what it was built from.
+it: an env in [recovery mode](../lifecycle/recovery-mode.md) is running, but the environment the
+operator declared never started — nothing they wrote is in effect. The entry is derived from durable
+declared state rather than from a symptom, which is what keeps it on the demarcation's right side.
+That is the line against the catalog-name degrades, which lose one declaration and keep the rest, and
+against a running env whose file was broken *after* it was composed, which is still serving exactly
+what it was built from.
 
 Severity is what every gate reads, never the shape of the list. `EnvMetadata.has_error` — an
 `error`-severity entry exists — is **the** predicate for *"has this env recorded a failure"*, and
@@ -69,18 +70,21 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | Producer | Severity | Gate |
 |---|---|---|
 | [dead-weight repo copies](shared-repos.md) | `warning` | any status |
-| an env composed from the **default** manifest because the controller refused its own ([manifest-guards.md](../lifecycle/manifest-guards.md)), carrying the refusal as its `detail` | `error` | `running` only |
+| an env in [recovery mode](../lifecycle/recovery-mode.md), carrying the refusal that put it there as its `detail` | `error` | any status |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
-The three `running`-gated entries are gated because their prose asserts it — an env still
-provisioning carries none of them. An absent manifest is the supported default and stays quiet; only
-a present-but-invalid one is named, and only for an env still serving the composition it was built
-from, because an env running on the default manifest takes the `error` above instead — the marker
-decides that, without its file being consulted. The stale-worker entry names Stop → Start as its
-remedy, because a bare Start
+The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
+carries neither. An absent manifest is the supported default and stays quiet; only a
+present-but-invalid one is named, and only for an env still serving the composition it was built
+from, because a recovery env takes the `error` above instead — the mode decides that, without its
+file being consulted. The stale-worker entry names Stop → Start as its remedy, because a bare Start
 no-ops a `running` env and so cannot swap a live pod.
+
+**The recovery-mode entry takes no status gate at all**, and that is the mode's durability showing
+through: a *stopped* recovery env is still in recovery and still owes the operator the reason, so
+the entry's prose is written to stay true with no pod under it.
 
 **A transient fact does not file here.** An entry on this channel stands until something clears it —
 a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that
@@ -115,8 +119,10 @@ and `errored` is read *before* every pod check, so a stored error can never doub
 live-filed one. The crash-loop branch sits ahead of the corpse because the corpse's prose ("the pod
 terminated and will not come back on its own") is false of a pod that is up and restarting.
 
-The default-manifest entry is the channel's other live `error`; its gate (`running`) and this one's
-(`status == error`) are disjoint, so no env carries both.
+The recovery-mode entry is the channel's other live `error`, and the two are **not** disjoint: a
+floor pod can fail like any other pod, and an env whose recovery pod is a Failed-phase corpse carries
+both entries because both are true of it. They are independent claims — one about which shape the env
+was composed from, one about what its pod is doing now — so neither suppresses the other.
 
 **The invariant is one-directional — do not "complete" it.** An env that is *not* in `error` may still
 carry an `error` entry, and that is a feature: `derive_status` reads `delete`/`stop` before `errored`,
@@ -134,9 +140,9 @@ not a filter on the read.
 every call site, and stays there. Feeding the projected channel back would be **circular**: the
 explaining entries exist *because* `derive_status` returned `error`, so using them as its input closes
 a loop. Nothing is lost by keeping the input stored-only: the failed-phase and wedge entries are a
-consequence of the status rather than a cause of it, and the default-manifest `error` is live
-*precisely* so it cannot turn the status — the env it describes is running, and a stored error would
-derive `error` under a healthy pod, which is the outcome degrading exists to end.
+consequence of the status rather than a cause of it, and the recovery-mode `error` is live
+*precisely* so it cannot turn the status — the env it describes has a pod, and a stored error would
+derive `error` under a healthy one, which is the outcome recovery mode exists to end.
 
 ## Clearing the stored list
 
