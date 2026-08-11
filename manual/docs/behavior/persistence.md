@@ -11,12 +11,12 @@ There are **four lifetimes**, and every path in a running environment has exactl
 | **Shared** | one copy for the whole KubeCoder deployment, seen by *every* environment | your Claude login, `~/.claude`, git identity, shell history, your VS Code Machine settings |
 | **Per environment** | this environment's own storage — survives restarts, emptied by a [Reset](lifecycle.md#reset), dies with the environment | `/work`, the home caches, each service's data folder |
 | **Per project** | one copy shared by every environment of the same repository | the shared-repository clones |
-| **Per pod** | gone the moment the pod is replaced — every Stop, Start, restart or `full-sync` | `/tmp`, `~/.local`, `~/.kube`, whatever you `apt install` by hand |
+| **Per pod** | gone the moment the pod is replaced — every Stop, Start and [Restart](restart.md) | `/tmp`, `~/.local`, `~/.kube`, whatever you `apt install` by hand |
 
 ## The quick answer
 
-- **Your checkouts and uncommitted work are safe** across a Stop, a Start, a restart and every sync
-  mode. They are destroyed by exactly two things: [Reset](lifecycle.md#reset) and
+- **Your checkouts and uncommitted work are safe** across a Stop, a Start and a restart. They are
+  destroyed by exactly two things: [Reset](lifecycle.md#reset) and
   [Delete](lifecycle.md#delete).
 - **Your Claude login and its conversation transcripts are safe against everything**, including
   Delete — they are not part of any environment.
@@ -90,7 +90,7 @@ Two consequences:
 - It is **replaced from the image every time the pod is built**. Nothing written under `~/.local`
   outlives a restart, and it is not a place to install things into.
 - When KubeCoder publishes a new version of that image, an environment picks it up the next time its
-  pod is created — a Stop and Start, or a `full-sync`.
+  pod is created — a Stop and Start, or a [restart](restart.md).
 
 If you were reaching for `~/.local` to keep a user-level install, use a
 [`homeOverlays`](../reference/config-yaml.md#homeoverlays) directory instead, and point the tool at
@@ -113,8 +113,8 @@ The directory is yours to write in, which is what lets `kubectl` keep its discov
 `/work` is per-environment storage: your primary repository at `/work/<RepoName>`, plus every extra
 repository at the path its [`repos:`](../reference/config-yaml.md#repos) entry gives it.
 
-- It **survives** every Stop, Start, restart and sync. A restart never re-clones over a working
-  tree, and sync never pulls, never switches branches and never deletes a checkout.
+- It **survives** every Stop, Start and restart. A restart never re-clones over a working tree,
+  never pulls, never switches branches and never deletes a checkout.
 - It is **wiped** by [Reset](lifecycle.md#reset), which then re-clones from scratch, and by
   [Delete](lifecycle.md#delete).
 

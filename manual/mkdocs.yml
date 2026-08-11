@@ -108,7 +108,7 @@ nav:
           - kc session status: reference/cli/kc-session-status.md
           - kc status: reference/cli/kc-status.md
   - Behavior:
-      - Syncing an environment: behavior/sync.md
+      - Restarting an environment: behavior/restart.md
       - Stopping, resetting, deleting: behavior/lifecycle.md
       - Recovery mode: behavior/recovery-mode.md
       - What survives, and what does not: behavior/persistence.md

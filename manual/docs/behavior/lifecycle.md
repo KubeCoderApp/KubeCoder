@@ -14,6 +14,9 @@ one destroys the environment. They are easy to mix up, so start here:
 Only **Reset** and **Delete** take work away from you, and neither is reversible. Everything else can
 be undone by doing the opposite.
 
+A sixth verb, **Restart**, is the Stop and the Start in one step, and it is how an edit to
+`.kubecoder/config.yaml` reaches a running environment: [restarting an environment](restart.md).
+
 None of the five touches the **shared home** — the one home every KubeCoder environment mounts, where
 your Claude login, its conversation transcripts and your git identity live. It is not part of any
 environment, so no environment operation can take it from you. The full map of what each verb keeps
@@ -186,10 +189,9 @@ Three warnings ask something specific of you:
 recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it
 brought the environment up on a minimal stand-in pod instead — your repository checked out, and none
 of your services, ports, tools, extra repositories or `setup`. The entry quotes what was wrong with
-the file, and your file is untouched on disk. Fix it, then **restart** the environment: a
-`full-sync`, or a Stop and a Start. A sync that does not rebuild the pod puts none of the file back,
-and nothing takes this entry off the card until a new pod is built. [Recovery
-mode](recovery-mode.md) is the whole of it.
+the file, and your file is untouched on disk. Fix it, then [**restart**](restart.md) the
+environment, or Stop and Start it. Nothing takes this entry off the card until a new pod is built.
+[Recovery mode](recovery-mode.md) is the whole of it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
@@ -230,18 +232,19 @@ the moment the list is read, whatever its severity — errors included.
 **How often that read happens is up to the surface you are reading.** The Telegram card follows the
 environment's detail, so it re-reads on its own and drops the entry itself rather than waiting for
 you to look again. VS Code's status-bar indicator does not: it reads when the window attaches and
-again after a sync you started there succeeds, and at no other time, so an entry can linger on it
-after it has stopped being true ([once you are attached](tunnel.md#once-you-are-attached)).
+again after a restart you started there is accepted, and at no other time, so an entry can linger on
+it after it has stopped being true ([once you are attached](tunnel.md#once-you-are-attached)).
 
 ## The statuses, and where the controls live
 
-None of these five verbs is a `kc` command — they act *on* the environment from outside it. You
-drive them from Telegram (or against the controller's API directly). Which buttons the bot offers
-depends on the status:
+Only **Stop** among these five is also a `kc` command
+([`kc env stop`](../reference/cli/kc-env-stop.md), from inside the pod). The rest act *on* the
+environment from outside it: you drive them from Telegram, or against the controller's API directly.
+Which buttons the bot offers depends on the status:
 
 | Status | What it means | Controls |
 | --- | --- | --- |
-| `running` | pod up and ready | Sessions, tunnel, **Sync**, **Stop**, **Delete**, Rename |
+| `running` | pod up and ready | Sessions, tunnel, **Restart**, **Stop**, **Delete**, Rename |
 | `stopped` | no pod, everything on disk | **Start**, **Reset**, **Delete**, Rename |
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |

@@ -84,21 +84,25 @@ Two things that look similar are **not** this:
 ## Getting back to normal
 
 1. **Fix `.kubecoder/config.yaml`.** Your file was never overwritten — it is exactly as you wrote it.
-2. **Restart the environment.** From inside it, `kc env sync --mode full-sync`; from Telegram, **Sync
-   & Restart**, or a Stop and a Start.
+2. **[Restart the environment.](restart.md)** From inside it,
+   [`kc env restart`](../reference/cli/kc-env-restart.md); from Telegram, **Restart** on its card;
+   from an attached VS Code window, **Restart** on the dialog behind the status-bar indicator. A Stop
+   and a Start does the same job.
 
-Only a restart applies the fix. A [`safe-sync` or a `partial-sync`](sync.md#the-three-modes) leaves
-the stand-in pod exactly where it is, so none of your file comes back whatever the sync reports.
+Only a new pod applies the fix, and the restart builds one from the file you have just corrected —
+after checking that it composes, so a file that is still wrong costs you a refusal rather than the
+pod you are working in.
 
-If the fix is still wrong, the restart lands you back in recovery mode with the *new* complaint, and
-the stand-in pod keeps running. There is no way to get stuck without an environment this way.
+If the fix is still wrong, the restart is **refused** with the *new* complaint and the stand-in pod
+is not even stopped — read it, fix again, restart again. There is no way to get stuck without an
+environment this way.
 
 ## An environment stays in recovery until a build succeeds
 
 The mode is not a passing note about the last attempt. It **survives a Stop**: a stopped recovery
 environment still reads as one, so an environment waiting on a fix cannot quietly look normal while
 it is down. Nothing but a build that succeeds on your own file takes it back to normal — and every
-route that builds a pod does exactly that: Start, Reset, a `full-sync`'s restart, and the restart a
+route that builds a pod does exactly that: Start, Reset, [Restart](restart.md), and the restart a
 new KubeCoder version rolls out across running environments.
 
 There is no way to put an environment into recovery mode on purpose, and no way to force it out other

@@ -16,8 +16,8 @@ from your phone, without a terminal.
 
 **`kc`, inside the environment.** The in-pod command line is what an agent (and you, in a shell)
 uses to get work done: `kc session` to open and drive Claude sessions, `kc project` to run the
-project's own setup/build/test/lint commands, `kc env sync` to pull the environment back in line
-with its configuration, `kc cexec` to reach into a sidecar container.
+project's own setup/build/test/lint commands, `kc env restart` to apply a change to the
+environment's configuration, `kc cexec` to reach into a sidecar container.
 
 **Your editor.** The VS Code tunnel attaches your local editor to the running pod, so the code you
 are looking at is the code the agent is changing.
@@ -40,8 +40,9 @@ The navigation on the left is the complete list of what exists today. It is orga
 - **Reference** — one page per file you author (`.kubecoder/config.yaml`, `.kubecoder/project.yaml`,
   and the deployment's own `controller.yaml`) and one for the `kc` command line: every key, every
   command, what it does and what it defaults to.
-- **Behavior** — how an environment behaves once it is running: sync modes, the difference between
-  resetting and deleting, [what survives a restart and what does not](behavior/persistence.md),
+- **Behavior** — how an environment behaves once it is running: how a configuration edit is applied,
+  the difference between resetting and deleting,
+  [what survives a restart and what does not](behavior/persistence.md),
   [what happens when your `config.yaml` is refused](behavior/recovery-mode.md), how sessions live and
   die, how the tunnel comes and goes.
 - **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,

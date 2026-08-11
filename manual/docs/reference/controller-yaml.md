@@ -110,9 +110,9 @@ Everything else — including `timezone` — is taken at face value.
 **A deploy.** That is the short answer.
 
 The controller reads this file **once**, at process start. Nothing re-reads it: there is no reload
-signal, and [`kc env sync`](cli/kc-env-sync.md) does not touch it (sync re-reads the *repository's*
+signal, and restarting an *environment* does not touch it (that re-reads the **repository's**
 `.kubecoder/config.yaml`, never the deployment's). So an edit reaches the controller only by
-restarting it.
+restarting the controller.
 
 Deploying the chart does exactly that: every deploy rolls the controller pod, and the new pod reads
 the new file.
@@ -133,30 +133,18 @@ again** once your operation has finished.
 
 Two things around this are easy to get wrong:
 
-- **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares
-  a running pod against a freshly composed candidate, over twelve things: the dev container's
-  **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
-  the **GitHub grant**, which catalog **services** are selected and which of their ports are
-  exposed, each **tool sidecar's own content** (image, working directory, environment, resources),
-  the merged plain **environment variables** the dev container is built
-  with — a profile's `env` and the repository's own, minus the ones the platform sets itself — the
-  set of **shared repositories**, the **home overlay directories** mounted over the shared home,
-  which **kubeconfigs** the environment has projected into it, and the **image builder's** image,
-  memory limit and executor flags.
+- **An environment takes this file on when its pod is rebuilt, and only then.** The controller
+  composes an environment from the catalog it is holding, so a
+  [restart](../behavior/restart.md) — or a Stop and a Start — hands that environment everything that
+  has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
+  limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
+  `container` and its [`homeOverlays`](#toolchains), and the [`kubeAccess`](#kubeaccess) write
+  defaults an environment does not override itself.
 
-    Some of that is authored here: a profile's `mainContainer` image, resources and memory limit, a
-    profile's `env`, every toolchain's `container` and its [`homeOverlays`](#toolchains), and the
-    [`kubeAccess`](#kubeaccess) write defaults an environment does not override itself. Some of it
-    is not — a **service's**
-    `container` and its [`secrets`](#services) are never compared, only which services the
-    environment selects and which of their ports it exposes, so a service's image, memory limit or
-    secret mapping can change without any sync noticing.
-    `imagePullPolicy` and `instructions` are in none of it.
-
-    You will not normally meet this, because the deploy that delivered the change already recreated
-    every running environment. It shows up when one was left behind — the roll skips an environment
-    that already has an operation in flight, logging a warning when it does — and a later sync on
-    that environment then reports that a restart is needed, over a difference that came from here.
+    You will not normally have to do that, because the deploy that delivered the change already
+    recreated every running environment. It shows up when one was left behind — the roll skips an
+    environment that already has an operation in flight, logging a warning when it does — and that
+    environment then keeps its old pod, and everything in it, until you rebuild it yourself.
 - **Editing this file is a deployment-wide act.** There is no per-environment scope. Changing a
   service's memory limit changes it for every environment that selects that service, on the next
   deploy.
@@ -341,8 +329,8 @@ controller's Kubernetes Service DNS name.
 
 - **Required**, no default; validated exactly like `externalBaseUrl`.
 - Delivered into every environment pod as the `KUBECODER_CONTROLLER_URL` environment variable, which
-  is how in-pod commands such as [`kc env sync`](cli/kc-env-sync.md) call the controller for their
-  own environment.
+  is how in-pod commands such as [`kc env restart`](cli/kc-env-restart.md) call the controller for
+  their own environment.
 
 ### `headlampLogsUrl`
 
@@ -579,7 +567,7 @@ against.
 
 That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
 environment that selects the toolchain and declares the other spelling: creating, starting or
-resetting one puts it in **error**, and syncing one **fails the sync** and applies nothing. Since a
+resetting one puts it in **error**, and restarting one is **refused**, applying nothing. Since a
 catalog entry is shared, a one-word edit here can break a set of environments at once — so prefer
 the dotted spelling the home directory actually uses.
 
@@ -720,9 +708,9 @@ is required rather than defaulted because it is where registry policy lives — 
 carries `--insecure-registry=registry:5000` — so a block that omitted it would compose a builder that
 silently cannot reach the registry. Changing one is a chart edit, not a new KubeCoder release.
 
-All three values are read **once, when the builder container starts**, so all three are part of the
-[restart check](../behavior/sync.md#the-twelve-changes-that-force-a-restart): editing any of them
-here reaches running environments on their next sync rather than waiting for an unrelated restart.
+All three values are read **once, when the builder container starts**, so editing any of them here
+reaches a running environment when its pod is next built — the deploy's own roll, or a
+[restart](../behavior/restart.md).
 
 The sidecar itself mounts **nothing** of the environment it serves — no `/work` at any path — so a
 build reads only the context the dev container streams to it. That is why nothing here configures
@@ -816,14 +804,14 @@ The admissible secret names are the **keys of the secret-catalog Secret itself**
 overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External
 Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
 reads that Secret's key set — and only its keys, never a value — each time it composes an
-environment, so a key added to the catalog is usable by the next bring-up or sync with no edit to
-this file and no controller restart. Two consequences:
+environment, so a key added to the catalog is usable the next time an environment's pod is built,
+with no edit to this file and no controller restart. Two consequences:
 
 - **The catalog is declared once.** There is no list here to keep in step with it, so a name can no
   longer be admitted-but-absent or present-but-unadmitted.
 - **An unreadable catalog stops environments coming up.** When that Secret is missing or cannot be
   read, the controller refuses to compose rather than proceeding as though the catalog were empty:
-  a create records an error on the environment, and a sync is refused. It applies the same refusal
+  a create records an error on the environment, and a restart is refused. It applies the same refusal
   when the catalog reads but omits one of the four keys the controller **declares for itself**
   rather than taking from a repository's `secrets:` — `github-rw`, `kubeconfig`,
   `kubeconfig-dev-write` and `kubeconfig-prd-write`. All four are required of the catalog

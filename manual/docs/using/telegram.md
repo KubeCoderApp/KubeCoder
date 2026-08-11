@@ -1,7 +1,7 @@
 # Driving environments from Telegram
 
 The bot is the remote control: everything an environment does over its life — created, started,
-stopped, synced, deleted — can be driven from a chat on your phone, and the same chat is where the
+stopped, restarted, deleted — can be driven from a chat on your phone, and the same chat is where the
 environment's own news arrives. It is a private surface: the bot answers only a direct message from
 an allow-listed chat, and drops everything else without a word.
 
@@ -122,7 +122,7 @@ Which buttons you get depends on the status — every verb is offered exactly wh
 
 | Status | Buttons |
 | --- | --- |
-| `running` | *Open/Start tunnel*, Sessions, Stop, Delete, Sync, Rename |
+| `running` | *Open/Start tunnel*, Sessions, Stop, Delete, Restart, Rename |
 | `stopped` | Start, Delete, Reset, Rename |
 | `provisioning` / `starting` | Kill, Delete, Rename |
 | `stopping` | Kill, Rename |
@@ -135,32 +135,25 @@ What Stop, Start, Kill, Reset and Delete actually do — what each destroys and 
 ### Destructive actions ask first
 
 Anything destructive on the card raises a confirm dialog: **Yes, delete**, **Yes, reset**,
-**Yes, stop**, **Yes, kill** — always paired with **« Back**, which cancels. The dialog's text
-names precisely what the tap will do — Delete's enumerates what is removed and that the shared home
-is kept, Reset's warns that the environment's storage is wiped (`/work`, the persistent home folders
-and the services' data) and that uncommitted changes are lost — so the moment before an irreversible
-action is exactly the moment you are told what it means.
+**Yes, stop**, **Yes, kill**, **Yes, restart** — always paired with **« Back**, which cancels. The
+dialog's text names precisely what the tap will do — Delete's enumerates what is removed and that the
+shared home is kept, Reset's warns that the environment's storage is wiped (`/work`, the persistent
+home folders and the services' data) and that uncommitted changes are lost — so the moment before an
+irreversible action is exactly the moment you are told what it means.
 
-### Sync — three buttons, three modes
+### Restart — one button, one confirmation
 
-The **Sync** button fires a `safe-sync` — the cautious mode, described with the other two on
-[the sync page](../behavior/sync.md). When the configuration changes turn out to need a pod
-restart, nothing is applied; instead the bot shows what is changing and asks you to choose:
+**Restart** on a running environment's card is how you apply an edit to its
+`.kubecoder/config.yaml` ([restarting an environment](../behavior/restart.md)). It confirms first,
+like the other verbs that cost you something: *Restart `<name>`?*, with **Yes, restart** and
+**« Back**, and copy saying what the tap does — the pod is recreated from the file on disk, the
+sessions running in it are lost, and a configuration the controller refuses is reported without the
+running environment being touched.
 
-| Button | Mode |
-| --- | --- |
-| **Sync** (on the card) | `safe-sync` |
-| **Sync + restart** (in the dialog) | `full-sync` |
-| **Sync only (no restart)** (in the dialog) | `partial-sync` |
-
-That is the whole mapping: the three buttons *are* the three sync modes that
-[`kc env sync --mode …`](../reference/cli/kc-env-sync.md) takes inside the pod. Either way the
-result lists the repositories that were cloned (or that nothing needed cloning), and after a *Sync
-only* it names what was left unapplied and still needs the restart.
-
-After a **Sync + restart** the dialog you tapped turns into that per-repository result, and the
-environment's card is re-sent underneath it — so the card tracking the restart is the bottom-most
-message, and there is only one of it.
+**Yes, restart** turns the dialog back into the environment's card, which then follows it through
+`stopping` → `starting` → `running`. A refusal replaces the dialog in the same way, with what the
+controller said. It is the same verb [`kc env restart`](../reference/cli/kc-env-restart.md) calls
+from inside the pod.
 
 ### Sessions
 

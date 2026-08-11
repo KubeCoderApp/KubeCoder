@@ -43,7 +43,6 @@ Using another shell? Ask `kc` for its script instead: `kc completion zsh`, `kc c
 | `kc cexec ` | the tool containers this environment runs |
 | `kc project build --project ` (also `setup`, `test`, `lint`) | the components in `.kubecoder/project.yaml` |
 | `--output ` on any command that takes it | `human`, `json` |
-| `kc env sync --mode ` | `safe-sync`, `partial-sync`, `full-sync` |
 
 Four of those:
 
@@ -72,7 +71,7 @@ starting up, the agent is restarting — completion gives up after a fraction of
 nothing, and your shell falls back to completing filenames the way it would for any other command.
 TAB does not hang, and it never prints an error into the line you are typing.
 
-The other four read a local file, or nothing at all, so they answer whether or not anything else in
+The other three read a local file, or nothing at all, so they answer whether or not anything else in
 the environment is healthy. `kc project --project` offers nothing when the repository has no
 `.kubecoder/project.yaml`, and `kc cexec` offers nothing in an environment that runs no tool
 containers.

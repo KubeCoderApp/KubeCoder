@@ -84,14 +84,13 @@ sees it as the tool's own rejection and can react to it.
 | `kill_environment` | force-stop an environment whose graceful stop is stuck |
 | `reset_environment` | wipe and rebuild from the configuration ([what that destroys](../behavior/lifecycle.md#reset)) |
 | `rename_environment` | set, change, or clear the display name (the empty string clears it) |
-| `sync_environment` | sync in a chosen mode — `safe-sync` (the default), `partial-sync`, or `full-sync` ([the modes](../behavior/sync.md)) |
+| `restart_environment` | apply a running environment's current `.kubecoder/config.yaml` by recreating its pod ([restarting an environment](../behavior/restart.md)) |
 | `cleanup_repo` | delete every leftover repository copy an environment reports — there is no per-copy selector |
 
-`sync_environment` in `safe-sync` behaves exactly as the bot's Sync button: a change that needs a
-restart is refused with a `restart-required` error — re-run with `full-sync` to apply it, or
-`partial-sync` to apply everything else. The refusal says only *that* a restart is needed; a sync
-that goes through says **why** in its `restartReason` field, in the same plain wording the bot and
-`kc env sync` use (`null` when nothing needs one).
+`restart_environment` takes nothing but the environment: there is no mode to choose and nothing to
+leave behind. It is the bot's **Restart** button, and it validates the configuration before it stops
+anything — a file the controller refuses comes back as the tool's error, with the composition
+problem in it, while the environment carries on running.
 
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 

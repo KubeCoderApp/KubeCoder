@@ -133,7 +133,7 @@ A **New** row is any folder holding a `CLAUDE.md` that git **tracks** — anywhe
 not just at its root. The repositories searched are the ones
 [`.kubecoder/config.yaml`](../reference/config-yaml.md) names *and* every other git repository sitting
 directly under `/work`, so a repository you cloned inside the pod yourself shows up too: the list is
-rebuilt every time the picker opens, with nothing to sync and no restart. Two things do not count — a
+rebuilt every time the picker opens, with nothing to apply and no restart. Two things do not count — a
 `CLAUDE.md` git does not know about, and a differently-spelled name (`claude.md`, `CLAUDE.md.bak`).
 So if a folder you expected is missing, the first thing to check is whether its `CLAUDE.md` is
 actually in the repository.
@@ -321,7 +321,8 @@ Three rules matter:
 
 ## What survives a pod restart
 
-Every pod restart — a Stop and Start, a `full-sync`, a node moving the pod — cuts the same line:
+Every pod restart — a Stop and Start, a [Restart](restart.md), a node moving the pod — cuts the
+same line:
 
 | | Interactive | Headless |
 | --- | --- | --- |

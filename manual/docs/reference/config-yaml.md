@@ -39,67 +39,29 @@ wrote it — see [validation](#validation-and-where-the-errors-show-up).
 
 ## When an edit takes effect
 
-This is the half of the file that is not visible in the keys, and the half that surprises people.
-An edit to `config.yaml` does **not** reach a running environment by itself — something has to
-apply it, and *what* applies it depends on the key.
+This is the half of the file that is not visible in the keys. An edit to `config.yaml` does **not**
+reach a running environment by itself, and there is exactly one thing that applies it.
 
-Four classes. Every key below says which one it is in.
+### A restart applies it — all of it
 
-### 1. A sync applies it, no restart
+[`kc env restart`](cli/kc-env-restart.md), the **Restart** button in Telegram, or a
+[Stop](../behavior/lifecycle.md#stop) followed by a [Start](../behavior/lifecycle.md#start): each of
+them builds the environment's pod again from the file as it stands, so each of them applies
+everything on this page at once. The keys that *are* the pod — `profile`, `services`, `ports`,
+`secrets`, `capabilities`, `tools`, `env`, `homeOverlays`, `imageBuilder`, a `repos:` entry marked
+`shared: true` — and the keys that are read while the pod is being built — `setup`, `packages`,
+`preamble`, `cwd`, `codeTunnel.autoStart` — take effect together. A **new entry under `repos:`** is
+cloned by the same build; an existing checkout is never pulled, moved or deleted.
 
-[`kc env sync`](cli/kc-env-sync.md) (or **Sync** in Telegram) applies these to a running environment
-without recreating the pod:
+A restart re-reads the file and composes the environment **before** it stops anything, so an edit
+that leaves the file invalid costs you a refusal quoting what was wrong, not your environment. What
+that rebuild costs, and where you run it from: [restarting an
+environment](../behavior/restart.md).
 
-- a **new entry under `repos:`** whose checkout is not on disk yet — sync clones it;
-- **`sslOffload`** on a port that already exists — the HTTPS front door is a change to the edge, not
-  to the pod.
+### Only a fresh clone follows `ref`
 
-**With one catch: a `safe-sync` — the default, and the Telegram *Sync* button — refuses outright if
-*any* class-2 change below is also pending.** It applies nothing at all in that case: no clone, no
-front door. So these land straight away only when nothing restart-forcing is waiting alongside them;
-otherwise use `partial-sync` (applies these, leaves the rest) or `full-sync` (applies everything and
-restarts).
-
-Sync never pulls, never deletes, never switches branches. See [Syncing an
-environment](../behavior/sync.md).
-
-### 2. It forces a pod restart, and sync tells you so
-
-`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `capabilities.kubeDevWrite`,
-`capabilities.kubePrdWrite`, `tools`, `env`, `homeOverlays`, `imageBuilder`, and any change to the
-set of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the pod
-has to be recreated.
-
-A `safe-sync` **refuses** and names what is waiting; `partial-sync` applies the rest and reports
-these as *left unapplied*; `full-sync` applies them and restarts the pod. Your working tree survives
-the restart. The full rules: [the twelve changes that force a
-restart](../behavior/sync.md#the-twelve-changes-that-force-a-restart).
-
-Two of those entries are **not wholesale** — the restart check looks at less of them than you might
-expect, and the keys it does not look at fall into class 3 below:
-
-- **`tools`** — adding or removing a tool always forces a restart, but four of a tool's own keys do
-  not. See [`tools`](#tools).
-- **`ports`** — a port added, removed, renamed or renumbered forces a restart, but only a port's
-  *name and number* are compared. See [`ports`](#ports).
-
-### 3. It is read when the pod is **built** — and no sync will tell you
-
-`setup`, `packages`, `preamble`, `cwd`, `codeTunnel.autoStart` — plus, on an **existing** tool,
-`shmSize`, `activationWrapper`, `instructions` and a selector's `expose`; and, on an **existing**
-port, `type`.
-
-These are not part of the comparison that decides whether a restart is needed, so **a `safe-sync`
-after editing one of them reports a clean, successful sync and changes nothing.** It is not lying —
-no restart is *needed* — but it is not what you wanted either.
-
-To apply them, rebuild the pod: **`full-sync`** (*Sync + restart* in Telegram), or a
-[Stop](../behavior/lifecycle.md#stop) followed by a [Start](../behavior/lifecycle.md#start).
-
-### 4. Only a fresh clone follows it
-
-`ref` (and a `repos:` entry's own `ref`). An existing checkout is **never** moved onto another
-branch — not by a sync, not by a restart. Only a *fresh* clone follows `ref`: a brand-new
+`ref` (and a `repos:` entry's own `ref`) is the one thing a restart does not apply. An existing
+checkout is **never** moved onto another branch. Only a *fresh* clone follows `ref`: a brand-new
 environment, or a [Reset](../behavior/lifecycle.md#reset). In a running environment, switch the
 branch yourself with `git`.
 
@@ -225,7 +187,7 @@ deployment's [catalog](#names-that-come-from-the-catalog).
 - **A name the catalog does not have does not fail the environment** — it comes up on the *default*
   profile, which means a different image and different limits, with a warning saying so. See
   [a mistyped catalog name](#a-mistyped-catalog-name).
-- **Forces a restart.**
+- **Takes effect on the next restart.**
 
 ### `ref`
 
@@ -247,8 +209,9 @@ Where a Claude session starts by default, and the directory `setup:` runs in. **
 - **Must be relative and traversal-free.** An absolute value (`/work/api`), a `.` or `..` segment, or
   a blank string is rejected when the file is parsed — the manifest is invalid, by the very same rule
   a `repos:` `path` follows. A nested relative path is fine.
-- **Its *value* is read when the pod is built** — a sync will not apply a *changed* `cwd` and will
-  not warn. (A *malformed* `cwd` still fails the parse of any operation, a sync included.)
+- **Its *value* is read when the pod is built**, so a changed `cwd` reaches the environment on its
+  next restart. (A *malformed* `cwd` fails the parse of any operation, a restart included — which is
+  refused, applying nothing.)
 - A session can always be launched somewhere else; see [which directory a new session starts
   in](../behavior/sessions.md#which-directory-a-new-session-starts-in).
 
@@ -293,16 +256,13 @@ lands.
 read-only GitHub token (the same token the primary repo uses). An extra repo on **any other host**
 is cloned **anonymously** — so a private repository there cannot be cloned and its clone will fail.
 
-- An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
-  checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
-  restart-forcing is pending). Removing one changes nothing; the checkout stays on disk.
-- A **shared** entry: the clone is made outside `/work` and mounted in, so the *mount set* changes
-  and the pod must be recreated. **Adding, removing, or flipping `shared` forces a restart** — which
-  means a `safe-sync` **refuses and clones nothing**. A `partial-sync` clones it and then tells you
-  the mount is still waiting on the restart; a `full-sync` clones it and restarts, so the mount is
-  there when the pod comes back. See [the shared-repo
-  wrinkle](../behavior/sync.md#one-wrinkle-a-shared-repo-is-cloned-but-not-yet-there).
-- Sync **never pulls** an existing checkout and **never deletes** one.
+- An **ordinary** entry (`shared` absent or `false`): adding one is picked up by the next restart —
+  the missing checkout is cloned. Removing one changes nothing; the checkout stays on disk.
+- A **shared** entry: the clone is made outside `/work` and mounted in, so adding one, removing one
+  or flipping `shared` changes the pod's *mounts*. The restart clones it into the pool and brings the
+  pod back with the mount in place. See [what a restart does to your working
+  tree](../behavior/restart.md#what-it-does-to-your-working-tree-almost-nothing).
+- A restart **never pulls** an existing checkout and **never deletes** one.
 
 Use `shared: true` for big read-only reference repositories that every environment of the project
 wants and none of them writes.
@@ -314,7 +274,7 @@ wants and none of them writes.
 `none` | `rw`. `rw` projects a GitHub token into the environment, so `gh` and `git push` work.
 
 - Default: `none` (but the *auto-written* default manifest uses the deployment's configured level).
-- **Forces a restart.**
+- **Takes effect on the next restart.**
 
 #### `capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`
 
@@ -346,9 +306,8 @@ environment's home, so `~/.kube` holds there exactly what it holds in the dev co
 exactly what was granted, so `ls ~/.kube` answers the question outright and there is no zero-byte
 file to mistake for a broken one.
 
-**Forces a restart** — the grant reaches the environment as a file mounted into
-the pod, so a running pod cannot take it on: a `safe-sync` refuses and says *the Kubernetes access
-changed*, and a `full-sync` applies it.
+**Takes effect on the next restart** — the grant reaches the environment as a file mounted into the
+pod, so a running pod cannot take it on.
 
 ### `services`
 
@@ -376,7 +335,8 @@ deployment](#a-service-dropped-by-the-deployment).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
 same service — is rejected when the file is parsed. Each `expose` port number must be between **1
-and 65535**. **Forces a restart** — both adding/removing a service and changing its `expose` list.
+and 65535**. **Takes effect on the next restart** — both adding/removing a service and changing its
+`expose` list.
 
 ### `tools`
 
@@ -429,24 +389,10 @@ of those three keys is **rejected** as an unknown key — delete them.
 
 #### When a `tools:` edit takes effect
 
-`tools` is split across two of the classes above, and the split is not obvious:
-
-**Forces a restart** (class 2 — a sync detects it and tells you): adding or removing a tool, and any
-edit to an existing tool's `image`, `workingDir`, `env` or `resources`. These are the parts of a tool
-that *are* the pod's container spec, and they are what the restart check compares.
-
-**Read when the pod is built** (class 3 — no sync applies it, and no sync warns): on a tool that
-already exists, `shmSize`, `activationWrapper`, `instructions`, and a selector's `expose`. None of
-these live on the container spec the restart check compares — `shmSize` is a pod volume,
-`activationWrapper` and `instructions` are delivered to the environment separately, and `expose` is a
-port on the environment's Service.
-
-So editing **only** one of those four on an existing tool and running a `safe-sync` gives you a
-clean, successful sync **that changed nothing** — the same silent no-op as `setup:`. Rebuild the pod
-instead: `full-sync` (*Sync + restart*), or Stop then Start.
-
-(Adding a *new* tool that declares them is fine: the tool itself forces the restart, and the rebuild
-brings all of its keys with it.)
+On the next restart, whichever key you edited: a tool added or removed, its `image`, `workingDir`,
+`env` or `resources`, and equally its `shmSize`, `activationWrapper`, `instructions` or a selector's
+`expose`. They are delivered by different parts of the pod — the container spec, a pod volume, a port
+on the environment's Service, files handed to the environment — and the rebuild carries all of them.
 
 #### The variables every tool sidecar carries
 
@@ -530,8 +476,8 @@ indefinitely.
 Two things have to be true for the builder to exist: this key, **and** your deployment carrying an
 image builder at all ([`kaniko`](controller-yaml.md#kaniko)). If the deployment has none, the key
 still parses and the command tells you the environment has no image builder. Turning the key on or
-off changes the pod's containers, so it is a [restart-forcing
-change](../behavior/sync.md#the-twelve-changes-that-force-a-restart).
+off changes the pod's containers, so it takes effect on the environment's next
+[restart](../behavior/restart.md).
 
 The builder is **not** a toolchain: it is not in the toolchain catalog, `kc catalog` does not list
 it, and `kc cexec` cannot reach it. `kaniko` is a command in the dev container, like `kc`.
@@ -567,15 +513,14 @@ entries are written into the pod's spec — the `secrets:` one last. Which of th
 sees is Kubernetes' to resolve, not something KubeCoder decides, so the file no longer tells you
 what the variable holds. Pick one block per name.
 
-**Forces a restart.** Environment variables are baked into the pod's spec, so a running pod cannot
-absorb a change in place: adding a variable, removing one, or editing a value all force the pod to
-be recreated. [`kc env sync`](cli/kc-env-sync.md) names this class `env`; in Telegram it reads
-*environment variables*.
+**Takes effect on the next restart.** Environment variables are baked into the pod's spec, so a
+running pod cannot absorb a change in place: adding a variable, removing one, or editing a value all
+wait for the pod to be recreated.
 
 #### Names you cannot use
 
-A name is rejected **when the file is read** — the environment does not start, or the sync fails and
-applies nothing. Three rules:
+A name is rejected **when the file is read** — the environment does not start, or the restart is
+refused and applies nothing. Three rules:
 
 - **It must be a well-formed environment-variable name**: a letter or an underscore, then any mix of
   letters, digits and underscores. Nothing else — no dashes, no dots, no leading digit.
@@ -647,7 +592,7 @@ digits and `_`. A key like `1KEY` or `MY-KEY` is rejected when the file is parse
 restriction on which names you may use here, unlike [`env`](#env) — a `secrets` key is yours to
 choose.)
 
-**Forces a restart.**
+**Takes effect on the next restart.**
 
 ### `packages`
 
@@ -657,7 +602,7 @@ apt packages installed into the dev container at pod start (`apt-get update`, th
 - Default: none — no install runs at all.
 - The install is *advisory*: if it fails, the environment still comes up and the failure is reported
   in the environment's setup status.
-- **Read when the pod is built** — no sync applies it. Rebuild the pod.
+- **Read when the pod is built** — a change waits for the next restart.
 
 Packages are reinstalled on every pod start, so keep the list short; anything heavy belongs in a
 profile image or a tool sidecar.
@@ -670,9 +615,7 @@ are checked out and `packages:` are installed. They run in order.
 - Default: none.
 - *Advisory*: a failing command does not fail the environment. The result shows up in the
   environment's setup status, and Claude sessions start regardless.
-- **Read when the pod is built** — no sync applies it. This is the trap people hit most: editing
-  `setup:` and running a `safe-sync` gives you a clean, successful sync that did nothing. Rebuild the
-  pod.
+- **Read when the pod is built** — an edited `setup:` runs on the next restart, not before it.
 
 The recommended value is a single line:
 
@@ -747,19 +690,10 @@ parsed.
 
 #### When a `ports:` edit takes effect
 
-Like [`tools`](#tools), `ports` is split across classes — the restart check compares only a port's
-**name and number**:
-
-**Forces a restart** (class 2): a port **added, removed, renamed or renumbered**.
-
-**Applied by a sync, without a restart** (class 1): toggling **`sslOffload`** on a port that already
-exists — the HTTPS front door is an edge change, not a pod change. (As with every class-1 change, a
-`safe-sync` still refuses if something restart-forcing is pending alongside it.)
-
-**Read when the pod is built** (class 3): an existing port's **`type`**. It is not part of the
-restart comparison, so a `type`-only edit produces no restart warning — a `safe-sync` reports a
-clean, successful sync and the environment's Service is left exactly as it was. Rebuild the pod:
-`full-sync`, or Stop then Start.
+On the next restart, like [`tools`](#tools): a port added, removed, renamed or renumbered, an
+existing port's `type`, and `sslOffload` toggled on one. The last of those is a change to the HTTPS
+front door rather than to the pod, but the front doors are reconciled by the same rebuild, so it
+lands with everything else.
 
 ### `homeOverlays`
 
@@ -809,10 +743,9 @@ know which directory that is; see
 [`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
 set: naming a toolchain's directory verbatim is harmless, naming it differently dotted is not.
 
-**Forces a restart.** Each overlay is a directory mounted over the shared home, and a running pod
-cannot pick one up — so adding or removing an entry (yours, or one a selected toolchain brings) is a
-change a `safe-sync` refuses on, saying *the home overlays changed*. A `full-sync`, or a Stop then
-Start, applies it.
+**Takes effect on the next restart.** Each overlay is a directory mounted over the shared home, and
+a running pod cannot pick one up, so adding or removing an entry — yours, or one a selected toolchain
+brings — waits for the pod to be rebuilt.
 
 ## Names that come from the catalog
 
@@ -921,8 +854,9 @@ Either way, where a genuine rejection lands depends on what you were doing:
   **comes up anyway**, in [recovery mode](../behavior/recovery-mode.md) rather than on your file, and
   an **error** on its card says so and quotes what was wrong. Your file is left exactly as you wrote
   it — nothing overwrites it, because it is the file you are about to fix.
-- **Syncing** a running environment with a bad `config.yaml` → the sync **fails**, reporting what
-  was wrong with the file, and **nothing is applied**. The running environment is untouched.
+- **Restarting** a running environment with a bad `config.yaml` → the restart is **refused**,
+  reporting what was wrong with the file, and **nothing is applied**. The pod is not even stopped:
+  the environment carries on running exactly as it was.
 
 **What recovery mode costs you.** The environment comes up on a minimal stand-in pod: your
 repository checked out where it always is, the environment's disk, the VS Code tunnel and the file
@@ -935,9 +869,8 @@ never reports a token the environment is not holding. Nothing under such an envi
 is offered for clean-up: with none of your `repos:` in effect, what is checked out there is what the
 environment is working in, not a leftover copy.
 
-Fix the file, then **restart** the environment — a [`full-sync`](../behavior/sync.md#the-three-modes),
-or a Stop and a Start. The whole file was set aside when the pod was built, so a sync that does not
-rebuild the pod puts none of it back, whatever it reports.
+Fix the file, then [**restart**](../behavior/restart.md) the environment, or Stop and Start it. The
+whole file was set aside when the pod was built, so only a new pod puts it back.
 
 ### A mistyped catalog name
 
@@ -968,23 +901,20 @@ Two things about those warnings:
   `config.yaml` does not clear the warning, and neither does the catalog gaining the key: the
   variable is injected — and the profile chosen, the sidecars composed — when the pod is **built**.
   **Restart the environment** to apply the correction, and the warning goes with the rebuild.
-- **The sync's own answer never mentions them.** A [`kc env sync`](cli/kc-env-sync.md) reports what
-  it cloned and what needs a restart; there is no field in that answer for a dropped name, whichever
-  sync mode you use. And the card is no substitute for a name you mistyped *since* the last startup —
-  it describes that startup, which never saw the name. A name added that way forces no restart of its
-  own either, so the sync can report a clean, successful sync and say nothing at all. **Restart the
-  environment**, and the warning appears. (A `full-sync` restarts the pod, so it files the warnings
-  against that new startup — but it still does not tell you so in its reply.) See [errors and
-  warnings](../behavior/lifecycle.md#errors-and-warnings).
+- **Nothing announces them but the card.** [`kc env restart`](cli/kc-env-restart.md) answers that
+  the environment is being recreated and nothing more — a dropped name is not part of that reply, and
+  it never will be. The restart files the warnings against the startup it begins, so read them where
+  they land: [errors and warnings](../behavior/lifecycle.md#errors-and-warnings), on the card and in
+  [`kc env describe`](cli/kc-env-describe.md).
 
 Fix the name — the live list is your deployment's, not this manual's — then restart the environment.
 
 **Everything else on this page still refuses the file.** An unknown key, a bad `homeOverlays` entry,
-a tool name colliding with a service, a `shared:` repo whose URL will not parse: those still fail a
-sync, and at startup they cost you the **whole** file — the environment comes up in [recovery
-mode](../behavior/recovery-mode.md), [as above](#validation-and-where-the-errors-show-up), with an
-error on its card. Coming up with everything else you wrote intact is what is specific to the four
-catalog names.
+a tool name colliding with a service, a `shared:` repo whose URL will not parse: those get a restart
+refused outright, and at startup they cost you the **whole** file — the environment comes up in
+[recovery mode](../behavior/recovery-mode.md),
+[as above](#validation-and-where-the-errors-show-up), with an error on its card. Coming up with
+everything else you wrote intact is what is specific to the four catalog names.
 
 ### A service dropped by the deployment
 

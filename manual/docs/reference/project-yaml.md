@@ -7,8 +7,8 @@ build, not a plausible guess at one; a green `kc project build && kc project tes
 can trust.
 
 It is read **inside the environment**, not by the pod builder: editing it takes effect on the next
-run — there is nothing to sync and nothing to restart. Unlike `config.yaml`, the environment does not
-have to be rebuilt for a change here to count.
+run — there is nothing to apply and nothing to restart. Unlike `config.yaml`, the environment does
+not have to be rebuilt for a change here to count.
 
 ## Which file do you want?
 
