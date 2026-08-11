@@ -22,7 +22,6 @@ class ProblemType(StrEnum):
     admission_blocked = "admission-blocked"
     conflict = "conflict"
     name_conflict = "name-conflict"
-    restart_required = "restart-required"
     worker_unreachable = "worker-unreachable"
     github_unreachable = "github-unreachable"
     secret_catalog_unavailable = "secret-catalog-unavailable"

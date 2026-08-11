@@ -24,28 +24,19 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
-    SyncMode,
     TunnelState,
     TunnelStatus,
 )
-
-# The bot's byte budget for the restart reason is measured against the CONTROLLER's own closed
-# vocabulary, not a copy of it — the controller is already a dev-group dependency here (the
-# cross-app suite drives its real ASGI app), and a literal would drift the moment a
-# restart-fingerprint member is added.
-from kubecoder_controller.restart_fingerprint import longest_restart_reason
 
 from .conftest import (
     dead_weight_issue,
     env_issue,
     make_env,
     make_session,
-    make_sync_result,
     ready_env,
     repo_item,
     restarted_env,
     scored,
-    synced_repo,
 )
 
 
@@ -341,7 +332,7 @@ def test_running_detail_has_tunnel_start_stop_delete() -> None:
 
 def test_running_detail_keyboard_is_four_rows() -> None:  # BT-01 (slice 052)
     # The running env-detail keyboard is now four rows: row 1 tunnel control + Sessions, row 2 Stop
-    # + Delete, row 3 Sync + Rename, row 4 « Back on its own (the added Rename made the non-back
+    # + Delete, row 3 Restart + Rename, row 4 « Back on its own (Rename made the non-back
     # control count odd, so back takes a lone bottom row — allowed). A non-active tunnel renders
     # the "Start tunnel" control carrying CB_TUNNEL.
     env = ready_env("e-1")
@@ -357,10 +348,10 @@ def test_running_detail_keyboard_is_four_rows() -> None:  # BT-01 (slice 052)
         cb(render.CB_DELETE, "e-1"),
     ]
     assert [b.callback_data for b in rows[2]] == [
-        cb(render.CB_SYNC, "e-1"),
+        cb(render.CB_RESTART, "e-1"),
         cb(render.CB_RENAME, "e-1"),
     ]
-    assert [b.text for b in rows[2]] == ["Sync", "Rename"]
+    assert [b.text for b in rows[2]] == ["Restart", "Rename"]
     assert [b.callback_data for b in rows[3]] == [cb(render.CB_MENU, "ls")]
     assert [b.text for b in rows[3]] == ["« Back"]
 
@@ -1390,13 +1381,10 @@ def test_restart_notification_escapes_and_clamps_the_reason() -> None:  # #349
     assert long.text.endswith("… (exit 137)")
 
 
-def test_sync_views_head_with_label() -> None:  # TS-02-07
-    result = make_sync_result(repos=[synced_repo("DesignAssistant")])
-    assert "My Env" in render.sync_result_view("e-1", "My Env", result).text
-    assert "My Env" in render.sync_outcomes_report("e-1", "My Env", result).text
-    dialog = render.sync_restart_dialog("e-1", "My Env", "the service sidecars changed")
-    assert "My Env" in dialog.text
-    assert cb(render.CB_ENV, "e-1") in _flat_data(dialog)  # back still keyed on env_id
+def test_restart_confirm_heads_with_the_label() -> None:  # TS-02-07
+    confirm = render.restart_confirm("e-1", "My Env")
+    assert "My Env" in confirm.text
+    assert cb(render.CB_ENV, "e-1") in _flat_data(confirm)  # back still keyed on env_id
 
 
 def test_capacity_view_maps_labels_with_env_id_fallback() -> None:  # TS-02-08
@@ -2093,11 +2081,7 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.session_detail("e-1", "0", make_session("claude"), now=_NOW),  # detail back
         render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
         render.session_clear_confirm("e-1", "0", "claude"),  # session clear-confirm cancel
-        # sync-restart dialog « Back
-        render.sync_restart_dialog("e-1", "e-1", "the service sidecars changed"),
-        render.sync_result_view(
-            "e-1", "e-1", make_sync_result(repos=[synced_repo()])
-        ),  # sync-result back
+        render.restart_confirm("e-1", "e-1"),  # restart-confirm cancel
         render.capacity_view(
             CapacityView(
                 node="srvk8s4",
@@ -2150,14 +2134,7 @@ def test_back_button_navigation_targets() -> None:  # BT-04
             render.launch_cwd_picker("e-1", ["DesignAssistant"]),
             cb(render.CB_SESSIONS, "e-1"),
         ),
-        (
-            render.sync_restart_dialog("e-1", "e-1", "the service sidecars changed"),
-            cb(render.CB_ENV, "e-1"),
-        ),
-        (
-            render.sync_result_view("e-1", "e-1", make_sync_result(repos=[synced_repo()])),
-            cb(render.CB_ENV, "e-1"),
-        ),
+        (render.restart_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
     ]
     for msg, target in cases:
         back = next(b for row in msg.buttons for b in row if b.text == "« Back")
@@ -2190,17 +2167,7 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.session_detail("e-1", "0", make_session("claude"), now=_NOW),
         render.session_stop_confirm("e-1", "0", "claude"),
         render.session_clear_confirm("e-1", "0", "claude"),
-        render.sync_restart_dialog(
-            "e-1", "e-1", "the service sidecars and the exposed ports changed"
-        ),
-        render.sync_result_view(
-            "e-1",
-            "e-1",
-            make_sync_result(
-                repos=[synced_repo("LibC")],
-                restart_reason="the secret mappings changed",
-            ),
-        ),
+        render.restart_confirm("e-1", "e-1"),
         render.issues_notification(
             make_env(
                 "e-1",
@@ -2619,13 +2586,13 @@ def test_launch_cwd_picker_label_is_verbatim_unescaped() -> None:  # BT-01 (verb
     assert _flat_text(msg)[:2] == cwds  # the metacharacters are NOT escaped to &lt; / &amp;
 
 
-# --- sync -------------------------------------------------------------------------------
+# --- restart ----------------------------------------------------------------------------
 
 
-def test_running_detail_offers_sync() -> None:  # TS-01-01 / BT-01
+def test_running_detail_offers_restart() -> None:  # TS-01-01 / BT-01
     env = ready_env()
     data = _flat_data(render.env_detail(env))
-    assert cb(render.CB_SYNC, env.env_id) in data
+    assert cb(render.CB_RESTART, env.env_id) in data
     # alongside the existing running-branch actions + Back
     assert cb(render.CB_TUNNEL, env.env_id) in data
     assert cb(render.CB_SESSIONS, env.env_id) in data
@@ -2634,8 +2601,10 @@ def test_running_detail_offers_sync() -> None:  # TS-01-01 / BT-01
     assert cb(render.CB_MENU, "ls") in data  # « Back to the env list
 
 
-def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01
-    sync = render.CB_SYNC
+def test_not_running_detail_omits_restart() -> None:  # TS-01-02 / BT-01
+    # The controller refuses restart on anything but a running env, so offering the button
+    # elsewhere would only ever produce a 409 card.
+    restart = render.CB_RESTART
     for status in (
         EnvStatus.stopped,
         EnvStatus.error,
@@ -2645,178 +2614,30 @@ def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01
         EnvStatus.deleting,
     ):
         data = _flat_data(render.env_detail(make_env(status=status)))
-        assert not any(d == sync or d.startswith(sync + ":") for d in data)
+        assert not any(d == restart or d.startswith(restart + ":") for d in data)
 
 
-def test_sync_restart_dialog_three_options_and_the_reason() -> None:  # TS-01-03 / BT-02
-    msg = render.sync_restart_dialog(
-        "e-1", "e-1", "the service sidecars and the exposed ports changed"
-    )
+def test_restart_confirm_offers_one_confirmation_and_a_way_back() -> None:  # BT-02
+    # ONE dialog with two controls — the three-way "how do you want to sync?" choice is gone with
+    # the modes. Mirrors the stop/kill/delete/reset confirm shape exactly.
+    msg = render.restart_confirm("e-1", "My Env")
     data = _flat_data(msg)
-    assert cb(render.CB_SYNC_RESTART, "e-1") in data
-    assert cb(render.CB_SYNC_ONLY, "e-1") in data
-    assert cb(render.CB_ENV, "e-1") in data  # abort → back to the env detail
-    # the controller's reason is stated as sent, plus a restart statement of the bot's own
-    assert "the service sidecars and the exposed ports changed" in msg.text
+    assert data == [cb(render.CB_RESTART_OK, "e-1"), cb(render.CB_ENV, "e-1")]
     assert "restart" in msg.text.lower()
 
 
-def test_sync_restart_dialog_escapes_the_reason() -> None:  # M-1 (409 path)
-    # The reason is a free string off the 409 problem body, so it reaches the renderer unvalidated
-    # and must be HTML-escaped like every other wire field the bot prints — Telegram parses the
-    # message as HTML and an unescaped `<` breaks the whole send, not just the line.
-    msg = render.sync_restart_dialog("e-1", "e-1", "<b>the profile</b> changed")
-    assert "&lt;b&gt;the profile&lt;/b&gt; changed" in msg.text
+def test_restart_confirm_names_the_cost_of_the_pod_recreate() -> None:  # BT-02
+    # The price R11 accepts is what the operator is being asked to accept, so the copy says it:
+    # the pod is recreated and running sessions go with it.
+    text = render.restart_confirm("e-1", "My Env").text
+    assert "sessions" in text.lower()
 
 
-def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
-    result = make_sync_result(
-        repos=[
-            synced_repo("DesignAssistant"),
-            synced_repo("LibA"),
-            synced_repo("LibB"),
-            synced_repo("LibC"),
-        ],
-    )
-    msg = render.sync_result_view("e-1", "e-1", result)
-    for path in ("DesignAssistant", "LibA", "LibB", "LibC"):
-        assert path in msg.text
-    assert msg.text.count("cloned") == 4  # every listed repo is a cloned checkout
-    assert "Left unapplied" not in msg.text  # no restart reason → no unapplied line
-    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
-
-
-def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-06 / BT-06
-    result = make_sync_result(
-        mode=SyncMode.partial_sync,
-        repos=[synced_repo("DesignAssistant")],
-        restart_reason="the memory limit and the secret mappings changed",
-    )
-    msg = render.sync_result_view("e-1", "e-1", result)
-    assert "DesignAssistant" in msg.text
-    assert "Left unapplied" in msg.text
-    assert "the memory limit and the secret mappings changed" in msg.text
-    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
-
-
-def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (BT-04)
-    # An empty repos list renders a short "nothing needed cloning" fallback line rather than an
-    # empty body — sync is clone-only, so an empty result means every checkout was already present.
-    msg = render.sync_result_view("e-1", "e-1", make_sync_result(repos=[]))
-    assert msg.text.strip() != ""
-    assert "Nothing to clone" in msg.text
-    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
-
-
-def test_sync_outcomes_report_is_button_less_and_lists_cloned_repos() -> None:  # BT-05
-    result = make_sync_result(
-        mode=SyncMode.full_sync,
-        repos=[
-            synced_repo("DesignAssistant"),
-            synced_repo("LibC"),
-        ],
-    )
-    msg = render.sync_outcomes_report("e-1", "e-1", result)
-    assert "DesignAssistant" in msg.text
-    assert "LibC" in msg.text
-    assert msg.text.count("cloned") == 2  # each listed repo is a cloned checkout
-    assert msg.buttons == []  # button-less pure report (no « nav control)
-
-
-def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None:  # BT-05
-    # The per-repo outcome lines must be IDENTICAL between the partial-sync result view and the
-    # full-sync follow-up report — one rendering of the data, no drift.
-    repos = [
-        synced_repo("DesignAssistant"),
-        synced_repo("LibA"),
-        synced_repo("LibB"),
-        synced_repo("LibC"),
-    ]
-    partial = render.sync_result_view(
-        "e-1", "e-1", make_sync_result(mode=SyncMode.partial_sync, repos=repos)
-    )
-    report = render.sync_outcomes_report(
-        "e-1", "e-1", make_sync_result(mode=SyncMode.full_sync, repos=repos)
-    )
-    # the per-repo body (everything after the "Synced …" header line) is the same in both
-    assert partial.text.splitlines()[1:] == report.text.splitlines()[1:]
-
-
-def test_the_reason_reaches_both_sync_surfaces_unrewritten() -> None:  # BT-03
-    # The same prose renders in the restart-needed dialog and in the sync-result "Left unapplied"
-    # line: the bot has one vocabulary — the controller's — and never a second rendering of it.
-    reason = "the tool sidecars changed"
-    assert reason in render.sync_restart_dialog("e-1", "e-1", reason).text
-    view = render.sync_result_view(
-        "e-1",
-        "e-1",
-        make_sync_result(
-            mode=SyncMode.partial_sync,
-            repos=[synced_repo("DesignAssistant")],
-            restart_reason=reason,
-        ),
-    )
-    assert "Left unapplied" in view.text
-    assert reason in view.text
-
-
-def test_sync_result_view_worst_case_stays_under_budget() -> None:  # slice 064 (R4)
-    # The measured counterpart of render.py's _SYNC_PATH_BUDGET preamble, in the
-    # test_env_detail_worst_case_* family's style: the view's largest reachable shape is
-    # _SYNC_REPO_CAP repos at the full path budget (no "… and N more" tail — that line is shorter
-    # than the cloned line it replaces), the longest label heading it, and the longest reason the
-    # controller can produce. The reason comes from the CONTROLLER's own vocabulary rather than a
-    # literal copy, so growing that vocabulary moves this number instead of silently eating the
-    # headroom the "no clamp needed" argument rests on.
-    #
-    # The label is the DISPLAY NAME when the env has one (handlers passes it), not the env id — so
-    # the ceiling is 64 raw chars (rename_service.MAX_NAME_LENGTH) of the char html.escape expands
-    # widest (`'` → `&#x27;`, 6×), escaped unclamped. An env id (≤ 63 plain chars) is the smaller
-    # case, so measuring one would understate the maximum by ~250 chars.
-    reason = longest_restart_reason()
-    assert len(reason) == 253  # the closed vocabulary joined, every member changed at once
-    msg = render.sync_result_view(
-        "e-1",
-        "'" * 64,  # a legal display name at MAX_NAME_LENGTH, every char escaping 6× wide
-        make_sync_result(
-            mode=SyncMode.partial_sync,
-            repos=[synced_repo("p" * 200) for _ in range(render._SYNC_REPO_CAP)],
-            restart_reason=reason,
-        ),
-    )
-    assert "… and" not in msg.text  # exactly at the cap: every repo listed, no summarizing tail
-    assert reason in msg.text  # the whole reason renders — unclamped, which is the claim
-    # Exact, not merely `< 4096`: this IS the maximum, so a regression eating the headroom
-    # stays visible rather than silently drawing it down.
-    assert len(msg.text) == 2169
-    assert len(msg.text) < 4096
-
-
-def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
-    # A pathological SyncResult — 30 cloned repos, each with a multi-thousand-char path, plus the
-    # longest reason the controller's vocabulary can produce — renders under Telegram's 4096-char
-    # limit for BOTH the partial-sync view and the full-sync follow-up, shows "… and N more", and
-    # the two views render byte-identical per-repo bodies.
-    repos = [synced_repo(f"repo-{i}/" + "p" * 5000) for i in range(30)]
-    reason = longest_restart_reason()
-    partial = render.sync_result_view(
-        "e-1",
-        "e-1",
-        make_sync_result(mode=SyncMode.partial_sync, repos=repos, restart_reason=reason),
-    )
-    report = render.sync_outcomes_report(
-        "e-1",
-        "e-1",
-        make_sync_result(mode=SyncMode.full_sync, repos=repos, restart_reason=reason),
-    )
-    assert len(partial.text) < 4096
-    assert len(report.text) < 4096
-    # only the visible cap of 15 repos is listed, then a summary tail
-    assert "… and 15 more" in partial.text
-    assert "… and 15 more" in report.text
-    # the no-drift property holds: identical per-repo body (15 repo lines + the "… and N more"
-    # tail) across both views; the partial view's trailing "Left unapplied" line is its own.
-    assert partial.text.splitlines()[1:17] == report.text.splitlines()[1:]
+def test_restart_confirm_escapes_the_label() -> None:  # M-1
+    # The label is the env's display NAME — free operator text — and Telegram parses the message as
+    # HTML, so an unescaped `<` breaks the whole send, not just the line.
+    msg = render.restart_confirm("e-1", "<b>My Env</b>")
+    assert "&lt;b&gt;My Env&lt;/b&gt;" in msg.text
 
 
 def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03

@@ -81,7 +81,6 @@ PROBLEM_TYPE_SLUGS = [
     "admission-blocked",
     "conflict",
     "name-conflict",
-    "restart-required",
     "worker-unreachable",
     "github-unreachable",
     "secret-catalog-unavailable",
@@ -121,8 +120,7 @@ def test_schema_has_42_defs_including_problem_type() -> None:
 
 
 def test_problem_type_present_with_all_slugs() -> None:
-    # TS-01-02: ProblemType carries all kebab slugs verbatim, in order (incl. the slice-006
-    # `restart-required` slug).
+    # TS-01-02: ProblemType carries all kebab slugs verbatim, in order.
     defs = build_schema()["$defs"]
     assert defs["ProblemType"]["enum"] == PROBLEM_TYPE_SLUGS
 

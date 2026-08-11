@@ -1980,8 +1980,8 @@ def test_a_stopped_recovery_env_is_still_in_recovery(
     assert _recovery_error(env).detail == (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
         "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {_REFUSAL}. Fix .kubecoder/config.yaml, then sync the environment with a restart "
-        "(or start it again) to return to normal mode."
+        f"tools: {_REFUSAL}. Fix .kubecoder/config.yaml, then restart the environment (or stop "
+        "and start it again) to return to normal mode."
     )
 
 

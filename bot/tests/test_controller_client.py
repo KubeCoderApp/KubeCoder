@@ -6,7 +6,7 @@ import json
 import httpx
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
-from kubecoder_contracts import EnvStatus, SyncMode
+from kubecoder_contracts import EnvStatus
 
 
 def _client(handler) -> ControllerClient:
@@ -499,10 +499,10 @@ def test_session_409_and_502_map_to_controller_error() -> None:  # TC-05/TC-06
         assert exc.problem.type == "internal"
 
 
-# --- sync -------------------------------------------------------------------------------
+# --- restart ----------------------------------------------------------------------------
 
 
-def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
+def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None:  # TS-03-01
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -510,66 +510,36 @@ def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
         seen["body"] = request.content
-        return httpx.Response(
-            200,
-            json={
-                "mode": "safe-sync",
-                "repos": [{"path": "DesignAssistant", "outcome": "cloned"}],
-                "restartReason": None,
-                "restartPerformed": False,
-            },
-        )
+        return httpx.Response(202, json=_env_json("e-1", status="starting"))
 
-    result = asyncio.run(_client(handler).sync_environment("e-1", SyncMode.safe_sync))
+    result = asyncio.run(_client(handler).restart_environment("e-1"))
     assert seen["method"] == "POST"
-    assert seen["url"] == "http://controller:8080/environments/e-1/sync"
+    assert seen["url"] == "http://controller:8080/environments/e-1/restart"
     assert seen["auth"] == "Bearer api-token"
-    assert b'"mode":"safe-sync"' in seen["body"]  # the mode is sent explicitly
-    assert result.mode == SyncMode.safe_sync
-    assert [r.path for r in result.repos] == ["DesignAssistant"]
-    assert result.restart_reason is None
+    assert not seen["body"]  # request-less: there is no mode left to choose
+    assert result.env_id == "e-1"
+    assert result.status == EnvStatus.starting
 
 
-def test_sync_full_sends_non_default_mode() -> None:  # TS-03-02
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = request.content
-        return httpx.Response(
-            200,
-            json={
-                "mode": "full-sync",
-                "repos": [],
-                "restartReason": None,
-                "restartPerformed": True,
-            },
-        )
-
-    result = asyncio.run(_client(handler).sync_environment("e-1", SyncMode.full_sync))
-    assert b'"mode":"full-sync"' in seen["body"]  # the non-default mode is sent explicitly
-    assert result.restart_performed is True
-
-
-def test_sync_restart_required_raises_carrying_the_reason() -> None:  # TS-03-03 / BT-05 / D-Q3
+def test_restart_refusal_raises_carrying_title_and_detail() -> None:  # TS-03-03 / R9
+    # The 422 is the dev-recovery story's whole payload: the client must hand the refusal on
+    # intact so the generic refusal renderer can print the composition error, never swallow it.
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
-            409,
+            422,
             json={
-                "type": "restart-required",
-                "title": "restart needed",
-                "status": 409,
-                "restartReason": "the service sidecars and the exposed ports changed",
+                "type": "validation-error",
+                "title": ".kubecoder/config.yaml is invalid",
+                "status": 422,
+                "detail": "ports.0.port: input should be a valid integer",
             },
             headers={"content-type": "application/problem+json"},
         )
 
     try:
-        asyncio.run(_client(handler).sync_environment("e-1", SyncMode.safe_sync))
-        raise AssertionError("expected ControllerError — sync must not swallow the 409")
+        asyncio.run(_client(handler).restart_environment("e-1"))
+        raise AssertionError("expected ControllerError — restart must not swallow the 422")
     except ControllerError as exc:
-        assert exc.status == 409
-        assert exc.problem.type == "restart-required"
-        # the reason rides the problem body's extension members
-        assert (exc.problem.model_extra or {}).get("restartReason") == (
-            "the service sidecars and the exposed ports changed"
-        )
+        assert exc.status == 422
+        assert exc.problem.title == ".kubecoder/config.yaml is invalid"
+        assert exc.problem.detail == "ports.0.port: input should be a valid integer"

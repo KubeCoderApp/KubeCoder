@@ -62,8 +62,6 @@ from kubecoder_contracts import (
     PortType,
     Problem,
     RepoItem,
-    RepoSyncOutcome,
-    RepoSyncResult,
     SambaCapability,
     ScoredRepoItem,
     SessionMode,
@@ -74,8 +72,6 @@ from kubecoder_contracts import (
     SetupStep,
     SetupStepStatus,
     Storage,
-    SyncMode,
-    SyncResult,
     TunnelStatus,
 )
 
@@ -607,35 +603,17 @@ def repo_cleanup_conflict_error() -> ControllerError:
     return ControllerError(409, problem)
 
 
-def make_sync_result(
-    *,
-    mode: SyncMode = SyncMode.safe_sync,
-    repos: list[RepoSyncResult] | None = None,
-    restart_reason: str | None = None,
-    restart_performed: bool = False,
-) -> SyncResult:
-    return SyncResult(
-        mode=mode,
-        repos=repos if repos is not None else [],
-        restart_reason=restart_reason,
-        restart_performed=restart_performed,
-    )
-
-
-def synced_repo(path: str = "DesignAssistant") -> RepoSyncResult:
-    return RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned)
-
-
-def restart_required_error(reason: str) -> ControllerError:
-    """A ``409 restart-required`` carrying the controller's prose reason under the problem body's
-    ``restartReason`` extension member — mirrors :func:`admission_error`."""
+def invalid_config_error() -> ControllerError:
+    """The refusal restart answers on a faulty ``.kubecoder/config.yaml`` — a 422 whose TITLE and
+    DETAIL together are the composition error, which is what the dev reads while the old pod is
+    still running (slice 152, R9/R12)."""
     problem = Problem(
-        type="restart-required",
-        title="restart needed",
-        status=409,
-        restartReason=reason,
+        type="validation-error",
+        title=".kubecoder/config.yaml is invalid",
+        status=422,
+        detail="ports.0.port: input should be a valid integer",
     )
-    return ControllerError(409, problem)
+    return ControllerError(422, problem)
 
 
 def repo_item(repo: str) -> RepoItem:
@@ -667,7 +645,6 @@ class FakeController:
         self.session_op: SessionOpResult | None = None
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
-        self.sync_result: SyncResult | None = None
         # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
         # reported, so no dead-weight issue and no cleanup pending).
         self.cleanup_returns: Environment | None = None
@@ -799,12 +776,12 @@ class FakeController:
         assert self.session_op is not None
         return self.session_op
 
-    async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
-        self._record(("sync_environment", env_id, mode))
-        if "sync_environment" in self.raise_on:
-            raise self.raise_on["sync_environment"]
-        assert self.sync_result is not None
-        return self.sync_result
+    async def restart_environment(self, env_id: str) -> Environment:
+        self._record(("restart_environment", env_id))
+        if "restart_environment" in self.raise_on:
+            raise self.raise_on["restart_environment"]
+        # The real restart runs stop->start, so the re-rendered detail shows Starting… (as start).
+        return make_env(env_id, status=EnvStatus.starting)
 
     async def cleanup_repo(self, env_id: str) -> Environment:
         self._record(("cleanup_repo", env_id))

@@ -1389,6 +1389,194 @@ def test_start_blocked_when_node_at_cap(tmp_path: Path) -> None:
     assert exc.value.problem.status == 409
 
 
+# --- restart (slice 152, R1) -----------------------------------------------------------
+
+
+def _running_env(tmp_path: Path, *, manifest: Any = None) -> tuple[Harness, str]:
+    """Create an env whose primary checkout carries ``manifest`` and place a ready pod in the
+    cache, so it derives ``running`` — restart's one precondition."""
+    h = _harness(tmp_path, git=WritingGit(manifest or {"cwd": "DesignAssistant"}))
+    env = h.service.create(REPO)
+    _running(h, env.env_id)
+    assert h.store.get(env.env_id).status == EnvStatus.running
+    return h, env.env_id
+
+
+def _on_disk(h: Harness, env_id: str, manifest: Any) -> None:
+    """Rewrite the env's primary ``.kubecoder/config.yaml`` — the edit a dev makes in their pod,
+    which restart is the way to apply."""
+    _write_manifest(h.meta.env_dir(env_id) / "work" / "DesignAssistant", manifest)
+
+
+def _refuse_admission(h: Harness, *, after: int) -> None:
+    """Make ``check_admission`` raise from its ``after``-th call onward (0 = the first).
+
+    ``after=1`` is the #428 race in isolation: restart's own pre-check passes, and ``start``'s
+    re-check — the one that runs with the pod already gone — is what refuses."""
+    calls = {"n": 0}
+    real = h.service._capacity.check_admission
+
+    def gated(**kwargs: Any) -> None:
+        n = calls["n"]
+        calls["n"] += 1
+        if n >= after:
+            raise ProblemException(409, ProblemType.admission_blocked, "node srvk8s4 is at its "
+                                                                      "environment limit")
+        real(**kwargs)
+
+    h.service._capacity.check_admission = gated  # type: ignore[method-assign]
+
+
+def test_restart_stops_then_starts_a_running_env(tmp_path: Path) -> None:
+    # R1 steps 4-5: the existing stop→start composite (never a raw pod delete), answering the
+    # pre-bring-up `starting` snapshot exactly as /start does.
+    h, env_id = _running_env(tmp_path)
+
+    result = h.service.restart(env_id)
+
+    assert ("pod", env_id) in h.core.deleted
+    assert env_id in h.core.pods_named  # the bring-up ran inline and recreated it
+    assert h.meta.read(env_id).op == EnvOp.start
+    # The snapshot `start` hands back, taken before the async recompose — restart's 202 body.
+    assert result.env_id == env_id
+
+
+def test_restart_applies_an_edited_config(tmp_path: Path) -> None:
+    # The whole point of the verb: the pod that comes back is composed from the file as it is on
+    # disk NOW, not from whatever the running pod was composed from.
+    h, env_id = _running_env(tmp_path)
+    _on_disk(h, env_id, {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000,
+                                                              "type": "http"}]})
+
+    h.service.restart(env_id)
+
+    ports = h.core.services_named[env_id]["spec"]["ports"]
+    assert any(p["port"] == 5000 for p in ports)
+
+
+def test_restart_refuses_a_stopped_env(tmp_path: Path) -> None:
+    # R1 step 1: running envs only. A stopped env has no pod to recreate — Start is its verb.
+    h, env_id = _stopped_env(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == ProblemType.conflict
+    assert ("pod", env_id) not in h.core.deleted
+
+
+def test_restart_refuses_an_unknown_env(tmp_path: Path) -> None:
+    h = _harness(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart("ghost-abcdef")
+
+    assert exc.value.problem.status == 404
+
+
+def test_restart_refuses_an_invalid_config_with_the_composition_error(tmp_path: Path) -> None:
+    # R12's dev-recovery story, and the reason the validation is hoisted ahead of the stop: the
+    # refusal names the fault and the OLD POD IS STILL THERE to fix it from.
+    h, env_id = _running_env(tmp_path)
+    _on_disk(h, env_id, "cwd: DesignAssistant\nports: [{name: web, port: not-a-number}]\n")
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == ProblemType.validation_error
+    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    assert "port" in exc.value.problem.detail
+    assert ("pod", env_id) not in h.core.deleted
+    assert h.meta.read(env_id).op == EnvOp.create  # untouched — no lifecycle op ran
+
+
+def test_restart_refuses_a_deleted_config_rather_than_degrading(tmp_path: Path) -> None:
+    # The deleted-under-a-running-env case does NOT fall back to D060's default manifest: doing so
+    # would silently strip a running env's repos, services and tools. Only bring-up degrades.
+    h, env_id = _running_env(tmp_path)
+    (h.meta.env_dir(env_id) / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml").unlink()
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 422
+    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    # The detail is operator prose, never the controller's absolute on-disk path.
+    assert str(h.meta.env_dir(env_id)) not in exc.value.problem.detail
+    assert ("pod", env_id) not in h.core.deleted
+
+
+def test_restart_refuses_an_unreadable_catalog_with_503(tmp_path: Path) -> None:
+    # The catalog fault is an UPSTREAM failure, not unprocessable input — a 422 would send the dev
+    # to fix a file that is fine. The pod survives this refusal too.
+    h, env_id = _running_env(tmp_path)
+    h.core.secrets.pop(CATALOG_SECRET_NAME)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 503
+    assert exc.value.problem.type == ProblemType.secret_catalog_unavailable
+    assert "config.yaml" not in exc.value.problem.title
+    assert ("pod", env_id) not in h.core.deleted
+
+
+def test_restart_pre_checks_admission_before_the_stop(tmp_path: Path) -> None:
+    # R1 step 3 / card #428. `start` has always re-checked admission, but it ran AFTER the
+    # tear-down, so a refusal left the env with no pod. Hoisting the same check ahead of the stop
+    # is the fix: refused, and the pod is untouched.
+    h, env_id = _running_env(tmp_path)
+    for i in range(2):  # fill srvk8s4 to its cap of 2 with OTHER running envs
+        other = f"pvginkel-y{i}-bbbbbb"
+        h.meta.write(new_metadata(other, REPO, EnvOp.create))
+        h.cache.set_pod(other, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == ProblemType.admission_blocked
+    assert ("pod", env_id) not in h.core.deleted
+
+
+def test_a_start_refused_after_the_stop_is_recorded_as_an_error(tmp_path: Path) -> None:
+    # #428's residual race, which the pre-check narrows but cannot close: admission is taken
+    # between restart's own check and `start`'s. The pod is gone by then, so the failure is
+    # RECORDED under a bring-up op — `derive_status` reads a recorded error only under one, so an
+    # error left under `op=stop` would be invisible and the env would read a silent `stopped`.
+    h, env_id = _running_env(tmp_path)
+    _refuse_admission(h, after=1)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 409  # the caller learns the restart did not happen
+    assert ("pod", env_id) in h.core.deleted
+    assert h.meta.read(env_id).op == EnvOp.start
+    recorded = _recorded(h, env_id)
+    assert recorded is not None
+    assert "could not be restarted" in recorded.title
+    assert "environment limit" in recorded.detail  # the refusal's own cause rides the prose
+    h.cache.set_pod(env_id, None)  # the watch catches up with the pod the stop removed
+    assert h.store.get(env_id).status == EnvStatus.error  # NOT a silent `stopped`
+
+
+def test_a_refused_restart_leaves_the_issue_list_alone(tmp_path: Path) -> None:
+    # A refusal mutates NOTHING — the issue list included. `start` clears the list at its entry
+    # point, so a restart that reached `start` would drop whatever the env was carrying; every
+    # refusal above lands before it.
+    h, env_id = _running_env(tmp_path)
+    h.meta.append_issue(env_id, WARN)
+    h.core.secrets.pop(CATALOG_SECRET_NAME)
+
+    with pytest.raises(ProblemException):
+        h.service.restart(env_id)
+
+    assert h.meta.read(env_id).issues == [WARN]
+
+
 # --- reset (slice 030, CT-06/07/08/09) -------------------------------------------------
 
 

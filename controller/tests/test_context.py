@@ -187,8 +187,6 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
     k8s = K8sClient(settings.namespace, core, None)
     production = build_context(settings, config, k8s)
     assert _stamp(production.env_service._composer) == settings.deployment_id
-    # ONE composer serves both the create and the sync path, so a /sync candidate carries it too.
-    assert production.sync_service._composer is production.env_service._composer
 
     test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     assert _stamp(test_root.env_service._composer) == settings.deployment_id

@@ -32,7 +32,6 @@ from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService, open_response_stream
 from .storage import StorageManager
 from .store import EnvironmentStore
-from .sync_service import SyncService
 from .tunnel import TunnelService
 from .tunnel_reservations import (
     ReclaimSidecarClient,
@@ -85,7 +84,6 @@ class ControllerContext:
     session_service: SessionService | None = None
     project_service: ProjectService | None = None
     project_worker_http_client: httpx.AsyncClient | None = None
-    sync_service: SyncService | None = None
     rename_service: RenameService | None = None
     emitter: EventEmitter | None = None
     executor: Executor | None = None
@@ -182,19 +180,6 @@ def build_context(
         events=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
-    )
-
-    # 006 — the sync flow (ff pull in place + restart-needed delta detection + mode gate).
-    sync_service = SyncService(
-        config=config,
-        store=store,
-        storage=storage,
-        composer=composer,
-        git=git,
-        k8s=k8s,
-        env_service=env_service,
-        metadata_store=metadata_store,
-        catalog_secret_name=settings.catalog_secret_name,
     )
 
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
@@ -325,7 +310,6 @@ def build_context(
         session_service=session_service,
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
-        sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,
         executor=executor,

@@ -52,15 +52,14 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionStartRequest,
     StatusSnapshot,
-    SyncRequest,
-    SyncResult,
     TunnelStatus,
 )
 
 from .auth import (
     SELF_ACTION_READ,
     SELF_ACTION_RENAME,
-    SELF_ACTION_SYNC,
+    SELF_ACTION_RESTART,
+    SELF_ACTION_STOP,
     make_self_action_guard,
 )
 from .config import profile_memory_limit
@@ -72,11 +71,6 @@ from .errors import (
 )
 from .podcomposer import CatalogUnavailable, SecretCatalog
 from .repos import GithubUnavailable
-
-# A module-level singleton default so a truly body-less ``POST .../sync`` resolves to a
-# safe-sync without a 422 — FastAPI treats a single Pydantic body param as required unless it
-# carries a default *value* (B008 forbids constructing it inline in the signature).
-_DEFAULT_SYNC_REQUEST = SyncRequest()
 
 logger = logging.getLogger(__name__)
 
@@ -178,11 +172,12 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     # Surface ① resolves a bearer to a principal and authorizes per route (D102): the operator token
     # is unrestricted; a per-env self-action token is authorized only on its own env's whitelisted
-    # self-action. Every guarded route is operator-only EXCEPT sync, which declares the sync
-    # self-action; the guard reads {env_id} from request.path_params (None on env-less routes).
+    # self-action. Every guarded route is operator-only except the four the whitelist names; the
+    # guard reads {env_id} from request.path_params (None on env-less routes).
     guard = make_self_action_guard(context)
     operator_only = [Depends(guard(None))]
-    sync_auth = [Depends(guard(SELF_ACTION_SYNC))]
+    restart_auth = [Depends(guard(SELF_ACTION_RESTART))]
+    stop_auth = [Depends(guard(SELF_ACTION_STOP))]
     rename_auth = [Depends(guard(SELF_ACTION_RENAME))]
     read_auth = [Depends(guard(SELF_ACTION_READ))]
 
@@ -231,7 +226,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         response.headers["Location"] = f"/environments/{env.env_id}"
         return env
 
-    @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=operator_only)
+    @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=stop_auth)
     async def stop_environment(env_id: str, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.stop, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
@@ -271,12 +266,17 @@ def create_app(context: ControllerContext) -> FastAPI:
         # 202 (like create/delete). The blocking validation + submit run off the loop.
         return await anyio.to_thread.run_sync(context.env_service.reset, env_id)
 
-    @app.post("/environments/{env_id}/sync", response_model=SyncResult, dependencies=sync_auth)
-    async def sync_environment(
-        env_id: str, body: SyncRequest = _DEFAULT_SYNC_REQUEST
-    ) -> SyncResult:
-        # The whole orchestration is blocking (git + disk + k8s), so it runs off the loop.
-        return await anyio.to_thread.run_sync(context.sync_service.sync, env_id, body.mode)
+    @app.post(
+        "/environments/{env_id}/restart",
+        response_model=Environment,
+        status_code=202,
+        dependencies=restart_auth,
+    )
+    async def restart_environment(env_id: str) -> Environment:
+        # Request-less: there is nothing to choose. Always 202 — restart validates, then always
+        # schedules a bring-up, so it never has stop's already-there 200 to answer. The validation +
+        # the stop are blocking (disk + k8s), so the whole thing runs off the loop.
+        return await anyio.to_thread.run_sync(context.env_service.restart, env_id)
 
     @app.post(
         "/environments/{env_id}/repos/cleanup",

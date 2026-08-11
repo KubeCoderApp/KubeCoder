@@ -74,9 +74,8 @@ def is_platform_env_name(name: str) -> bool:
     """Whether `name` is an env-var name the platform owns, which an author may not declare.
 
     Exported publicly so that every layer needing the rule shares ONE definition instead of a
-    hardcoded copy — the manifest `env` validator below, the controller's profile-level `env`
-    guard, and the sync restart fingerprint that must tell the merged user env apart from the
-    platform env. Exact-case, because environment-variable names are case-sensitive: `home` is
+    hardcoded copy — the manifest `env` validator below and the controller's profile-level `env`
+    guard. Exact-case, because environment-variable names are case-sensitive: `home` is
     not `HOME` and is accepted.
     """
     return name in PLATFORM_ENV_NAMES or name.startswith(PLATFORM_ENV_PREFIX)
@@ -169,8 +168,7 @@ class ExtraRepo(ManifestBase):
     # Cloned into /work/<path>. OPTIONAL to author: an omitted `path` is derived from `url` by
     # git-clone convention in `_default_path` below, which runs BEFORE field validation — so on
     # the parsed model `path` is always a resolved `str`, never None, and every consumer (clone
-    # destination, sync results, repoDirs, shared mounts, the restart fingerprint) sees the
-    # effective path with no change.
+    # destination, repoDirs, shared mounts) sees the effective path with no change.
     path: str
     ref: str | None = None
     # mount from the shared clone pool instead of a per-env checkout; single word -> no alias

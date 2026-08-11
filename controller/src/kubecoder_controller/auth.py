@@ -14,10 +14,10 @@ Surface ① resolves a presented bearer to a **principal** and authorizes per ro
   authorization rests on the full-token match.
 
 A **default-deny self-action guard** then authorizes an env-scoped principal **only** on a
-whitelisted self-action route (``sync``, ``rename`` and ``read``) and **only** when the route's
-``{env_id}`` is the principal's own env. Everything else → ``403 forbidden``; absent/garbage/unknown
-→ ``401 unauthenticated``. The whitelist is data so each new self-action (e.g. ``rename``, slice
-052; ``read``, slice 089) is one added entry, never a guard rewrite.
+whitelisted self-action route (``restart``, ``stop``, ``rename`` and ``read``) and **only** when the
+route's ``{env_id}`` is the principal's own env. Everything else → ``403 forbidden``;
+absent/garbage/unknown → ``401 unauthenticated``. The whitelist is data so each new self-action is
+one added entry, never a guard rewrite.
 """
 
 from __future__ import annotations
@@ -47,14 +47,20 @@ SELF_ACTION_TOKEN_KEY = "selfActionToken"
 # control-token read in the controller goes through ``read_control_token`` below.
 CONTROL_TOKEN_KEY = "controlToken"
 
-# The self-actions surface ① ships. Express the whitelist as data so each new self-action is a
-# single added entry — the route declares its self-action and the guard authorizes an env principal
-# only on a member of this set for its own env (default-deny). ``rename`` joins ``sync`` (052);
-# ``read`` — the env self-read of ``GET /environments/{env_id}`` — joins them (089).
-SELF_ACTION_SYNC = "sync"
+# The self-actions surface ① ships — the in-pod verb set, ruled once (slice 152). Express the
+# whitelist as data so each new self-action is a single added entry: the route declares its
+# self-action and the guard authorizes an env principal only on a member of this set for its own env
+# (default-deny). ``restart`` is the pod-recreating verb an in-pod dev needs to apply a config fix
+# from inside their own environment; ``stop`` joins it so a dev can shut their env down without
+# leaving it. ``reset`` is deliberately NOT a member — it refuses any env that is not ``stopped``,
+# and a stopped env has no pod to call from.
+SELF_ACTION_RESTART = "restart"
+SELF_ACTION_STOP = "stop"
 SELF_ACTION_RENAME = "rename"
 SELF_ACTION_READ = "read"
-WHITELIST_SELF_ACTIONS = frozenset({SELF_ACTION_SYNC, SELF_ACTION_RENAME, SELF_ACTION_READ})
+WHITELIST_SELF_ACTIONS = frozenset(
+    {SELF_ACTION_RESTART, SELF_ACTION_STOP, SELF_ACTION_RENAME, SELF_ACTION_READ}
+)
 
 # The documented env-id charset: ``<slug>-<6hex>`` is lowercase-alnum + ``-`` only (naming.py — the
 # slug is built from ``_NON_LABEL = [^a-z0-9]+``). The guard validates a parsed token prefix against
@@ -140,7 +146,7 @@ def make_self_action_guard(
     context: ControllerContext,
 ) -> Callable[[str | None], Callable[..., None]]:
     """Build the per-route guard factory closed over ``context``. Call it with a route's self-action
-    (``"sync"``) or ``None`` (operator-only) to get that route's FastAPI dependency."""
+    (``"restart"``) or ``None`` (operator-only) to get that route's FastAPI dependency."""
 
     def guard(self_action: str | None) -> Callable[..., None]:
         def dependency(

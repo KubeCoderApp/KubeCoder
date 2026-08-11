@@ -29,9 +29,6 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionStartRequest,
     SessionView,
-    SyncMode,
-    SyncRequest,
-    SyncResult,
     TunnelStatus,
 )
 
@@ -141,6 +138,14 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/reset")
         return Environment.model_validate(resp.json())
 
+    async def restart_environment(self, env_id: str) -> Environment:
+        """Apply the env's on-disk config by recreating its pod — a bodyless POST answering the
+        pre-bring-up snapshot, like the other lifecycle verbs. A refused restart (422 invalid
+        config, 503 catalog, 409 not-running / admission) raises ``ControllerError``, which the
+        generic refusal renderer prints with its title and detail."""
+        resp = await self._request("POST", f"/environments/{env_id}/restart")
+        return Environment.model_validate(resp.json())
+
     async def rename_environment(self, env_id: str, name: str) -> Environment:
         """Set / change / clear an env's display name (BT-06). The empty string is sent verbatim
         for a clear — the controller trims and treats whitespace-only as a clear. Returns the
@@ -160,14 +165,6 @@ class ControllerClient:
             raise
         return Environment.model_validate(resp.json())
 
-    async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
-        """Reconcile the env to its on-disk manifest. The ``mode`` is always sent
-        explicitly in the body. Like the session methods, a non-2xx raises a
-        ``ControllerError`` (the bot branches on the problem ``type`` slug — a
-        ``409 restart-required`` is NOT swallowed here)."""
-        body = SyncRequest(mode=mode).model_dump(by_alias=True)
-        resp = await self._request("POST", f"/environments/{env_id}/sync", json=body)
-        return SyncResult.model_validate(resp.json())
 
     async def cleanup_repo(self, env_id: str) -> Environment:
         """Remove **all** of the env's dead-weight repo copies (EP-01). The action is env-level and

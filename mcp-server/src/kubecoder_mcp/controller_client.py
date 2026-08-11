@@ -36,9 +36,6 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionStartRequest,
     StatusSnapshot,
-    SyncMode,
-    SyncRequest,
-    SyncResult,
 )
 
 # The default buffered client's timeout. Mirrors the bot's CONTROLLER_TIMEOUT_SECONDS: fine for the
@@ -190,13 +187,12 @@ class ControllerClient:
             raise
         return Environment.model_validate(resp.json())
 
-    async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
-        """Reconcile the env to its on-disk manifest. The ``mode`` is always sent explicitly. A
-        non-2xx raises a ``ControllerError`` (a ``409 restart-required`` is NOT swallowed — the
-        caller branches on the problem ``type`` slug)."""
-        body = SyncRequest(mode=mode).model_dump(by_alias=True)
-        resp = await self._request("POST", f"/environments/{env_id}/sync", json=body)
-        return SyncResult.model_validate(resp.json())
+    async def restart_environment(self, env_id: str) -> Environment:
+        """Apply the env's on-disk config by recreating its pod — a bodyless POST answering the
+        pre-bring-up snapshot. A refusal (422 invalid config, 503 catalog, 409 not-running /
+        admission) raises a ``ControllerError``, which the tool layer renders title + detail."""
+        resp = await self._request("POST", f"/environments/{env_id}/restart")
+        return Environment.model_validate(resp.json())
 
     async def cleanup_repo(self, env_id: str) -> Environment:
         """Delete ALL the dead-weight repo copies the env currently reports — a bodyless bulk POST

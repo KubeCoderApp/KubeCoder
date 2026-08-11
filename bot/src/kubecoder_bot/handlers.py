@@ -52,7 +52,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ProblemType, SessionView, SyncMode, TunnelState
+from kubecoder_contracts import SessionView, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -633,7 +633,7 @@ async def _do_rename(
         context.chat_data.pop(_RENAME_MSG, None)
         return ConversationHandler.END
     if typed:
-        # Send → track → consume, in that order (the _sync_restart shape): the consume is a
+        # Send → track → consume, in that order: the consume is a
         # Telegram round-trip, and while the prompt is still the tracked message a surface-②
         # event landing inside it would edit the prompt back into a live env card on top of the
         # consumed line — leaving two live cards, the stale one carrying the « Back that
@@ -729,12 +729,10 @@ async def _dispatch_callback(
     elif verb == render.CB_SESSION_CLEAR_OK:
         token, _, idx_str = arg.partition(":")
         await _session_op(context, chat_id, message_id, token, idx_str, controller.clear_session)
-    elif verb == render.CB_SYNC:
-        await _sync(context, chat_id, message_id, arg)
-    elif verb == render.CB_SYNC_RESTART:
-        await _sync_restart(context, chat_id, message_id, arg)
-    elif verb == render.CB_SYNC_ONLY:
-        await _sync_only(context, chat_id, message_id, arg)
+    elif verb == render.CB_RESTART:  # confirm only — GET to label, no lifecycle call
+        await _confirm(context, chat_id, message_id, arg, render.restart_confirm)
+    elif verb == render.CB_RESTART_OK:
+        await _lifecycle(context, chat_id, message_id, arg, controller.restart_environment)
     elif verb == render.CB_CLEANUP:  # arg is the env_id (inline, single-arg verb)
         await _cleanup_repos(context, chat_id, message_id, arg)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
@@ -777,10 +775,10 @@ async def _show_env(
 async def _confirm(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, render_fn
 ) -> None:
-    """Render a lifecycle confirm dialog (stop/kill/delete/reset) in place. The confirm body holds
-    the env's display label, so the handler GETs the env first to resolve it and passes the label
-    into the (pure) render function (A2). A GET failure raises ``ControllerError``, which the outer
-    ``on_callback`` renders inline via ``_refuse`` — no confirm is shown."""
+    """Render a lifecycle confirm dialog (stop/kill/delete/reset/restart) in place. The confirm
+    body holds the env's display label, so the handler GETs the env first to resolve it and passes
+    the label into the (pure) render function (A2). A GET failure raises ``ControllerError``, which
+    the outer ``on_callback`` renders inline via ``_refuse`` — no confirm is shown."""
     env = await _controller(context).get_environment(env_id)
     confirm = render_fn(env_id, render.display_label(env))
     await send_or_edit(context.bot, chat_id, confirm, message_id)
@@ -1037,104 +1035,6 @@ async def _session_op(
             await send_or_edit(context.bot, chat_id, detail, message_id)
             return
     await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
-
-
-# --- sync -------------------------------------------------------------------------------
-
-
-async def _sync(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
-) -> None:
-    """Tap Sync → fire a safe-sync. On a clean 200, render the result sub-view in place. On a
-    ``409 restart-required`` (branch on the problem TYPE slug, never the 409 status), render
-    the three-option needs-restart dialog in place. Every other refusal (the not-running 409
-    conflict, 404, 422, 5xx) is re-raised so ``on_callback``'s outer ``_refuse`` renders it
-    inline (R6, D-Q3). The local catch is required so ``restart-required`` does NOT reach the
-    generic ``_refuse``.
-
-    The env is GETted **before** ``sync_environment`` (GET-before-sync, M2): the needs-restart
-    dialog — reached only via the ``restart-required`` exception *from* the sync — must already
-    carry the display label, so both the clean-200 result view and the dialog are labelled from
-    the same GET. A GET failure raises before any sync fires, so it refuses with no side effect."""
-    controller = _controller(context)
-    label = render.display_label(await controller.get_environment(env_id))
-    try:
-        result = await controller.sync_environment(env_id, SyncMode.safe_sync)
-    except ControllerError as exc:
-        if exc.problem.type != ProblemType.restart_required:
-            raise
-        reason = (exc.problem.model_extra or {}).get("restartReason", "")
-        await send_or_edit(
-            context.bot, chat_id, render.sync_restart_dialog(env_id, label, reason), message_id
-        )
-        return
-    await send_or_edit(
-        context.bot, chat_id, render.sync_result_view(env_id, label, result), message_id
-    )
-
-
-async def _sync_restart(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
-) -> None:
-    """Sync + restart → full-sync (which restarts the pod), then GET the env, following the op →
-    GET → render flow; the existing lifecycle events (stopping/starting → running) land the detail.
-
-    The two messages are ordered so the live card is the bottom-most one (D173). The refreshed env
-    card is **re-sent below** the tapped dialog and becomes the tracked message, so every later
-    surface-② edit — and its own ``« Back`` — acts on the bottom-most message; the dialog is then
-    **consumed into** the per-repo outcomes report, so a no-clobber skip is visible (BT-05) and its
-    three now-answered buttons are gone. The report is button-less by construction, so it can never
-    re-track. Exactly one env card exists: the dialog becomes the report, not a second card. This
-    is a **button** flow, so there is no placeholder.
-
-    **The send → track → consume order is load-bearing, not stylistic.** This flow restarts the pod
-    at the full-sync, so ``stopping`` / ``starting`` / ``ready`` events are *guaranteed* to be in
-    flight, and the ``/callbacks`` sink dispatches them with ``background.add_task`` onto this same
-    loop — they interleave with every ``await`` here. ``EventRenderer._render_event`` edits whatever
-    ``messages_for`` returns, so while the dialog is still tracked an event edits *it*. Consuming
-    first would leave a window (the card's whole ``sendMessage`` round-trip) in which such an event
-    lands on the dialog **after** the report: it would overwrite the report with a full env card,
-    yielding two live cards — the upper one untracked but still carrying a ``« Back`` that
-    re-captures the tracking, i.e. the exact bug this task closes — and losing BT-05's outcomes
-    entirely. Sending and tracking the card first makes the consume the guaranteed last write to
-    the dialog, which is what makes the race genuinely self-correcting: an event absorbed while the
-    card send is in flight is simply overwritten by the report, and the transient is a status the
-    operator was about to see anyway.
-
-    A ``ControllerError`` here propagates to the outer ``_refuse`` (a genuine refusal)."""
-    controller = _controller(context)
-    result = await controller.sync_environment(env_id, SyncMode.full_sync)
-    env = await controller.get_environment(env_id)
-    card_id = await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-    )
-    _state(context).track_message(env_id, chat_id, card_id)
-    # Only now is the dialog safe to retire — see the docstring. The outcomes report's label comes
-    # from the single existing post-full-sync GET above; no new GET is added here (M2), so the
-    # exact sync_environment→get_environment call sequence holds.
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.sync_outcomes_report(env_id, render.display_label(env), result),
-        message_id,
-    )
-
-
-async def _sync_only(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
-) -> None:
-    """Sync only (no restart) → partial-sync. Render the result sub-view in place; the result
-    carries the ``restart_reason``, so the view shows the 'left unapplied' line. The env is GETted
-    first to resolve the result view's display label (M2); a GET failure refuses with no sync
-    fired. A ``ControllerError`` from the sync propagates to the outer ``_refuse``."""
-    controller = _controller(context)
-    label = render.display_label(await controller.get_environment(env_id))
-    result = await controller.sync_environment(env_id, SyncMode.partial_sync)
-    await send_or_edit(
-        context.bot, chat_id, render.sync_result_view(env_id, label, result), message_id
-    )
 
 
 # --- the issues notification's one control (D165) ---------------------------------------

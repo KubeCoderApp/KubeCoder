@@ -105,13 +105,6 @@ from .session import (
     StatusSnapshot,
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
-from .sync import (
-    RepoSyncOutcome,
-    RepoSyncResult,
-    SyncMode,
-    SyncRequest,
-    SyncResult,
-)
 from .worker_api import (
     ClaudeCodeStatus,
     ReadyStep,
@@ -232,12 +225,6 @@ __all__ = [
     "SetupStatus",
     "SetupStep",
     "SetupStepStatus",
-    # sync
-    "RepoSyncOutcome",
-    "RepoSyncResult",
-    "SyncMode",
-    "SyncRequest",
-    "SyncResult",
     # worker_api
     "ClaudeCodeStatus",
     "ReadyStep",

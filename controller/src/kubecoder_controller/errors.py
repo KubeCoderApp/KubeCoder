@@ -19,6 +19,41 @@ from kubecoder_contracts import Problem, ProblemType
 
 PROBLEM_CONTENT_TYPE = "application/problem+json"
 
+# How much of a failure's own text an operator-facing message carries. The cause is embedded
+# *ahead of* the instruction that follows it ("Start it once the cause is cleared"), so no
+# exception may push that instruction out of view: long enough for a sentence, short enough to stay
+# one.
+CAUSE_CAP = 160
+
+
+def cause_text(exc: BaseException) -> str:
+    """The failure as **one short, readable line** for an operator-facing message.
+
+    The recorded detail becomes the env's ``status_reason`` and the body of the bot's error card,
+    and the instruction the operator must act on sits *behind* this text — so it has to stay one
+    readable sentence's worth, whatever was raised.
+
+    A :class:`ProblemException` already is one: it stringifies to its title (*"node srvk8s4 is at
+    its environment limit"*). A ``kubernetes`` ``ApiException`` — what a failed pod delete raises —
+    is **not**: its ``__str__`` is a transport dump (``(500)`` / ``Reason: …`` / ``HTTP response
+    headers: HTTPHeaderDict({…})`` / ``HTTP response body: {…}`` — ``kubernetes/client/rest.py``),
+    and merely collapsing its newlines would put a wall of HTTP headers in front of the actionable
+    half of the error card. It is therefore reduced to the two parts that identify the failure —
+    **status and reason** — and everything else is collapsed to one line. Both are then capped at
+    :data:`CAUSE_CAP`."""
+    # The kubernetes client is otherwise confined to ``k8s.py``, which imports this exception type
+    # at its use sites the same way.
+    from kubernetes.client.rest import ApiException
+
+    if isinstance(exc, ApiException):
+        reason = " ".join(str(exc.reason).split()) if exc.reason else ""
+        text = f"the Kubernetes API answered {exc.status} {reason}".strip()
+    else:
+        text = " ".join(str(exc).split())
+    if len(text) > CAUSE_CAP:
+        text = text[:CAUSE_CAP].rstrip() + "…"
+    return text
+
 
 class ProblemException(Exception):
     """Raise to return a problem+json response with the given status + slug."""

@@ -279,14 +279,13 @@ def _recovery_mode_detail(refusal: str) -> str:
 
     The refusal — the YAML parse error, pydantic's per-field messages, a composition refusal or the
     catalog fault — is what names the offending key, so it belongs on the entry the operator reads
-    (VS Code and the bot render the channel) rather than in the controller's log alone. Only a
-    **full** sync applies the fixed file: the running pod is the floor, so restoring the manifest
-    moves the composition fingerprint and a safe-sync refuses with `409 restart-required`."""
+    (VS Code and the bot render the channel) rather than in the controller's log alone. Only a pod
+    recreate applies the fixed file: the running pod is the floor."""
     return (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
         "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {refusal}. Fix .kubecoder/config.yaml, then sync the environment with a restart "
-        "(or start it again) to return to normal mode."
+        f"tools: {refusal}. Fix .kubecoder/config.yaml, then restart the environment (or stop and "
+        "start it again) to return to normal mode."
     )
 
 

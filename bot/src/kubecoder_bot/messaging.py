@@ -18,7 +18,7 @@ bar-carrying message must never be passed back here as ``message_id``; the typed
 fresh-send their result below the placeholder instead (D173).
 
 The returned message id is what lets a flow track a fresh-sent result card (the typed rename's
-env card, the sync-with-restart's re-sent card) so later surface-② events edit it in place.
+env card) so later surface-② events edit it in place.
 """
 
 from __future__ import annotations

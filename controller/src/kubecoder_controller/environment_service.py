@@ -15,6 +15,9 @@ drives convergence to ``running`` and the event reconciler emits the terminal ev
   (D045), so a kept (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid.
 - **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
   and derives ``stopped``.
+- **restart** — the way an on-disk config edit is applied: validate the fresh manifest and compose
+  a candidate, pre-check admission, then ``stop`` → ``start``. Every refusal lands before any
+  mutation, so a faulty config is reported while the old pod is still running.
 - **reset** — clear the env folder down to ``metadata.json`` then re-run the same bring-up under
   the same env-id (stopped envs only, reuses ``EnvOp.start``). Only that identity and the shared
   ZFS home survive; the wiped checkout is re-cloned and the manifest's folders come back empty.
@@ -56,18 +59,21 @@ from .auth import make_self_action_token, read_control_token, read_self_action_t
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .env_gate import EnvGate, JobKind, SafePoint
-from .errors import ProblemException
+from .errors import ProblemException, cause_text
 from .gitclient import GitClient, github_repo_url, repo_slug
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
+    ManifestNotFound,
     ensure_manifest,
     manifest_path,
+    read_manifest,
     repo_checkout_dir,
     repo_dir_name,
 )
 from .metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 from .podcomposer import (
+    CATALOG_UNAVAILABLE_TITLE,
     CatalogUnavailable,
     ComposedEnv,
     PodComposer,
@@ -238,6 +244,150 @@ class EnvironmentService:
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
         self._executor.submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
         return starting
+
+    # --- restart -----------------------------------------------------------------------
+
+    def restart(self, env_id: str) -> Environment:
+        """Apply the env's on-disk config by recreating its pod — **validate first, then**
+        ``stop()`` → ``start()``. Running envs only (``409`` otherwise). Answers the pre-bring-up
+        ``starting`` snapshot, like ``start``.
+
+        The step order *is* the contract, and every refusal lands **before any mutation** so the old
+        pod, its repos, its Services and its issue list survive one: the dev's whole recovery loop
+        is edit → restart → read the composition error off a still-running pod → fix → restart.
+
+        1. running, or ``409``;
+        2. re-read ``.kubecoder/config.yaml`` fresh off disk and compose the candidate — ``422``
+           with the full composition error for an invalid *or absent* file, ``503`` for an
+           unreadable secret catalog. An absent file refuses rather than falling back to D060's
+           default: degrading here would drop a running env's repos, services and tools, and the
+           bring-up path is the one that degrades;
+        3. node admission, the check ``start`` runs — hoisted **ahead of** the stop, which is the
+           whole of #428's fix (``start``'s own re-check used to be the first thing that could
+           refuse, by which point the pod was already gone);
+        4. ``stop()`` → ``start()``, the existing composite (D154: never a raw pod delete). The
+           residual race is ``start``'s own re-check refusing after the pod is gone; that is
+           recorded, never left as an ``op=stop`` strand deriving a silent ``stopped``.
+        """
+        env = self._store.get(env_id)
+        if env is None:
+            raise self._not_found(env_id)
+        if env.status != EnvStatus.running:
+            raise self._conflict(env_id, "environment is not running")
+        self._compose_candidate(env_id, env.repo)
+        self._capacity.check_admission(exclude_env_id=env_id)
+        self.stop(env_id)
+        try:
+            return self.start(env_id)
+        except Exception as exc:
+            cause = cause_text(exc)
+            logger.warning(
+                "env %s: restart removed the pod but the start was refused (%s); recording the "
+                "error — the env must read `error`, never a silent `stopped`",
+                env_id,
+                cause,
+            )
+            self._record_start_refused(env_id, cause)
+            raise
+
+    def _compose_candidate(self, env_id: str, repo: str) -> None:
+        """Restart's validation seam: re-read the on-disk manifest and compose a candidate purely to
+        find out whether it *can* be composed. The result is thrown away — bring-up composes the pod
+        it actually applies — so the tokens handed in are throwaways rather than the env's real ones
+        (a Secret read this seam has no other use for), and the display name is passed only to keep
+        the candidate honest."""
+        work_root = self._storage.work_dir(env_id)
+        primary = repo_checkout_dir(work_root, repo)
+        try:
+            manifest = read_manifest(manifest_path(primary))
+        except ManifestNotFound as exc:
+            # No ``detail=str(exc)``, unlike the invalid arm: ManifestNotFound's message is the
+            # controller's absolute on-disk path, which means nothing to the dev reading it from
+            # inside their pod.
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is missing",
+                detail=(
+                    "the environment is running, but .kubecoder/config.yaml is no longer "
+                    "present in the primary repo checkout; restore it and restart again"
+                ),
+            ) from exc
+        except ManifestInvalid as exc:
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is invalid",
+                detail=str(exc),
+            ) from exc
+        if manifest.cwd is None:
+            manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
+        meta = self._meta.read(env_id)
+        try:
+            self._composer.compose(
+                env_id,
+                repo,
+                manifest,
+                secrets.token_urlsafe(CONTROL_TOKEN_BYTES),
+                secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES),
+                meta.name if meta else None,
+                catalog_names=self._composer.catalog_names(),
+            )
+        except ManifestInvalid as exc:
+            # compose()'s own refusals — a tool name shadowing a reserved container, a Service port
+            # name colliding only after the tcp/udp split — are the half of the fault class the read
+            # above cannot see.
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is invalid",
+                detail=str(exc),
+            ) from exc
+        except CatalogUnavailable as exc:
+            # 503, NOT 422: an unreadable catalog Secret (or one missing a controller-enumerated
+            # key) is an UPSTREAM DEPENDENCY failure — ESO has not materialised it — not
+            # unprocessable input, and it hits every env's next restart alike.
+            raise ProblemException(
+                503,
+                ProblemType.secret_catalog_unavailable,
+                CATALOG_UNAVAILABLE_TITLE,
+                detail=str(exc),
+            ) from exc
+
+    def _record_start_refused(self, env_id: str, cause: str) -> None:
+        """The env's pod is **gone** and it could not be started again — most plausibly the
+        admission 409, raced in between this restart's own pre-check and ``start``'s.
+
+        ``op=start`` is the honest marker *and* the load-bearing one: ``derive_status`` consults the
+        recorded error only under a bring-up op (``status.py``), so an error left under ``op=stop``
+        would be invisible and the env would read as a plain, silent ``stopped`` — a running env
+        taken down and left down, indistinguishable from an operator ``/stop``. The pair is written
+        under the store's per-env lock so no concurrent mutator can land between them and re-open
+        that hole. It deliberately does **not** go through ``start()``, which clears the error."""
+        try:
+            with self._meta.locked(env_id):
+                self._meta.set_op(env_id, EnvOp.start)
+                self._meta.append_issue(
+                    env_id,
+                    EnvIssue(
+                        severity=IssueSeverity.error,
+                        title="the environment could not be restarted",
+                        detail=(
+                            "the environment was being restarted to apply its configuration: its "
+                            f"pod was removed, but it could not be started again — {cause}. The "
+                            "environment is down and will not come back on its own; Start it once "
+                            "the cause is cleared."
+                        ),
+                        time=datetime.now(UTC),
+                    ),
+                )
+        except KeyError:  # the folder raced away under a delete — nothing left to record on
+            logger.warning(
+                "env %s: the env folder is gone; the failed restart has nothing to record on",
+                env_id,
+            )
+            return
+        self._events.reconcile(env_id)
 
     # --- reset -------------------------------------------------------------------------
 
@@ -644,8 +794,7 @@ class EnvironmentService:
         adds no second metadata write.
 
         It cannot erase what the internal callers record: the upgrade roll's stop → kill escalation
-        and the full-sync restart both record their own failures **after** the op returns
-        (``upgrade_roll._tear_down``, ``sync_service``)."""
+        and :meth:`restart` both record their own failures **after** the op returns."""
         if not meta.has_error:
             return
         try:

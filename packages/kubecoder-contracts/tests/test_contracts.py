@@ -66,8 +66,6 @@ from kubecoder_contracts import (
     ProjectManifest,
     ProjectView,
     RenameEnvironmentRequest,
-    RepoSyncOutcome,
-    RepoSyncResult,
     ResultEvent,
     RuntimeState,
     SambaCapability,
@@ -87,9 +85,6 @@ from kubecoder_contracts import (
     SetupStepStatus,
     StatusSnapshot,
     Storage,
-    SyncMode,
-    SyncRequest,
-    SyncResult,
     ToolchainSelector,
     TunnelState,
     TunnelStatus,
@@ -2871,88 +2866,6 @@ def test_clear_tool_arg_schema_is_empty_closed_object() -> None:
     assert schema == {"type": "object", "properties": {}, "additionalProperties": False}
 
 
-# --- sync (slice 006) ------------------------------------------------------------------
-
-
-def test_sync_result_serialises_camel_case() -> None:
-    result = SyncResult(
-        mode=SyncMode.full_sync,
-        repos=[
-            RepoSyncResult(path="Lib", outcome=RepoSyncOutcome.cloned),
-        ],
-        restart_reason="the exposed ports and the tool sidecars changed",
-        restart_performed=True,
-    )
-    wire = result.model_dump(by_alias=True)
-    assert wire["mode"] == "full-sync"
-    assert wire["restartReason"] == "the exposed ports and the tool sidecars changed"
-    assert wire["restartPerformed"] is True
-    assert wire["repos"][0] == {"path": "Lib", "outcome": "cloned"}
-
-
-def test_restart_reason_is_free_prose_the_contract_does_not_close() -> None:
-    # Slice 064 (R4): what crosses the wire is ONE human-readable reason, not a machine-readable
-    # field-class list. The contract closes no vocabulary here on purpose — the restart-fingerprint
-    # members stay controller-internal — so a consumer renders the string and parses nothing.
-    result = SyncResult(
-        mode=SyncMode.safe_sync,
-        restart_reason="the exposed ports and the secret mappings changed",
-    )
-    wire = result.model_dump(by_alias=True)
-    assert wire["restartReason"] == "the exposed ports and the secret mappings changed"
-    parsed = SyncResult.model_validate(wire)
-    assert parsed.restart_reason == "the exposed ports and the secret mappings changed"
-
-
-def test_restart_reason_means_detected_not_left_unapplied() -> None:
-    # A full-sync APPLIED the restart and still reports why one was needed: the field is the
-    # detection, and 'left unapplied' is the caller's own routing off `restartPerformed`.
-    result = SyncResult(
-        mode=SyncMode.full_sync,
-        restart_reason="the profile changed",
-        restart_performed=True,
-    )
-    parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
-    assert parsed.restart_reason == "the profile changed"
-    assert parsed.restart_performed is True
-
-
-def test_restart_reason_absent_means_nothing_was_detected() -> None:
-    # Nothing detected → null, and a body omitting the key entirely parses the same way: the
-    # "no restart needed" reading is the field's ABSENCE, which is also what a 409 body without it
-    # means to a client telling a restart-required refusal from an env-not-running one.
-    assert SyncResult(mode=SyncMode.safe_sync).restart_reason is None
-    parsed = SyncResult.model_validate({"mode": "safe-sync", "repos": []})
-    assert parsed.restart_reason is None
-    assert parsed.model_dump(by_alias=True)["restartReason"] is None
-
-
-def test_sync_result_round_trips_from_camel_case() -> None:
-    result = SyncResult(mode=SyncMode.partial_sync)
-    parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
-    assert parsed == result
-    assert parsed.repos == []
-    assert parsed.restart_reason is None
-    assert parsed.restart_performed is False
-
-
-def test_sync_request_defaults_to_safe_sync() -> None:
-    assert SyncRequest().mode == SyncMode.safe_sync
-    assert SyncRequest.model_validate({}).mode == SyncMode.safe_sync
-    assert SyncRequest.model_validate({"mode": "full-sync"}).mode == SyncMode.full_sync
-
-
-def test_repo_sync_result_rejects_removed_outcome_value() -> None:
-    # the pruned enum carries only `cloned`; a removed member (e.g. `pulled`) now fails
-    # validation, proving the clean break — the member was removed, not merely unemitted.
-    with pytest.raises(ValidationError):
-        RepoSyncResult.model_validate({"path": "Lib", "outcome": "pulled"})
-
-
-def test_problem_type_has_restart_required_slug() -> None:
-    assert ProblemType.restart_required == "restart-required"
-
-
 # --- the secret catalog problem type (slice 099) ---------------------------------------
 
 
@@ -2968,7 +2881,7 @@ def test_problem_type_secret_catalog_unavailable_wire_value() -> None:
 def test_problem_secret_catalog_unavailable_round_trips_as_problem_body() -> None:
     # The type reaches the wire through a plain RFC 9457 body; `Problem.type` is `str`, so the
     # enum serializes to its slug and parses back unchanged. One type serves both the create
-    # path's recorded error and the sync path's 503 (Q10 consequence 4).
+    # path's recorded error and the restart path's 503 (Q10 consequence 4).
     problem = Problem(
         type=ProblemType.secret_catalog_unavailable,
         title="placeholder — the operator-facing wording is the controller's",
@@ -2992,7 +2905,6 @@ def test_problem_type_closure_is_additive() -> None:
         "admission-blocked",
         "conflict",
         "name-conflict",
-        "restart-required",
         "worker-unreachable",
         "github-unreachable",
         "secret-catalog-unavailable",
@@ -3280,7 +3192,7 @@ def test_extra_repo_underivable_url_without_path_is_a_validation_error(url: str)
 
 def test_manifest_underivable_url_error_carries_the_entry_index() -> None:
     # CT-05: raising inside ExtraRepo lands on the existing read_manifest -> ManifestInvalid
-    # plumbing (422 on sync, default-manifest degrade on create) with the offending entry's
+    # plumbing (422 on restart, default-manifest degrade on create) with the offending entry's
     # index in `loc` for free.
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate(
@@ -3441,7 +3353,7 @@ def test_manifest_rejects_duplicate_repo_path_derived_vs_trailing_slash() -> Non
 
 def test_manifest_keeps_repo_path_verbatim_past_the_dedup() -> None:
     # R2: the dedup compares normalized; it never rewrites what is STORED. `path` keeps its authored
-    # spelling for the clone destination, sync results, repoDirs, shared mounts and the fingerprint.
+    # spelling for the clone destination, repoDirs and shared mounts.
     manifest = Manifest.model_validate(
         {
             "repos": [

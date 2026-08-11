@@ -33,7 +33,7 @@ EXPECTED_ENV_TOOLS = sorted(
         "start_environment",
         "reset_environment",
         "rename_environment",
-        "sync_environment",
+        "restart_environment",
         "cleanup_repo",
     ]
 )
@@ -158,40 +158,21 @@ def test_rename_sends_name_body() -> None:
     assert result.structuredContent["name"] == "My Env"
 
 
-def test_sync_defaults_to_safe_sync_and_threads_mode() -> None:
+def test_restart_is_a_single_arg_bodyless_tool_returning_the_environment() -> None:
+    # Slice 152: the tool has `env` and nothing else — there is no mode left to choose — and it
+    # posts the bodyless route, returning the Environment like every other lifecycle tool.
     seen: dict = {}
     context = make_context(
-        _recorder(
-            httpx.Response(
-                200,
-                json={
-                    "mode": "safe-sync",
-                    "repos": [],
-                    "restartReason": None,
-                    "restartPerformed": False,
-                },
-            ),
-            seen,
-        )
+        _recorder(httpx.Response(202, json=env_json("e-1", "starting")), seen)
     )
 
-    result = call_tool(context, "sync_environment", {"env": "e-1"})
+    result = call_tool(context, "restart_environment", {"env": "e-1"})
 
     assert result.isError is False
-    assert seen["path"] == "/environments/e-1/sync"
-    assert json.loads(seen["body"]) == {"mode": "safe-sync"}
-
-
-def test_sync_declares_the_restart_reason_as_prose_in_its_output_schema() -> None:
-    # Slice 064 (R4): the return annotation IS the declared output schema, so a client reads
-    # `restartReason` as structured output. Pin that it is a nullable STRING and that no
-    # machine-readable field-class list survives beside it — an agent must not be handed a
-    # vocabulary to branch on where the contract now promises prose.
-    context = make_context(_recorder(httpx.Response(200), {}))
-    schema = _tool_output_schema(context, "sync_environment")
-    reason = schema["properties"]["restartReason"]
-    assert set(schema["properties"]) == {"mode", "repos", "restartReason", "restartPerformed"}
-    assert {"type": "string"} in reason["anyOf"] and {"type": "null"} in reason["anyOf"]
+    assert seen["path"] == "/environments/e-1/restart"
+    assert not seen["body"]
+    assert result.structuredContent["envId"] == "e-1"
+    assert set(_tool_input_schema(context, "restart_environment")["properties"]) == {"env"}
 
 
 def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:

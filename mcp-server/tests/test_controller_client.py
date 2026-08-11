@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from kubecoder_contracts import EnvStatus, SyncMode
+from kubecoder_contracts import EnvStatus
 from kubecoder_mcp.controller_client import ControllerError
 
 from .conftest import env_json, make_client
@@ -139,42 +139,40 @@ def test_delete_other_error_raises() -> None:
         assert exc.status == 409
 
 
-def test_sync_posts_mode_and_parses_result() -> None:
+def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None:
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["body"] = request.content
-        return httpx.Response(
-            200,
-            json={"mode": "full-sync", "repos": [], "restartReason": "the profile changed",
-                  "restartPerformed": True},
-        )
+        return httpx.Response(202, json=env_json("e-1", "starting"))
 
-    result = asyncio.run(make_client(handler).sync_environment("e-1", SyncMode.full_sync))
-    assert seen["url"] == "http://controller:8080/environments/e-1/sync"
-    assert b'"mode":"full-sync"' in seen["body"]
-    assert result.restart_performed is True
-    # The reason means DETECTED, not unapplied: a full-sync performed the restart and still says
-    # what needed one, so an MCP client reading the structured result learns why its env bounced.
-    assert result.restart_reason == "the profile changed"
+    result = asyncio.run(make_client(handler).restart_environment("e-1"))
+    assert seen["url"] == "http://controller:8080/environments/e-1/restart"
+    assert not seen["body"]
+    assert result.env_id == "e-1"
 
 
-def test_sync_restart_required_raises() -> None:
+def test_restart_refusal_carries_the_composition_error_to_the_caller() -> None:
+    # R9/R12 at the north surface: the whole value of validate-before-stop is that the refusal
+    # names the fault, so the 422 must reach the tool layer as a ControllerError carrying the
+    # problem's title AND detail — never be flattened into a bare status.
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
-            409,
-            json={"type": "restart-required", "title": "restart needed", "status": 409,
-                  "restartReason": "the exposed ports changed"},
+            422,
+            json={"type": "validation-error", "status": 422,
+                  "title": ".kubecoder/config.yaml is invalid",
+                  "detail": "ports.0.port: input should be a valid integer"},
             headers={"content-type": "application/problem+json"},
         )
 
     try:
-        asyncio.run(make_client(handler).sync_environment("e-1", SyncMode.safe_sync))
+        asyncio.run(make_client(handler).restart_environment("e-1"))
         raise AssertionError("expected ControllerError")
     except ControllerError as exc:
-        assert exc.status == 409
-        assert exc.problem.type == "restart-required"
+        assert exc.status == 422
+        assert exc.problem.title == ".kubecoder/config.yaml is invalid"
+        assert "ports.0.port" in exc.problem.detail
 
 
 def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:

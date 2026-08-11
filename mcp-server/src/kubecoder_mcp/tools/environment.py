@@ -1,6 +1,7 @@
 """Environment MCP tools (CT-05) — "everything the Telegram bot includes".
 
-list / get / create / delete / stop / kill / start / reset / rename / sync / repos-cleanup, each an
+list / get / create / delete / stop / kill / start / reset / rename / restart / repos-cleanup,
+each an
 MCP tool over the **existing** surface-① environment endpoints (no new controller/worker surface).
 Every tool carries the explicit ``env`` identifier the ① route needs (CT-20 — there is no implicit
 "current env"); arg/return shapes reuse the ``kubecoder_contracts`` models verbatim (CT-21). Reach
@@ -14,7 +15,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from kubecoder_contracts import Environment, EnvStatus, SyncMode, SyncResult
+from kubecoder_contracts import Environment, EnvStatus
 
 from ..context import AdapterContext
 from .errors import call_controller
@@ -92,19 +93,12 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         return await call_controller(controller.rename_environment(env, name))
 
     @mcp.tool()
-    async def sync_environment(
-        env: Env,
-        mode: Annotated[
-            SyncMode,
-            Field(description="safe-sync (default; refuses if a restart is needed), partial-sync "
-                              "(reconcile, never restart), or full-sync (reconcile + restart)."),
-        ] = SyncMode.safe_sync,
-    ) -> SyncResult:
-        """Reconcile an environment to its current on-disk manifest. In `safe-sync` a change that
-        needs a pod restart is refused with a `restart-required` tool error — re-run with
-        `full-sync` to apply it. On a result, `restartReason` states in prose why a restart is
-        needed (null when none is), whether or not this sync performed it (`restartPerformed`)."""
-        return await call_controller(controller.sync_environment(env, mode))
+    async def restart_environment(env: Env) -> Environment:
+        """Apply a running environment's current on-disk `.kubecoder/config.yaml` by recreating its
+        pod. The controller validates the config first, so a faulty one is refused — with the full
+        composition error — while the old pod keeps running. Refused on an environment that is not
+        running."""
+        return await call_controller(controller.restart_environment(env))
 
     @mcp.tool()
     async def cleanup_repo(env: Env) -> Environment:

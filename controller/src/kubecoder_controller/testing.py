@@ -393,8 +393,8 @@ class FakeCoreV1:
         # Opt-in lingering-delete mode (default 0 = today's instant delete, every existing test
         # untouched). When > 0, delete_namespaced_pod leaves the same-named pod present + marks
         # it Terminating; it survives this many read polls, during which create_namespaced_pod
-        # raises the "object is being deleted" 409 — modelling the real grace-period race the
-        # full-sync restart hits (slice 006 LV-01, #67).
+        # raises the "object is being deleted" 409 — modelling the real grace-period race a
+        # restart hits (slice 006 LV-01, #67).
         self._linger_delete_polls = linger_delete_polls
         self._terminating: dict[str, int] = {}  # pod name → remaining read polls before it clears
 
@@ -833,7 +833,6 @@ def make_context(
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService, open_response_stream
     from kubecoder_controller.storage import StorageManager
-    from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
     from kubecoder_controller.tunnel_reservations import (
         TunnelReservationLoop,
@@ -912,17 +911,6 @@ def make_context(
         events=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
-    )
-    sync_service = SyncService(
-        config=config,
-        store=store,
-        storage=storage,
-        composer=composer,
-        git=git_client,
-        k8s=k8s,
-        env_service=env_service,
-        metadata_store=metadata_store,
-        catalog_secret_name=settings.catalog_secret_name,
     )
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
@@ -1032,7 +1020,6 @@ def make_context(
         session_service=session_service,
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
-        sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,
         executor=executor,

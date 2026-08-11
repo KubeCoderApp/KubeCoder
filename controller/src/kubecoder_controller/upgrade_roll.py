@@ -16,9 +16,9 @@ run once at boot, after the watch has warmed the cache — restarts every env wh
 carries a different id. A **missing** stamp counts as stale (a pod composed before the slice, or by
 a controller that had no id), so the first deploy after the slice rolls everything once.
 
-**The roll goes through the normal ``stop`` → ``start`` op path** — the same pod-recreate the
-full-sync restart already uses (``sync_service.py``), never a raw pod delete. That is not a
-convenience, it is D154's pod-delete rule (``lifecycle/recovery.md``, "The pod deletes"), which
+**The roll goes through the normal ``stop`` → ``start`` op path** — the same pod-recreate
+``EnvironmentService.restart`` uses, never a raw pod delete. That is not a convenience, it is
+D154's pod-delete rule (``lifecycle/recovery.md``, "The pod deletes"), which
 names this slice: ``stop()`` records ``op=stop`` **before** it deletes the pod, and ``set_op`` is
 the pod-alive marker's one clearer — so by the time the pod goes away the env holds no evidence, and
 the departure detector reads a rolled pod as a **commanded** departure rather than an eviction.
@@ -85,6 +85,7 @@ from typing import TYPE_CHECKING
 
 from kubecoder_contracts import EnvIssue, IssueSeverity
 
+from .errors import cause_text
 from .events import EventReconciler
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
 from .metadata import (
@@ -130,43 +131,6 @@ class _Outcome(StrEnum):
     # Gate 5: the record is the poison-record repair's stand-in (slice 063). Like the gate-3 stale
     # skip this leaves a stale worker running, so it never shares a bucket with the benign skips.
     quarantined = "record-corrupt"
-
-
-# How much of the failure's own text an operator-facing message carries. The cause is embedded
-# *ahead of* the instruction that follows it ("Kill the environment and then Start it"), so no
-# exception may push that instruction out of view: long enough for a sentence, short enough to stay
-# one.
-CAUSE_CAP = 160
-
-
-def _cause(exc: BaseException) -> str:
-    """The failure as **one short, readable line** for an operator-facing message.
-
-    The recorded detail becomes the env's ``status_reason`` and the body of the bot's error card,
-    and the instruction the operator must act on sits *behind* this text — so it has to stay one
-    readable sentence's worth, whatever was raised.
-
-    A ``ProblemException`` already is one: it stringifies to its title (*"node srvk8s4 is at its
-    environment limit"*). A ``kubernetes`` ``ApiException`` — what ``stop()`` / ``kill()`` raise out
-    of a failed pod delete, i.e. the case this function exists to serve — is **not**: its
-    ``__str__`` is a transport dump (``(500)`` / ``Reason: …`` / ``HTTP response headers:
-    HTTPHeaderDict({…})`` / ``HTTP response body: {…}`` — ``kubernetes/client/rest.py``), and merely
-    collapsing its newlines would put a wall of HTTP headers in front of the actionable half of the
-    error card. It is therefore reduced to the two parts that identify the failure — **status and
-    reason** — and everything else is collapsed to one line. Both are then capped at
-    :data:`CAUSE_CAP`."""
-    # The kubernetes client is otherwise confined to ``k8s.py``, which imports this exception type
-    # at its use sites the same way.
-    from kubernetes.client.rest import ApiException
-
-    if isinstance(exc, ApiException):
-        reason = " ".join(str(exc.reason).split()) if exc.reason else ""
-        text = f"the Kubernetes API answered {exc.status} {reason}".strip()
-    else:
-        text = " ".join(str(exc).split())
-    if len(text) > CAUSE_CAP:
-        text = text[:CAUSE_CAP].rstrip() + "…"
-    return text
 
 
 def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
@@ -318,7 +282,7 @@ class UpgradeRollService:
     ``architecture/wiring.md``.
 
     It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
-    executor, and that bring-up rides the pod's termination grace exactly as the full-sync restart
+    executor, and that bring-up rides the pod's termination grace exactly as ``/restart``
     does (``create_pod``'s being-deleted 409 → ``wait_for_pod_gone`` → recreate). The pass does not
     wait for the envs to come back."""
 
@@ -517,8 +481,8 @@ class UpgradeRollService:
         return _Outcome.stale_job_in_flight
 
     def _restart(self, env_id: str, stamp: str | None) -> _Outcome:
-        """``stop()`` → ``start()``: the same pod-recreate path the full-sync restart already uses.
-        NOT a raw pod delete, and not a second restart primitive (CT-08)."""
+        """``stop()`` → ``start()``: the same pod-recreate path ``EnvironmentService.restart``
+        uses. NOT a raw pod delete (CT-08)."""
         logger.info(
             "env %s: rolling for a new deployment — its pod was composed by %s, this controller is "
             "%s",
@@ -536,7 +500,7 @@ class UpgradeRollService:
             # end-state as below, through the existing path.
             self._env_service.start(env_id)
         except Exception as exc:  # noqa: BLE001 — a refused restart is RECORDED, never swallowed
-            cause = _cause(exc)
+            cause = cause_text(exc)
             logger.warning(
                 "env %s: the upgrade roll removed the pod but the restart was refused (%s); "
                 "recording the error — the env must read `error`, never a silent `stopped`",
@@ -567,12 +531,12 @@ class UpgradeRollService:
                 "env %s: the upgrade roll's graceful pod delete failed (%s); escalating to the "
                 "force-Kill path",
                 env_id,
-                _cause(exc),
+                cause_text(exc),
             )
         try:
             self._env_service.kill(env_id)
         except Exception as exc:  # noqa: BLE001 — the pod may still be alive and stale → RECORD it
-            cause = _cause(exc)
+            cause = cause_text(exc)
             logger.exception(
                 "env %s: the upgrade roll's force-Kill escalation also failed; the pod may still "
                 "be running the old worker — recording the error",

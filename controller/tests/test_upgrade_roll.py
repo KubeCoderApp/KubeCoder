@@ -32,14 +32,12 @@ from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.env_gate import JobKind
-from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.errors import CAUSE_CAP, ProblemException, cause_text
 from kubecoder_controller.live import live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE
 from kubecoder_controller.testing import pod_key
 from kubecoder_controller.upgrade_roll import (
-    CAUSE_CAP,
-    _cause,
     _undeletable_pod_error,
     _unrecorded_state,
 )
@@ -848,9 +846,9 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
 
 def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: Any) -> Any:
     """A delete that REACHES the API server — the object is mutated as the server would have — and
-    only *then* fails the client (a late 500; the shape ``_cause`` exists to render). The watch has
-    since put the mutated pod in the cache, lifted through the real ``live_pod_from_obj``, so the
-    cached pod is exactly what the watch would have made it.
+    only *then* fails the client (a late 500; the shape ``cause_text`` exists to render). The watch
+    has since put the mutated pod in the cache, lifted through the real ``live_pod_from_obj``, so
+    the cached pod is exactly what the watch would have made it.
 
     ``patch`` is the metadata/status the server set: a ``deletion_timestamp`` (→ **terminating**),
     or a ``Failed`` phase (→ a **corpse**). Both are pods the roll's deletes "did not remove", and
@@ -1163,16 +1161,17 @@ def test_cause_names_a_k8s_failure_caps_every_type_and_leaves_a_problem_alone() 
     # which the recorded start-refused message relies on.
     exc = _dumping_api_exception()
     assert "HTTP response headers" in str(exc)  # what the k8s client really raises…
-    assert _cause(exc) == "the Kubernetes API answered 500 Internal Server Error"  # …and what shows
+    # …and what shows
+    assert cause_text(exc) == "the Kubernetes API answered 500 Internal Server Error"
 
-    capped = _cause(RuntimeError("boom. " * 200))
+    capped = cause_text(RuntimeError("boom. " * 200))
     assert len(capped) <= CAUSE_CAP + 1  # the cap, plus the ellipsis that says it was cut
     assert capped.endswith("…")
 
     problem = ProblemException(
         409, ProblemType.admission_blocked, "node srvk8s4 is at its environment limit"
     )
-    assert _cause(problem) == "node srvk8s4 is at its environment limit"
+    assert cause_text(problem) == "node srvk8s4 is at its environment limit"
 
 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------

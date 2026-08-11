@@ -878,10 +878,7 @@ def _zero_memory_request(container: dict[str, Any]) -> None:
     ``requests.memory: "0"`` itself: limits still cap per-container usage, but the scheduler-facing
     request is 0 — a deliberate overcommit (``docs/lifecycle/admission.md``).
 
-    **Memory only.** No other resource key ever gains a request: the dev container's
-    ``restart_fingerprint._normalized_resources`` member compares every NON-memory key in *both*
-    ``limits`` and ``requests``, so injecting (say) a cpu request would churn a false
-    ``restart_required`` delta on every running env at the first sync after a deploy.
+    **Memory only.** No other resource key ever gains a request.
 
     An **explicit** ``requests.memory`` — the author's deliberate choice, including an explicit
     ``"0"`` — always wins and is never overwritten. A container with no memory limit (or no
@@ -2143,11 +2140,7 @@ class PodComposer:
         (they point into ``/etc/kubecoder``, which tool sidecars do not mount) and
         ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction — baked into the pod spec, it can
         never learn a rename; the live name is the worker-maintained /run/kubecoder/env-name
-        file, which the sidecar mounts read-only via the parity stack (slice 119); the var's
-        absence is also what keeps a rename fingerprint-neutral). The block IS fingerprinted —
-        only the parity ``HOME`` is excluded (``restart_fingerprint.HOME_ENV_VAR``) — and that is
-        the migration mechanism: a running pod whose spec lacks the block trips a ``tools`` delta,
-        and the restart it asks for installs it."""
+        file, which the sidecar mounts read-only via the parity stack (slice 119))."""
         control_secret = naming.control_secret_name(env_id)
         block: list[dict[str, Any]] = [
             {"name": "HOME", "value": self._config.storage.home_path},
@@ -2401,8 +2394,8 @@ def _catalog_tools(
     call sites — sidecar, overlay dirs, Service ports, volumes, activation map, instruction section,
     annotation member — and four of those sites index the
     resolved ``{use: ToolchainConfig}`` map from a loop over the entries. Drop a name from the map
-    while a loop still yields it and the result is a raw ``KeyError``, which ``sync_service`` does
-    not map: an unhandled 500. Filtering the entry list itself is what makes those two halves
+    while a loop still yields it and the result is a raw ``KeyError``, which no route maps: an
+    unhandled 500. Filtering the entry list itself is what makes those two halves
     incapable of disagreeing — every walk below is derived from this one, so a dropped selector is
     invisible to all of them at once.
 

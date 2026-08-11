@@ -25,9 +25,7 @@ LABEL_FRONT_SERVICE = "kubecoder.local/front-service"
 # wire contract) carrying the composing controller's own deployment id verbatim — opaque, compared
 # never parsed. Stamped on EVERY env pod (the id is never empty — `config._resolve_deployment_id`)
 # and read back off the running pod by the boot roll, which restarts every env whose stamp differs
-# from the controller's own (a missing stamp — every pre-slice pod — reads as stale). Deliberately
-# NOT a restart-fingerprint member: after a deploy every running pod carries the previous id, and
-# treating that as a manifest-shaped delta would 409 every safe-sync until the env is rolled.
+# from the controller's own (a missing stamp — every pre-slice pod — reads as stale).
 #
 # It lives here, not next to the composer's two other controller-internal annotations, because both
 # the writer (``podcomposer``) and the reader (``live``) need it, and ``live`` must not import

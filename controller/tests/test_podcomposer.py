@@ -49,11 +49,6 @@ from kubecoder_controller.podcomposer import (
     validate_primary_repo_path,
     validate_shared_repos,
 )
-from kubecoder_controller.restart_fingerprint import (
-    compute_restart_reason,
-    fingerprint,
-    fingerprint_from_composed,
-)
 from kubecoder_controller.worker_client import CONTROL_PORT as DIALED_CONTROL_PORT
 
 from .conftest import (
@@ -2702,7 +2697,7 @@ def test_toolchain_dns1123_unsafe_overlay_rejected() -> None:
 
 def test_toolchain_annotation_uses_effective_name() -> None:
     # TS-POD-11 (CT-04): the composed pod's TOOL_SIDECARS_ANNOTATION lists the toolchain's effective
-    # name (use) alongside any inline tool names, so the restart fingerprint classifies it.
+    # name (use) alongside any inline tool names.
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
     )
@@ -3399,26 +3394,6 @@ def test_no_samba_when_absent() -> None:
     assert "samba-config" not in vol_names
 
 
-def test_samba_env_fingerprint_stable() -> None:
-    # RE-01: a samba env reports no restart delta against itself, so it does not sit in a permanent
-    # restart-required loop. A controller-emitted sidecar carries no tool annotation, so samba lands
-    # in the `services` member (unported: its Service entry is named plainly, not `{name}-{port}`) —
-    # asserted DIRECTLY, because `fingerprint_from_composed` delegates straight back to
-    # `fingerprint(composed.pod, composed.service)` and the two sides here are therefore one
-    # derivation run twice. The comparison alone passes just as well with samba dropped from the
-    # member outright; only the membership assertion can fail on that.
-    composed = _compose_samba()
-    running = fingerprint(
-        composed.pod,
-        composed.service,
-        catalog_secret_name=CATALOG_SECRET_NAME,
-        dev_container_name="dev",
-    )
-    assert dict(running.services)["samba"] == ()
-    candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET_NAME)
-    assert compute_restart_reason(running, candidate) is None
-
-
 # --- slice 140: the image builder (R1-R4, R16, R32) --------------------------------------
 #
 # The two-key switch: the chart block says the deployment CAN build, the manifest key says this
@@ -3629,70 +3604,35 @@ def test_image_builder_tool_name_accepted_when_the_env_did_not_opt_in() -> None:
     }
 
 
-def _builder_fingerprint(composed):
-    return fingerprint(
-        composed.pod,
-        composed.service,
-        catalog_secret_name=CATALOG_SECRET_NAME,
-        dev_container_name="dev",
-    )
-
-
-def test_image_builder_env_fingerprint_stable_and_lands_in_services() -> None:
-    # R32: the builder is a controller-emitted, unannotated sidecar, so its PRESENCE lands in the
-    # `services` member (name + ports only; it has no ports) — asserted directly, since the two
-    # sides of a self-comparison are one derivation run twice. No permanent restart loop.
-    composed = _compose_builder()
-    running = _builder_fingerprint(composed)
-    assert dict(running.services)[IMAGE_BUILDER_CONTAINER_NAME] == ()
-    candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET_NAME)
-    assert compute_restart_reason(running, candidate) is None
-
-
-def test_image_builder_chart_supplied_content_fingerprints() -> None:
-    # R32, settled as "add a member": `services` compares name and ports only, so without a member
-    # of its own a chart-side change to the builder would reach only environments that happened to
-    # restart for another reason — and R12's whole premise is that a flag change is chart-side.
-    # ALL THREE of the block's chart-supplied keys are read once at container start (the memory
-    # limit as much as the flags: raising it because builds OOM-kill must reach running envs), so
-    # each reports a restart, in the closed vocabulary.
-    running = _builder_fingerprint(_compose_builder())
-    bumped = copy.deepcopy(_builder_config_dict())
-    bumped["kaniko"]["image"] = "registry:5000/kaniko:next"
-    reflagged = copy.deepcopy(_builder_config_dict())
-    reflagged["kaniko"]["executorFlags"] = ["--cleanup"]
-    resized = copy.deepcopy(_builder_config_dict())
-    resized["kaniko"]["resources"] = {"limits": {"memory": "8Gi"}}
-    for config_dict in (bumped, reflagged, resized):
-        candidate = fingerprint_from_composed(
-            _compose_manifest(_BUILDER_MANIFEST, config_dict=config_dict),
-            catalog_secret_name=CATALOG_SECRET_NAME,
-        )
-        assert compute_restart_reason(running, candidate) == "the image builder changed"
-
-
-def test_toggling_the_opt_in_restarts() -> None:
-    # The other half of R32: the manifest key is a membership change in `services` AND populates the
-    # new member, so an environment that opts in (or out) restarts.
-    running = _builder_fingerprint(
-        _compose_manifest(SAMPLE_MANIFEST, config_dict=_builder_config_dict())
-    )
-    candidate = fingerprint_from_composed(
-        _compose_builder(), catalog_secret_name=CATALOG_SECRET_NAME
-    )
-    assert compute_restart_reason(running, candidate) is not None
-    assert running.image_builder is None
-
-
-def test_a_tool_named_kaniko_does_not_populate_the_image_builder_member() -> None:
+def test_a_tool_named_kaniko_is_not_an_image_builder() -> None:
     # The classification guard: 'kaniko' is only a reserved container name where the builder is
-    # composed, so an env that did not opt in may carry a TOOL of that name. Reading its image into
-    # the member would report an image-builder delta for an environment that has no builder.
+    # composed, so an env that did not opt in may carry a TOOL of that name — and that tool must
+    # not be mistaken for a builder, or the worker would advertise a socket nothing binds.
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "kaniko"}]},
         config_dict=_builder_config_dict(),
     )
-    assert _builder_fingerprint(composed).image_builder is None
+    assert json.loads(composed.config_map["data"]["env.json"]).get("imageBuilder") is not True
+    assert not any(v["name"].startswith("execsock-") for v in composed.pod["spec"]["volumes"])
+    assert IMAGE_BUILDER_SOCKET_ENV_VAR not in _dev_env_names(composed)
+
+
+@pytest.mark.parametrize(
+    ("compose", "why"),
+    [
+        (lambda: _compose_manifest(SAMPLE_MANIFEST), "the plain env"),
+        (_compose_samba, "the samba env"),
+        (_compose_builder, "the image-builder env"),
+    ],
+)
+def test_composition_is_deterministic(compose, why: str) -> None:
+    # Composition is a pure function of (config, manifest): the same inputs compose the same pod
+    # and the same Service, every time. Every restart recomposes from scratch, so a composer that
+    # varied run-to-run would recreate pods differing from the ones they replace for no reason —
+    # and would make every composed-shape assertion in this suite flaky rather than false.
+    first, second = compose(), compose()
+    assert first.pod == second.pod, why
+    assert first.service == second.service, why
 
 
 # --- slice 058: shared-repo overmount + annotation + admission guard (TS-05, D122) -------
@@ -3972,10 +3912,9 @@ def test_container_without_resources_is_emitted_untouched() -> None:
 
 
 def test_zeroing_is_memory_only() -> None:
-    # THE regression that protects every RUNNING env: the dev container's restart-fingerprint
-    # resources member compares every NON-memory key in both ``limits`` and ``requests``, so a
-    # composer-injected cpu request would churn a false `restart_required` delta on every env at the
-    # first sync after the deploy. A cpu limit with no cpu request must therefore stay request-less.
+    # The composer books memory at 0 and invents no other request: a cpu limit with no cpu request
+    # stays request-less, so the scheduler books what the deployment chose rather than what
+    # Kubernetes' limits→requests mirroring would.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
         "limits": {"memory": "8Gi", "cpu": "2"}

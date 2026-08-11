@@ -33,7 +33,6 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionState,
     SessionView,
-    SyncMode,
     TunnelState,
     TunnelStatus,
 )
@@ -187,15 +186,15 @@ def test_delete_environment_round_trip(tmp_path: Path) -> None:
     assert env is not None and env.status == EnvStatus.deleting
 
 
-def test_sync_environment_refusal_status_round_trip(tmp_path: Path) -> None:
-    # sync's clean 2xx requires a composed running pod (worker-independent but heavy); the
+def test_restart_environment_refusal_status_round_trip(tmp_path: Path) -> None:
+    # restart's clean 2xx requires a composed running pod (worker-independent but heavy); the
     # documented refusal is achievable and just as decisive for drift: a known env with no pod →
     # 409 conflict. A route/method rename would surface as 404/405 (or a synthesized `internal`
     # from the fallback), never this 409.
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
     try:
-        _drive(built, lambda c: c.sync_environment(ENV_ID, SyncMode.safe_sync))
+        _drive(built, lambda c: c.restart_environment(ENV_ID))
         raise AssertionError("expected ControllerError (409 conflict — env not running)")
     except ControllerError as exc:
         assert exc.status == 409

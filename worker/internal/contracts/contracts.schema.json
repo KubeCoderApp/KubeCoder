@@ -222,7 +222,6 @@
         "admission-blocked",
         "conflict",
         "name-conflict",
-        "restart-required",
         "worker-unreachable",
         "github-unreachable",
         "secret-catalog-unavailable",

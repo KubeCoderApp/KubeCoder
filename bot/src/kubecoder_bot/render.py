@@ -38,7 +38,6 @@ from kubecoder_contracts import (
     SessionView,
     SetupStatus,
     SetupStepStatus,
-    SyncResult,
     TunnelState,
     TunnelStatus,
 )
@@ -78,9 +77,8 @@ CB_SESSION_STOP = "sess"  # sess:<envtok>:<index> — ask to confirm stop (sessi
 CB_SESSION_STOP_OK = "sessok"  # sessok:<envtok>:<index> — confirmed stop
 CB_SESSION_CLEAR = "sesc"  # sesc:<envtok>:<index> — ask to confirm clear (session by stash index)
 CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envtok>:<index> — confirmed clear
-CB_SYNC = "sync"  # sync:<envId> — fire a safe-sync
-CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
-CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
+CB_RESTART = "rt"  # rt:<envId> — ask to confirm a restart (apply the on-disk config)
+CB_RESTART_OK = "rtok"  # rtok:<envId> — confirmed restart
 CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
 CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
 # The one control the issues notification carries (D165). Its action is the env-level BULK repo
@@ -381,9 +379,8 @@ def _port_links(env: Environment) -> list[str]:
     ``tcp``/``udp``/``tcp/udp``) prints as text.
 
     Bounded (R5): each line's label + url are clamped with :func:`_clamp_escaped` and the listed
-    links are capped at :data:`_PORT_LINKS_CAP` with a single '… and N more' tail — the same idiom
-    as ``_SYNC_REPO_CAP`` — so a manifest-rich env stays under Telegram's ~4096 (see the budget
-    block above)."""
+    links are capped at :data:`_PORT_LINKS_CAP` with a single '… and N more' tail — so a
+    manifest-rich env stays under Telegram's ~4096 (see the budget block above)."""
 
     def render(label: str, url: str | None, port: int) -> str:
         label = _clamp_escaped(label, _PORT_LABEL_BUDGET, keep_end=False)
@@ -509,8 +506,8 @@ _NOTIFICATION_BUDGET = 3900
 # The exposed-port links (R4) are the env-detail body's other unbounded contributor: the manifest
 # can expose arbitrarily many app + service ports, and each link's label/url are free strings off
 # the contract, so an uncapped section could push env_detail past Telegram's ~4096 (R5 / R-024).
-# Mirroring the _SYNC_REPO_CAP idiom, the section clamps each line's label + url with the same
-# _clamp_escaped helper and lists at most _PORT_LINKS_CAP ports, summarizing the rest as a single
+# The section clamps each line's label + url with the _clamp_escaped
+# helper and lists at most _PORT_LINKS_CAP ports, summarizing the rest as a single
 # "… and N more" tail. One shown line is at most:
 #     `• <a href="">` + `</a>` markup (17) + url (90) + label (30)                    = 137
 # so _PORT_LINKS_CAP (3) lines + the "… and N more" tail reserve ≈ 425 chars.
@@ -546,43 +543,6 @@ _NOTIFICATION_BUDGET = 3900
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
 _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
-
-# A per-path cap + a visible repo cap for the shared sync per-repo report (BT-04). Sync is
-# clone-only, so every listed repo is a `cloned` checkout; the contract bounds neither a repo's
-# `path` nor the repo count, so a pathological SyncResult could blow past Telegram's ~4096 limit.
-# We clamp the path with the same _clamp_escaped helper (keep-start, visible "…") and cap the
-# listed repos at _SYNC_REPO_CAP, summarizing the rest as "… and N more". Both the clamp and the
-# cap live in the shared _repo_outcome_lines helper so the partial-sync and full-sync views stay
-# byte-identical.
-#
-# Worst-case arithmetic — 15 `cloned` repos, each with a max-length path, plus the
-# "Synced {env_id}" header and the "Left unapplied …" line — must sum to < 4096 rendered chars.
-# The lines are `"\n".join(...)`-ed, so the joins add (#lines − 1) newline chars on top of the
-# per-line bodies; with exactly _SYNC_REPO_CAP shown there is no "… and N more" tail (that line
-# only appears beyond the cap, and is shorter than the full cloned line it would stand in for, so
-# all-15-listed is the conservative case):
-#   per cloned line = "• <b>" (5) + path (≤80) + "</b> — " (7) + "cloned" (6)
-#                                                              = 98 chars   (no trailing "\n")
-#   15 cloned lines = 15 × 98                                  = 1470
-#   header          = "<b>Synced</b> " (14) + esc(label)       = 398
-#                     The label is the env's display NAME when it has one (the env id, ≤ 63 by
-#                     RFC 1123, only otherwise), so the ceiling is a name: 64 raw chars
-#                     (rename_service.MAX_NAME_LENGTH) of any printable text, escaped unclamped.
-#                     html.escape's widest substitution is 6 chars (`'` → `&#x27;`), so
-#                     14 + 64 × 6 = 398.
-#   "Left unapplied — needs restart: " (32) + the restart reason (≤253)      = 285
-#                     The reason is the controller's class-level prose over a CLOSED vocabulary —
-#                     one phrase per restart-fingerprint member, never an interpolated manifest
-#                     value — so its maximum is the whole vocabulary joined (every member changed
-#                     at once), 253 chars today. That is what makes this line bounded without a
-#                     clamp; the guard measures it against the controller's own vocabulary rather
-#                     than a copy, so growing the vocabulary moves the number here, not silently.
-#   "\n" joins      = 17 lines − 1                             = 16
-#   total           = 1470 + 398 + 285 + 16 = 2169 < 4096  ✓
-#   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 398 + 15 = 1883.)
-# See test_render.py::test_sync_result_view_worst_case_* for the measured, non-vacuous guards.
-_SYNC_PATH_BUDGET = 80  # each repo's clamped path
-_SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 
 # A session title is free text lifted out of a Claude transcript and the contract bounds it at
 # nothing: Claude's own derivation truncates only its prompt-derived levels (at 200 units), so a
@@ -816,12 +776,13 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     rename = button("Rename", cb(CB_RENAME, eid))
     if env.status == EnvStatus.running:
         # Four rows (BT-01): nav (tunnel control + Sessions), destructive (Stop + Delete), then
-        # Sync + Rename, then the back control on its own bottom row (one lone row, allowed —
-        # Rename made the non-back control count odd).
+        # Restart + Rename, then the back control on its own bottom row (one lone row, allowed —
+        # Rename made the non-back control count odd). Restart is running-only — the controller
+        # refuses it on anything else — so it never appears on the stopped/error keyboards.
         return [
             [_tunnel_control(env), button("Sessions", cb(CB_SESSIONS, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [button("Sync", cb(CB_SYNC, eid)), rename],
+            [button("Restart", cb(CB_RESTART, eid)), rename],
             [_BACK],
         ]
     if env.status == EnvStatus.stopped:
@@ -1368,78 +1329,23 @@ def session_clear_confirm(env_id: str, index: str, name: str) -> RenderedMessage
     return RenderedMessage(text, buttons)
 
 
-# --- sync -------------------------------------------------------------------------------
+# --- restart ----------------------------------------------------------------------------
 
-def sync_restart_dialog(env_id: str, label: str, reason: str) -> RenderedMessage:
-    """The three-option needs-restart dialog (BT-02). States a restart is needed and what is
-    changing (the controller's own prose ``restartReason``, rendered as it arrives — the bot holds
-    no vocabulary of its own), with three buttons — sync + restart, sync only (no restart), abort.
-    Mirrors ``delete_confirm``'s two-step keyboard style; abort reuses ``cb(CB_ENV, env_id)`` (back
-    to the env detail). The ``label`` is the display name when set, else the env_id (BT-04);
-    ``env_id`` stays the callback key."""
+
+def restart_confirm(env_id: str, label: str) -> RenderedMessage:
+    """Confirm a restart before the env's pod is recreated. Restart is how an on-disk config edit
+    is applied, and the price is the pod: running sessions and tool-container state go with it, so
+    the copy names that consequence. The cancel routes back to the env detail
+    (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
     text = (
-        f"<b>Restart needed</b> for <b>{esc(label)}</b>\n"
-        f"These manifest changes need a pod restart to take effect — {esc(reason)}.\n\n"
-        "Choose how to sync:"
+        f"Restart <b>{esc(label)}</b>?\n"
+        "This applies the on-disk config by recreating the pod; running sessions are lost. "
+        "A config the controller refuses is reported without touching the running env."
     )
     buttons = [
-        [button("Sync + restart", cb(CB_SYNC_RESTART, env_id))],
-        [button("Sync only (no restart)", cb(CB_SYNC_ONLY, env_id))],
-        [button("« Back", cb(CB_ENV, env_id))],
+        [button("Yes, restart", cb(CB_RESTART_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
-
-
-def _repo_outcome_lines(result: SyncResult) -> list[str]:
-    """The per-repo outcome body lines shared by every sync presentation: one line per repo
-    (``path`` + ``cloned``, the only outcome — sync is clone-only, a present checkout is omitted
-    from the result), or a single 'nothing needed cloning' fallback when the result carries no
-    repos. The SINGLE rendering of this data — both the in-place sync-result sub-view and the
-    post-restart follow-up emit it, so the operator sees identical lines from a partial-sync and a
-    full-sync (no second presentation).
-
-    Bounded (BT-04): each ``path`` is clamped, and the listed repos are capped at
-    ``_SYNC_REPO_CAP`` with a '… and N more' tail beyond that — both clamp and cap live here so
-    the two callers stay byte-identical."""
-    if not result.repos:
-        return ["Nothing to clone — all repos already present."]
-    lines = []
-    shown = result.repos[:_SYNC_REPO_CAP]
-    for repo in shown:
-        path = _clamp_escaped(repo.path, _SYNC_PATH_BUDGET, keep_end=False)
-        lines.append(f"• <b>{path}</b> — {esc(repo.outcome.value)}")
-    remaining = len(result.repos) - len(shown)
-    if remaining > 0:
-        lines.append(f"… and {remaining} more")
-    return lines
-
-
-def sync_result_view(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
-    """The in-place sync-result sub-view (BT-04, BT-06). One line per cloned repo (its ``path``
-    + ``cloned``) and, when the result carries a ``restart_reason``, a 'left unapplied — needs
-    restart: …' line quoting it. The reason means *detected*, so 'left unapplied' is this view's
-    own reading of it: only the partial-sync path routes here (the full-sync report, which
-    performed the restart, does not). Carries a ``« Back → cb(CB_ENV, env_id)`` back control —
-    edited in place off the detail message, mirroring ``sessions_view``. The ``label`` heads the
-    view (display name when set, else the env_id, BT-04); ``env_id`` stays the back-control
-    callback key."""
-    lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
-    if result.restart_reason:
-        lines.append(f"Left unapplied — needs restart: {esc(result.restart_reason)}")
-    return RenderedMessage("\n".join(lines), [[button("« Back", cb(CB_ENV, env_id))]])
-
-
-def sync_outcomes_report(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
-    """The button-less per-repo outcomes report a sync-with-restart **consumes its tapped dialog
-    message into** (BT-05, D173): the dialog becomes the report in place, and the refreshed env
-    card is re-sent below it as the bottom-most, tracked message. It reuses
-    :func:`_repo_outcome_lines` so the operator sees the SAME per-repo lines a partial-sync
-    already produces. No navigation control — that is what makes it safe to consume a superseded
-    message into: a ``« Back`` → ``CB_ENV`` control would route to the env-detail handler and
-    re-track this report's message, orphaning the env card below it. The ``label`` heads the
-    report (display name when set, else the env_id, BT-04)."""
-    lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
-    return RenderedMessage("\n".join(lines))
 
 
 # --- capacity ---------------------------------------------------------------------------

@@ -444,14 +444,6 @@ def test_validation_malformed_body_field_is_problem_json(client: TestClient) -> 
     _assert_validation_problem(resp)
 
 
-def test_validation_invalid_enum_body_is_problem_json(client: TestClient) -> None:
-    # TS-CT-02-03: an invalid enum body value ({"mode":"nonsense"} on sync) → problem+json.
-    resp = client.post(
-        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "nonsense"}
-    )
-    _assert_validation_problem(resp)
-
-
 def test_validation_bogus_enum_query_is_problem_json(client: TestClient) -> None:
     # TS-CT-02-04: a bogus enum QUERY param (?status=nonsense) → problem+json — proves the handler
     # covers query/path validation, not just the body.
@@ -920,14 +912,14 @@ def test_project_routes_require_auth(
     assert client.post("/environments/pvginkel-da-abc/projects/build").status_code == 401
 
 
-# --- sync (POST /environments/{envId}/sync) --------------------------------------------
+# --- restart (POST /environments/{envId}/restart) --------------------------------------
 
 
 def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     from kubecoder_controller.podcomposer import PodComposer
 
     composer = PodComposer(
-        config_for_sync(), "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
+        config_for_restart(), "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
         "pvginkel-da-abc",
@@ -941,23 +933,22 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     return composed.pod, composed.service
 
 
-def config_for_sync() -> ControllerConfig:
+def config_for_restart() -> ControllerConfig:
     from .conftest import SAMPLE_CONFIG
 
     return ControllerConfig.model_validate(SAMPLE_CONFIG)
 
 
-def _sync_client(
+def _restart_client(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
     *,
     on_disk: dict[str, Any],
-    running_manifest: dict[str, Any] | None = None,
 ) -> tuple[TestClient, FakeCoreV1]:
     write_env(metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=on_disk)
     core = FakeCoreV1()
-    pod, service = _running_pod_service(running_manifest or on_disk)
+    pod, service = _running_pod_service(on_disk)
     core.pods_named["pvginkel-da-abc"] = pod
     if service is not None:
         core.services_named["pvginkel-da-abc"] = service
@@ -968,75 +959,64 @@ def _sync_client(
     return TestClient(create_app(context)), core
 
 
-def test_sync_requires_auth(
+def test_restart_requires_auth(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-01: no bearer → 401.
     client, _ = _client_ctx(config, settings, metadata_store)
-    assert client.post("/environments/pvginkel-da-abc/sync").status_code == 401
+    assert client.post("/environments/pvginkel-da-abc/restart").status_code == 401
 
 
-def test_sync_409_when_not_running(
+def test_restart_409_when_not_running(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-02: known env, no pod in cache → 409 conflict (distinct type from restart-required).
+    # Known env, no pod in cache → 409 conflict.
     write_env(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
     client, _ = _client_ctx(config, settings, metadata_store)
-    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
     assert resp.status_code == 409
     assert resp.headers["content-type"] == "application/problem+json"
     assert resp.json()["type"] == "conflict"
-    # Slice 064: and it carries NO `restartReason`. The two 409s on this route are told apart
-    # downstream by the field's PRESENCE, not by the slug — `kc env sync` keys on exactly that —
-    # so a not-running conflict that leaked the key would be misread as a restart-required refusal.
-    assert "restartReason" not in resp.json()
 
 
-def test_sync_404_when_unknown(
+def test_restart_404_when_unknown(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-03: unknown env → 404 not-found.
     client, _ = _client_ctx(config, settings, metadata_store)
-    resp = client.post("/environments/ghost/sync", headers=AUTH)
+    resp = client.post("/environments/ghost/restart", headers=AUTH)
     assert resp.status_code == 404
     assert resp.json()["type"] == "not-found"
 
 
-def test_sync_bodyless_and_explicit_safe_sync_return_200(
+def test_restart_is_bodyless_and_answers_202_with_the_environment(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-04: a body-less POST (no body at all) defaults to safe-sync — must NOT 422 — and a
-    # POST with {"mode":"safe-sync"} both return 200 + a camelCase SyncResult. With a present
-    # primary on disk the light-touch sync clones nothing, so repos is empty (the present repo
-    # is omitted) — the camelCase wire shape (restartReason/restartPerformed) is still present.
-    client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
-    for resp in (
-        client.post("/environments/pvginkel-da-abc/sync", headers=AUTH),
-        client.post(
-            "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "safe-sync"}
-        ),
-    ):
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["mode"] == "safe-sync"
-        assert body["restartReason"] is None
-        assert body["restartPerformed"] is False
-        assert body["repos"] == []  # present primary omitted (light touch)
+    # R1 step 5: a request-less POST — there is no mode to choose — answering 202 + the
+    # Environment, like start. Always 202: restart validates and then always schedules a bring-up,
+    # so it never has stop's already-there 200 to answer.
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
+
+    assert resp.status_code == 202
+    assert resp.json()["envId"] == "pvginkel-da-abc"
+    # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
+    assert ("pod", "pvginkel-da-abc") in core.deleted
+    assert "pvginkel-da-abc" in core.pods_named
 
 
-def test_sync_unreadable_catalog_is_503_through_the_route(
+def test_restart_unreadable_catalog_is_503_through_the_route(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-32 / qa_log Q10, driven THROUGH THE ROUTE rather than the service, because the failure
-    # this pins is a Starlette escape: before this slice `sync_service` mapped ManifestInvalid and
-    # nothing else, so anything else the composer raised left the app as a plain 500. Assert the
-    # STATUS AND THE TYPE — a test asserting only "not 2xx" passes on exactly that 500.
-    client, core = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    # this pins is a Starlette escape: a composer refusal the route does not map leaves the app as
+    # a plain 500. Assert the STATUS AND THE TYPE — a test asserting only "not 2xx" passes on
+    # exactly that 500.
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised it / it was deleted
 
-    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
 
     assert resp.status_code == 503
     assert resp.headers["content-type"] == "application/problem+json"
@@ -1045,33 +1025,33 @@ def test_sync_unreadable_catalog_is_503_through_the_route(
     # CT-33, the negative: the operator's config file is FINE and the problem must not say otherwise
     assert "config.yaml" not in body["title"]
     assert CATALOG_SECRET_NAME in body["detail"]
+    assert ("pod", "pvginkel-da-abc") not in core.deleted  # refused before any mutation
 
 
-def test_sync_catalog_missing_an_enumerated_key_is_503_through_the_route(
+def test_restart_catalog_missing_an_enumerated_key_is_503_through_the_route(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The second fatal condition reaches the same 503 (CT-32): a catalog that reads fine but omits
     # one of the controller's own four keys is a deployment fault, not unprocessable input.
-    client, core = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     seed_secret_catalog(
         core, [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"], name=CATALOG_SECRET_NAME
     )
 
-    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
 
     assert resp.status_code == 503
     assert resp.json()["type"] == "secret-catalog-unavailable"
     assert "kubeconfig" in resp.json()["detail"]
 
 
-def test_sync_deleted_manifest_is_422_through_the_route(
+def test_restart_deleted_manifest_is_422_through_the_route(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Slice 128 / R2, driven THROUGH THE ROUTE for the same reason as the 503 pair above: the bug
-    # was a Starlette escape — `_read_manifest` mapped ManifestInvalid and nothing else, so a
-    # manifest deleted from the checkout left the app as a plain-text 500. Assert the status AND
-    # the type; "not 2xx" passes on exactly that 500.
-    client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    # was a Starlette escape — a manifest deleted from the checkout left the app as a plain-text
+    # 500. Assert the status AND the type; "not 2xx" passes on exactly that 500.
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     (
         metadata_store.env_dir("pvginkel-da-abc")
         / "work"
@@ -1080,7 +1060,7 @@ def test_sync_deleted_manifest_is_422_through_the_route(
         / "config.yaml"
     ).unlink()
 
-    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
 
     assert resp.status_code == 422
     assert resp.headers["content-type"] == "application/problem+json"
@@ -1088,14 +1068,15 @@ def test_sync_deleted_manifest_is_422_through_the_route(
     assert body["type"] == "validation-error"
     assert ".kubecoder/config.yaml" in body["title"]
     assert ".kubecoder/config.yaml" in body["detail"]
+    assert ("pod", "pvginkel-da-abc") not in core.deleted  # the pod is still there to fix from
 
 
 def test_the_read_path_never_resolves_the_catalog(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-18's OTHER half — the negative the two 503 tests above do not pin. The catalog read is a
-    # bring-up/sync cost by construction (only PodComposer.catalog_names() resolves it, and only
-    # the bring-up and sync seams call it); an environment's PROJECTION is assembled by
+    # bring-up/restart cost by construction (only PodComposer.catalog_names() resolves it, and only
+    # the bring-up and restart seams call it); an environment's PROJECTION is assembled by
     # store.EnvironmentBuilder from stored metadata plus the live cache, which holds no k8s client.
     # That property is what keeps one ESO hiccup from blanking every env card at once, and it is
     # convention rather than mechanism, so pin it.
@@ -1114,59 +1095,6 @@ def test_the_read_path_never_resolves_the_catalog(
     assert listed.status_code == 200
     assert [item["envId"] for item in listed.json()["items"]] == ["pvginkel-da-abc"]
     assert client.get("/environments/pvginkel-da-abc", headers=AUTH).status_code == 200
-
-
-def test_sync_safe_sync_needing_restart_is_restart_required_409(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-05-05: composed candidate differs from the running pod (added port) → 409 with type
-    # `restart-required` + restartReason — distinct from the not-running `conflict` 409.
-    on_disk = {
-        **SAMPLE_MANIFEST,
-        "ports": [
-            {"name": "web", "port": 5000, "type": "http"},
-            {"name": "api", "port": 8080, "type": "http"},
-        ],
-    }
-    client, _ = _sync_client(
-        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
-    )
-    resp = client.post(
-        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "safe-sync"}
-    )
-    assert resp.status_code == 409
-    assert resp.headers["content-type"] == "application/problem+json"
-    body = resp.json()
-    assert body["type"] == "restart-required"
-    assert body["restartReason"] == "the exposed ports changed"
-
-
-def test_sync_full_sync_restarts_the_pod(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-05-06: full-sync with a restart-needed delta → 200, restartPerformed True, the pod is
-    # recreated (stop->start ran inline via the InlineExecutor make_context default).
-    on_disk = {
-        **SAMPLE_MANIFEST,
-        "ports": [
-            {"name": "web", "port": 5000, "type": "http"},
-            {"name": "api", "port": 8080, "type": "http"},
-        ],
-    }
-    client, core = _sync_client(
-        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
-    )
-    resp = client.post(
-        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "full-sync"}
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["mode"] == "full-sync"
-    assert body["restartPerformed"] is True
-    assert body["restartReason"] == "the exposed ports changed"
-    # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
-    assert ("pod", "pvginkel-da-abc") in core.deleted
-    assert "pvginkel-da-abc" in core.pods_named
 
 
 # --- slice 027: tunnel/open redirect + surfaced-url https rewrite (D089) ----------------

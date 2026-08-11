@@ -25,7 +25,6 @@ from kubecoder_contracts import (
     PodInfo,
     SessionOpResult,
     SessionState,
-    SyncMode,
     TunnelState,
     TunnelStatus,
 )
@@ -44,18 +43,16 @@ from .conftest import (
     env_issue,
     event,
     failed_setup_env,
+    invalid_config_error,
     make_env,
     make_session,
     make_settings,
-    make_sync_result,
     name_conflict_error,
     ready_env,
     repo_cleanup_conflict_error,
     repo_item,
-    restart_required_error,
     restarted_env,
     scored,
-    synced_repo,
 )
 
 # The serialized action-bar reply keyboard a fresh intro send carries (BT-01).
@@ -1572,217 +1569,99 @@ def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # 
     drive(controller, body)
 
 
-# --- sync -------------------------------------------------------------------------------
+# --- restart ----------------------------------------------------------------------------
 
 
-def test_sync_tap_fires_safe_sync(controller) -> None:  # TS-02-01 / BT-01 / TS-07-08
-    # _sync now GETs the env first (GET-before-sync, M2) to resolve the result/dialog label — seed
-    # by_id so the GET succeeds; the safe-sync call is still present.
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.sync_result = make_sync_result(repos=[synced_repo()])
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        assert ("get_environment", "e-1") in controller.calls  # GET-before-sync
-        assert ("sync_environment", "e-1", SyncMode.safe_sync) in controller.calls
-
-    drive(controller, body)
-
-
-def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / BT-02 / TS-07-08
-    # The needs-restart dialog is reached via the restart-required exception FROM the sync, so the
-    # label must already be in hand: _sync GETs the env BEFORE sync_environment (M2). Seed a named
-    # env and assert the GET precedes the single safe-sync call and the dialog carries the label.
+def test_restart_asks_to_confirm_then_restarts(controller) -> None:  # TS-02-01 / BT-01 / BT-02
+    # One confirmation, then the verb — the shape every other lifecycle control already has. The
+    # three-way "how do you want to sync?" dialog and its two mode handlers are gone with the
+    # modes. The confirm GETs the env first to resolve its display label (A2).
     controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
-    controller.raise_on["sync_environment"] = restart_required_error(
-        "the service sidecars and the exposed ports changed"
-    )
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        # the dialog is an edit of the tapped message (in place), not a fresh refusal send
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        assert d.rec.of("sendMessage") == []  # the generic _refuse (a sendMessage) did NOT fire
-        data = d.rec.last_callback_data()
-        assert cb(render.CB_SYNC_RESTART, "e-1") in data
-        assert cb(render.CB_SYNC_ONLY, "e-1") in data
-        assert cb(render.CB_ENV, "e-1") in data  # abort
-        text = d.rec.last_text()
-        assert "the service sidecars and the exposed ports changed" in text
-        assert "My Env" in text  # the restart dialog carries the resolved label
-        # branch on the slug, not the status: exactly one safe-sync call
-        sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
-        assert sync_calls == [("sync_environment", "e-1", SyncMode.safe_sync)]
-        # GET-before-sync: the labelling GET precedes the single safe-sync call.
-        relevant = [c for c in controller.calls if c[0] in ("get_environment", "sync_environment")]
-        assert relevant == [
-            ("get_environment", "e-1"),
-            ("sync_environment", "e-1", SyncMode.safe_sync),
-        ]
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-confirm to label it
+        assert cb(render.CB_RESTART_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert "My Env" in d.rec.last_text()  # confirm body shows the resolved label
+        assert ("restart_environment", "e-1") not in controller.calls  # not yet restarted
+
+        await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
+        assert ("restart_environment", "e-1") in controller.calls  # confirm DOES restart
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # the card edits in place
+        assert "Starting" in d.rec.last_text()
 
     drive(controller, body)
 
 
-def test_sync_restart_dialog_shows_the_controllers_reason_verbatim(controller) -> None:
-    # Slice 064: the reason arrives as prose off the problem body's `restartReason` and the bot
-    # renders it AS SENT. The bot held a slug→label map until this slice; the property that
-    # replaced it is that it holds no vocabulary at all, so assert the whole sentence rather than
-    # a word from it — a bot-side rewording would pass a substring check.
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.raise_on["sync_environment"] = restart_required_error(
-        "the shared repositories and the environment variables changed"
-    )
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        assert "the shared repositories and the environment variables changed" in d.rec.last_text()
-
-    drive(controller, body)
-
-
-def test_sync_abort_does_no_sync_or_restart(controller) -> None:  # TS-02-03 / BT-02
-    controller.raise_on["sync_environment"] = restart_required_error("the service sidecars changed")
+def test_restart_cancel_returns_to_detail_with_no_action(controller) -> None:  # BT-02
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)  # dialog shown (one safe-sync)
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # abort → back to env detail
-        # the abort re-rendered the env detail (a GET), no further sync_environment call
-        assert ("get_environment", "e-1") in controller.calls
-        sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
-        assert sync_calls == [("sync_environment", "e-1", SyncMode.safe_sync)]  # only the first
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)  # confirm shown
+        assert ("restart_environment", "e-1") not in controller.calls
+
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # « Back → env detail
+        assert ("restart_environment", "e-1") not in controller.calls  # still no restart
+        assert cb(render.CB_RESTART, "e-1") in d.rec.last_callback_data()  # the running detail
 
     drive(controller, body)
 
 
-def test_sync_restart_full_sync_then_gets_and_rerenders(controller) -> None:  # TS-02-04 / BT-03
-    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+def test_restart_lifecycle_event_lands_the_card_in_place(controller) -> None:  # TS-02-05 / BT-03
+    # The restart bounces the pod, so surface-② events follow it. The card the confirm became is
+    # the tracked message, so `stopping` / `starting` / `ready` edit THAT message — there is only
+    # ever one card, which is what the generic lifecycle helper buys over the old two-message flow.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        # full-sync THEN get_environment, in order
-        relevant = [c for c in controller.calls if c[0] in ("sync_environment", "get_environment")]
-        assert relevant == [
-            ("sync_environment", "e-1", SyncMode.full_sync),
-            ("get_environment", "e-1"),
-        ]
-        # slice 085 / CT-11: the tapped dialog is CONSUMED into the outcomes report, and the env
-        # card is re-sent BELOW it as the bottom-most, tracked message.
-        assert "Starting" in d.rec.of("sendMessage")[-1]["text"]
-        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
+        sends_before = len(d.rec.of("sendMessage"))
 
-    drive(controller, body)
-
-
-def test_sync_restart_consumes_the_dialog_into_the_report(controller) -> None:  # CT-11 / BT-05
-    # §2: the tapped dialog message BECOMES the per-repo outcomes report (an edit in place), so its
-    # three now-answered buttons are gone; the report is button-less, so it can never re-track and
-    # orphan the card below it. There is exactly ONE env card — the dialog is not left as a second,
-    # stale one above the report.
-    controller.sync_result = make_sync_result(
-        mode=SyncMode.full_sync,
-        repos=[synced_repo("DesignAssistant")],
-        restart_performed=True,
-    )
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-
-        report = _edits_on(d, 80)[-1]  # the dialog message, consumed
-        assert "DesignAssistant" in report["text"]
-        assert "cloned" in report["text"]
-        assert RecordingRequest.buttons_of(report) == []  # button-less: nothing left to re-track
-
-        assert _live_cards(d, "e-1") == [SENT_MESSAGE_ID]  # exactly one env card
-        # ...and it is the bottom-most MESSAGE: chat position is fixed by the fresh send, not by
-        # which API call came last (the report is an edit of the dialog that was already above it).
-        # This flow's only sendMessage is that card — a button flow gets no placeholder either.
-        sent = d.rec.of("sendMessage")
-        assert len(sent) == 1
-        assert cb(render.CB_RENAME, "e-1") in _callback_data(sent[0])
-
-    drive(controller, body)
-
-
-def test_sync_restart_cloned_repos_visible_after_restart(controller) -> None:  # BT-05
-    controller.sync_result = make_sync_result(
-        mode=SyncMode.full_sync,
-        repos=[
-            synced_repo("DesignAssistant"),
-            synced_repo("LibC"),
-        ],
-        restart_performed=True,
-    )
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        # the cloned checkouts (path + cloned) are visible in the report the dialog became
-        report = _edits_on(d, 80)[-1]["text"]
-        assert "LibC" in report
-        assert report.count("cloned") == 2
-
-    drive(controller, body)
-
-
-def test_sync_restart_lifecycle_event_lands_the_resent_card(controller) -> None:  # TS-02-05 / BT-03
-    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        sends_before = len(d.rec.of("sendMessage"))  # the re-sent env card
-        # the re-sent card is the tracked one; the restart's ready event edits THAT message
         await d.event(event(EventType.ready, ready_env("e-1")))
-        # the event edits in place — no fresh broadcast beyond the card already sent
-        assert len(d.rec.of("sendMessage")) == sends_before
-        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
-        assert "Ready" in d.rec.last_text()  # the ready-event header word
-        # it landed on a running env — the running-only Sync button is back
-        assert cb(render.CB_SYNC, "e-1") in d.rec.last_callback_data()
+
+        assert len(d.rec.of("sendMessage")) == sends_before  # edited in place, no second card
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert "Ready" in d.rec.last_text()
+        # it landed on a running env — the running-only Restart button is back
+        assert cb(render.CB_RESTART, "e-1") in d.rec.last_callback_data()
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
 
     drive(controller, body)
 
 
-def test_sync_restart_event_during_the_card_send_leaves_one_card(controller) -> None:  # CT-11
-    # The ordering regression guard. This flow restarts the pod, so surface-② events are guaranteed
-    # to be in flight, and the /callbacks sink dispatches them onto this same loop — they interleave
-    # with the handler's awaits. While the dialog is still the TRACKED message, an event edits it;
-    # if the dialog were consumed into the report before the tracking moved, that event would land
-    # on it afterwards and turn it back into a full env card — two live cards, the upper one
-    # untracked but still carrying a « Back that re-captures the tracking, and the outcomes report
-    # gone. Sending + tracking the card first makes the consume the last write to the dialog.
-    controller.sync_result = make_sync_result(
-        mode=SyncMode.full_sync,
-        repos=[synced_repo("DesignAssistant")],
-        restart_performed=True,
-    )
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+def test_restart_refusal_renders_the_composition_error_inline(controller) -> None:  # TS-02-09 / R9
+    # The dev-recovery story at the bot: a faulty config is refused 422 with the full composition
+    # error, and the generic refusal renderer prints its TITLE AND DETAIL. The bot needs no
+    # branch of its own — the restart-required interception died with the refusal class.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["restart_environment"] = invalid_config_error()
 
     async def body(d) -> None:
-        # Reach the dialog the way the operator does — via `e:`, which is what TRACKS message 80.
-        # Without this the env is untracked, the interleaved event takes the fresh-broadcast branch
-        # instead of editing 80, and the test would pass no matter how the handler is ordered.
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
-        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
-        # deliver a `stopping` event while the env card's sendMessage is in flight
-        fired = _interleave_event(
-            d,
-            event(EventType.stopping, make_env("e-1", status=EnvStatus.stopping)),
-            when=lambda endpoint, _payload: endpoint == "sendMessage",
-        )
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        assert fired  # the event really did land mid-round-trip
+        await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
+        text = d.rec.last_text()
+        assert ".kubecoder/config.yaml is invalid" in text
+        assert "ports.0.port: input should be a valid integer" in text
+        assert d.rec.of("sendMessage")  # the refusal is a fresh send (R6 inline refusal)
 
-        final = _final_state(d)
-        assert _live_cards(d, "e-1") == [SENT_MESSAGE_ID]  # exactly one, and it is the re-sent card
-        # the dialog ended up as the outcomes report, not resurrected as a second card
-        assert "DesignAssistant" in final[80]["text"]
-        assert "cloned" in final[80]["text"]
-        assert RecordingRequest.buttons_of(final[80]) == []
-        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
+    drive(controller, body)
+
+
+def test_restart_not_running_409_renders_inline_refusal(controller) -> None:  # TS-02-08 / D-Q3
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["restart_environment"] = ControllerError(
+        409, Problem(type="conflict", title="env is not running", status=409)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
+        assert "not running" in d.rec.last_text()
+        assert d.rec.of("sendMessage")  # the refusal is a fresh send
 
     drive(controller, body)
 
@@ -1794,7 +1673,7 @@ def test_rename_typed_event_during_the_consume_leaves_one_card(controller) -> No
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80 (see the sync test's note)
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80 (see the restart note)
         assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         fired = _interleave_event(
@@ -1815,112 +1694,6 @@ def test_rename_typed_event_during_the_consume_leaves_one_card(controller) -> No
         assert RecordingRequest.buttons_of(final[80]) == []  # the consumed prompt stayed consumed
         assert "My Env" in final[80]["text"]
         assert d.state.messages_for("e-1") == [(CHAT_ID, card_id)]
-
-    drive(controller, body)
-
-
-def test_sync_restart_back_from_the_resent_card_edits_that_message(controller) -> None:  # CT-24
-    # §2's back-out: the live card is the bottom-most message, so its « Back edits THAT message
-    # into the env list rather than adding a further message below it — the ordering stays correct
-    # on the way out too.
-    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
-    controller.list_result = [make_env("e-1", status=EnvStatus.starting)]
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        card = d.rec.of("sendMessage")[-1]
-        assert cb(render.CB_MENU, "ls") in _callback_data(card)  # « Back → the env list
-
-        sends_before = len(d.rec.of("sendMessage"))
-        await d.tap(cb(render.CB_MENU, "ls"), message_id=SENT_MESSAGE_ID)
-        assert len(d.rec.of("sendMessage")) == sends_before  # no new message below it
-        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
-
-    drive(controller, body)
-
-
-def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # TS-02-06 / BT-06
-    # _sync_only also GETs the env first to label its result view (M2) — seed by_id.
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.sync_result = make_sync_result(
-        mode=SyncMode.partial_sync,
-        repos=[synced_repo("LibC")],
-        restart_reason="the secret mappings changed",
-    )
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_ONLY, "e-1"), message_id=80)
-        assert ("get_environment", "e-1") in controller.calls  # GET-before-sync
-        assert ("sync_environment", "e-1", SyncMode.partial_sync) in controller.calls
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # in place
-        text = d.rec.last_text()
-        assert "Left unapplied" in text
-        assert "the secret mappings changed" in text
-        assert "LibC" in text  # the cloned checkout's path
-        assert "cloned" in text
-
-    drive(controller, body)
-
-
-def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02-07 / BT-04
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.sync_result = make_sync_result(
-        repos=[
-            synced_repo("DesignAssistant"),
-            synced_repo("LibC"),
-        ],
-    )
-
-    async def body(d) -> None:
-        d.state.track_message("e-1", CHAT_ID, 80)
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        assert ("sync_environment", "e-1", SyncMode.safe_sync) in controller.calls
-        # no dialog; the result sub-view edits the SAME tracked message in place
-        assert d.rec.of("sendMessage") == []
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        text = d.rec.last_text()
-        assert "LibC" in text  # the cloned checkout's path
-        assert text.count("cloned") == 2
-        assert cb(render.CB_SYNC_RESTART, "e-1") not in d.rec.last_callback_data()  # no dialog
-
-    drive(controller, body)
-
-
-def test_sync_not_running_409_renders_inline_refusal(controller) -> None:  # TS-02-08 / D-Q3
-    from kubecoder_bot.controller_client import ControllerError
-    from kubecoder_contracts import Problem
-
-    # a not-running 409 conflict — same status as restart-required, a DIFFERENT type slug.
-    # _sync GETs the env first (M2), so seed by_id; the conflict is raised by the sync itself.
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.raise_on["sync_environment"] = ControllerError(
-        409, Problem(type="conflict", title="env is not running", status=409)
-    )
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
-        # re-raised → the existing R6 inline refusal (a fresh sendMessage), NOT the dialog
-        assert "not running" in d.rec.last_text()
-        assert d.rec.of("sendMessage")  # the refusal is a fresh send
-        assert cb(render.CB_SYNC_RESTART, "e-1") not in d.rec.last_callback_data()
-
-    drive(controller, body)
-
-
-def test_sync_restart_full_sync_failure_propagates_to_refuse(controller) -> None:  # TS-02-09
-    from kubecoder_bot.controller_client import ControllerError
-    from kubecoder_contracts import Problem
-
-    controller.raise_on["sync_environment"] = ControllerError(
-        422, Problem(type="validation-error", title="malformed manifest", status=422)
-    )
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        # a genuine full-sync failure is a refusal, not the dialog
-        assert "malformed manifest" in d.rec.last_text()
-        assert not any(c[0] == "get_environment" for c in controller.calls)
 
     drive(controller, body)
 
@@ -2993,7 +2766,7 @@ def test_rename_name_conflict_leaves_the_prompt_live(controller) -> None:
     drive(controller, body)
 
 
-# --- slice 052: GET-failure-before-confirm / -before-sync + capacity labels --------------
+# --- slice 052: GET-failure-before-confirm + capacity labels ----------------------------
 
 
 def test_confirm_get_failure_renders_inline_no_confirm(controller) -> None:  # TS-07-05
@@ -3011,26 +2784,16 @@ def test_confirm_get_failure_renders_inline_no_confirm(controller) -> None:  # T
     drive(controller, body)
 
 
-def test_sync_get_failure_before_sync_fires_no_sync(controller) -> None:  # TS-07-09
-    # A GET failure when _sync resolves the label refuses inline and fires NO sync_environment call
-    # (GET-before-sync short-circuits before the sync).
+def test_restart_get_failure_before_the_confirm_fires_no_restart(controller) -> None:  # TS-07-09
+    # A GET failure while labelling the restart confirm refuses inline and fires NO restart: the
+    # confirm is never shown, so nothing can be tapped through to the verb.
     controller.raise_on["get_environment"] = admission_error()
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
         assert "5/5" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
-        assert not any(c[0] == "sync_environment" for c in controller.calls)  # no sync fired
-
-    drive(controller, body)
-
-
-def test_sync_only_get_failure_before_sync_fires_no_sync(controller) -> None:  # TS-07-09
-    controller.raise_on["get_environment"] = admission_error()
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_SYNC_ONLY, "e-1"), message_id=80)
-        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
-        assert not any(c[0] == "sync_environment" for c in controller.calls)  # no sync fired
+        assert cb(render.CB_RESTART_OK, "e-1") not in d.rec.last_callback_data()  # no confirm
+        assert not any(c[0] == "restart_environment" for c in controller.calls)
 
     drive(controller, body)
 
