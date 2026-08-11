@@ -10,6 +10,7 @@ are [agent-dispatch.md](agent-dispatch.md); the plan's authoring is [plan-loop.m
 ```
 while phase := next_unfinished_phase(plan.md):   # re-parsed every iteration, document order
     executor session → gate → reviewer rounds → merge → driver stamps ✅ DONE
+loop-tail gate sweep → driver runs lint+build+test per component; report rides the dispatches
 completion consult  → outstanding work? phases appended (rising bar), loop again
 test phase          → "read the slice-testing-strategy doc and execute"; findings gated the same
 doc phase           → "read the slice-doc-plan doc and execute"; diff-based, single writer
@@ -83,6 +84,20 @@ itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id
 
 ## After the last phase
 
+- **The loop-tail gate sweep** — before any loop-tail dispatch, the driver itself runs
+  `kc project lint` + `build` + `test`, per component so every red is visible, across every repo
+  in `state.json`'s `bases` that carries a kc manifest (spec repo excluded). Full logs land in
+  `<slice>/sweeps/r<N>/`; the record is commit-stamped in `state.json` and reused only while
+  every swept HEAD is exactly the swept commit — any movement (a consult committing mechanical
+  residue, an appended phase merging) re-runs it, so the report a dispatch carries always
+  describes the tree that dispatch sees. The completion consult and the test phase both receive
+  it as deterministic fact — green suites are not re-run by agents — under one principle, stated
+  in both dispatches with no special cases: **a branch whose gates are red is not pushed**. A
+  red sweep is the consult's to act on — append a fixing phase, or bail with the question — and
+  deliberately not driver-enforced. Slice 152 is the incident this front-loads: a known-red
+  manual "owed to the doc phase" was answered `complete`, pushed by the test phase, and failed
+  in CI — a spent test session and a failed build for a fact knowable at loop-tail entry. The
+  sweep runs before the devlock is taken, so its minute never extends the hold.
 - **Completion consult** — one fresh bare session: *"does the plan describe outstanding work?"*,
   judged against both the plan and the repo. It appends phases (or answers `complete`) through
   the generation bar below.
@@ -104,9 +119,9 @@ itself, appends the done-record, commits on the phase branch `phase/<slice>-P<id
 - **Doc phase** — after test-complete: one `doc-writer` session told to read the slice-doc-plan
   doc (`CLAUDE.md`'s `Slice doc plan:` pointer) and execute it — diff-based over the whole
   slice, single pass, manual + dev docs together, on its own branch, **never pushing**. The
-  driver then runs the full `kc project test` sweep (red is nudged back to the writer's
-  session), rebase-merges the branch onto the base branch and pushes; the dev roll that push
-  triggers is left to land on its own, untracked.
+  driver then runs the full gate sweep — `kc project lint` + `build` + `test`, fail-fast (red
+  is nudged back to the writer's session) — rebase-merges the branch onto the base branch and
+  pushes; the dev roll that push triggers is left to land on its own, untracked.
 
 **The generation bar** terminates the append loop: the first follow-up generation absorbs small
 in-scope touch-ups (absorbed beats carded), the second appends blocking work only, a third

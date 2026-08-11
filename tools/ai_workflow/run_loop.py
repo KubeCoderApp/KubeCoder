@@ -15,16 +15,22 @@ consult funds each further round against a bar that rises per round; backstop
 cap) → gate-checked ff-merge → the driver stamps `✅ DONE <date>` on the phase
 heading. Only the driver stamps.
 
-After the last phase: a completion consult (may append phases — the loop
-picks them up), then the test phase ("read the slice-testing-strategy doc and
-execute" — the driver holds the devlock; under that hold pushing and rolling
-dev for verification is pre-authorized, and a clean pass that left any repo
-the slice touched behind its origin is nudged, capped, then bails), then the
-doc phase ("read the slice-doc-plan doc and execute", diff-based, single
-writer). Phases appended by the consult or the test phase re-enter the loop
-through a generation bar: the first generation absorbs small in-scope
-touch-ups, the second appends blocking work only, a third pending generation
-bails to the operator.
+After the last phase the driver runs the loop-tail gate sweep — `kc project
+lint` + `build` + `test`, per component, across every touched repo with a kc
+manifest — and the commit-stamped report rides the loop-tail dispatches as
+deterministic fact, under one principle: a branch whose gates are red is not
+pushed, so a red tree is decided on at the consult (fixing phase or bail),
+never discovered at push time. Then a completion consult (may append phases
+— the loop picks them up), then the test phase ("read the
+slice-testing-strategy doc and execute" — the driver holds the devlock;
+under that hold pushing and rolling dev for verification is pre-authorized,
+and a clean pass that left any repo the slice touched behind its origin is
+nudged, capped, then bails), then the doc phase ("read the slice-doc-plan
+doc and execute", diff-based, single writer, gated by the driver's own
+lint+build+test sweep). Phases appended by the consult or the test phase
+re-enter the loop through a generation bar: the first generation absorbs
+small in-scope touch-ups, the second appends blocking work only, a third
+pending generation bails to the operator.
 
 The plan doc is writable by every agent in the loop — deliberately. The
 driver's job is keeping the shared doc parseable: a parse error, a vanished
@@ -111,6 +117,11 @@ TIMEOUTS = {
 
 GATE_TIMEOUT = 3600
 NUDGE_TIMEOUT = 900
+
+# The loop-tail sweep and the doc gate run all three verbs; the per-phase
+# gate stays test-only (lint/build breakage there surfaces at loop tail,
+# where fixing it costs one phase instead of a per-phase tax).
+SWEEP_VERBS = ("lint", "build", "test")
 
 GATE_FIX_CAP = 3       # executor fix rounds against a red gate, per phase
 # Nudges at the test session over a repo it committed to but never pushed.
@@ -905,6 +916,8 @@ work you cannot point at; a done-record that admits a leftover; a
 requirement or ruling in the plan not delivered by any phase; a later phase
 edited to depend on something nothing produced.
 
+{sweep_block}
+
 {generation_bar}
 
 If outstanding work clears that bar, append new phases to {plan_path}
@@ -912,6 +925,57 @@ If outstanding work clears that bar, append new phases to {plan_path}
 between P3 and P4 — document order is authoritative) and answer `appended`.
 Record everything that does not clear the bar in your verdict's `cards` list
 (one short string each). If nothing is outstanding, answer `complete`.\
+"""
+
+# The loop-tail sweep's report, as it rides the completion-consult and
+# test-phase dispatches. Same contract as _gate_line's green claim: stated
+# only about the exact commits it ran on (the driver re-sweeps whenever a
+# swept HEAD moves, so the report a dispatch carries always describes the
+# tree that dispatch sees).
+SWEEP_BLOCK = """\
+Deterministic fact from the driver — the loop-tail gate sweep: `kc project
+lint` + `build` + `test`, run per component so every red is visible, on
+exactly these commits:
+
+{rows}
+
+{stance}\
+"""
+
+SWEEP_STANCE_CONSULT_GREEN = """\
+Every row is GREEN: the merged tree lints, builds and tests clean — an
+established input to your judgment, not something to re-derive or re-run.\
+"""
+
+SWEEP_STANCE_CONSULT_RED = """\
+One principle, no special cases: a branch whose gates are red is not
+pushed — and the test phase, which runs next, is where this slice is
+pushed. A RED row above is therefore outstanding work on this consult's
+table: append a phase that fixes it, or answer `bail` with the question.
+Either is acceptable; what `complete` asserts is that the tree is pushable
+exactly as it stands.\
+"""
+
+SWEEP_STANCE_TEST_GREEN = """\
+Every row is GREEN: those suites pass, as an established input — do not
+re-run them to confirm it. Targeted runs remain yours where they buy a
+finding, and the re-validation your procedure doc orders after a rebase
+still applies: a rebase produces a tree nothing has run against. One
+principle, no special cases: a branch whose gates are red is not pushed —
+a red you find after the rebase routes as a finding, without pushing.\
+"""
+
+SWEEP_STANCE_TEST_RED = """\
+One principle, no special cases: a branch whose gates are red is not
+pushed. A RED row above means this tree does not leave the machine as it
+stands: route the red as a finding (append the fixing phase — a red gate
+is blocking by definition), and push nothing until every gate is green.
+The same holds for any red you find after the rebase.\
+"""
+
+SWEEP_STANCE_NONE = """\
+No swept repo carries a kc manifest, so nothing ran — treat the tree's
+lint/build/test state as unverified.\
 """
 
 TEST_PHASE_PROMPT = """\
@@ -926,6 +990,8 @@ Deterministic facts from the driver:
   prd stays operator-gated; nothing here touches it.
 - The slice folder is {slice_dir}; the plan is {plan_path}. Check off
   {verification_path} as you verify (verdict + evidence per item).
+
+{sweep_block}
 
 Findings route through a generation bar, stated for this pass:
 
@@ -948,22 +1014,22 @@ Deterministic facts from the driver:
   the whole shipped behavior in view.
 - The slice folder is {slice_dir}; the plan is {plan_path}.
 - Work on branch {branch}, which is checked out. Never push — any repo, any
-  branch. After your hand-back the driver runs the full `kc project test`
-  sweep (a red sweep comes back to this session), rebase-merges the branch
-  onto {base_branch} and pushes; the dev roll that push triggers is left to
-  land on its own.
+  branch. After your hand-back the driver runs the full gate sweep —
+  `kc project lint` + `build` + `test` (a red comes back to this session) —
+  rebase-merges the branch onto {base_branch} and pushes; the dev roll that
+  push triggers is left to land on its own.
 
 Run the doc gates the doc names yourself as you work, commit, then write
 your verdict to {verdict_path}.
 """
 
 DOC_GATE_NUDGE_PROMPT = """\
-The driver's full test sweep is red after your doc-phase commits (nudge
-{round} of {cap}): `kc project test`, output in {gate_log}. The sweep is
-fail-fast, so the log ends at the FIRST failing statement — there may be
-more behind it. Fix what broke on branch {branch} without weakening any
-gate — mechanical suite breakage may go to the `test-fixer` sub-agent —
-commit, and do not push. Do not start other work.
+The driver's full gate sweep is red after your doc-phase commits (nudge
+{round} of {cap}): `kc project lint` + `build` + `test`, output in
+{gate_log}. The sweep is fail-fast, so the log ends at the FIRST failing
+statement — there may be more behind it. Fix what broke on branch {branch}
+without weakening any gate — mechanical suite breakage may go to the
+`test-fixer` sub-agent — commit, and do not push. Do not start other work.
 """
 
 PUSH_NUDGE_PROMPT = """\
@@ -2064,6 +2130,123 @@ class RunLoop:
                         + choice.get("summary", "")])
         return choice["outcome"]
 
+    # -- the loop-tail gate sweep ---------------------------------------------
+    # Slice 152 reached the completion consult with the manual known-red
+    # ("owed to the doc phase"); the consult answered `complete`, the test
+    # phase pushed to confirm, and CI failed a build the tree could never
+    # pass. The sweep makes the tree's whole gate state a driver-run fact
+    # BEFORE the loop-tail dispatches, so the fix-or-bail decision is made
+    # at the consult — where it costs nothing — never at push time.
+
+    def _sweep_targets(self) -> list[Path]:
+        """The repos the loop-tail sweep covers: every repo in the run's
+        `bases` record (spec repo excluded — nothing deploys from it) that
+        carries a kc manifest. A repo without one has no deterministic
+        gates to run."""
+        return [root for root, _ in self._touched_roots()
+                if (root / ".kubecoder" / "project.yaml").is_file()]
+
+    def _ensure_gate_sweep(self) -> dict:
+        """The current sweep record, running the sweep if the recorded one
+        no longer describes the tree. Commit-stamped like the per-phase
+        gate's green: the record is reused only while every swept repo's
+        HEAD is exactly the swept commit — any movement (a consult
+        committing mechanical residue, an appended phase merging) re-runs
+        the whole sweep, so the report a dispatch consumes always describes
+        the tree that dispatch sees. Interrupted mid-sweep there is simply
+        no record yet; the next call re-runs it."""
+        targets = self._sweep_targets()
+        heads = {str(root): self.git("rev-parse", "HEAD", root=root)
+                 for root in targets}
+        sweep = self.state.get("gate_sweep")
+        if sweep and sweep.get("commits") == heads:
+            return sweep
+        return self._run_gate_sweep(targets, heads)
+
+    def _run_gate_sweep(self, targets: list[Path], heads: dict) -> dict:
+        n = self.state["sweep_runs"] = self.state.get("sweep_runs", 0) + 1
+        self._save_state()
+        out_dir = self.slice_dir / "sweeps" / f"r{n}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self.announce(f"gate sweep r{n} (lint+build+test, "
+                      f"{len(targets)} repo(s))")
+        t0 = time.monotonic()
+        results = []
+        for root in targets:
+            components = (self.project_dirs if root == self.repo_root
+                          else load_project_dirs(root))
+            for component in components:
+                for verb in SWEEP_VERBS:
+                    results.append(
+                        self._run_sweep_cmd(root, component, verb, out_dir))
+        duration_s = int(time.monotonic() - t0)
+        green = all(r["green"] for r in results)
+        self.state["gate_sweep"] = {
+            "run": n, "commits": heads, "green": green,
+            "ran_at": _now_iso(), "results": results,
+        }
+        reds = [f"{Path(r['repo']).name}/{r['component']} {r['verb']}"
+                for r in results if not r["green"]]
+        self._record(None, "sweep", n, "green" if green else "red",
+                     "; ".join(reds) or f"{len(results)} command(s)",
+                     None, duration_s)
+        self.announce(f"gate sweep r{n} → "
+                      + ("green" if green else "RED (" + ", ".join(reds) + ")")
+                      + f" ({duration_s}s)")
+        return self.state["gate_sweep"]
+
+    def _run_sweep_cmd(self, root: Path, component: str, verb: str,
+                       out_dir: Path) -> dict:
+        """One sweep command, per component so a red in one suite never
+        hides a red in the next (the kc verbs are fail-fast across their
+        selection)."""
+        argv = ["kc", "project", verb, "--project", component]
+        log_path = out_dir / f"{root.name}_{component}_{verb}.log"
+        t0 = time.monotonic()
+        try:
+            with open(log_path, "w") as log_file:
+                result = subprocess.run(
+                    argv, cwd=root, stdout=log_file,
+                    stderr=subprocess.STDOUT, timeout=GATE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Bailout(
+                "timeout",
+                details=f"sweep `{' '.join(argv)}` in {root} exceeded "
+                        f"{GATE_TIMEOUT}s (output in {log_path})",
+            ) from None
+        # rc 2 is kc's usage error — the component name came from kc's own
+        # project list, so that is a driver bug, not a red suite.
+        if result.returncode == 2:
+            raise Bailout(
+                "protocol_failure",
+                details=f"sweep `{' '.join(argv)}` in {root} rejected its "
+                        f"arguments (output in {log_path})")
+        green = result.returncode == 0
+        duration_s = int(time.monotonic() - t0)
+        self.log(f"[sweep] {root.name}/{component} {verb} → "
+                 f"{'green' if green else 'RED'} ({duration_s}s)")
+        return {"repo": str(root), "component": component, "verb": verb,
+                "green": green, "log": str(log_path),
+                "duration_s": duration_s}
+
+    def _sweep_block(self, sweep: dict, green_stance: str,
+                     red_stance: str) -> str:
+        """The report as a dispatch carries it — every row with its log
+        path, then the stance the caller's dispatch takes on it."""
+        if not sweep["results"]:
+            rows, stance = "- (nothing ran)", SWEEP_STANCE_NONE
+        else:
+            lines = []
+            for repo, sha in sweep["commits"].items():
+                lines.append(f"- {Path(repo).name} @ {sha[:12]}:")
+                lines.extend(
+                    f"  - {r['component']} {r['verb']} → "
+                    f"{'GREEN' if r['green'] else 'RED'} — {r['log']}"
+                    for r in sweep["results"] if r["repo"] == repo)
+            rows = "\n".join(lines)
+            stance = green_stance if sweep["green"] else red_stance
+        return SWEEP_BLOCK.format(rows=rows, stance=stance)
+
     # -- follow-up generations ----------------------------------------------
 
     def _generation_bar(self) -> str:
@@ -2098,11 +2281,15 @@ class RunLoop:
         again."""
         self.state["run_phase"] = "consult"
         self._save_state()
+        sweep = self._ensure_gate_sweep()
         choice = self._consult(
             "completion",
             COMPLETION_CONSULT_SITUATION.format(
                 verification_path=self.verification_path,
                 plan_path=self.plan_path,
+                sweep_block=self._sweep_block(sweep,
+                                              SWEEP_STANCE_CONSULT_GREEN,
+                                              SWEEP_STANCE_CONSULT_RED),
                 generation_bar=self._generation_bar()),
             {
                 "complete": "the plan describes no outstanding work",
@@ -2150,6 +2337,9 @@ class RunLoop:
                 test_plan_doc=test_plan_doc, slice_dir=self.slice_dir,
                 plan_path=self.plan_path,
                 verification_path=self.verification_path,
+                sweep_block=self._sweep_block(self.state["gate_sweep"],
+                                              SWEEP_STANCE_TEST_GREEN,
+                                              SWEEP_STANCE_TEST_RED),
                 generation_bar=self._generation_bar(),
                 verdict_path=verdict_path),
             self.repo_root, verdict_path, None, r, agent="test-agent",
@@ -2226,7 +2416,7 @@ class RunLoop:
     def _doc_phase(self) -> None:
         """The doc phase, after test-complete: one writer, diff-based over
         the whole slice, on its own branch — the writer never pushes. The
-        driver gates the result with the full `kc project test` sweep (red
+        driver gates the result with the full lint+build+test sweep (red
         is nudged back to the writer's session), then rebase-merges the
         branch onto the base branch and pushes. The dev roll that push
         triggers is deliberately not tracked: the sweep already proved the
@@ -2307,7 +2497,8 @@ class RunLoop:
             if ds["nudges"] >= GATE_FIX_CAP or not session:
                 raise Bailout(
                     "gate_red",
-                    details="`kc project test` still red after the doc phase"
+                    details="the gate sweep (kc project lint+build+test) "
+                            "still red after the doc phase"
                             + (f" and {ds['nudges']} nudge(s)"
                                if ds["nudges"] else "")
                             + f" (latest output: {log_path})")
@@ -2322,31 +2513,37 @@ class RunLoop:
                                    self.repo_root)
 
     def _run_doc_gate(self, ds: dict) -> tuple[bool, Path]:
-        """The full cross-component sweep, run by the driver — the doc
-        phase's deterministic gate. Output goes to doc_gate_r<N>.log in the
-        slice folder."""
+        """The full cross-component sweep — `kc project lint` + `build` +
+        `test`, fail-fast across the verbs — run by the driver as the doc
+        phase's deterministic gate. Fail-fast rather than per-component:
+        this gate exists to go green or hand ONE red log to the fixer, not
+        to produce a report. Output goes to doc_gate_r<N>.log in the slice
+        folder."""
         ds["gate_runs"] += 1
         n = ds["gate_runs"]
         self._save_state()
         log_path = self.slice_dir / f"doc_gate_r{n}.log"
-        argv = ["kc", "project", "test"]
-        self.log(f"[doc-phase] gate #{n} running ({' '.join(argv)})")
+        self.log(f"[doc-phase] gate #{n} running "
+                 f"(kc project {' + '.join(SWEEP_VERBS)})")
         t0 = time.monotonic()
-        try:
-            with open(log_path, "w") as log_file:
-                result = subprocess.run(
-                    argv, cwd=self.repo_root,
-                    stdout=log_file, stderr=subprocess.STDOUT,
-                    timeout=GATE_TIMEOUT,
-                )
-        except subprocess.TimeoutExpired:
-            raise Bailout(
-                "timeout",
-                details=f"doc-phase gate `{' '.join(argv)}` exceeded "
-                        f"{GATE_TIMEOUT}s (output in {log_path})",
-            ) from None
+        green = True
+        with open(log_path, "w") as log_file:
+            for verb in SWEEP_VERBS:
+                argv = ["kc", "project", verb]
+                log_file.write(f"$ {' '.join(argv)}\n")
+                log_file.flush()
+                try:
+                    rc = self._doc_gate_exec(argv, log_file)
+                except subprocess.TimeoutExpired:
+                    raise Bailout(
+                        "timeout",
+                        details=f"doc-phase gate `{' '.join(argv)}` exceeded "
+                                f"{GATE_TIMEOUT}s (output in {log_path})",
+                    ) from None
+                if rc != 0:
+                    green = False
+                    break
         duration_s = int(time.monotonic() - t0)
-        green = result.returncode == 0
         tail = ""
         try:
             lines = [ln for ln in log_path.read_text().splitlines()
@@ -2359,6 +2556,13 @@ class RunLoop:
         self.log(f"[doc-phase] gate #{n} → "
                  f"{'green' if green else 'RED'} ({duration_s}s) {tail[:120]}")
         return green, log_path
+
+    def _doc_gate_exec(self, argv: list[str], log_file) -> int:
+        """One doc-gate command — the subprocess seam, isolated for
+        tests."""
+        return subprocess.run(
+            argv, cwd=self.repo_root, stdout=log_file,
+            stderr=subprocess.STDOUT, timeout=GATE_TIMEOUT).returncode
 
     def _land_doc_branch(self, branch: str, base: str) -> None:
         """Rebase-merge the gated doc branch and push — no build tracking;
@@ -2452,6 +2656,8 @@ class RunLoop:
                 "phases": {},
                 "generation": 0,
                 "test_rounds": 0,
+                "sweep_runs": 0,
+                "gate_sweep": None,
                 "consult_seq": 0,
                 "in_flight": None,
                 "cards": [],
@@ -2504,6 +2710,11 @@ class RunLoop:
         doc phase (both may roll dev); it is NOT released between a
         findings-loop re-entry and the next test round — the slice keeps its
         occupancy while it converges."""
+        # Re-checked here, before the lock, so a consult's commits (the
+        # mechanical-residue rider) never let the test phase read a report
+        # about a tree that no longer exists — and the sweep's minute is
+        # spent outside the hold.
+        self._ensure_gate_sweep()
         self.announce("acquiring devlock (test+doc phases)")
         self.devlock.acquire(f"slice {self.slice_num} test+doc phases",
                              self.log, self._sleep)

@@ -110,7 +110,7 @@ class ScriptedLoop(RunLoop):
     the loop and stands in for what the session would have done on disk."""
 
     def __init__(self, slice_dir, script, resume=False, gates=None,
-                 doc_gates=None, repo_root=None):
+                 doc_gates=None, repo_root=None, sweep_reds=None):
         super().__init__(Path(slice_dir), resume=resume)
         if repo_root is not None:
             self.repo_root = Path(repo_root)
@@ -121,6 +121,8 @@ class ScriptedLoop(RunLoop):
         self.gate_calls = []
         self.doc_gates = list(doc_gates or [])
         self.doc_gate_calls = []
+        self.sweep_reds = set(sweep_reds or [])   # (component, verb) → red
+        self.sweep_calls = []                     # (root, component, verb)
         self.fake_git = FakeGit()
         self.git = self.fake_git
         self.sleeps = []
@@ -155,6 +157,14 @@ class ScriptedLoop(RunLoop):
         self._record(None, "doc-gate", ds["gate_runs"],
                      "green" if green else "red", "", None, 0)
         return green, log_path
+
+    def _run_sweep_cmd(self, root, component, verb, out_dir):
+        green = (component, verb) not in self.sweep_reds
+        self.sweep_calls.append((str(root), component, verb))
+        log_path = out_dir / f"{root.name}_{component}_{verb}.log"
+        log_path.write_text("sweep output\n")
+        return {"repo": str(root), "component": component, "verb": verb,
+                "green": green, "log": str(log_path), "duration_s": 0}
 
     def _spawn(self, role, prompt, cwd, verdict_path, phase_id, round_,
                agent=None, display=None):
@@ -271,6 +281,11 @@ def make_slice(tmp, phases=None, repo=True):
         (repo_root / "CLAUDE.md").write_text(
             "Slice testing strategy: test-plan.md\n"
             "Slice doc plan: doc-plan.md\n")
+        # The manifest makes the repo a loop-tail sweep target, as the real
+        # invoking repo always is.
+        (repo_root / ".kubecoder").mkdir()
+        (repo_root / ".kubecoder" / "project.yaml").write_text(
+            "projects: {}\n")
         return slice_dir, repo_root
     return slice_dir, None
 
@@ -1176,6 +1191,172 @@ def test_test_phase_prompt_states_devlock_and_procedure_doc():
         assert "verification.json" in prompt
 
 
+# -- the loop-tail gate sweep ---------------------------------------------------
+#
+# Slice 152 reached the completion consult with the manual known-red ("owed
+# to the doc phase"); the consult answered `complete`, the test agent pushed
+# "to confirm", and CI failed a build the tree could never pass. The driver
+# now sweeps lint+build+test per component at loop-tail entry: the report
+# rides the consult and test dispatches as deterministic fact, and a red
+# tree is decided on at the consult — never discovered at push time.
+
+def test_gate_sweep_runs_at_loop_tail_and_is_commit_stamped():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo)
+        assert run_to_exit(r) == 0
+        # per component (the stub manifest has one), per verb, exactly once:
+        # the record is reused for the test dispatch while HEAD is unmoved
+        assert r.sweep_calls == [(str(repo), PROJECT, v)
+                                 for v in ("lint", "build", "test")]
+        state = load_state(slice_dir)
+        assert state["sweep_runs"] == 1
+        sweep = state["gate_sweep"]
+        assert sweep["green"] is True
+        assert sweep["commits"] == {str(repo): r.fake_git.head}
+        assert len(sweep["results"]) == 3
+        assert all(Path(res["log"]).is_file() for res in sweep["results"])
+
+
+def test_gate_sweep_report_rides_the_consult_and_test_dispatches():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo)
+        assert run_to_exit(r) == 0
+        consult = next(p for role, p in r.prompts if role == "consult")
+        assert "loop-tail gate sweep" in consult
+        assert f"{PROJECT} lint → GREEN" in consult
+        assert str(slice_dir / "sweeps" / "r1") in consult
+        assert "not something to re-derive or re-run" in consult
+        test_prompt = next(p for role, p in r.prompts
+                           if role == "test-agent")
+        assert f"{PROJECT} test → GREEN" in test_prompt
+        flat = test_prompt.replace("\n", " ")
+        assert "do not re-run them to confirm it" in flat
+        assert "a rebase produces a tree nothing has run against" in flat
+        assert "a branch whose gates are red is not pushed" in flat
+
+
+def test_gate_sweep_reruns_when_a_consult_moves_head():
+    """A consult that commits (the mechanical-residue rider) invalidates
+    the sweep: the test dispatch must describe the tree it actually sees."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [
+            V["exec_done"], V["review_signoff"],
+            ("consult", {"outcome": "complete", "summary": "done"},
+             lambda lp: setattr(lp.fake_git, "head", "def456")),
+            V["test_clean"], V["doc_done"],
+        ]
+        r = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert len(r.sweep_calls) == 6, "one sweep per tree state"
+        state = load_state(slice_dir)
+        assert state["sweep_runs"] == 2
+        assert state["gate_sweep"]["commits"] == {str(repo): "def456"}
+        assert (slice_dir / "sweeps" / "r2").is_dir()
+
+
+def test_gate_sweep_record_survives_a_resume_when_heads_match():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        script = [V["exec_done"], V["review_signoff"], V["consult_complete"],
+                  ("test-agent", {"outcome": "blocked", "summary": "stuck"})]
+        r1 = ScriptedLoop(slice_dir, script, repo_root=repo)
+        assert run_to_exit(r1) == 3
+        assert len(r1.sweep_calls) == 3
+        # a bail replays the consult on resume; the sweep record is not
+        # replayed with it — same heads, same report
+        r2 = ScriptedLoop(slice_dir,
+                          [V["consult_complete"], V["test_clean"],
+                           V["doc_done"]],
+                          resume=True, repo_root=repo)
+        assert run_to_exit(r2) == 0
+        assert r2.sweep_calls == [], \
+            "an unmoved tree reuses the recorded sweep across a resume"
+
+
+def test_red_sweep_states_the_principle_and_never_blocks_by_itself():
+    """No driver enforcement, deliberately: the consult and the test agent
+    get the red rows and the principle; the decision is theirs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo,
+                         sweep_reds={(PROJECT, "test")})
+        assert run_to_exit(r) == 0
+        state = load_state(slice_dir)
+        assert state["gate_sweep"]["green"] is False
+        consult = next(p for role, p in r.prompts if role == "consult")
+        flat = consult.replace("\n", " ")
+        assert f"{PROJECT} test → RED" in consult
+        assert "a branch whose gates are red is not pushed" in flat
+        assert "append a phase that fixes it" in flat
+        test_prompt = next(p for role, p in r.prompts
+                           if role == "test-agent").replace("\n", " ")
+        assert "does not leave the machine" in test_prompt
+
+
+def test_sweep_targets_exclude_the_spec_repo_and_manifestless_repos():
+    with tempfile.TemporaryDirectory() as tmp:
+        sib_m = make_sibling(tmp, name="WithManifest")
+        sib_n = make_sibling(tmp, name="NoManifest", manifest=False)
+        slice_dir, repo = make_slice(tmp)
+        specs = (Path(tmp) / "specs").resolve()
+        r = ScriptedLoop(slice_dir, [], repo_root=repo)
+        r.state = {"bases": {str(repo): "main", str(sib_m): "main",
+                             str(sib_n): "main", str(specs): "main"}}
+        assert sorted(str(t) for t in r._sweep_targets()) \
+            == sorted([str(repo), str(sib_m)])
+
+
+def test_sweep_with_no_targets_reports_unverified():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        (repo / ".kubecoder" / "project.yaml").unlink()
+        r = ScriptedLoop(slice_dir, [V["exec_done"], V["review_signoff"],
+                                     *TAIL], repo_root=repo)
+        assert run_to_exit(r) == 0
+        assert r.sweep_calls == []
+        assert load_state(slice_dir)["gate_sweep"]["results"] == []
+        consult = next(p for role, p in r.prompts if role == "consult")
+        assert "unverified" in consult
+
+
+def test_doc_gate_sweeps_lint_build_test_fail_fast():
+    """The doc gate carries the same three verbs, whole-repo and fail-fast:
+    it exists to go green or hand one red log to the fixer, not to report."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir, repo = make_slice(tmp)
+        loop = RunLoop(slice_dir, resume=False)
+        loop.repo_root = repo
+        loop.state = {"history": [], "cards": []}
+        calls = []
+
+        def fake_exec(argv, log_file):
+            calls.append(argv[2])
+            log_file.write(f"{argv[2]} ran\n")
+            return 1 if argv[2] == "build" else 0
+
+        loop._doc_gate_exec = fake_exec
+        ds = {"gate_runs": 0}
+        green, log_path = loop._run_doc_gate(ds)
+        assert not green
+        assert calls == ["lint", "build"], "fail-fast: test never ran"
+        text = log_path.read_text()
+        assert "$ kc project lint" in text
+        assert "$ kc project build" in text
+        assert "$ kc project test" not in text
+
+        calls.clear()
+        loop._doc_gate_exec = lambda argv, log_file: calls.append(
+            argv[2]) or 0
+        green, _ = loop._run_doc_gate(ds)
+        assert green and calls == ["lint", "build", "test"]
+
+
 # -- the fetch: nobody reads a remote-tracking ref as old as the clone --------
 #
 # The driver branches off the LOCAL base and ff-merges back, so it never
@@ -1386,7 +1567,7 @@ def test_red_doc_sweep_is_nudged_back_to_the_writer():
         assert len(nudges) == 1
         sid, prompt = nudges[0]
         assert sid == "sess-test"
-        assert "kc project test" in prompt
+        assert "`kc project lint` + `build` + `test`" in prompt
         assert "doc_gate_r1.log" in prompt
         assert "do not push" in prompt
         # still landed after the nudge made it green

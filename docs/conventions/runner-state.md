@@ -13,17 +13,20 @@ Written atomically by the driver and by nothing else. Slice level:
 path, or `null` for a hand-run), `run_phase` (`phases` | `consult` | `test` | `docs` | `done` |
 `bailed`), `bases` (base branch per target repo), `slice_base` (the sha each repo stood at before
 the slice — the doc phase's diff base), `known_phases` (the plan's phase ids in document order,
-as last parsed), `generation` (follow-up generations spent), `test_rounds`, `consult_seq`,
-`in_flight`, `cards`, `phases`, and `history`.
+as last parsed), `generation` (follow-up generations spent), `test_rounds`, `sweep_runs`,
+`gate_sweep` (the loop-tail sweep's record: per-command `results` with log paths, `green`, and
+the exact `commits` it ran on — reused while every swept HEAD matches, re-run otherwise),
+`consult_seq`, `in_flight`, `cards`, `phases`, and `history`.
 
 Per phase: `status` (`pending` | `in_progress` | `merged`), `stage` (`executor` | `gate` |
 `review` | `merging` | `null`), `branch`, `target`, `executor_rounds`, `gate_fix_rounds`,
 `review_rounds`, `reviewed_head`, `gate_runs`, and the gate's evidence pair `gate_green_commit` /
 `gate_green_log`.
 
-`history` is append-only, one entry per agent run plus one per gate run (role `gate`) and one per
-consult: `ts`, `phase`, `role`, `round`, `outcome`, `summary`, `session`, `transcript`,
-`duration_s`. The **transcript path** points at that session's conversation JSONL under
+`history` is append-only, one entry per agent run plus one per gate run (role `gate`), one per
+loop-tail sweep (role `sweep`), one per doc gate (role `doc-gate`) and one per consult: `ts`,
+`phase`, `role`, `round`, `outcome`, `summary`, `session`, `transcript`, `duration_s`. The
+**transcript path** points at that session's conversation JSONL under
 `~/.claude/projects/`, with its own sub-agents beside it under `<session-id>/subagents/`, so any
 later session can research exactly what an agent saw and did. That is why `/run-slice` commits
 `state.json` and `log.txt` with the slice artifacts at close-out: together they are the run's
@@ -40,8 +43,8 @@ each with its source and timestamp, recorded as findings land. `/run-slice` file
 issue-tracker card per entry at close-out; the list is a mechanical read, not a memory.
 
 Session outputs live under `<slice>/phases/P<id>/` (review docs, gate logs, verdict files) and at
-the slice root for the consult/test/doc stages; executor inputs come from `plan.md`, never from
-copies.
+the slice root for the consult/test/doc stages; the loop-tail sweep's logs live under
+`<slice>/sweeps/r<N>/`. Executor inputs come from `plan.md`, never from copies.
 
 ## bailout.json and exit codes
 
@@ -62,7 +65,7 @@ error the orchestrator diagnoses).
 | `gate_red` | – | the gate stayed red through the executor fix cap, or at merge |
 | `consult_bail` | – | any consult chose `bail` |
 | `devlock_timeout` | – | the dev occupancy lease stayed held past the wait cap |
-| `timeout` | – | the gate exceeded its limit, or an agent session did with no usable verdict on disk |
+| `timeout` | – | a driver-run gate or sweep command exceeded its limit, or an agent session did with no usable verdict on disk |
 | `unpushed` | – | a repo the slice touched was still behind `origin/<base>` after the test phase and its push nudges |
 | `protocol_failure` | – | a git command failed, an agent left uncommitted changes, a consult chose an unoffered action, the worktree was dirty at merge, an agent committed the driver's run record onto the phase branch, or a `CLAUDE.md` procedure-doc pointer is missing |
 

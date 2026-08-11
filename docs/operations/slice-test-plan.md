@@ -44,13 +44,15 @@ question (§2 step 4), never a permission one.
 2. **Worker-shared contracts changed? Regenerate the Go contracts and commit them first**, or the
    CI drift gate rejects the push before any image builds ([ci-gates.md](ci-gates.md)).
 
-3. **Re-validate the rebased tree.** The suites went green on the pre-rebase tree; the rebase
-   produced a tree nothing has run against, and the next check otherwise is CI — after the push.
-   Re-run `kc project build` and `kc project test` (the full cross-component sweep including the
-   manual's `mkdocs build --strict`); a red result is resolved before anything is pushed —
-   mechanical breakage goes to the `test-fixer` sub-agent, anything else routes as a finding
-   (§4). Slice 099 pushed three rebase-only breaks this way; one reached prd and took IoTSupport
-   down for ~25 minutes.
+3. **Re-validate the rebased tree.** Your dispatch carries the driver's loop-tail gate sweep —
+   `kc project lint` + `build` + `test`, per component, commit-stamped: green rows there are
+   established fact, not yours to re-run at entry. The rebase voids that: it produced a tree
+   nothing has run against, and the next check otherwise is CI — after the push. Re-run
+   `kc project lint`, `build` and `test` (the full cross-component sweep including the manual's
+   `mkdocs build --strict`) on the rebased tree. **A branch whose gates are red is not pushed**,
+   no special cases — mechanical breakage goes to the `test-fixer` sub-agent, anything else
+   routes as a finding (§4) without pushing. Slice 099 pushed three rebase-only breaks this way;
+   one reached prd and took IoTSupport down for ~25 minutes.
 
 4. **Push — every repo the slice touched, not just this one.** The plan's `Target:` lines name
    any sibling repos (HelmCharts, DockerImages, Ansible, …); push each repo's local commits too,
