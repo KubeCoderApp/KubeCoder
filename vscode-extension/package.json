@@ -39,6 +39,10 @@
         "title": "KubeCoder: Start Claude Session"
       },
       {
+        "command": "kubecoder.stopEnvironment",
+        "title": "KubeCoder: Stop Environment"
+      },
+      {
         "command": "kubecoder.projectSetup",
         "title": "KubeCoder: Setup Project"
       },

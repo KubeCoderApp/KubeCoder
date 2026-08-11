@@ -1,12 +1,13 @@
 'use strict';
 
 // vscode-free client for the controller's REST surface ① — the only surface this
-// extension dials besides the worker's loopback port. Two calls, both scoped to this
+// extension dials besides the worker's loopback port. Three calls, all scoped to this
 // pod's OWN environment, which is the only env a per-env self-action token authorises
 // (D102):
 //
-//   GET  {KUBECODER_CONTROLLER_URL}/environments/{envId}       -> the env snapshot
-//   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/sync  -> {"mode": "..."}
+//   GET  {KUBECODER_CONTROLLER_URL}/environments/{envId}          -> the env snapshot
+//   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/restart  -> 202 + Environment
+//   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/stop     -> 200/202 + Environment
 //
 // Node's built-in http/https modules only — no global fetch assumption, no runtime
 // dependency. The token rides as a bearer header and its value is never logged,
@@ -21,9 +22,8 @@
 //
 // The problem shape hands back the stable `type` slug and the whole document with its
 // extension members, and decides nothing about what they mean: the caller
-// discriminates on the slug — never on the status code, since five of the
-// controller's fourteen slugs are 409s — and reads a restart refusal's reason off
-// `problem.restartReason` itself.
+// discriminates on the slug, never on the status code, since several of the
+// controller's slugs are 409s.
 //
 // This is NOT one of the quiet-failure layers (docs/code-style.md): nothing here
 // logs, and every failure is returned as a named cause for the caller to surface.
@@ -38,19 +38,9 @@ const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 const CONTROLLER_URL_ENV_VAR = 'KUBECODER_CONTROLLER_URL';
 const ENV_TOKEN_ENV_VAR = 'KUBECODER_ENV_TOKEN';
 
-// `kc`'s controller client applies one 10s timeout to every verb, sync included.
+// `kc`'s controller client applies one 10s timeout to every verb, the lifecycle ones
+// included.
 const DEFAULT_TIMEOUT_MS = 10000;
-
-// The three wire values of the sync mode. The request body carries the mode and
-// nothing else — the request model forbids extra keys, so an undocumented flag is a
-// 422 rather than an ignored hint.
-const SYNC_MODES = Object.freeze({
-  safe: 'safe-sync',
-  partial: 'partial-sync',
-  full: 'full-sync',
-});
-
-const SYNC_MODE_VALUES = Object.freeze(Object.values(SYNC_MODES));
 
 function isBlank(value) {
   return typeof value !== 'string' || value.trim() === '';
@@ -223,24 +213,26 @@ function fetchEnvironment(config, options) {
   return sendRequest(config, 'GET', '/environments/' + config.envId, null, options);
 }
 
-// requestSync issues POST /environments/{envId}/sync carrying the mode (one of
-// SYNC_MODES). A `safe-sync` with a restart-forcing delta pending answers a problem
-// whose slug is `restart-required` and whose `restartReason` extension carries the
-// controller's prose reason; the caller decides what to do with both.
-function requestSync(config, mode, options) {
-  // A mode outside the three wire values is refused here rather than sent: an absent
-  // one would be dropped from the body by JSON.stringify, and the controller answers
-  // a body-less POST with a `safe-sync` — a 200 for a sync the caller did not ask
-  // for, indistinguishable at this layer from the one it did.
-  if (!SYNC_MODE_VALUES.includes(mode)) {
-    return Promise.resolve({ outcome: 'failed', reason: 'not a sync mode: ' + String(mode) });
-  }
-  return sendRequest(config, 'POST', '/environments/' + config.envId + '/sync', { mode }, options);
+// The two lifecycle verbs, both REQUEST-LESS POSTs: the verb is the whole request, so
+// neither carries a body and there is no parameter to get wrong. A restart answers 202
+// + the Environment; a stop answers 202, or 200 when the env was already stopped —
+// both are `ok` here, and neither body is read by this extension.
+//
+// A restart validates before it mutates, so its refusals reach the caller with the pod
+// still running: `validation-error` (422) carries the composition error in the
+// problem's `title` and `detail`, `secret-catalog-unavailable` (503) and the two 409s
+// (`conflict`, `admission-blocked`) their own.
+function requestRestart(config, options) {
+  return sendRequest(config, 'POST', '/environments/' + config.envId + '/restart', null, options);
+}
+
+function requestStop(config, options) {
+  return sendRequest(config, 'POST', '/environments/' + config.envId + '/stop', null, options);
 }
 
 module.exports = {
-  SYNC_MODES,
   readControllerConfig,
   fetchEnvironment,
-  requestSync,
+  requestRestart,
+  requestStop,
 };

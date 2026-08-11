@@ -6,10 +6,10 @@ const http = require('node:http');
 const https = require('node:https');
 const { EventEmitter } = require('node:events');
 const {
-  SYNC_MODES,
   readControllerConfig,
   fetchEnvironment,
-  requestSync,
+  requestRestart,
+  requestStop,
 } = require('../lib/controller');
 
 // A fake credential. It is a sentinel too: the "never echoed" assertions below check
@@ -449,172 +449,137 @@ test('fetchEnvironment reports a response stream error as a named failure', asyn
   }
 });
 
-// --- requestSync ----------------------------------------------------------------
+// --- requestRestart / requestStop ------------------------------------------------
 
-test('SYNC_MODES carries the three wire values', () => {
-  assert.deepStrictEqual({ ...SYNC_MODES }, {
-    safe: 'safe-sync',
-    partial: 'partial-sync',
-    full: 'full-sync',
-  });
-});
+// The two lifecycle verbs are one call on two routes, so every shape below is asserted
+// for both: nothing but the path distinguishes them at this layer.
+const LIFECYCLE_VERBS = [
+  { name: 'requestRestart', call: requestRestart, path: '/restart' },
+  { name: 'requestStop', call: requestStop, path: '/stop' },
+];
 
-// CT-11 — each mode as it appears on the wire, on the env's own sync route.
-test('requestSync posts the mode and nothing else, for each of the three modes', async () => {
-  for (const mode of ['safe-sync', 'partial-sync', 'full-sync']) {
+// Request-less is the contract, not an omission: the verb IS the whole request. A body
+// here would be a request model the route does not have, and the absent content-type is
+// what says none was written.
+for (const verb of LIFECYCLE_VERBS) {
+  test(verb.name + ' POSTs the env-scoped route with no body at all', async () => {
     const seen = {};
-    const srv = await scriptedServer(
-      200,
-      { mode, repos: [], restartReason: null, restartPerformed: false },
-      seen
-    );
+    const srv = await scriptedServer(202, environmentBody([]), seen);
     try {
-      const result = await requestSync(configFor(srv.port), mode);
+      const result = await verb.call(configFor(srv.port));
       assert.strictEqual(result.outcome, 'ok');
       assert.strictEqual(seen.method, 'POST');
-      assert.strictEqual(seen.url, '/environments/' + ENV_ID + '/sync');
+      assert.strictEqual(seen.url, '/environments/' + ENV_ID + verb.path);
       assert.strictEqual(seen.authorization, 'Bearer ' + TOKEN);
-      assert.strictEqual(seen.contentType, 'application/json');
-      assert.strictEqual(seen.body, '{"mode":"' + mode + '"}');
+      assert.strictEqual(seen.accept, 'application/json');
+      assert.strictEqual(seen.contentType, undefined);
+      assert.strictEqual(seen.body, '');
     } finally {
       await srv.close();
     }
-  }
-});
+  });
+}
 
-// CT-11 — a mode outside the three wire values never reaches the wire. An absent one
-// would be dropped from the body, and the controller answers a body-less POST with a
-// safe-sync: a 200 for a sync nobody asked for.
-test('requestSync refuses a mode outside the three wire values without dialling', async () => {
-  const seen = {};
-  const srv = await scriptedServer(200, { mode: 'safe-sync' }, seen);
-  try {
-    for (const mode of [undefined, null, 'full', 'FULL-SYNC']) {
-      assert.deepStrictEqual(await requestSync(configFor(srv.port), mode), {
-        outcome: 'failed',
-        reason: 'not a sync mode: ' + String(mode),
-      });
-    }
-    assert.deepStrictEqual(seen, {});
-  } finally {
-    await srv.close();
-  }
-});
-
-test('requestSync returns the decoded sync result on a 200', async () => {
-  const body = {
-    mode: 'full-sync',
-    repos: [{ path: 'Lib', outcome: 'cloned' }],
-    restartReason: 'the service sidecars and the exposed ports changed',
-    restartPerformed: true,
-  };
-  const seen = {};
-  const srv = await scriptedServer(200, body, seen);
-  try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.full);
-    assert.deepStrictEqual(result, { outcome: 'ok', body });
-  } finally {
-    await srv.close();
-  }
-});
-
-// CT-12 — the restart refusal reaches the caller as its slug, with the reason intact.
-test('requestSync hands back the restart-required slug and its restartReason', async () => {
-  const problem = {
-    type: 'restart-required',
-    title: 'Restart required',
-    status: 409,
-    detail: 'the manifest changes need a pod restart',
-    restartReason: 'the service sidecars, the secret mappings and the tool sidecars changed',
-  };
-  const seen = {};
-  const srv = await scriptedServer(409, problem, seen);
-  try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.safe);
-    assert.deepStrictEqual(result, {
-      outcome: 'problem',
-      status: 409,
-      type: 'restart-required',
-      problem,
+// Restart always answers 202; stop answers 200 when the env was already stopped. Both
+// are acceptance, and the body — the Environment — comes back verbatim for a caller
+// that wants it.
+for (const verb of LIFECYCLE_VERBS) {
+  for (const status of [200, 202]) {
+    test(verb.name + ' treats a ' + status + ' as acceptance and returns the body verbatim', async () => {
+      const body = environmentBody([]);
+      const seen = {};
+      const srv = await scriptedServer(status, body, seen);
+      try {
+        assert.deepStrictEqual(await verb.call(configFor(srv.port)), { outcome: 'ok', body });
+      } finally {
+        await srv.close();
+      }
     });
-    assert.strictEqual(
-      result.problem.restartReason,
-      'the service sidecars, the secret mappings and the tool sidecars changed'
-    );
-  } finally {
-    await srv.close();
   }
-});
+}
 
-// CT-12 — the other 409 on this route is a different slug, so the status code alone
-// cannot discriminate: it must arrive distinguishable from the refusal above.
-test('requestSync distinguishes a 409 on another slug from the restart refusal', async () => {
-  const problem = {
-    type: 'conflict',
-    title: 'Environment is not running',
+// The refusals a restart can answer with, each arriving as its own slug with the whole
+// document intact — the 422 is the composition error the dev has to read, so its detail
+// must survive the decode.
+const REFUSALS = [
+  {
+    status: 422,
+    problem: {
+      type: 'validation-error',
+      title: '.kubecoder/config.yaml is invalid',
+      status: 422,
+      detail: "manifest failed validation: tools.0.name: 'dev' is reserved",
+    },
+  },
+  {
     status: 409,
-    detail: 'environment is not running',
-  };
-  const seen = {};
-  const srv = await scriptedServer(409, problem, seen);
-  try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.safe);
-    assert.deepStrictEqual(result, {
-      outcome: 'problem',
-      status: 409,
+    problem: {
       type: 'conflict',
-      problem,
-    });
-    assert.notStrictEqual(result.type, 'restart-required');
-  } finally {
-    await srv.close();
-  }
-});
-
-test('requestSync hands back a non-409 problem with its own slug', async () => {
-  const problem = {
-    type: 'secret-catalog-unavailable',
-    title: 'Secret catalog unavailable',
+      title: 'Environment is not running',
+      status: 409,
+      detail: 'environment is not running',
+    },
+  },
+  {
+    status: 409,
+    problem: {
+      type: 'admission-blocked',
+      title: 'No node can admit the environment',
+      status: 409,
+      detail: 'the node has no room for this environment',
+    },
+  },
+  {
     status: 503,
-    detail: 'the catalog Secret could not be read',
-  };
-  const seen = {};
-  const srv = await scriptedServer(503, problem, seen);
-  try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.safe);
-    assert.deepStrictEqual(result, {
-      outcome: 'problem',
-      status: 503,
+    problem: {
       type: 'secret-catalog-unavailable',
-      problem,
-    });
-    assert.notStrictEqual(result.type, 'restart-required');
-  } finally {
-    await srv.close();
-  }
-});
+      title: 'Secret catalog unavailable',
+      status: 503,
+      detail: 'the catalog Secret could not be read',
+    },
+  },
+];
 
-// CT-21 — a failed sync carries a named cause, and the token is not in it.
-test('requestSync reports a transport failure with a named cause and no token', async () => {
+for (const verb of LIFECYCLE_VERBS) {
+  test(verb.name + ' hands back every refusal as its slug, document intact', async () => {
+    for (const refusal of REFUSALS) {
+      const seen = {};
+      const srv = await scriptedServer(refusal.status, refusal.problem, seen);
+      try {
+        assert.deepStrictEqual(await verb.call(configFor(srv.port)), {
+          outcome: 'problem',
+          status: refusal.status,
+          type: refusal.problem.type,
+          problem: refusal.problem,
+        });
+      } finally {
+        await srv.close();
+      }
+    }
+  });
+}
+
+// CT-21 — a failed call carries a named cause, and the token is not in it.
+test('requestRestart reports a transport failure with a named cause and no token', async () => {
   const port = await deadPort();
-  const result = await requestSync(configFor(port), SYNC_MODES.safe);
+  const result = await requestRestart(configFor(port));
   assert.strictEqual(result.outcome, 'failed');
   assert.strictEqual(result.reason.startsWith('request error: '), true);
   assert.strictEqual(result.reason.includes(TOKEN), false);
 });
 
-test('requestSync times out and tears down exactly once', async () => {
+test('requestRestart times out and tears down exactly once', async () => {
   let timer = null;
   const srv = await startServer((req, res) => {
     req.resume();
     timer = setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(202, { 'content-type': 'application/json' });
       res.end('{}');
     }, 1000);
   });
   try {
     await withRequestSpy(async (spy) => {
-      const result = await requestSync(configFor(srv.port), SYNC_MODES.full, { timeoutMs: 50 });
+      const result = await requestRestart(configFor(srv.port), { timeoutMs: 50 });
       assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
       assert.strictEqual(spy.destroys, 1);
       spy.req.emit('error', new Error('late error after the timeout'));
@@ -629,11 +594,11 @@ test('requestSync times out and tears down exactly once', async () => {
   }
 });
 
-test('requestSync reports an undecodable problem body as a named failure', async () => {
+test('requestStop reports an undecodable problem body as a named failure', async () => {
   const seen = {};
   const srv = await scriptedServer(409, '<html>gateway page</html>', seen);
   try {
-    const result = await requestSync(configFor(srv.port), SYNC_MODES.safe);
+    const result = await requestStop(configFor(srv.port));
     assert.deepStrictEqual(result, {
       outcome: 'failed',
       reason: 'HTTP 409 with an undecodable body',

@@ -4,15 +4,13 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   warningPresentation,
-  syncingPresentation,
+  restartingPresentation,
   buildNotification,
   followNotification,
-  buildFirstDialog,
-  buildSecondDialog,
-  modeForFirstChoice,
-  modeForSecondChoice,
+  buildRestartDialog,
+  restartConfirmed,
   failureCause,
-  afterSyncOutcome,
+  afterRestartOutcome,
 } = require('../lib/warnings');
 
 // Real producer prose, on purpose: the casing is NOT uniform across producers — the
@@ -101,10 +99,10 @@ test('an empty list builds no item — at activation and as the post-re-read ret
   assert.strictEqual(warningPresentation(normalEnv([])), null);
 });
 
-// CT-18 — a sync clears no issue, so the post-sync re-read routinely returns the same
-// list. The rebuilt presentation is identical and non-null: the item KEEPS STANDING
-// after a successful sync, and that is the correct state, not a failed one.
-test('a re-read returning the same issues after a successful sync keeps the item standing', () => {
+// CT-18 — an issue a restart did not clear comes back on the post-restart re-read. The
+// rebuilt presentation is identical and non-null: the item KEEPS STANDING after an
+// accepted restart, and that is a correct state, not a failed one.
+test('a re-read returning the same issues after an accepted restart keeps the item standing', () => {
   const before = warningPresentation(NORMAL_ENV);
   const after = warningPresentation(
     normalEnv([
@@ -118,10 +116,10 @@ test('a re-read returning the same issues after a successful sync keeps the item
   assert.deepStrictEqual(after, before);
 });
 
-test('syncingPresentation is the built-in spinning sync codicon, in place, no background', () => {
-  assert.deepStrictEqual(syncingPresentation(), {
-    text: '$(sync~spin) KubeCoder: syncing',
-    tooltip: 'KubeCoder sync in progress',
+test('restartingPresentation is the built-in spinning sync codicon, in place, no background', () => {
+  assert.deepStrictEqual(restartingPresentation(), {
+    text: '$(sync~spin) KubeCoder: restarting',
+    tooltip: 'KubeCoder restart in progress',
     backgroundColorId: null,
   });
 });
@@ -134,21 +132,21 @@ test('syncingPresentation is the built-in spinning sync codicon, in place, no ba
 test('one issue notifies with no suffix', () => {
   assert.deepStrictEqual(buildNotification([WARNING_BARE]), {
     message: WARNING_BARE_LINE,
-    button: 'Sync',
+    button: 'Restart',
   });
 });
 
 test('two issues notify the first with (+1 more)', () => {
   assert.deepStrictEqual(buildNotification([ERROR_FULL, WARNING_BARE]), {
     message: ERROR_FULL_LINE + ' (+1 more)',
-    button: 'Sync',
+    button: 'Restart',
   });
 });
 
 test('three issues notify with the operator\'s own "(+2 more)" form', () => {
   assert.deepStrictEqual(buildNotification([WARNING_BARE, ERROR_FULL, WARNING_DETAIL_ONLY]), {
     message: WARNING_BARE_LINE + ' (+2 more)',
-    button: 'Sync',
+    button: 'Restart',
   });
 });
 
@@ -167,7 +165,7 @@ test('an empty list fires no notification', () => {
 // nothing downstream would catch it.
 // ---------------------------------------------------------------------------
 
-const NOTIFICATION = { message: WARNING_BARE_LINE, button: 'Sync' };
+const NOTIFICATION = { message: WARNING_BARE_LINE, button: 'Restart' };
 
 function resolvingThenable(choice) {
   return { then: (onChoice) => onChoice(choice) };
@@ -177,10 +175,10 @@ function rejectingThenable(err) {
   return { then: (onChoice, onError) => onError(err) };
 }
 
-test('the notification Sync press runs the flow', async () => {
+test('the notification Restart press runs the flow', async () => {
   const calls = [];
   await followNotification(
-    resolvingThenable('Sync'),
+    resolvingThenable('Restart'),
     NOTIFICATION,
     () => {
       calls.push('flow');
@@ -223,19 +221,20 @@ test('a rejecting notification thenable is reported, never left unhandled', asyn
 });
 
 // ---------------------------------------------------------------------------
-// First-dialog copy (CT-09, CT-10): the lead line with and without statusReason, both
-// severities represented, the issues quoted, the restart explanation unconditional —
-// and the negative assertions on the four forbidden claims and the headless line.
+// The restart dialog's copy (CT-09, CT-10): the lead line with and without
+// statusReason, both severities represented, the issues quoted, the restart explanation
+// unconditional — and the negative assertions on the forbidden claims and the headless
+// line.
 // ---------------------------------------------------------------------------
 
 const RESTART_EXPLANATION =
   'Clearing these warnings needs the environment restarted. ' +
-  '"Sync" applies what it can without restarting; ' +
-  '"Sync & Restart" applies everything and recreates the environment\'s pod.';
+  '"Restart" re-reads the configuration and recreates the environment\'s pod. ' +
+  'An invalid configuration is refused with its error and the environment keeps running.';
 
-test('first dialog lead line without statusReason, issues quoted, restart explanation', () => {
+test('restart dialog lead line without statusReason, issues quoted, restart explanation', () => {
   assert.deepStrictEqual(
-    buildFirstDialog(NORMAL_ENV),
+    buildRestartDialog(NORMAL_ENV),
     {
       message: 'Environment "backend" reports 1 error and 3 warnings.',
       detail:
@@ -244,13 +243,13 @@ test('first dialog lead line without statusReason, issues quoted, restart explan
         ) +
         '\n\n' +
         RESTART_EXPLANATION,
-      buttons: ['Sync', 'Sync & Restart'],
+      buttons: ['Restart'],
     }
   );
 });
 
-test('first dialog lead line carries statusReason when set', () => {
-  const dialog = buildFirstDialog({
+test('restart dialog lead line carries statusReason when set', () => {
+  const dialog = buildRestartDialog({
     ...normalEnv([ERROR_FULL]),
     statusReason: 'pod failed to start',
   });
@@ -260,24 +259,22 @@ test('first dialog lead line carries statusReason when set', () => {
   );
 });
 
-test('first dialog falls back to the env id when no display name is set', () => {
-  const dialog = buildFirstDialog({ ...normalEnv([WARNING_BARE]), name: null });
+test('restart dialog falls back to the env id when no display name is set', () => {
+  const dialog = buildRestartDialog({ ...normalEnv([WARNING_BARE]), name: null });
   assert.strictEqual(
     dialog.message,
     'Environment "kubecodertestrepo-a1b2c3" reports 1 warning.'
   );
 });
 
-// The ruled bounds (Q15/Q16): the dialog cannot claim which changes will need a
-// restart or whether one is needed, cannot state a pending-change count, cannot
-// promise a sync fixes anything or is enough — and carries no headless-session
-// warning. Asserted as absences so a reworded dialog that drifts into a forbidden
-// claim fails even after the exact-string assertions above are updated.
-test('first dialog copy makes none of the forbidden claims', () => {
-  const dialog = buildFirstDialog({ ...NORMAL_ENV, statusReason: 'pod failed to start' });
+// The ruled bounds (Q15/Q16): the dialog cannot state a pending-change count and cannot
+// promise the restart fixes anything or is enough — and it carries no headless-session
+// warning. Asserted as absences so a reworded dialog that drifts into a forbidden claim
+// fails even after the exact-string assertions above are updated.
+test('restart dialog copy makes none of the forbidden claims', () => {
+  const dialog = buildRestartDialog({ ...NORMAL_ENV, statusReason: 'pod failed to start' });
   const copy = dialog.message + '\n' + dialog.detail;
   assert.doesNotMatch(copy, /pending/i);
-  assert.doesNotMatch(copy, /restart is (required|needed)/i);
   assert.doesNotMatch(copy, /\d+ change/i);
   assert.doesNotMatch(copy, /fix/i);
   assert.doesNotMatch(copy, /enough/i);
@@ -286,73 +283,44 @@ test('first dialog copy makes none of the forbidden claims', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Second-dialog copy (CT-12): the refusal is the signal, the reason is the
-// controller's prose rendered verbatim, and Cancel is the abort.
+// The flow decisions as a table. One dialog, one button: the restart fires on that
+// button and on nothing else, and every outcome ends the flow where it is.
 // ---------------------------------------------------------------------------
 
-test("second dialog renders the controller's prose reason verbatim", () => {
-  assert.deepStrictEqual(
-    buildSecondDialog('the service sidecars and the secret mappings changed'),
-    {
-      message:
-        "The sync was refused: pending configuration changes need the environment's pod recreated.",
-      detail:
-        'The restart is needed because the service sidecars and the secret mappings changed.\n\n' +
-        '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
-        '"Sync & Restart" applies everything and recreates the pod. ' +
-        'Cancel makes no change — the refused sync changed nothing.',
-      buttons: ['Sync Without Restart', 'Sync & Restart'],
-    }
-  );
+test('only the Restart button restarts; a dismissal fires nothing', () => {
+  assert.strictEqual(restartConfirmed('Restart'), true);
+  assert.strictEqual(restartConfirmed(undefined), false);
+  assert.strictEqual(restartConfirmed('Cancel'), false);
+  assert.strictEqual(restartConfirmed('Sync & Restart'), false);
 });
 
-test('second dialog with no reason skips the reason line', () => {
-  const dialog = buildSecondDialog('');
-  assert.strictEqual(
-    dialog.detail,
-    '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
-      '"Sync & Restart" applies everything and recreates the pod. ' +
-      'Cancel makes no change — the refused sync changed nothing.'
-  );
-});
-
-// ---------------------------------------------------------------------------
-// The flow decisions as a table (CT-11, CT-12, CT-13).
-// ---------------------------------------------------------------------------
-
-test('first-dialog button → mode: Sync is safe-sync, Sync & Restart is full-sync', () => {
-  assert.strictEqual(modeForFirstChoice('Sync'), 'safe-sync');
-  assert.strictEqual(modeForFirstChoice('Sync & Restart'), 'full-sync');
-});
-
-test('a dismissed first dialog fires nothing', () => {
-  assert.strictEqual(modeForFirstChoice(undefined), null);
-  assert.strictEqual(modeForFirstChoice('Cancel'), null);
-});
-
-test('second-dialog button → mode: sync is partial-sync, restart is full-sync, abort fires nothing', () => {
-  assert.strictEqual(modeForSecondChoice('Sync Without Restart'), 'partial-sync');
-  assert.strictEqual(modeForSecondChoice('Sync & Restart'), 'full-sync');
-  assert.strictEqual(modeForSecondChoice(undefined), null);
-});
-
-const RESTART_REFUSAL = {
+const VALIDATION_REFUSAL = {
   outcome: 'problem',
-  status: 409,
-  type: 'restart-required',
+  status: 422,
+  type: 'validation-error',
   problem: {
-    type: 'restart-required',
-    title: 'environment needs a restart to apply manifest changes',
-    restartReason: 'the service sidecars and the environment variables changed',
+    type: 'validation-error',
+    title: '.kubecoder/config.yaml is invalid',
+    detail: "manifest failed validation: tools.0.name: 'dev' is reserved",
   },
 };
-const OTHER_409 = {
+const NOT_RUNNING_409 = {
   outcome: 'problem',
   status: 409,
   type: 'conflict',
   problem: { type: 'conflict', title: 'environment is not running' },
 };
-const NON_409_PROBLEM = {
+const ADMISSION_409 = {
+  outcome: 'problem',
+  status: 409,
+  type: 'admission-blocked',
+  problem: {
+    type: 'admission-blocked',
+    title: 'No node can admit the environment',
+    detail: 'the node has no room for this environment',
+  },
+};
+const CATALOG_503 = {
   outcome: 'problem',
   status: 503,
   type: 'secret-catalog-unavailable',
@@ -366,73 +334,46 @@ const TRANSPORT_FAILURE = { outcome: 'failed', reason: 'timeout after 10000ms' }
 
 const WARNING_STATE = warningPresentation(NORMAL_ENV);
 
-test('a successful sync routes to the re-read, item reverted to warning', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', { outcome: 'ok', body: {} }, NORMAL_ENV), {
+test('an accepted restart routes to the re-read, item reverted to warning', () => {
+  assert.deepStrictEqual(afterRestartOutcome({ outcome: 'ok', body: {} }, NORMAL_ENV), {
     presentation: WARNING_STATE,
     action: 'reread',
   });
 });
 
-test('a safe-sync restart-required refusal opens the second dialog with the reason intact', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', RESTART_REFUSAL, NORMAL_ENV), {
-    presentation: WARNING_STATE,
-    action: 'second-dialog',
-    restartReason: 'the service sidecars and the environment variables changed',
-  });
+// The refusal classes the restart route answers with, each reported with the
+// controller's own words — the 422 is the composition error the dev acts on.
+test('every refusal is reported with its operator-facing cause, and none opens a dialog', () => {
+  const expected = [
+    [VALIDATION_REFUSAL, ".kubecoder/config.yaml is invalid — manifest failed validation: tools.0.name: 'dev' is reserved"],
+    [NOT_RUNNING_409, 'environment is not running'],
+    [ADMISSION_409, 'No node can admit the environment — the node has no room for this environment'],
+    [CATALOG_503, 'secret catalog unavailable — the catalog Secret is unreadable'],
+    [TRANSPORT_FAILURE, 'timeout after 10000ms'],
+  ];
+  for (const [outcome, reason] of expected) {
+    assert.deepStrictEqual(afterRestartOutcome(outcome, NORMAL_ENV), {
+      presentation: WARNING_STATE,
+      action: 'report-failure',
+      reason,
+    });
+  }
 });
 
-test('a restart-required problem without the restartReason extension yields an empty reason', () => {
-  const refusal = {
-    outcome: 'problem',
-    status: 409,
-    type: 'restart-required',
-    problem: { type: 'restart-required', title: 'environment needs a restart' },
-  };
-  assert.strictEqual(afterSyncOutcome('safe-sync', refusal, NORMAL_ENV).restartReason, '');
-});
-
-test('a 409 on another slug is a failure, not the second dialog — slug, never status code', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', OTHER_409, NORMAL_ENV), {
-    presentation: WARNING_STATE,
-    action: 'report-failure',
-    reason: 'environment is not running',
-  });
-});
-
-test('a non-409 problem is a failure with the operator-facing cause', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', NON_409_PROBLEM, NORMAL_ENV), {
-    presentation: WARNING_STATE,
-    action: 'report-failure',
-    reason: 'secret catalog unavailable — the catalog Secret is unreadable',
-  });
-});
-
-test('a transport failure is a failure with its named cause verbatim', () => {
-  assert.deepStrictEqual(afterSyncOutcome('safe-sync', TRANSPORT_FAILURE, NORMAL_ENV), {
-    presentation: WARNING_STATE,
-    action: 'report-failure',
-    reason: 'timeout after 10000ms',
-  });
-});
-
-// No branch can reach a third dialog: the second dialog issues only partial-sync or
-// full-sync, and for those modes NO outcome — the restart-required slug included —
-// routes back to a dialog. Every terminated branch hands the warning presentation
-// back, so none can leave the item spinning.
-test('no outcome after a second-dialog mode opens another dialog, and every branch reverts the item', () => {
-  for (const mode of ['partial-sync', 'full-sync']) {
-    for (const outcome of [
-      { outcome: 'ok', body: {} },
-      RESTART_REFUSAL,
-      OTHER_409,
-      NON_409_PROBLEM,
-      TRANSPORT_FAILURE,
-    ]) {
-      const step = afterSyncOutcome(mode, outcome, NORMAL_ENV);
-      assert.notStrictEqual(step.action, 'second-dialog');
-      assert.deepStrictEqual(step.presentation, WARNING_STATE);
-    }
-    assert.strictEqual(afterSyncOutcome(mode, RESTART_REFUSAL, NORMAL_ENV).action, 'report-failure');
+// CT-14 — there are exactly two actions, and both hand the warning presentation back,
+// so no branch can leave the item spinning and none can open a second dialog.
+test('every outcome ends in one of the two actions, item reverted', () => {
+  for (const outcome of [
+    { outcome: 'ok', body: {} },
+    VALIDATION_REFUSAL,
+    NOT_RUNNING_409,
+    ADMISSION_409,
+    CATALOG_503,
+    TRANSPORT_FAILURE,
+  ]) {
+    const step = afterRestartOutcome(outcome, NORMAL_ENV);
+    assert.ok(step.action === 'reread' || step.action === 'report-failure', step.action);
+    assert.deepStrictEqual(step.presentation, WARNING_STATE);
   }
 });
 
@@ -442,13 +383,13 @@ test('no outcome after a second-dialog mode opens another dialog, and every bran
 
 test('a problem with title and detail names both', () => {
   assert.strictEqual(
-    failureCause(NON_409_PROBLEM),
+    failureCause(CATALOG_503),
     'secret catalog unavailable — the catalog Secret is unreadable'
   );
 });
 
 test('a problem with a title only names the title', () => {
-  assert.strictEqual(failureCause(OTHER_409), 'environment is not running');
+  assert.strictEqual(failureCause(NOT_RUNNING_409), 'environment is not running');
 });
 
 test('a problem decoded without a title falls back to its slug', () => {
@@ -477,7 +418,7 @@ const RECOVERY_ISSUE = {
     "pod with the repository checkout, and none of the environment's own services, ports or " +
     'tools: ' +
     REFUSAL +
-    '. Fix .kubecoder/config.yaml, then sync the environment with a restart (or start it again) ' +
+    '. Fix .kubecoder/config.yaml, then restart the environment (or stop and start it again) ' +
     'to return to normal mode.',
 };
 const RECOVERY_ISSUE_LINE = 'Error: ' + RECOVERY_ISSUE.title + ' — ' + RECOVERY_ISSUE.detail;
@@ -505,35 +446,35 @@ test('the recovery word comes off the mode field, never off the issue text', () 
   );
 });
 
-test('the first dialog names recovery mode in its lead line and quotes the refusal', () => {
-  const dialog = buildFirstDialog(recoveryEnv([RECOVERY_ISSUE]));
+test('the restart dialog names recovery mode in its lead line and quotes the refusal', () => {
+  const dialog = buildRestartDialog(recoveryEnv([RECOVERY_ISSUE]));
   assert.strictEqual(
     dialog.message,
     'Environment "backend" is in recovery mode and reports 1 error.'
   );
   assert.strictEqual(dialog.detail, RECOVERY_ISSUE_LINE + '\n\n' + RESTART_EXPLANATION);
-  assert.deepStrictEqual(dialog.buttons, ['Sync', 'Sync & Restart']);
+  assert.deepStrictEqual(dialog.buttons, ['Restart']);
 });
 
 test('a normal env is never told it is in recovery', () => {
   assert.strictEqual(
-    buildFirstDialog(normalEnv([RECOVERY_ISSUE])).message,
+    buildRestartDialog(normalEnv([RECOVERY_ISSUE])).message,
     'Environment "backend" reports 1 error.'
   );
 });
 
-// The way out, at this layer: the sync the dev presses ends, and the item goes back to
-// saying recovery mode — not to a severity count — whether the fix took or not.
-test('a synced recovery env reverts from the spinner to its recovery presentation', () => {
+// R13's way out, at this layer: the restart the dev presses ends, and the item goes back
+// to saying recovery mode — not to a severity count — whether the fixed file took or not.
+test('a restarted recovery env reverts from the spinner to its recovery presentation', () => {
   const env = recoveryEnv([RECOVERY_ISSUE]);
-  const step = afterSyncOutcome('full-sync', { outcome: 'ok', body: {} }, env);
+  const step = afterRestartOutcome({ outcome: 'ok', body: {} }, env);
   assert.deepStrictEqual(step, { presentation: warningPresentation(env), action: 'reread' });
   assert.strictEqual(step.presentation.text, '$(error) KubeCoder: Recovery mode');
 });
 
-// A second bad edit: the controller refuses the full-sync with a 422 before tearing
+// A second bad edit: the controller refuses the restart with a 422 before tearing
 // anything down, so the dev keeps the floor pod and gets the new refusal in full.
-test('a re-refused fix is reported with the controller\'s own title and detail', () => {
+test("a re-refused fix is reported with the controller's own title and detail", () => {
   const refused = {
     outcome: 'problem',
     status: 422,
@@ -544,7 +485,7 @@ test('a re-refused fix is reported with the controller\'s own title and detail',
       detail: 'manifest failed validation: ports.0.port: input should be a valid integer',
     },
   };
-  const step = afterSyncOutcome('full-sync', refused, recoveryEnv([RECOVERY_ISSUE]));
+  const step = afterRestartOutcome(refused, recoveryEnv([RECOVERY_ISSUE]));
   assert.strictEqual(step.action, 'report-failure');
   assert.strictEqual(
     step.reason,

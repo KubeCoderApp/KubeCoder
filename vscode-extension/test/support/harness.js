@@ -139,7 +139,9 @@ function startWorkerServer(state) {
   });
 }
 
-// The controller's surface ①: this env's snapshot and its sync route.
+// The controller's surface ①: this env's snapshot and its two lifecycle routes. Both
+// are request-less POSTs, so what is recorded is the raw body — '' is the assertion
+// that no request model crept back onto either verb.
 function startControllerServer(state) {
   return startServer((req, res) => {
     let raw = '';
@@ -149,13 +151,18 @@ function startControllerServer(state) {
     });
     req.on('end', () => {
       state.authorizations.push(req.headers.authorization);
-      if (req.method === 'POST' && req.url.endsWith('/sync')) {
-        state.syncRequests.push(JSON.parse(raw));
+      if (req.method === 'POST' && req.url.endsWith('/restart')) {
+        state.restartRequests.push({ url: req.url, body: raw });
         respond(
           res,
-          nextScripted(state.syncResponses, { status: 200, body: {} }),
-          state.syncDelayMs
+          nextScripted(state.restartResponses, { status: 202, body: environmentBody([]) }),
+          state.restartDelayMs
         );
+        return;
+      }
+      if (req.method === 'POST' && req.url.endsWith('/stop')) {
+        state.stopRequests.push({ url: req.url, body: raw });
+        respond(res, nextScripted(state.stopResponses, { status: 202, body: environmentBody([]) }));
         return;
       }
       state.environmentReads += 1;
@@ -204,10 +211,12 @@ async function startHarness(options) {
   };
   const controller = {
     environmentResponses: (opts.environmentResponses || []).slice(),
-    syncResponses: (opts.syncResponses || []).slice(),
-    syncDelayMs: opts.syncDelayMs || 0,
+    restartResponses: (opts.restartResponses || []).slice(),
+    stopResponses: (opts.stopResponses || []).slice(),
+    restartDelayMs: opts.restartDelayMs || 0,
     environmentReads: 0,
-    syncRequests: [],
+    restartRequests: [],
+    stopRequests: [],
     authorizations: [],
   };
 

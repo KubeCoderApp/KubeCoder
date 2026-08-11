@@ -20,7 +20,8 @@ const { TaskScope, TaskPanelKind, TaskRevealKind } = require('./support/fake-vsc
 const manifest = require('../package.json');
 
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
-const SPINNER_TEXT = '$(sync~spin) KubeCoder: syncing';
+const STOP_COMMAND = 'kubecoder.stopEnvironment';
+const SPINNER_TEXT = '$(sync~spin) KubeCoder: restarting';
 
 // One warning, so the item's warning presentation is a single stable string.
 const ISSUES = [
@@ -28,7 +29,7 @@ const ISSUES = [
 ];
 const WARNING_TEXT = '$(warning) KubeCoder: 1 warning';
 
-// The list a sync resolves back DOWN to ISSUES. A post-sync re-read returning a
+// The list a restart resolves back DOWN to ISSUES. A post-restart re-read returning a
 // different, non-empty list is the only shape under which the item's rebuild is
 // observable at all: an unchanged list rewrites the text that is already standing,
 // and an empty one retires the item without rebuilding anything.
@@ -176,7 +177,8 @@ test('every contributed command is registered, and only the warning entry is not
       assert.ok(registered.includes(id), id + ' is contributed but not registered');
     }
     // The warning surface's command is deliberately NOT in the manifest, so the
-    // palette offers no manual entry point into the sync flow.
+    // palette offers no manual entry point into the restart flow — Stop is the one
+    // lifecycle verb that IS contributed.
     assert.deepStrictEqual(
       registered.filter((id) => !contributed.has(id)),
       [WARNINGS_COMMAND]
@@ -367,42 +369,48 @@ test('issues stand the item up and fire the startup notification once', async ()
     assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
     assert.strictEqual(item.shown, 1);
     assert.strictEqual(harness.host.notifications.length, 1);
-    assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Sync']);
+    assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Restart']);
     assert.strictEqual(harness.controller.authorizations[0], 'Bearer ' + TOKEN);
   });
 });
 
-test("the notification's Sync button reaches the sync flow", async () => {
+test("the notification's Restart button reaches the restart flow", async () => {
   await withHarness({ environmentResponses: withIssues() }, async (harness) => {
-    harness.host.notificationResponses = ['Sync'];
+    harness.host.notificationResponses = ['Restart'];
     harness.host.modalResponses = [undefined];
 
     await harness.activate();
     await waitFor(() => harness.host.modals.length === 1);
 
-    // Dismissed at the first dialog: the press reached the flow and issued nothing.
-    assert.strictEqual(harness.controller.syncRequests.length, 0);
+    // Dismissed at the dialog: the press reached the flow and issued nothing.
+    assert.strictEqual(harness.controller.restartRequests.length, 0);
   });
 });
 
-// Every terminating branch of the sync flow leaves the item on a warning presentation
-// or retires it — the spinner is never what the operator is left looking at. The
-// sequence of assigned texts is what carries that: a final read alone cannot express
-// "it spun exactly once and stopped".
-const SYNC_FLOW_BRANCHES = [
+// Every terminating branch of the restart flow leaves the item on a warning
+// presentation or retires it — the spinner is never what the operator is left looking
+// at. The sequence of assigned texts is what carries that: a final read alone cannot
+// express "it spun exactly once and stopped".
+//
+// The refusal branches are one per class the restart route answers with, and each one
+// asserts the pod survived it the only way this layer can see: the surface still
+// standing on the issues the activation read returned, and no second read.
+const ACCEPTED = { status: 202, body: environmentBody(ISSUES) };
+
+const RESTART_FLOW_BRANCHES = [
   {
-    label: 'a dismissed first dialog issues nothing',
+    label: 'a dismissed dialog issues nothing',
     modalResponses: [undefined],
-    syncModes: [],
+    restarts: 0,
     reads: 1,
     retired: false,
     errors: 0,
   },
   {
-    label: 'a safe-sync that succeeds re-reads and keeps the item standing',
-    modalResponses: ['Sync'],
-    syncResponses: [{ status: 200, body: {} }],
-    syncModes: ['safe-sync'],
+    label: 'an accepted restart re-reads and keeps the item standing',
+    modalResponses: ['Restart'],
+    restartResponses: [ACCEPTED],
+    restarts: 1,
     reads: 2,
     retired: false,
     errors: 0,
@@ -413,9 +421,9 @@ const SYNC_FLOW_BRANCHES = [
       { status: 200, body: environmentBody(ISSUES) },
       { status: 200, body: environmentBody([]) },
     ],
-    modalResponses: ['Sync'],
-    syncResponses: [{ status: 200, body: {} }],
-    syncModes: ['safe-sync'],
+    modalResponses: ['Restart'],
+    restartResponses: [ACCEPTED],
+    restarts: 1,
     reads: 2,
     retired: true,
     errors: 0,
@@ -426,80 +434,79 @@ const SYNC_FLOW_BRANCHES = [
       { status: 200, body: environmentBody(ISSUES) },
       { status: 503, body: { type: 'service-unavailable', title: 'Unavailable' } },
     ],
-    modalResponses: ['Sync'],
-    syncResponses: [{ status: 200, body: {} }],
-    syncModes: ['safe-sync'],
+    modalResponses: ['Restart'],
+    restartResponses: [ACCEPTED],
+    restarts: 1,
     reads: 2,
     retired: false,
     errors: 0,
-    log: 'post-sync re-read failed:',
+    log: 'post-restart re-read failed:',
   },
   {
-    label: 'a refused safe-sync whose second dialog is cancelled ends the flow',
-    modalResponses: ['Sync', undefined],
-    syncResponses: [
+    label: 'a 422 refusal is reported with its composition error and ends the flow',
+    modalResponses: ['Restart'],
+    restartResponses: [
       {
-        status: 409,
+        status: 422,
         body: {
-          type: 'restart-required',
-          title: 'Restart required',
-          restartReason: 'the exposed ports and the secret mappings changed',
+          type: 'validation-error',
+          title: '.kubecoder/config.yaml is invalid',
+          detail: "manifest failed validation: tools.0.name: 'dev' is reserved",
         },
       },
     ],
-    syncModes: ['safe-sync'],
-    reads: 1,
-    retired: false,
-    errors: 0,
-    modals: 2,
-  },
-  {
-    label: 'a refused safe-sync followed by Sync Without Restart issues a partial-sync',
-    modalResponses: ['Sync', 'Sync Without Restart'],
-    syncResponses: [
-      {
-        status: 409,
-        body: {
-          type: 'restart-required',
-          title: 'Restart required',
-          restartReason: 'the exposed ports and the secret mappings changed',
-        },
-      },
-      { status: 200, body: {} },
-    ],
-    syncModes: ['safe-sync', 'partial-sync'],
-    reads: 2,
-    retired: false,
-    errors: 0,
-    modals: 2,
-  },
-  {
-    label: 'Sync & Restart issues a full-sync from the first dialog',
-    modalResponses: ['Sync & Restart'],
-    syncResponses: [{ status: 200, body: {} }],
-    syncModes: ['full-sync'],
-    reads: 2,
-    retired: false,
-    errors: 0,
-    modals: 1,
-  },
-  {
-    label: 'a failed sync is reported and ends the flow',
-    modalResponses: ['Sync'],
-    syncResponses: [{ status: 500, body: { type: 'internal-error', title: 'Internal error' } }],
-    syncModes: ['safe-sync'],
+    restarts: 1,
     reads: 1,
     retired: false,
     errors: 1,
+    error:
+      "KubeCoder restart failed: .kubecoder/config.yaml is invalid — manifest failed " +
+      "validation: tools.0.name: 'dev' is reserved",
+  },
+  {
+    label: 'an admission-blocked 409 is reported and ends the flow',
+    modalResponses: ['Restart'],
+    restartResponses: [
+      {
+        status: 409,
+        body: {
+          type: 'admission-blocked',
+          title: 'No node can admit the environment',
+          detail: 'the node has no room for this environment',
+        },
+      },
+    ],
+    restarts: 1,
+    reads: 1,
+    retired: false,
+    errors: 1,
+    error:
+      'KubeCoder restart failed: No node can admit the environment — the node has no room ' +
+      'for this environment',
+  },
+  {
+    label: 'an unreadable catalog 503 is reported and ends the flow',
+    modalResponses: ['Restart'],
+    restartResponses: [
+      {
+        status: 503,
+        body: { type: 'secret-catalog-unavailable', title: 'Secret catalog unavailable' },
+      },
+    ],
+    restarts: 1,
+    reads: 1,
+    retired: false,
+    errors: 1,
+    error: 'KubeCoder restart failed: Secret catalog unavailable',
   },
 ];
 
-for (const branch of SYNC_FLOW_BRANCHES) {
+for (const branch of RESTART_FLOW_BRANCHES) {
   test('the spinner never stands: ' + branch.label, async () => {
     await withHarness(
       {
         environmentResponses: branch.environmentResponses || withIssues(),
-        syncResponses: branch.syncResponses || [],
+        restartResponses: branch.restartResponses || [],
       },
       async (harness) => {
         harness.host.notificationResponses = [undefined];
@@ -511,24 +518,23 @@ for (const branch of SYNC_FLOW_BRANCHES) {
 
         await harness.host.runCommand(WARNINGS_COMMAND);
 
-        assert.deepStrictEqual(
-          harness.controller.syncRequests.map((body) => body.mode),
-          branch.syncModes
-        );
+        assert.strictEqual(harness.controller.restartRequests.length, branch.restarts);
         assert.strictEqual(harness.controller.environmentReads, branch.reads);
         assert.strictEqual(item.disposed, branch.retired);
         assert.strictEqual(harness.host.errorMessages.length, branch.errors);
-        if (branch.modals !== undefined) {
-          assert.strictEqual(harness.host.modals.length, branch.modals);
+        if (branch.error) {
+          assert.strictEqual(harness.host.errorMessages[0].message, branch.error);
         }
         if (branch.log) {
           assert.strictEqual(harness.host.logMatching(branch.log).length, 1);
         }
+        // One dialog, whatever the answer: no branch opens a second.
+        assert.strictEqual(harness.host.modals.length, 1);
 
-        // The spinner showed once per sync issued, and never last.
+        // The spinner showed once per restart issued, and never last.
         assert.strictEqual(
           item.textHistory.filter((text) => text === SPINNER_TEXT).length,
-          branch.syncModes.length
+          branch.restarts
         );
         assert.strictEqual(item.textHistory[item.textHistory.length - 1], WARNING_TEXT);
 
@@ -539,12 +545,33 @@ for (const branch of SYNC_FLOW_BRANCHES) {
   });
 }
 
-test('the post-sync re-read is the second and last read the extension schedules', async () => {
+// The route and the request the flow issues, pinned once: this env's own restart route,
+// with no body — the mode parameter that used to ride here has no successor.
+test('the flow POSTs this environment\'s restart route, request-less', async () => {
   await withHarness(
-    { environmentResponses: withIssues(), syncResponses: [{ status: 200, body: {} }] },
+    { environmentResponses: withIssues(), restartResponses: [ACCEPTED] },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
-      harness.host.modalResponses = ['Sync'];
+      harness.host.modalResponses = ['Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      await harness.host.runCommand(WARNINGS_COMMAND);
+
+      assert.deepStrictEqual(harness.controller.restartRequests, [
+        { url: '/environments/kubecodertestrepo-a1b2c3/restart', body: '' },
+      ]);
+      assert.strictEqual(harness.controller.authorizations[1], 'Bearer ' + TOKEN);
+    }
+  );
+});
+
+test('the post-restart re-read is the second and last read the extension schedules', async () => {
+  await withHarness(
+    { environmentResponses: withIssues(), restartResponses: [ACCEPTED] },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
@@ -561,18 +588,18 @@ test('the post-sync re-read is the second and last read the extension schedules'
   );
 });
 
-test('the post-sync re-read rebuilds the standing item from the fresh issues', async () => {
+test('the post-restart re-read rebuilds the standing item from the fresh issues', async () => {
   await withHarness(
     {
       environmentResponses: [
         { status: 200, body: environmentBody(MORE_ISSUES) },
         { status: 200, body: environmentBody(ISSUES) },
       ],
-      syncResponses: [{ status: 200, body: {} }],
+      restartResponses: [ACCEPTED],
     },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
-      harness.host.modalResponses = ['Sync'];
+      harness.host.modalResponses = ['Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
@@ -581,7 +608,7 @@ test('the post-sync re-read rebuilds the standing item from the fresh issues', a
 
       await harness.host.runCommand(WARNINGS_COMMAND);
 
-      // The sync resolved one of the two. Every field the item presents carries the
+      // The restart resolved one of the two. Every field the item presents carries the
       // fresh list — a surface still showing the activation read would be a stale
       // warning standing for the life of the window.
       assert.strictEqual(item.disposed, false);
@@ -592,48 +619,48 @@ test('the post-sync re-read rebuilds the standing item from the fresh issues', a
   );
 });
 
-test('a Sync press during a running flow joins it and opens no second dialog', async () => {
+test('a Restart press during a running flow joins it and opens no second dialog', async () => {
   await withHarness(
     {
       environmentResponses: withIssues(),
-      syncResponses: [{ status: 200, body: {} }],
-      // Hold the sync open so the second press lands inside the first flow.
-      syncDelayMs: 150,
+      restartResponses: [ACCEPTED],
+      // Hold the restart open so the second press lands inside the first flow.
+      restartDelayMs: 150,
     },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
       // Two answers scripted: a second dialog would find one waiting for it.
-      harness.host.modalResponses = ['Sync', 'Sync'];
+      harness.host.modalResponses = ['Restart', 'Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
 
       const first = harness.host.runCommand(WARNINGS_COMMAND);
-      await waitFor(() => harness.controller.syncRequests.length === 1);
+      await waitFor(() => harness.controller.restartRequests.length === 1);
       const second = harness.host.runCommand(WARNINGS_COMMAND);
       await Promise.all([first, second]);
 
       // The item can never show two overlapping states because there is only ever
       // one flow: the second entry point awaits the running one.
       assert.strictEqual(harness.host.modals.length, 1);
-      assert.strictEqual(harness.controller.syncRequests.length, 1);
+      assert.strictEqual(harness.controller.restartRequests.length, 1);
       assert.strictEqual(harness.controller.environmentReads, 2);
     }
   );
 });
 
-test('a retired item cannot be resurrected by a later Sync press', async () => {
+test('a retired item cannot be resurrected by a later Restart press', async () => {
   await withHarness(
     {
       environmentResponses: [
         { status: 200, body: environmentBody(ISSUES) },
         { status: 200, body: environmentBody([]) },
       ],
-      syncResponses: [{ status: 200, body: {} }],
+      restartResponses: [ACCEPTED],
     },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
-      harness.host.modalResponses = ['Sync'];
+      harness.host.modalResponses = ['Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
@@ -644,7 +671,7 @@ test('a retired item cannot be resurrected by a later Sync press', async () => {
       // surface gone rather than rebuild it.
       await harness.host.runCommand(WARNINGS_COMMAND);
       assert.strictEqual(harness.host.modals.length, 1);
-      assert.strictEqual(harness.controller.syncRequests.length, 1);
+      assert.strictEqual(harness.controller.restartRequests.length, 1);
       assert.strictEqual(harness.controller.environmentReads, 2);
       assert.strictEqual(harness.host.statusBarItems.length, 1);
     }
@@ -652,7 +679,7 @@ test('a retired item cannot be resurrected by a later Sync press', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Recovery mode, and the fix→restart loop against a floor pod (slice 151)
+// Recovery mode, and the fix→restart loop against a floor pod (slice 151, R13)
 // ---------------------------------------------------------------------------
 
 // The controller's recovery entry: one error whose detail carries the refusal verbatim.
@@ -666,7 +693,7 @@ const RECOVERY_ISSUES = [
       "minimal pod with the repository checkout, and none of the environment's own services, " +
       'ports or tools: ' +
       REFUSAL +
-      '. Fix .kubecoder/config.yaml, then sync the environment with a restart (or start it ' +
+      '. Fix .kubecoder/config.yaml, then restart the environment (or stop and start it ' +
       'again) to return to normal mode.',
   },
 ];
@@ -696,33 +723,23 @@ test('a recovery env stands the surface up saying so, refusal and all', async ()
   });
 });
 
-// THE JOURNEY THE SLICE PROMISES, from the IDE's side and against TODAY's verbs: the dev
-// fixes .kubecoder/config.yaml inside the pod and presses Sync. The safe-sync is refused
-// (restoring the manifest moves the composition fingerprint off the floor pod), the second
-// dialog's "Sync & Restart" issues the full-sync that replaces the floor with their own
-// pod, and the post-sync re-read finds a normal env with nothing left to report.
-test('the dev fixes the file and syncs a recovery env back to normal from the IDE', async () => {
+// THE JOURNEY THE SLICE PROMISES, from the IDE's side (R13): the dev fixes
+// .kubecoder/config.yaml inside the floor pod and presses Restart. A recovery env is
+// running, so the restart re-reads the fixed file, composes cleanly and recreates the
+// pod in normal mode — and the post-restart re-read finds an env with nothing left to
+// report. One dialog, one call, and nothing between the press and the recreate.
+test('the dev fixes the file and restarts a recovery env back to normal from the IDE', async () => {
   await withHarness(
     {
       environmentResponses: [
         recoveryRead(),
         { status: 200, body: environmentBody([]) },
       ],
-      syncResponses: [
-        {
-          status: 409,
-          body: {
-            type: 'restart-required',
-            title: 'Restart required',
-            restartReason: 'the exposed ports and the secret mappings changed',
-          },
-        },
-        { status: 200, body: {} },
-      ],
+      restartResponses: [{ status: 202, body: environmentBody([]) }],
     },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
-      harness.host.modalResponses = ['Sync', 'Sync & Restart'];
+      harness.host.modalResponses = ['Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
@@ -736,11 +753,12 @@ test('the dev fixes the file and syncs a recovery env back to normal from the ID
         'Environment "Test Repo" is in recovery mode and reports 1 error.'
       );
       assert.ok(harness.host.modals[0].detail.includes(REFUSAL), harness.host.modals[0].detail);
+      assert.deepStrictEqual(harness.host.modals[0].buttons, ['Restart']);
+      assert.strictEqual(harness.host.modals.length, 1);
 
-      assert.deepStrictEqual(
-        harness.controller.syncRequests.map((body) => body.mode),
-        ['safe-sync', 'full-sync']
-      );
+      assert.deepStrictEqual(harness.controller.restartRequests, [
+        { url: '/environments/kubecodertestrepo-a1b2c3/restart', body: '' },
+      ]);
       // Normal again with nothing to report: the surface is gone, and no failure was
       // ever put in front of the dev.
       assert.strictEqual(item.disposed, true);
@@ -752,12 +770,12 @@ test('the dev fixes the file and syncs a recovery env back to normal from the ID
 
 // The other side of the same journey: a second bad edit is refused before anything is
 // torn down, so the dev keeps the floor pod they are working inside and reads the new
-// refusal where they are.
+// refusal where they are — the surface still standing, not left spinning.
 test('a re-refused fix leaves the recovery surface standing and names the refusal', async () => {
   await withHarness(
     {
       environmentResponses: [recoveryRead()],
-      syncResponses: [
+      restartResponses: [
         {
           status: 422,
           body: {
@@ -770,7 +788,7 @@ test('a re-refused fix leaves the recovery surface standing and names the refusa
     },
     async (harness) => {
       harness.host.notificationResponses = [undefined];
-      harness.host.modalResponses = ['Sync & Restart'];
+      harness.host.modalResponses = ['Restart'];
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
@@ -778,14 +796,11 @@ test('a re-refused fix leaves the recovery surface standing and names the refusa
 
       await harness.host.runCommand(WARNINGS_COMMAND);
 
-      assert.deepStrictEqual(
-        harness.controller.syncRequests.map((body) => body.mode),
-        ['full-sync']
-      );
+      assert.strictEqual(harness.controller.restartRequests.length, 1);
       assert.strictEqual(harness.host.errorMessages.length, 1);
       assert.strictEqual(
         harness.host.errorMessages[0].message,
-        'KubeCoder sync failed: .kubecoder/config.yaml is invalid — manifest failed ' +
+        'KubeCoder restart failed: .kubecoder/config.yaml is invalid — manifest failed ' +
           'validation: ports.0.port: input should be a valid integer'
       );
       // Still in recovery, still standing, and never left spinning.
@@ -1011,6 +1026,101 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The Stop entry (slice 152, R4/R5). The modal is where the confirmation lives, so the
+// wiring claim is that nothing is issued until the button is pressed. The dialog's copy
+// is pinned in commands.test.js; the display name it carries comes from a live file this
+// harness does not own, so only its shape is asserted here.
+test('Stop asks first, and a cancelled dialog stops nothing', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    harness.host.modalResponses = [undefined];
+    await harness.host.runCommand(STOP_COMMAND);
+
+    assert.strictEqual(harness.host.modals.length, 1);
+    assert.match(harness.host.modals[0].message, /^Stop environment ".+"\?$/);
+    assert.deepStrictEqual(harness.host.modals[0].buttons, ['Stop']);
+    assert.deepStrictEqual(harness.controller.stopRequests, []);
+    assert.strictEqual(harness.host.errorMessages.length, 0);
+  });
+});
+
+test("a confirmed Stop POSTs this environment's stop route, request-less", async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    harness.host.modalResponses = ['Stop'];
+    await harness.host.runCommand(STOP_COMMAND);
+
+    assert.deepStrictEqual(harness.controller.stopRequests, [
+      { url: '/environments/kubecodertestrepo-a1b2c3/stop', body: '' },
+    ]);
+    assert.strictEqual(
+      harness.controller.authorizations[harness.controller.authorizations.length - 1],
+      'Bearer ' + TOKEN
+    );
+    assert.strictEqual(harness.host.errorMessages.length, 0);
+  });
+});
+
+// R9's rule at this surface too: a refusal reaches the operator as the controller's own
+// title and detail, never as a bare status code.
+test('a refused Stop is reported with the controller title and detail', async () => {
+  await withHarness(
+    {
+      stopResponses: [
+        {
+          status: 409,
+          body: {
+            type: 'conflict',
+            title: 'Environment is not running',
+            detail: 'the environment is already stopped',
+          },
+        },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await harness.settle();
+
+      harness.host.modalResponses = ['Stop'];
+      await harness.host.runCommand(STOP_COMMAND);
+
+      assert.strictEqual(harness.host.errorMessages.length, 1);
+      assert.strictEqual(
+        harness.host.errorMessages[0].message,
+        'KubeCoder stop failed: Environment is not running — the environment is already stopped'
+      );
+    }
+  );
+});
+
+// The entry is registered unconditionally, so its precondition is checked when it runs:
+// an outdated or broken pod reports which variable it is missing and dials nothing —
+// and never asks a question it could not act on.
+test('Stop on an unconfigured pod reports the missing variable and asks nothing', async () => {
+  await withHarness({ env: { KUBECODER_ENV_TOKEN: undefined } }, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand(STOP_COMMAND);
+
+    assert.strictEqual(harness.host.modals.length, 0);
+    assert.deepStrictEqual(harness.controller.stopRequests, []);
+    assert.strictEqual(harness.host.errorMessages.length, 1);
+    assert.strictEqual(
+      harness.host.errorMessages[0].message,
+      'KubeCoder stop failed: the controller is not configured for this pod: ' +
+        'KUBECODER_ENV_TOKEN unset (broken or outdated pod)'
+    );
+    for (const line of harness.host.logLines) {
+      assert.ok(!line.includes(TOKEN), line);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

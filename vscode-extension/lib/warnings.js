@@ -1,9 +1,9 @@
 'use strict';
 
 // vscode-free decisions for the environment warning surface (slice 120): what the
-// status-bar item shows, what the one-shot startup notification says, what the two
-// sync dialogs offer, and how a sync outcome routes. extension.js owns the host
-// objects (the StatusBarItem, the messages, the modals) and passes plain data in.
+// status-bar item shows, what the one-shot startup notification says, what the restart
+// dialog offers, and how a restart outcome routes. extension.js owns the host objects
+// (the StatusBarItem, the messages, the modal) and passes plain data in.
 //
 // Rendering is GENERIC and stays that way: an issue is pure prose — a severity, a
 // title, an optional detail, an optional time — with no kind, id or machine-readable
@@ -22,15 +22,10 @@
 // warning / sync codicons and the two statusBarItem severity backgrounds. No glyph or
 // colour vocabulary is invented here.
 
-// The three sync-mode wire values. Not imported from lib/controller.js — this module
-// stays pure (imports nothing) — and requestSync refuses anything outside its own set,
-// so a drift between the two literals fails loudly rather than syncing the wrong mode.
-const SAFE_SYNC = 'safe-sync';
-const PARTIAL_SYNC = 'partial-sync';
-const FULL_SYNC = 'full-sync';
-
-const FIRST_DIALOG_BUTTONS = Object.freeze(['Sync', 'Sync & Restart']);
-const SECOND_DIALOG_BUTTONS = Object.freeze(['Sync Without Restart', 'Sync & Restart']);
+// The one thing the surface can do about an issue list (slice 152): restart. The
+// dialog offers that and nothing else, and the modal's own Cancel is the other answer.
+const RESTART_BUTTON = 'Restart';
+const RESTART_DIALOG_BUTTONS = Object.freeze([RESTART_BUTTON]);
 
 // `Environment.mode`'s recovery value as the wire spells it, and the operator-facing
 // word for it — the bot's, so the two surfaces say the same thing.
@@ -104,8 +99,8 @@ function severitySummary(issues) {
 // The standing item's warning presentation, or null for an empty list — null is the
 // one decider for "no item": not built at activation, and retired on a re-read that
 // returns none. The same function on the same snapshot yields the same presentation,
-// which is why an item rebuilt from an unchanged post-sync re-read keeps standing
-// unchanged (a sync clears no issue — CT-18).
+// which is why an item rebuilt from an unchanged post-restart re-read keeps standing
+// unchanged — an issue a restart did not clear is still an issue (CT-18).
 //
 // A recovery environment says so where a normal one counts its severities: the mode is
 // the fact the dev needs standing in front of them, and the counts stay one hover away
@@ -128,13 +123,13 @@ function warningPresentation(env) {
   };
 }
 
-// The in-flight presentation the standing item turns into, in place, for a sync this
+// The in-flight presentation the standing item turns into, in place, for a restart this
 // extension started — the built-in sync codicon with its ~spin modifier supplies the
 // rotation. No background: the severity colour belongs to the warning presentation.
-function syncingPresentation() {
+function restartingPresentation() {
   return {
-    text: '$(sync~spin) KubeCoder: syncing',
-    tooltip: 'KubeCoder sync in progress',
+    text: '$(sync~spin) KubeCoder: restarting',
+    tooltip: 'KubeCoder restart in progress',
     backgroundColorId: null,
   };
 }
@@ -148,38 +143,39 @@ function buildNotification(issues) {
   const others = issues.length - 1;
   return {
     message: renderIssueLine(issues[0]) + (others > 0 ? ' (+' + others + ' more)' : ''),
-    button: 'Sync',
+    button: RESTART_BUTTON,
   };
 }
 
-// The notification's follow-up: its Sync button runs the flow, and every other choice —
-// a dismissal, an Escape — fires nothing. The host's thenable is handed in rather than
-// consumed in extension.js because extension.js deliberately does not await this chain,
-// so a thenable that REJECTS instead of resolving to a dismissal has nothing downstream
-// to catch it, activation's own wrapper included. That rejection is routed to onFailure,
-// which reports it, rather than left to escape as an unhandled one.
-function followNotification(thenable, notification, onSync, onFailure) {
+// The notification's follow-up: its Restart button runs the flow, and every other
+// choice — a dismissal, an Escape — fires nothing. The host's thenable is handed in
+// rather than consumed in extension.js because extension.js deliberately does not await
+// this chain, so a thenable that REJECTS instead of resolving to a dismissal has nothing
+// downstream to catch it, activation's own wrapper included. That rejection is routed to
+// onFailure, which reports it, rather than left to escape as an unhandled one.
+function followNotification(thenable, notification, onRestart, onFailure) {
   return Promise.resolve(thenable)
     .then((choice) => {
       if (choice === notification.button) {
-        return onSync();
+        return onRestart();
       }
     })
     .catch(onFailure);
 }
 
-// The first dialog, always shown on either entry point — there is no pre-sync restart
-// signal, so there is nothing to branch on. Its copy stays inside the ruled bounds
+// The one dialog, shown on either entry point. Its copy stays inside the ruled bounds
 // (Q16): a lead line from what the extension holds (name, mode, count and severity,
-// statusReason when set), the issues quoted, and the restart explanation. It makes no
-// claim about which changes will need a restart or whether one is needed, states no
-// pending-change count, and promises no fix — the extension has no way to make any of
-// those true. No headless-session warning line (Q15: ruled accepted).
+// statusReason when set), the issues quoted, and what the restart does. It states no
+// pending-change count and promises no fix — the extension has no way to make either
+// true. No headless-session warning line (Q15: ruled accepted).
 //
-// The recovery clause is the mode stated as the fact it is; the restart explanation
-// below needs no variant, because a restart is exactly what takes a fixed file out of
-// recovery.
-function buildFirstDialog(env) {
+// The recovery clause is the mode stated as the fact it is; the explanation below needs
+// no variant, because a restart is exactly what takes a fixed file out of recovery.
+//
+// The last sentence is this slice's headline UX said once, where the dev decides: the
+// controller re-reads and composes BEFORE it stops anything, so a bad config costs a
+// refusal rather than the pod they are working in.
+function buildRestartDialog(env) {
   let message =
     'Environment "' +
     (env.name || env.envId) +
@@ -193,55 +189,15 @@ function buildFirstDialog(env) {
     env.issues.map(renderIssueLine).join('\n') +
     '\n\n' +
     'Clearing these warnings needs the environment restarted. ' +
-    '"Sync" applies what it can without restarting; ' +
-    '"Sync & Restart" applies everything and recreates the environment\'s pod.';
-  return { message, detail, buttons: FIRST_DIALOG_BUTTONS };
+    '"Restart" re-reads the configuration and recreates the environment\'s pod. ' +
+    'An invalid configuration is refused with its error and the environment keeps running.';
+  return { message, detail, buttons: RESTART_DIALOG_BUTTONS };
 }
 
-// The second dialog, shown only on a safe-sync refused restart-required. Here the
-// refusal itself is the signal, so naming the restart need is grounded. The reason is
-// the controller's own class-level prose ("the exposed ports and the secret mappings
-// changed") and is rendered verbatim as the clause it is written to be — no consumer
-// holds a restart vocabulary of its own, and the controller's closed one is what keeps
-// this line bounded. The third choice is the modal's own Cancel: abort fires nothing,
-// and the refused sync changed nothing, so there is nothing to re-read for.
-function buildSecondDialog(restartReason) {
-  let detail = '';
-  if (restartReason !== '') {
-    detail += 'The restart is needed because ' + restartReason + '.\n\n';
-  }
-  detail +=
-    '"Sync Without Restart" applies everything that does not need the restart and leaves the pod running. ' +
-    '"Sync & Restart" applies everything and recreates the pod. ' +
-    'Cancel makes no change — the refused sync changed nothing.';
-  return {
-    message: "The sync was refused: pending configuration changes need the environment's pod recreated.",
-    detail,
-    buttons: SECOND_DIALOG_BUTTONS,
-  };
-}
-
-// First dialog: "Sync" issues safe-sync, "Sync & Restart" issues full-sync directly.
-// Anything else (Cancel, Escape) is a dismissal and fires nothing.
-function modeForFirstChoice(choice) {
-  if (choice === FIRST_DIALOG_BUTTONS[0]) {
-    return SAFE_SYNC;
-  }
-  if (choice === FIRST_DIALOG_BUTTONS[1]) {
-    return FULL_SYNC;
-  }
-  return null;
-}
-
-// Second dialog: sync → partial-sync, restart → full-sync, abort → nothing.
-function modeForSecondChoice(choice) {
-  if (choice === SECOND_DIALOG_BUTTONS[0]) {
-    return PARTIAL_SYNC;
-  }
-  if (choice === SECOND_DIALOG_BUTTONS[1]) {
-    return FULL_SYNC;
-  }
-  return null;
+// Only the Restart button restarts; anything else (Cancel, Escape, a dismissal) fires
+// nothing, and nothing ran, so there is nothing to re-read for either.
+function restartConfirmed(choice) {
+  return choice === RESTART_BUTTON;
 }
 
 // A named cause for a failed call, off lib/controller.js's non-ok outcomes. A
@@ -260,42 +216,29 @@ function failureCause(outcome) {
   return outcome.reason;
 }
 
-// Route a finished sync. Every branch hands back the warning presentation for the
-// last-read environment — the sync ended, so the item reverts from syncing on success,
-// refusal and failure alike and no terminated branch can leave it spinning (CT-14).
+// Route a finished restart. There are exactly two answers — the restart was accepted
+// and the surface re-reads, or it was refused/failed and the cause is reported — and
+// every branch hands back the warning presentation for the last-read environment, so
+// the item reverts from restarting either way and no terminated branch can leave it
+// spinning (CT-14).
 //
-// Discrimination is by the problem's type slug, never the status code (the sync route
-// answers 409 on two other slugs), AND by the mode that was synced: only a safe-sync's
-// restart-required refusal opens the second dialog. That mode gate is the ruled flow,
-// not a defence — "Sync & Restart" reaches no second dialog (CT-11) and the second
-// dialog's own choices end the flow (CT-13), which is what makes "no third dialog"
-// structural here rather than only a property of the controller's refuse-gate.
-function afterSyncOutcome(mode, outcome, env) {
+// No refusal opens a second dialog: with one verb there is nothing a second dialog
+// could offer, and a refused restart mutated nothing, so the flow ends where it is.
+function afterRestartOutcome(outcome, env) {
   const presentation = warningPresentation(env);
   if (outcome.outcome === 'ok') {
     return { presentation, action: 'reread' };
-  }
-  if (outcome.outcome === 'problem' && outcome.type === 'restart-required' && mode === SAFE_SYNC) {
-    // The reason rides the problem's restartReason extension as prose; read as the bot
-    // reads it, defaulting to '' when absent.
-    return {
-      presentation,
-      action: 'second-dialog',
-      restartReason: outcome.problem.restartReason || '',
-    };
   }
   return { presentation, action: 'report-failure', reason: failureCause(outcome) };
 }
 
 module.exports = {
   warningPresentation,
-  syncingPresentation,
+  restartingPresentation,
   buildNotification,
   followNotification,
-  buildFirstDialog,
-  buildSecondDialog,
-  modeForFirstChoice,
-  modeForSecondChoice,
+  buildRestartDialog,
+  restartConfirmed,
   failureCause,
-  afterSyncOutcome,
+  afterRestartOutcome,
 };

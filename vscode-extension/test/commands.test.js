@@ -4,6 +4,8 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   startSessionCommand,
+  buildStopDialog,
+  stopConfirmed,
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
@@ -15,6 +17,8 @@ const {
   PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
+  STOP_COMMAND,
+  STOP_COMMAND_TITLE,
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
@@ -268,4 +272,54 @@ test('contributes commands only, never tasks', () => {
     );
   }
   assert.strictEqual('taskDefinitions' in manifest.contributes, false);
+});
+
+// ---------------------------------------------------------------------------
+// The Stop entry (slice 152, R4/R5). The palette's one lifecycle verb, and the only
+// KubeCoder command that can end the pod the window is attached to — so the modal is
+// where the confirmation lives, and `kc env stop` deliberately has none.
+// ---------------------------------------------------------------------------
+
+const STOP_DETAIL =
+  "Stopping shuts the environment's pod down: this window loses its connection and " +
+  'the sessions running in the pod end. The environment stays stopped until it is ' +
+  'started again.\n\n' +
+  'Cancel makes no change.';
+
+test('the stop dialog names the environment and offers one button', () => {
+  assert.deepStrictEqual(buildStopDialog({ name: 'backend', envId: 'backend-a1b2c3' }), {
+    message: 'Stop environment "backend"?',
+    detail: STOP_DETAIL,
+    buttons: ['Stop'],
+  });
+});
+
+// The name file is the live source and it is unset until something writes it, so the
+// pod's own env id is what the dialog says then — the same fallback the restart dialog's
+// lead line takes.
+test('the stop dialog falls back to the env id when no display name is set', () => {
+  for (const name of ['', undefined, null]) {
+    assert.strictEqual(
+      buildStopDialog({ name, envId: 'backend-a1b2c3' }).message,
+      'Stop environment "backend-a1b2c3"?'
+    );
+  }
+});
+
+// The ruled confirmation (R5): the modal's own Cancel and an Escape both resolve to
+// something that is not the button, and neither may stop anything.
+test('only the Stop button stops', () => {
+  assert.strictEqual(stopConfirmed('Stop'), true);
+  assert.strictEqual(stopConfirmed(undefined), false);
+  assert.strictEqual(stopConfirmed('Cancel'), false);
+  assert.strictEqual(stopConfirmed('stop'), false);
+});
+
+// The same two-sided contract as every other palette entry: registerCommand uses the
+// constant and the entry comes from package.json.
+test('contributes the stop command id and title to the palette', () => {
+  const entry = manifest.contributes.commands.find((command) => command.command === STOP_COMMAND);
+  assert.ok(entry, 'package.json contributes no ' + STOP_COMMAND + ' command');
+  assert.strictEqual(entry.title, STOP_COMMAND_TITLE);
+  assert.strictEqual(STOP_COMMAND_TITLE, 'KubeCoder: Stop Environment');
 });

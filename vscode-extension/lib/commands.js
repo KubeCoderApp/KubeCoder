@@ -22,6 +22,9 @@
 // shellPath + shellArgs and is handed to createTerminal, a task descriptor carries the
 // operator's ruled task fields and is handed to vscode.tasks.executeTask. Neither is a
 // fallback for the other.
+//
+// Stop (slice 152) runs neither: it is a controller call, so what it contributes here is
+// its modal's copy and the button→act mapping, and extension.js owns the call itself.
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
@@ -102,6 +105,39 @@ const PROJECT_COMMANDS = Object.freeze([
   },
   { id: 'kubecoder.projectInfo', title: 'KubeCoder: Project Info', verb: 'info', guarded: false },
 ].map(Object.freeze));
+
+// F1 → "KubeCoder: Stop Environment" (slice 152, R4). The one lifecycle verb on the
+// palette: the warning surface's restart deliberately stays off it, so this is the only
+// entry that can end the pod the window is attached to — which is why it is the only one
+// that asks first (R5: the confirmation is VS Code's, and `kc env stop` has none).
+//
+// The copy and the button live here, with the id and title, so the whole decision is
+// assertable with no host; extension.js owns the showWarningMessage call and the POST.
+// The id is contributed in package.json under this exact title, like every entry above.
+const STOP_COMMAND = 'kubecoder.stopEnvironment';
+const STOP_COMMAND_TITLE = 'KubeCoder: Stop Environment';
+const STOP_BUTTON = 'Stop';
+const STOP_DIALOG_BUTTONS = Object.freeze([STOP_BUTTON]);
+
+// `env` is the identity the caller holds, not a controller snapshot: the display name
+// off /run/kubecoder/env-name (live, so a rename shows) and the pod's own env id as the
+// fallback when no name is set — the same fallback the warning dialog's lead line takes.
+function buildStopDialog(env) {
+  return {
+    message: 'Stop environment "' + (env.name || env.envId) + '"?',
+    detail:
+      "Stopping shuts the environment's pod down: this window loses its connection and " +
+      'the sessions running in the pod end. The environment stays stopped until it is ' +
+      'started again.\n\n' +
+      'Cancel makes no change.',
+    buttons: STOP_DIALOG_BUTTONS,
+  };
+}
+
+// Only the Stop button stops; Cancel, Escape and a dismissal all fire nothing.
+function stopConfirmed(choice) {
+  return choice === STOP_BUTTON;
+}
 
 // The built-in `shell` task type, never a contributed one: no `taskDefinitions` block is
 // contributed and no TaskProvider is registered, so these tasks exist for the duration of
@@ -209,6 +245,8 @@ function buildProjectTaskPresentation(panelKind, revealKind) {
 
 module.exports = {
   startSessionCommand,
+  buildStopDialog,
+  stopConfirmed,
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
@@ -220,6 +258,9 @@ module.exports = {
   PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
+  STOP_COMMAND,
+  STOP_COMMAND_TITLE,
+  STOP_BUTTON,
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
