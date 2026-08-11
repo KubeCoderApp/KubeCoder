@@ -164,16 +164,22 @@ def test_clone_with_ref_passes_branch(tmp_path: Path) -> None:
 
 
 def test_present_checkout_is_never_pulled(tmp_path: Path) -> None:
+    # TS-01-02 (CT-01): a present checkout (.git exists), with in-flight uncommitted work, is left
+    # exactly as-is — zero git commands run AND the seeded sentinel survives byte-for-byte (the
+    # unit-layer proxy that catches a mutation made off the recorded runner).
     rec = Recorder()
     dest = tmp_path / "DesignAssistant"
     (dest / ".git").mkdir(parents=True)
+    sentinel = dest / "in-flight.txt"
+    sentinel.write_text("uncommitted work", encoding="utf-8")
 
     cloned = GitClient("tok", run=rec).clone_if_absent(
         "https://github.com/pvginkel/DesignAssistant.git", dest
     )
 
     assert cloned is False
-    assert rec.cmds == []  # D045: an existing checkout is left untouched
+    assert rec.cmds == []  # D045/D090: an existing checkout is never pulled/fetched/reset
+    assert sentinel.read_text(encoding="utf-8") == "uncommitted work"
 
 
 def test_checkout_switches_branch_without_fetch(tmp_path: Path) -> None:
@@ -192,60 +198,3 @@ def test_run_failure_propagates(tmp_path: Path) -> None:
         GitClient("tok", run=boom).clone_if_absent(
             "https://github.com/pvginkel/X.git", tmp_path / "X"
         )
-
-
-# --- sync_repo (the light-touch clone-if-absent shim; slice 030, D045/D090) ------------
-
-
-def test_sync_repo_clones_an_absent_checkout(tmp_path: Path) -> None:
-    # TS-01-01: no .git → full clone via clone_if_absent → returns True (a clone happened).
-    rec = Recorder()
-    dest = tmp_path / "Extra"
-
-    cloned = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/Extra.git", dest, ref="develop"
-    )
-
-    assert cloned is True
-    clone_cmd, remote_cmd = rec.cmds
-    assert clone_cmd[:2] == ["git", "clone"]
-    assert "--branch" in clone_cmd
-    assert remote_cmd[:5] == ["git", "-C", str(dest), "remote", "set-url"]
-
-
-def test_sync_repo_non_github_url_is_token_less(tmp_path: Path) -> None:
-    # sync_repo is a clone-if-absent shim, so it inherits the D135 host scope: a non-github url
-    # syncs token-less (no token, no userinfo in the clone argv).
-    rec = Recorder()
-    dest = tmp_path / "Extra"
-
-    cloned = GitClient("secret-token", run=rec).sync_repo(
-        "https://gitlab.com/pvginkel/Extra.git", dest
-    )
-
-    assert cloned is True
-    clone_cmd, _remote_cmd = rec.cmds
-    assert clone_cmd[-2] == "https://gitlab.com/pvginkel/Extra.git"
-    assert "x-access-token" not in clone_cmd[-2]
-    assert "@" not in clone_cmd[-2]
-
-
-def test_sync_repo_present_checkout_is_never_touched(tmp_path: Path) -> None:
-    # TS-01-02 (CT-01): a present checkout (.git exists), with in-flight uncommitted work, is
-    # left exactly as-is — sync_repo returns False, runs ZERO git commands, and the seeded
-    # sentinel survives. Keep BOTH halves: 'no command recorded' AND the sentinel-survives
-    # check is the byte-for-byte proxy at the unit layer (a sync_repo that mutated the tree off
-    # the recorded runner would be caught by the surviving sentinel).
-    rec = Recorder()
-    dest = tmp_path / "DesignAssistant"
-    (dest / ".git").mkdir(parents=True)
-    sentinel = dest / "in-flight.txt"
-    sentinel.write_text("uncommitted work", encoding="utf-8")
-
-    cloned = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/DesignAssistant.git", dest
-    )
-
-    assert cloned is False
-    assert rec.cmds == []  # D045/D090: a present checkout is never pulled/fetched/reset
-    assert sentinel.read_text(encoding="utf-8") == "uncommitted work"  # byte-for-byte unchanged

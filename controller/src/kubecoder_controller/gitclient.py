@@ -9,11 +9,9 @@ clone would have no purpose. It clones with the controller's own read-only GitHu
 resets the remote to the clean (token-less) URL so no credential is ever written to ZFS — the
 worker wires push/pull auth at runtime from the per-env ``github`` level (D031).
 
-A present checkout is **never** pulled/fetched/reset on **any** path — create bring-up,
-``/start``, and sync alike (D045/D090): the ZFS folder is durable and may hold in-flight work,
-so the controller only ever clones what is **missing** and leaves a present checkout exactly as
-it was. :meth:`GitClient.sync_repo` is the sync-path entry point and is itself a thin
-clone-if-absent shim: clone a missing repo, leave a present one untouched.
+A present checkout is **never** pulled/fetched/reset on **any** path — create bring-up and
+``/start`` alike (D045/D090): the ZFS folder is durable and may hold in-flight work, so the
+controller only ever clones what is **missing** and leaves a present checkout exactly as it was.
 
 ``git`` is shelled out and the runner is injectable, so the unit tests never need a real git
 (the CI image has none). The runner returns the captured stdout; a non-zero exit raises
@@ -81,7 +79,7 @@ def repo_slug(url: str) -> str:
 
 def _label(cmd: list[str]) -> str:
     """``git <verb>`` for the error message — skip any leading `-c <value>` / `-C <dest>`
-    option pairs (the existing-checkout sync ops prepend them) so the label names the actual
+    option pairs (``checkout`` and ``remote set-url`` prepend them) so the label names the actual
     subcommand verb (e.g. ``git pull``) rather than ``git -c`` / ``git -C``."""
     i = 1
     while i + 1 < len(cmd) and cmd[i] in ("-c", "-C"):
@@ -143,17 +141,3 @@ class GitClient:
         Idempotent — ``git checkout`` of the current branch is a no-op."""
         self._run(["git", "-C", str(dest), "checkout", ref])
         logger.info("checked out %s in %s", ref, dest)
-
-    def sync_repo(self, url: str, dest: Path, ref: str | None = None) -> bool:
-        """Clone ``dest`` if it is absent; leave a present checkout exactly as-is.
-
-        The sync path is a light touch (D045/D090): it reconciles the on-disk checkout to the
-        manifest by **cloning what is missing only**. A present checkout — clean or with
-        in-flight uncommitted work — is **never** pulled, fetched, or reset; this is the same
-        never-pull rule :meth:`clone_if_absent` follows, so ``sync_repo`` is a thin shim over
-        it. Returns True if a clone happened, False if the checkout was already present (no git
-        command runs in that case)."""
-        if (dest / ".git").is_dir():
-            return False
-        self.clone_if_absent(url, dest, ref)
-        return True

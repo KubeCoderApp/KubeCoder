@@ -718,26 +718,16 @@ class DeferredExecutor:
 
 
 class RecordingGit:
-    """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
-    touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
-    last-segment is in ``absent`` is treated as a missing checkout → cloned (recorded in
-    ``syncs``, returns True); every other target is a present checkout, left untouched and
-    returning False (no record). With no ``absent`` set every target is present, so a plain
-    sync clones nothing — the present-primary-plus-extras common case.
+    """A :class:`GitClient`-shaped stub that records clone/checkout requests without touching git.
 
     ``materialize=True`` makes ``clone_if_absent`` model true clone-if-absent semantics — it
     creates ``dest/.git`` and returns False when the checkout is already present (used by the
     shared-repo dedup / no-op tests, CT-02/CT-04). Default False keeps today's always-clone,
     never-touch-disk behaviour every existing test relies on."""
 
-    def __init__(
-        self, absent: set[str] | None = None, *, materialize: bool = False
-    ) -> None:
+    def __init__(self, *, materialize: bool = False) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
-        # The (url, dest, ref) of every sync_repo target that was cloned (absent on disk).
-        self.syncs: list[tuple[str, str, str | None]] = []
-        self._absent = absent or set()
         self._materialize = materialize
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
@@ -751,12 +741,6 @@ class RecordingGit:
 
     def checkout(self, dest: Any, ref: str) -> None:
         self.checkouts.append((str(dest), ref))
-
-    def sync_repo(self, url: str, dest: Any, ref: str | None = None) -> bool:
-        if Path(str(dest)).name not in self._absent:
-            return False  # present checkout — light touch, never pulled (D045/D090)
-        self.syncs.append((url, str(dest), ref))
-        return True
 
 
 class RecordingReclaimClient:
