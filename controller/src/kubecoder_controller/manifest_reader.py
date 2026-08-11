@@ -6,7 +6,7 @@ built off the clone regardless, so there is nothing to pre-check). When it is ab
 controller drops a default one in via :func:`ensure_manifest` (D060), so a *missing* config is
 never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; at bring-up
 that no longer stops the environment (D205) — it comes up in recovery mode with the refusal on its
-issues channel — while on sync it is a ``422 validation-error``.
+issues channel — while on restart it is a ``422 validation-error``.
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ class ManifestNotFound(Exception):
 
 
 class ManifestInvalid(Exception):
-    """The manifest is present but malformed/invalid — a ``422 validation-error`` on sync, and
+    """The manifest is present but malformed/invalid — a ``422 validation-error`` on restart, and
     RECOVERY MODE at bring-up (D205).
 
     The **message** names each problem and where it sits, because ``str(exc)`` is what both
-    seams put in front of the operator (the only part they ever see): sync raises
+    seams put in front of the operator (the only part they ever see): restart raises
     ``ProblemException(422, …, detail=str(exc))`` and bring-up stores the same string as
     ``EnvMetadata.recovery_refusal``, which the projection renders as the env's ``error`` entry.
     ``errors`` carries the same problems structurally (pydantic's error list shape) for a caller

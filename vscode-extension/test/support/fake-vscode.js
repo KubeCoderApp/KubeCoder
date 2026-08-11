@@ -130,7 +130,7 @@ function createStatusBarItem(alignment, priority) {
     tooltip: undefined,
     backgroundColor: undefined,
     // Every value assigned to `text`, in order. The spinner guarantee is a statement
-    // about this sequence — that no terminating branch leaves the syncing text last —
+    // about this sequence — that no terminating branch leaves the restarting text last —
     // which a single final read cannot express.
     textHistory: [],
     shown: 0,
@@ -165,7 +165,7 @@ function createFakeVscode() {
     statusBarItems: [],
     // showWarningMessage serves two surfaces; they are recorded apart by the `modal`
     // option, because "the notification fires exactly once" is a claim about one of
-    // them and the dialogs of the sync flow go through the other.
+    // them and the restart flow's dialogs go through the other.
     notifications: [],
     modals: [],
     errorMessages: [],

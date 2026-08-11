@@ -1574,8 +1574,7 @@ def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # 
 
 def test_restart_asks_to_confirm_then_restarts(controller) -> None:  # TS-02-01 / BT-01 / BT-02
     # One confirmation, then the verb — the shape every other lifecycle control already has. The
-    # three-way "how do you want to sync?" dialog and its two mode handlers are gone with the
-    # modes. The confirm GETs the env first to resolve its display label (A2).
+    # confirm GETs the env first to resolve its display label (A2).
     controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
 
     async def body(d) -> None:

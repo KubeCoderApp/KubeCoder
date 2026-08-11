@@ -1436,8 +1436,8 @@ def test_reject_home_overlay_alternate_dotting_collision_pure(entry: str) -> Non
 
 @pytest.mark.parametrize("entry", ["cache", "local", "..cache"])
 def test_reject_home_overlay_alternate_dotting_collision_compose(entry: str) -> None:
-    # M1: the same bypass cases are rejected on the compose/create path (sync 422 / create error),
-    # not just via the pure validator.
+    # M1: the same bypass cases are rejected on the compose/create path (restart 422 / create
+    # error), not just via the pure validator.
     with pytest.raises(ManifestInvalid):
         _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
 
@@ -3782,7 +3782,7 @@ def test_validate_primary_repo_path_allows_a_distinct_path() -> None:
 
 
 def test_compose_rejects_extra_on_the_primary_repo_path() -> None:
-    # slice 130: the same refusal at the compose seam the SYNC path drives (there via a 422). It
+    # slice 130: the same refusal at the compose seam RESTART drives (there via a 422). It
     # fires before any builder, so the collision never reaches repo_dirs or the shared-repo mounts.
     with pytest.raises(ManifestInvalid, match="primary repo's checkout directory"):
         _compose_manifest({**SAMPLE_MANIFEST, "repos": [{**_SHARED, "path": "DesignAssistant"}]})
@@ -4055,7 +4055,7 @@ def test_unknown_service_is_dropped_from_every_composition_site(entry) -> None:
     # EITHER authoring form — is DROPPED, and the drop must reach every site that dereferences the
     # catalog, not just the sidecar. A half-drop is the failure mode: the ConfigMap and Service
     # builders read config.services[...] as kwargs that evaluate BEFORE _pod's, so a filter applied
-    # any later is still a raw KeyError (an unhandled 500 on the sync seam).
+    # any later is still a raw KeyError (an unhandled 500 on the restart seam).
     # postgres is given an `instructions` blurb so site 1 has something POSITIVE to assert: the
     # known service contributes a section and the dropped one contributes none. Without it the
     # sample catalog produces no sections at all and the assertion would pass vacuously.
@@ -4295,8 +4295,8 @@ def test_degrade_catalog_names_is_pure() -> None:
 #       (a) the catalog could not be read AT ALL      -> CatalogUnavailable, the seam refuses
 #       (b) the catalog read fine, a manifest name is absent -> ManifestInvalid, exactly as before
 #     Collapsing (a) into an empty admissible set would turn one ESO hiccup into a fleet-wide
-#     admission outage — every running env's next sync rejecting every `secrets:` entry.
-#     ``_compose_manifest`` resolves the names the way the bring-up and sync seams do (one
+#     admission outage — every running env's next restart rejecting every `secrets:` entry.
+#     ``_compose_manifest`` resolves the names the way the bring-up and restart seams do (one
 #     ``catalog_names()`` per attempt, handed to compose), so (a) surfaces out of the helper.
 
 
@@ -4381,7 +4381,7 @@ def test_unreadable_catalog_is_fatal_and_never_an_empty_set() -> None:
 def test_catalog_read_error_is_fatal_not_an_escaping_exception() -> None:
     # CT-07's second limb: a NON-404 read failure (403/500/timeout) — which K8sClient._get re-raises
     # rather than turning into None — is the same class of outcome as an absent Secret. It must not
-    # escape as a raw ApiException, which on the sync path is an unhandled 500.
+    # escape as a raw ApiException, which on the restart path is an unhandled 500.
     class _Exploding(FakeCoreV1):
         def read_namespaced_secret(self, name, _ns, **_kw):
             raise _api_exception(403)
@@ -4429,9 +4429,10 @@ def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -
     message = str(exc.value)
     assert "kubeconfig-prd-write" in message
     # The detail is what the operator reads FIRST — it is the recorded EnvIssue.detail on the create
-    # path and the sync 503's `detail`. On exactly this input it must not overclaim: this env never
-    # projects the key, so a message saying the controller composes it into every environment would
-    # send the operator to a pod that does not have it and teach the per-env model A4 rules out.
+    # path and the restart 503's `detail`. On exactly this input it must not overclaim: this env
+    # never projects the key, so a message saying the controller composes it into every environment
+    # would send the operator to a pod that does not have it and teach the per-env model A4 rules
+    # out.
     assert "every environment" not in message
 
 

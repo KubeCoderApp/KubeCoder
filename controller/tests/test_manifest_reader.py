@@ -67,7 +67,7 @@ def test_invalid_manifest_raises_invalid_with_errors(tmp_path: Path) -> None:
 
 
 def test_invalid_manifest_message_names_the_problem_and_where_it_sits(tmp_path: Path) -> None:
-    # CT-05 (slice 090): `str(exc)` is what BOTH seams pass as the problem `detail` — sync's
+    # CT-05 (slice 090): `str(exc)` is what BOTH seams pass as the problem `detail` — restart's
     # ProblemException(422, …) and bring-up's recorded env error — so the per-entry validator
     # message has to survive into it, not only into `errors`. An underivable `repos[]` url is
     # the case this pins: the operator must be able to tell WHICH entry is wrong.

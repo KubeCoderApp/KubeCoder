@@ -160,8 +160,8 @@ type CatalogEntry struct {
 	Ports       []CatalogPort `json:"ports"`
 }
 
-// CatalogView is the worker-local decode of GET /catalog (NOT a contracts type — the same
-// worker-local-shape precedent as Environment). Its json tags double as `kc catalog --output=json`'s
+// CatalogView is the worker-local decode of GET /catalog (NOT a contracts type). Its json tags
+// double as `kc catalog --output=json`'s
 // own render shape, which is deliberately the controller's catalog projection verbatim.
 type CatalogView struct {
 	Services   []CatalogEntry `json:"services"`
@@ -266,7 +266,7 @@ type Issue struct {
 }
 
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
-// type — the CatalogView precedent). It is a TOLERANT subset: only the fields the `kc` introspection
+// type). It is a TOLERANT subset: only the fields the `kc` introspection
 // commands render. `kc status` reads Name + Status + Mode + Issues; `kc env describe` additionally
 // reads Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding fields leaves the
 // name+status decode `kc status` depends on unchanged.

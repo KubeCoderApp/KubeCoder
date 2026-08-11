@@ -454,7 +454,7 @@ def test_create_unknown_toolchain_use_degrades_and_provisions_no_overlay_dir(
 
     # ...and the pod mounts exactly what was provisioned. The create path resolves the selectors
     # BEFORE compose (for ensure_env) and again inside it (for the volumes), so it reaches the drop
-    # more times than the sync path does for the same manifest. Both halves must land on the same
+    # more times than the restart path does for the same manifest. Both halves must land on the same
     # set: provision without mounting and the dir is orphaned, mount without provisioning and the
     # pod references a hostPath that does not exist.
     pod = h.core.pods_named[env.env_id]
@@ -727,10 +727,10 @@ def test_an_eso_sync_mid_bring_up_cannot_split_a_sidecar_from_its_data_directory
 ) -> None:
     # Why the attempt resolves the catalog ONCE and hands the set to compose. The subfolder walk
     # runs before the slow clone/chown region and the composer's drop after it, so two reads of a
-    # Secret ESO rewrites asynchronously could straddle a sync — and the drop warning steers the
-    # operator into exactly that window (seed the key, restart). The unrepairable half is a composed
-    # sidecar with no data dir: the hostPath volume is DirectoryOrCreate, so the kubelet creates it
-    # root-owned and _ensure_chowned_dir never touches a dir it did not create.
+    # Secret ESO rewrites asynchronously could straddle one attempt — and the drop warning steers
+    # the operator into exactly that window (seed the key, restart). The unrepairable half is a
+    # composed sidecar with no data dir: the hostPath volume is DirectoryOrCreate, so the kubelet
+    # creates it root-owned and _ensure_chowned_dir never touches a dir it did not create.
     class _CatalogGainingAKey(FakeCoreV1):
         """The catalog Secret gains ``late-key`` immediately after its first read."""
 
