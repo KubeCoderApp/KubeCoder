@@ -1392,10 +1392,12 @@ def test_start_blocked_when_node_at_cap(tmp_path: Path) -> None:
 # --- restart (slice 152, R1) -----------------------------------------------------------
 
 
-def _running_env(tmp_path: Path, *, manifest: Any = None) -> tuple[Harness, str]:
+def _running_env(
+    tmp_path: Path, *, manifest: Any = None, core: FakeCoreV1 | None = None
+) -> tuple[Harness, str]:
     """Create an env whose primary checkout carries ``manifest`` and place a ready pod in the
     cache, so it derives ``running`` — restart's one precondition."""
-    h = _harness(tmp_path, git=WritingGit(manifest or {"cwd": "DesignAssistant"}))
+    h = _harness(tmp_path, git=WritingGit(manifest or {"cwd": "DesignAssistant"}), core=core)
     env = h.service.create(REPO)
     _running(h, env.env_id)
     assert h.store.get(env.env_id).status == EnvStatus.running
@@ -1437,8 +1439,24 @@ def test_restart_stops_then_starts_a_running_env(tmp_path: Path) -> None:
     assert ("pod", env_id) in h.core.deleted
     assert env_id in h.core.pods_named  # the bring-up ran inline and recreated it
     assert h.meta.read(env_id).op == EnvOp.start
-    # The snapshot `start` hands back, taken before the async recompose — restart's 202 body.
+    # The snapshot `start` hands back, taken before the async recompose — restart's 202 body. It
+    # reads `running`, not `starting`: the old pod is only BEING deleted, and a terminating pod is
+    # a present one to derive_status. Every client renders this body, so it is pinned.
     assert result.env_id == env_id
+    assert result.status == EnvStatus.running
+
+
+def test_restart_survives_a_pod_that_lingers_terminating(tmp_path: Path) -> None:
+    # Slice 006 LV-01 / #67, now on restart's back: the stop's delete leaves the pod Terminating,
+    # so the inline start's create_pod hits the being-deleted 409 first, polls until it clears and
+    # recreates. Under restart-always this is the path EVERY applied config edit takes.
+    h, env_id = _running_env(tmp_path, core=FakeCoreV1(linger_delete_polls=2))
+
+    h.service.restart(env_id)
+
+    assert ("pod", env_id) in h.core.deleted  # deleted, then it lingered…
+    assert env_id in h.core.pods_named  # …and the retry recreated it once the linger cleared
+    assert _recorded(h, env_id) is None  # no 409 escaped the bring-up into an `error`
 
 
 def test_restart_applies_an_edited_config(tmp_path: Path) -> None:
@@ -1575,6 +1593,100 @@ def test_a_refused_restart_leaves_the_issue_list_alone(tmp_path: Path) -> None:
         h.service.restart(env_id)
 
     assert h.meta.read(env_id).issues == [WARN]
+
+
+def test_a_failed_record_still_answers_the_refusal(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The record runs on a REQUEST path with no backstop above it. A store that refuses the write
+    # must not cost the caller the 409 — the only thing that says the restart did not happen — and
+    # must not take the line reporting the wreckage with it.
+    h, env_id = _running_env(tmp_path)
+    _refuse_admission(h, after=1)
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("the share is refusing writes")
+
+    h.meta.append_issue = boom  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        with pytest.raises(ProblemException) as exc:
+            h.service.restart(env_id)
+
+    assert exc.value.problem.status == 409  # the refusal, not a 500 that explains nothing
+    assert exc.value.problem.type == ProblemType.admission_blocked
+    assert "could not be recorded" in caplog.text  # …and the env's state is said out loud
+
+
+def test_a_failed_event_does_not_mask_the_recorded_refusal(tmp_path: Path) -> None:
+    # The same rule one step later, driven at the seam: by the reconcile the failure IS recorded
+    # and the env already derives `error`, so a raising event sink is a missing EVENT — never a
+    # reason to hand the caller a 500 instead of its refusal.
+    h, env_id = _running_env(tmp_path)
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("the event sink is down")
+
+    h.service._events.reconcile = boom  # type: ignore[method-assign]
+
+    h.service._record_start_refused(env_id, "node srvk8s4 is at its environment limit")
+
+    assert h.meta.read(env_id).op == EnvOp.start
+    assert "could not be restarted" in _recorded(h, env_id).title
+
+
+# --- restart is the way out of recovery mode (slice 151, R13) --------------------------
+# THE JOURNEY 151 PROMISED, re-proved against the verb that replaced full-sync: a dev connected to
+# a recovery env fixes `.kubecoder/config.yaml` and re-enters normal mode WITHOUT leaving the
+# environment. `restart` is now the only pod-producing verb the in-pod principal holds (auth.py),
+# and these drive it against a FLOOR pod — a shape no other restart test above builds.
+
+
+def _recovery_env(tmp_path: Path) -> tuple[Harness, str]:
+    """A **running** recovery-mode env: the bring-up refused the file on disk and landed the
+    constant floor pod, which is the pod the dev is connected to when they fix it."""
+    h = _harness(tmp_path, git=WritingGit("this: [is not: valid"))
+    env_id = h.service.create(REPO).env_id
+    assert h.meta.read(env_id).mode is EnvMode.recovery
+    _running(h, env_id)
+    return h, env_id
+
+
+def test_a_fixed_file_restarts_a_recovery_env_back_to_normal(tmp_path: Path) -> None:
+    # The floor pod is replaced by one composed from the dev's own manifest and the env leaves
+    # recovery — the only exit there is.
+    h, env_id = _recovery_env(tmp_path)
+    _on_disk(
+        h,
+        env_id,
+        {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]},
+    )
+
+    h.service.restart(env_id)
+
+    assert ("pod", env_id) in h.core.deleted  # the floor pod went…
+    assert env_id in h.core.pods_named  # …and the manifest's pod came up in its place
+    meta = h.meta.read(env_id)
+    assert meta.mode is EnvMode.normal
+    assert meta.recovery_refusal is None  # the refusal goes with the mode it explained
+    assert [p.port for p in h.store.get(env_id).ports] == [5000]  # what they declared is in effect
+
+
+def test_a_still_broken_file_is_refused_with_the_floor_pod_left_running(tmp_path: Path) -> None:
+    # The other side of the same journey: a second bad edit is refused BEFORE anything is torn
+    # down, so the environment the dev is working inside stays up and the refusal reaches them
+    # where they are. A re-refusal is exactly where "never leaves you without a pod" would break.
+    h, env_id = _recovery_env(tmp_path)
+    _on_disk(h, env_id, "still: [not valid")
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 422
+    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    assert ("pod", env_id) not in h.core.deleted  # the floor pod is untouched…
+    assert env_id in h.core.pods_named
+    assert h.meta.read(env_id).mode is EnvMode.recovery  # …and the env is still declared recovery
 
 
 # --- reset (slice 030, CT-06/07/08/09) -------------------------------------------------

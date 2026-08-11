@@ -40,7 +40,7 @@ for the controller model:
   and hostPath-overmounted at ``/work/<path>`` over the per-env work volume in every container that
   mounts ``/work``, so every env of the project shares one working tree (D122) and the path resolves
   the same checkout in a ``cexec`` session and over the Samba share; the mount set is stamped
-  on the pod as the ``SHARED_REPOS_ANNOTATION`` the restart fingerprint reads.
+  on the pod as the ``SHARED_REPOS_ANNOTATION``.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
@@ -259,9 +259,7 @@ SYSTEM_PERSISTENT_OVERLAY_DIRS = (
 # (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
 SIDECARS_SUBDIR = "sidecars"
 # The shared ZFS home volume, mounted at ``storage.home_path`` on the dev container and every
-# tool sidecar. The restart fingerprint locates the pod's home root through THIS name (the only
-# mount whose path is the home root itself), so the overlay stack mounted over it can be read off a
-# running pod without re-spelling the configured home path — hence one constant, not a literal.
+# tool sidecar — the only mount whose path is the home root itself.
 HOME_VOLUME_NAME = "home"
 # ``.local`` is distributed as a k8s ImageVolume (the local-home image's root is its contents),
 # mounted at ``$HOME/.local`` with no subPath — not an emptyDir, and not seeded.
@@ -282,17 +280,15 @@ _SHARED_HOME_STAGE = "/shared-home"
 HOME_SEED_NAME = "home-seed"
 
 # Controller-internal pod annotation (NOT a wire contract): the comma-joined names of the
-# manifest tool sidecars composed into this pod (slice 023, D6). The restart fingerprint reads
-# it from both the running pod and the composed candidate to tell tool sidecars apart from
-# catalog-service sidecars (both are non-fixed init containers). Omitted when there are no tools.
+# manifest tool sidecars composed into this pod (slice 023, D6) — the pod's own record of which of
+# its non-fixed init containers are tools rather than catalog services. Omitted when there are no
+# tools.
 TOOL_SIDECARS_ANNOTATION = "kubecoder.local/tool-sidecars"
 
 # Controller-internal pod annotation (NOT a wire contract): the shared-repo mounts composed into
-# this pod (D122, slice 058), sorted comma-joined ``"<mount path>=<repo-slug>"`` pairs. The restart
-# fingerprint reads it from both the running pod and the composed candidate so an add/remove/toggle
-# of a shared repo (which changes the pod's mount set) yields a ``shared_repos`` restart delta.
-# Omitted when there are no shared repos. Classification is by this annotation — NOT by a volume
-# name prefix — because a ``shared-`` prefix would false-match SHARED_TMP_VOLUME.
+# this pod (D122, slice 058), sorted comma-joined ``"<mount path>=<repo-slug>"`` pairs — the pod's
+# own record of the mount set, which no volume-name prefix can state (a ``shared-`` prefix would
+# false-match SHARED_TMP_VOLUME). Omitted when there are no shared repos.
 SHARED_REPOS_ANNOTATION = "kubecoder.local/shared-repos"
 
 # Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
@@ -757,7 +753,7 @@ def degrade_catalog_names(
     ``catalog_names`` is the admissible secret-name set, resolved LIVE from the catalog Secret by
     :meth:`SecretCatalog.names`; ``catalog_secret_name`` is that Secret's name, which the secret
     warning points the operator at. Taking the set as a parameter is what keeps this function
-    **pure**: resolving it is a cluster read, and the bring-up/sync seam pays for it once per
+    **pure**: resolving it is a cluster read, and the bring-up/restart seam pays for it once per
     attempt (:meth:`PodComposer.catalog_names`).
 
     The two conditions that stay FATAL are not here and are not affected: a catalog that cannot be
@@ -1377,16 +1373,15 @@ class PodComposer:
         meta = self._meta(naming.pod_name(env_id), env_id)
         # M2 (D122): EVERY controller-internal pod annotation goes into ONE merged dict — the two
         # conditional ones below inserted only when their list is non-empty. A second whole-dict
-        # re-assign would clobber the tools key (→ _tool_names ∅ → a tool misclassified as a catalog
-        # sidecar → silent restart-fingerprint corruption), so build a single ``annotations`` dict
-        # and set meta["annotations"] exactly once.
+        # re-assign would clobber the tools key, so build a single ``annotations`` dict and set
+        # meta["annotations"] exactly once.
         #
         # The deployment stamp (D156) is UNCONDITIONAL — every env pod self-identifies the
         # deployment that composed it, so the boot roll can tell a stale worker from a current one
         # (the id is never empty, so there is no "omit when blank" case). It goes on the POD only —
         # _meta() is shared by every per-env object, and nothing reads the stamp off any other one.
         annotations: dict[str, str] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
-        # Self-identify the tool sidecars so the restart fingerprint can tell them apart from
+        # Self-identify the tool sidecars, which the pod spec alone cannot tell from
         # catalog-service sidecars (both are non-fixed init containers — D6). Built from EFFECTIVE
         # names (a selector's ``use``). Both the members AND the emit gate read the COMPOSED tool
         # list, never ``manifest.tools``: the annotation states which sidecars this pod carries, so
@@ -1397,8 +1392,8 @@ class PodComposer:
             annotations[TOOL_SIDECARS_ANNOTATION] = ",".join(tool_names)
         shared_repos = self._normalized_shared_repos(manifest)
         if shared_repos:
-            # Self-identify the shared-repo mounts so the restart fingerprint gains a shared_repos
-            # member (D122): sorted ``"<mount path>=<repo-slug>"`` pairs, read order-independently.
+            # Self-identify the shared-repo mounts (D122): sorted ``"<mount path>=<repo-slug>"``
+            # pairs, so the set reads the same however the manifest ordered it.
             annotations[SHARED_REPOS_ANNOTATION] = ",".join(
                 sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
             )
@@ -1863,8 +1858,7 @@ class PodComposer:
         # Shared-repo hostPath volumes (D122): each shared extra mounts the project's ONE clone at
         # ``<host>/<slug>/repos/<repo-slug>`` (sibling of envs/, NOT under this env's work/) at
         # /work/<path> in every container that mounts /work (see _shared_repo_mounts), overmounting
-        # the per-env work volume. The name is ``sharedrepo-<repo-slug>`` (NOT a ``shared-`` prefix
-        # — that would false-match SHARED_TMP_VOLUME in the fingerprint). Same layout derivation as
+        # the per-env work volume. The name is ``sharedrepo-<repo-slug>``. Same layout derivation as
         # storage.shared_repo_dir, so the mount source is exactly what the controller cloned (m4).
         for _path, slug, _url, _ref in self._normalized_shared_repos(manifest):
             volumes.append(

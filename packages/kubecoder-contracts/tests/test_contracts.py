@@ -1633,7 +1633,7 @@ def test_manifest_env_rejects_platform_owned_name(bad_name: str) -> None:
     # silent discard is the drift class this surface exists to avoid. The ValueError names the
     # offending value, so the operator sees which entry is at fault. A contracts ValidationError
     # is wrapped into ManifestInvalid by the controller's read_manifest, which surfaces as 422 on
-    # /sync and, on create, brings the env up on the default manifest with this message on its
+    # a restart and, on create, brings the env up on the default manifest with this message on its
     # issues channel — so this validator is R4's manifest half in full, with no controller change.
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate({"env": [{"name": bad_name, "value": "x"}]})

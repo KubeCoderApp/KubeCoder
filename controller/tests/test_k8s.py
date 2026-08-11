@@ -1,6 +1,6 @@
 """K8sClient.create_pod retry behaviour (slice 006 LV-01, #67; slice 082).
 
-The full-sync restart deletes the pod then immediately recreates it; the old pod is still
+The restart deletes the pod then immediately recreates it; the old pod is still
 Terminating, so the create raises a 409 whose body says the object "is being deleted". These
 tests drive that seam directly: the happy path takes no extra read, the "being deleted" 409
 polls until the pod clears then recreates, a plain 409 / other status re-raises, and a
@@ -1148,7 +1148,7 @@ def test_the_corpse_replace_leaves_the_whole_trace(caplog: pytest.LogCaptureFixt
 def test_a_terminating_same_named_pod_logs_the_wait_then_the_create(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # CT-34: the object-being-deleted 409 (the full-sync restart racing the old pod's grace period).
+    # CT-34: the object-being-deleted 409 (the restart racing the old pod's grace period).
     # It is a CREATE outcome, not a read: the wait logs that it had to poll, and the create logs
     # `already-exists-terminating → waited, then created`.
     core = FakeCoreV1(linger_delete_polls=2)

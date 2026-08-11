@@ -379,10 +379,8 @@ class ImageBuilderConfig(ConfigModel):
 
     The chart delivers all three values. ``executor_flags`` is the trailing argv the composer hands
     the daemon's own command line (``--insecure``, ``--cleanup``, … ): it lives here rather than in
-    the worker precisely so changing a flag is a chart change, never a worker release — which is
-    also why the restart fingerprint reads it back off the pod spec (a flag is read once, at
-    container start). The ``limits.memory`` presence is enforced at startup by
-    :func:`assert_memory_limits`."""
+    the worker precisely so changing a flag is a chart change, never a worker release. The
+    ``limits.memory`` presence is enforced at startup by :func:`assert_memory_limits`."""
 
     # The builder image ref — the stock upstream kaniko reference in the shipped chart. Like every
     # other ``controllerConfig`` image it floats on a mutable tag; the composer sets the sidecar's

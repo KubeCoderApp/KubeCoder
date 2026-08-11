@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # A same-named pod still Terminating makes create_namespaced_pod fail with a 409 whose body
 # says the object "is being deleted". We poll until it clears, capped at this many seconds, so
-# the full-sync stop→start restart (the only back-to-back caller) recreates cleanly instead of
+# the stop→start restart (the only back-to-back caller) recreates cleanly instead of
 # landing the env in ``error`` (slice 006 LV-01, #67).
 POD_DELETE_WAIT_SECONDS = 60.0
 POD_DELETE_POLL_SECONDS = 0.5
@@ -424,8 +424,8 @@ class K8sClient:
         identity** (its LB IP + DNS are held for the env's lifetime — R13): those live on the
         read object and are never copied from the composed body, which carries none. No
         delete-and-recreate. This serves both an operator Retry re-driving the bring-up (no 409
-        on the existing Service) and a ``start``/full-sync restart applying ``ports:``/``expose:``
-        deltas to the LB so the expose restart-fingerprint delta clears (#68)."""
+        on the existing Service) and a ``start``/restart applying ``ports:``/``expose:`` deltas to
+        the LB (#68)."""
         name = body["metadata"]["name"]
         existing = self.get_service(name)
         if existing is None:
@@ -472,7 +472,7 @@ class K8sClient:
         the old pod is already gone) creates and returns with no extra reads. Two 409 shapes are
         handled distinctly:
 
-        - **"object is being deleted"** — the full-sync restart racing the old pod's termination
+        - **"object is being deleted"** — the restart racing the old pod's termination
           grace period: poll until the same-named pod is gone and retry, capped at
           ``POD_DELETE_WAIT_SECONDS``. On timeout the original 409 re-raises (slice 006 LV-01,
           #67) and propagates up through _bring_up's except → status ``error``.

@@ -1589,7 +1589,9 @@ def test_restart_asks_to_confirm_then_restarts(controller) -> None:  # TS-02-01 
         await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
         assert ("restart_environment", "e-1") in controller.calls  # confirm DOES restart
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # the card edits in place
-        assert "Starting" in d.rec.last_text()
+        # The 202 body is the pre-recreate snapshot, so the card lands on the env's current state;
+        # the `stopping`/`starting`/`ready` events are what move it (the next test).
+        assert "Running" in d.rec.last_text()
 
     drive(controller, body)
 
@@ -1635,7 +1637,7 @@ def test_restart_lifecycle_event_lands_the_card_in_place(controller) -> None:  #
 def test_restart_refusal_renders_the_composition_error_inline(controller) -> None:  # TS-02-09 / R9
     # The dev-recovery story at the bot: a faulty config is refused 422 with the full composition
     # error, and the generic refusal renderer prints its TITLE AND DETAIL. The bot needs no
-    # branch of its own — the restart-required interception died with the refusal class.
+    # branch of its own.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["restart_environment"] = invalid_config_error()
 

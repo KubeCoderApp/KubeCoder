@@ -1129,7 +1129,7 @@ def test_the_compensating_delete_after_a_supersede_records_nothing(
 def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-22: the routine full-sync restart, and the false positive that would fire on EVERY one of
+    # CT-22: the routine restart, and the false positive that would fire on EVERY one of
     # them. /start proceeds while the env is still `stopping`, so the old pod is still Terminating
     # when the new bring-up is submitted — and that bring-up is merely QUEUED: `job_in_flight` is
     # None (the slot is taken on the worker thread), so nothing but the marker suppresses this.

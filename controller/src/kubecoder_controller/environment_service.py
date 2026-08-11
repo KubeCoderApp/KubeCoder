@@ -249,8 +249,10 @@ class EnvironmentService:
 
     def restart(self, env_id: str) -> Environment:
         """Apply the env's on-disk config by recreating its pod — **validate first, then**
-        ``stop()`` → ``start()``. Running envs only (``409`` otherwise). Answers the pre-bring-up
-        ``starting`` snapshot, like ``start``.
+        ``stop()`` → ``start()``. Running envs only (``409`` otherwise). Answers ``start``'s
+        pre-bring-up snapshot, which still reads ``running``: the old pod is only *being* deleted,
+        and a terminating pod is a present one to ``derive_status``. The transition is reported by
+        the surface-② ``stopping``/``starting``/``ready`` events, not by this body.
 
         The step order *is* the contract, and every refusal lands **before any mutation** so the old
         pod, its repos, its Services and its issue list survive one: the dev's whole recovery loop
@@ -363,7 +365,13 @@ class EnvironmentService:
         would be invisible and the env would read as a plain, silent ``stopped`` — a running env
         taken down and left down, indistinguishable from an operator ``/stop``. The pair is written
         under the store's per-env lock so no concurrent mutator can land between them and re-open
-        that hole. It deliberately does **not** go through ``start()``, which clears the error."""
+        that hole. It deliberately does **not** go through ``start()``, which clears the error.
+
+        **Never raises.** This runs inside ``restart``'s ``except`` block, on a request path with
+        no backstop above it: an exception escaping here would replace the refusal the caller is
+        owed (the admission ``409`` — the only thing that says the restart did not happen) with a
+        ``500``, and take the log line reporting the wreckage with it. A store that cannot be
+        written cannot be worked around; it is REPORTED."""
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
@@ -387,7 +395,19 @@ class EnvironmentService:
                 env_id,
             )
             return
-        self._events.reconcile(env_id)
+        except Exception:  # noqa: BLE001 — a failing store cannot be worked around; it is REPORTED
+            logger.exception(
+                "env %s: the restart removed the pod AND the failure could not be recorded on it — "
+                "the environment is down, nothing will bring it back on its own, and this failure "
+                "is on no card and fires no notification. Once the metadata store is healthy, "
+                "Start it",
+                env_id,
+            )
+            return
+        try:
+            self._events.reconcile(env_id)
+        except Exception:  # noqa: BLE001 — the record landed, so the env already derives `error`
+            logger.exception("env %s: the failed restart was recorded but emitted no event", env_id)
 
     # --- reset -------------------------------------------------------------------------
 
@@ -693,7 +713,7 @@ class EnvironmentService:
                 if composed.service is not None:  # port-less envs get no Service (PodComposer)
                     # Reconcile the Service in place: create when absent, else update its ports to
                     # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
-                    # /start or full-sync restart applies ports/expose deltas without a delete.
+                    # /start or restart applies ports/expose deltas without a delete.
                     self._k8s.create_service(composed.service)
 
                 # Safe point 2 (immediately before create_pod): narrows the window in which a

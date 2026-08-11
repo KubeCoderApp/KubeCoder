@@ -163,7 +163,7 @@ def test_restart_is_a_single_arg_bodyless_tool_returning_the_environment() -> No
     # posts the bodyless route, returning the Environment like every other lifecycle tool.
     seen: dict = {}
     context = make_context(
-        _recorder(httpx.Response(202, json=env_json("e-1", "starting")), seen)
+        _recorder(httpx.Response(202, json=env_json("e-1", "running")), seen)
     )
 
     result = call_tool(context, "restart_environment", {"env": "e-1"})

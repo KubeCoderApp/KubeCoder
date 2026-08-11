@@ -145,7 +145,7 @@ def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["body"] = request.content
-        return httpx.Response(202, json=env_json("e-1", "starting"))
+        return httpx.Response(202, json=env_json("e-1", "running"))
 
     result = asyncio.run(make_client(handler).restart_environment("e-1"))
     assert seen["url"] == "http://controller:8080/environments/e-1/restart"

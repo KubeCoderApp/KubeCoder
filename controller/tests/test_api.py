@@ -1001,6 +1001,10 @@ def test_restart_is_bodyless_and_answers_202_with_the_environment(
 
     assert resp.status_code == 202
     assert resp.json()["envId"] == "pvginkel-da-abc"
+    # The body is `start`'s pre-bring-up snapshot, and it reads `running`: the old pod is only
+    # BEING deleted, and a terminating pod is a present one to derive_status. Every client renders
+    # this body, so it is pinned here rather than left to each of them to assume.
+    assert resp.json()["status"] == "running"
     # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
     assert ("pod", "pvginkel-da-abc") in core.deleted
     assert "pvginkel-da-abc" in core.pods_named

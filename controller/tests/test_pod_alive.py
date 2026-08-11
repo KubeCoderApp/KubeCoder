@@ -344,7 +344,7 @@ def test_a_stop_start_during_the_confirming_read_does_not_stamp_the_old_pods_evi
     tmp_path: Path,
 ) -> None:
     # The r2 regression. The dangerous interval is [record read → lock taken], and the confirming
-    # read's round trip sits inside it. The full-sync restart (set_op(stop) → delete_pod →
+    # read's round trip sits inside it. The restart (set_op(stop) → delete_pod →
     # set_op(start)) runs to completion during that flight and holds NO job slot — and it returns
     # the op's *value* to `start`, so a value-only check passes. The evidence, though, is about
     # the OLD pod, which no longer exists: stamping it would leave {op: start(T2), marker: present}
@@ -369,7 +369,7 @@ def test_a_stop_start_during_the_confirming_read_does_not_stamp_the_old_pods_evi
     watch.start()
     assert in_read.wait(5), "the confirming read never started"
 
-    store.set_op(ENV, EnvOp.stop)  # the full-sync restart, on the API thread…
+    store.set_op(ENV, EnvOp.stop)  # the restart, on the API thread…
     core.delete_namespaced_pod(ENV, "kubecoder-prd")  # …the old pod goes…
     store.set_op(ENV, EnvOp.start)  # …and op=start is re-recorded (a NEW instance)
 

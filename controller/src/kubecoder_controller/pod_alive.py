@@ -34,7 +34,7 @@ a false error on every restart. A **failed** pod never stamps: on a Retry agains
 the failed-pod recorder would re-fire during the operator's own Retry.
 
 **Evidence is bound to the op *instance* it was gathered under.** The confirming read takes time,
-and the record is mutable while it is in flight: the full-sync restart (``set_op(stop)`` →
+and the record is mutable while it is in flight: the restart (``set_op(stop)`` →
 ``delete_pod`` → ``set_op(start)``) can run to completion during that round trip, and it holds **no
 job slot**, so nothing else suppresses it. Checking only that the op is *still* ``create``/``start``
 would then let evidence about the **old** pod land under the **new** start — the marker would claim
@@ -173,9 +173,9 @@ class PodAliveObserver:
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
         # and write only if the record is STILL the one the evidence belongs to — same op instance,
-        # still unstamped. A ``set_op`` that landed while the read was in flight (the full-sync
-        # restart's ``set_op(stop)`` → ``delete_pod`` → ``set_op(start)`` is the sequence that
-        # matters, and it holds no job slot) changes the instance, so the stamp declines and the
+        # still unstamped. A ``set_op`` that landed while the read was in flight (the restart's
+        # ``set_op(stop)`` → ``delete_pod`` → ``set_op(start)`` is the sequence that matters, and it
+        # holds no job slot) changes the instance, so the stamp declines and the
         # marker stays clear — no branch can fire until the NEW pod is observed alive. A ``set_op``
         # that lands after this write is serialised behind the lock and clears the marker itself.
         # Either way the record can never carry evidence gathered under a different op.

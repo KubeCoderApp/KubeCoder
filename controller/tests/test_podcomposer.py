@@ -2523,8 +2523,8 @@ def test_dropped_toolchain_leaves_nothing_at_any_of_the_seven_sites() -> None:
     #
     # Four of these sites index the resolved {use: ToolchainConfig} map from a loop over the tools
     # entries — instruction sections, Service ports, the sidecar emission, and the parity/activation
-    # fold. If the drop reached the map but not the loop, each is a raw KeyError, which sync_service
-    # does not map: an unhandled 500 rather than problem+json. Asserting only one of the four would
+    # fold. If the drop reached the map but not the loop, each is a raw KeyError — an
+    # unhandled 500 rather than problem+json. Asserting only one of the four would
     # pass on a partial lockstep fix.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["toolchains"]["esp-idf"]["instructions"] = "idf.py is on PATH"
@@ -4261,7 +4261,7 @@ def test_degrade_catalog_names_is_pure() -> None:
     # TS-CAT-07: the degrade is a pure function of (manifest, config, catalog_names) — callable
     # directly, repeatable, and it does NOT mutate the manifest it was handed. That last part is
     # what lets compose() rebind its parameter safely, and it is what keeps the caller's on-disk
-    # manifest (which store.py and sync_service also read) describing what the operator wrote
+    # manifest (which store.py also reads) describing what the operator wrote
     # rather than what composition settled for. The admissible names arrive as a PARAMETER: that is
     # what keeps this pure at all, since resolving them is a cluster read.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)

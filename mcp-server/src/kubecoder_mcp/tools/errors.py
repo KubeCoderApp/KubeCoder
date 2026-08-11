@@ -20,7 +20,7 @@ from ..controller_client import ControllerError
 
 def to_tool_error(exc: ControllerError) -> ToolError:
     """Build the LLM-facing tool error from a controller problem. Includes the stable ``type`` slug
-    (so a caller can branch on ``name-conflict`` / ``session-busy`` / ``restart-required`` / …) and
+    (so a caller can branch on ``name-conflict`` / ``session-busy`` / …) and
     the human ``detail`` when present."""
     problem = exc.problem
     message = (

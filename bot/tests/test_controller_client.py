@@ -510,7 +510,7 @@ def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None: 
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
         seen["body"] = request.content
-        return httpx.Response(202, json=_env_json("e-1", status="starting"))
+        return httpx.Response(202, json=_env_json("e-1", status="running"))
 
     result = asyncio.run(_client(handler).restart_environment("e-1"))
     assert seen["method"] == "POST"
@@ -518,7 +518,7 @@ def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None: 
     assert seen["auth"] == "Bearer api-token"
     assert not seen["body"]  # request-less: there is no mode left to choose
     assert result.env_id == "e-1"
-    assert result.status == EnvStatus.starting
+    assert result.status == EnvStatus.running
 
 
 def test_restart_refusal_raises_carrying_title_and_detail() -> None:  # TS-03-03 / R9
