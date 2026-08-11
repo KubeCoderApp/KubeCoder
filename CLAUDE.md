@@ -55,7 +55,7 @@ the doc that holds each decision.
 
 The **user-facing manual** is a second scope: `manual/` (an MkDocs site served at
 `https://kubecoder.home/help/`). **A slice that changes user-visible behavior — `config.yaml` /
-`project.yaml` keys, bot controls, `kc` commands, sync/lifecycle semantics — updates the manual page
+`project.yaml` keys, bot controls, `kc` commands, lifecycle semantics — updates the manual page
 that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the full rule:
 [`docs/conventions/operator-manual.md`](docs/conventions/operator-manual.md).
 
@@ -84,9 +84,9 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 - **The controller REST API is the boundary** (D043). The **worker daemon** serves a per-env-token
   REST surface and originates nothing — it never dials the controller; the controller pulls. What
   the rule allows northward is a **principal**, not a binary: an in-pod client calling surface ①
-  scoped to its own env (D101) — the `kc` CLI (`env sync`, `env rename`, `env describe`, `catalog`,
-  `status`) and the VS Code extension — bearing the per-env self-action token, `kc catalog` alone
-  bearing none (D182).
+  scoped to its own env (D101) — the `kc` CLI (`env restart`, `env stop`, `env rename`,
+  `env describe`, `catalog`, `status`) and the VS Code extension — bearing the per-env self-action
+  token, `kc catalog` alone bearing none (D182).
 
 ## srvk8s4 is taint-dedicated — pods must opt in
 

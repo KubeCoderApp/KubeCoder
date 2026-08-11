@@ -59,7 +59,7 @@ the code's *mode*, not by its package:
 
 - **Daemon-reachable code** — the setup steps, the servers, the capabilities, the session manager —
   uses `log/slog` with structured key/value pairs, never `fmt.Print`.
-- **CLI-reachable code** — `sessioncli`, `projectcli`, `synccli`, `renamecli`, `statuscli`,
+- **CLI-reachable code** — `sessioncli`, `projectcli`, `lifecyclecli`, `renamecli`, `statuscli`,
   `catalogcli`, `envdescribecli`, `cexec` — **prints**, to an **injected** `io.Writer`, never `slog`
   and never the process globals directly, so the output is testable.
 - **Shared code reached from both** — the `internal/exec` runner — logs. It is the daemon's line, and

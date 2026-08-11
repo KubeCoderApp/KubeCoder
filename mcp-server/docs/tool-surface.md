@@ -6,7 +6,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 
 | Family | Module | Tools |
 | --- | --- | --- |
-| Environment | `tools/environment.py` | list / get / create / delete / stop / kill / start / reset / rename / sync / cleanup-repo |
+| Environment | `tools/environment.py` | list / get / create / delete / stop / kill / start / reset / rename / restart / cleanup-repo |
 | Project | `tools/project.py` | `list_projects` + the `build` / `test` / `lint` / `setup` verbs |
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
 
@@ -54,7 +54,7 @@ self-contained in the transcript, so a call can be read, retried or replayed on 
 
 ## Where output is shaped, and where it is not
 
-Return the contracts model whenever it fits: the env tools return `Environment` / `SyncResult` and
+Return the contracts model whenever it fits: the env tools return `Environment` and
 the project verbs return `ProjectCommandResult`, unshaped. Two places deviate, both **presentation**
 — neither re-declares a wire model:
 

@@ -25,7 +25,7 @@ Walk the diff and collect every affected doc surface, then update them all in a 
 
 1. **The user-facing manual** (`manual/`, D158). The binding rule is
    [operator-manual.md](../conventions/operator-manual.md): a slice that changed user-visible
-   behavior — `config.yaml`/`project.yaml` keys, bot controls, `kc` commands, sync/lifecycle
+   behavior — `config.yaml`/`project.yaml` keys, bot controls, `kc` commands, lifecycle
    semantics — updates the manual page that covers it. The manual restates freely; ground every
    behavioral claim in the source before writing it.
 2. **The dev docs** (`docs/` at every affected scope — root and per-subproject). The rules are

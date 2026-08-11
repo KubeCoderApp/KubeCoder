@@ -65,8 +65,8 @@ The merged set reaches the **dev container only**. Service, toolchain and inline
 excluded because a catalog entry already carries its own raw `container.env`; tools still see the
 values, because the worker's `cexec` mirrors the dev container's environment into the sidecar it
 execs into, through its own denylist ([cexec.md](../../../worker/docs/cexec.md)). A change to the
-merged set is a restart trigger — variables are baked into the pod spec, so a running pod cannot
-absorb one in place ([sync.md](../lifecycle/sync.md)).
+merged set reaches a running env only through a [restart](../lifecycle/restart.md) — variables are
+baked into the pod spec, so a running pod cannot absorb one in place.
 
 ## The `KUBECODER_*` platform block on tool sidecars (D181)
 
@@ -99,23 +99,18 @@ sidecar to refresh it, so projecting it would put a knowingly-wrong value right 
 source — the worker-maintained `/run/kubecoder/env-name` file (D113), which every parity sidecar
 mounts read-only ([mounts.md](mounts.md)).
 
-### The block is fingerprinted, and that is the migration mechanism
+### How an existing env picks the block up
 
-Unlike the parity `HOME` — a deployment-wide constant, excluded so a tool differing only by it never
-churns a spurious `tools` delta — the block participates in the tool-content fingerprint. No member
-changes without a change that already warrants a restart: the env id is immutable for the env's life,
-the tool name changes only when the tool does, the port and work root are deployment constants, and a
-`secretKeyRef` fingerprints as a name with no value. So the block carries no spurious signal, and its
-presence in the fingerprint **is** how an existing env picks it up: a running pod whose spec predates
-the block trips a `tools` delta, sync reports `restart_required`, and the restart installs it — no
-separate migration path ([sync.md](../lifecycle/sync.md)).
+The block is baked into the pod spec, so an env whose pod predates it acquires it the way every
+composed change arrives: the next time its pod is recreated — a
+[restart](../lifecycle/restart.md), a Stop then a Start, or the deployment's
+[upgrade roll](../lifecycle/upgrade-roll.md). There is no separate migration path, and nothing
+detects the difference or needs to.
 
-One member is not a constant. `KUBECODER_CONTROLLER_URL` is config-derived, so changing
-`internalBaseUrl` produces a `tools` delta on **every env that declares a tool**. That is correct — a
-tool sidecar holding a stale controller URL should restart — and it does not roll the fleet: the
-delta surfaces as `restart_required` on the env's next sync, where safe-sync 409s rather than acting
-and only a full sync restarts. An operator changing `internalBaseUrl` should meet that here rather
-than in the field.
+Most members cannot change under a live pod anyway: the env id is immutable for the env's life, the
+tool name changes only when the tool does, and the port and work root are deployment constants.
+`KUBECODER_CONTROLLER_URL` is the one that is config-derived, so changing `internalBaseUrl` leaves
+every running env's tool sidecars holding the old URL until each pod is recreated.
 
 ## The trust boundary this draws
 

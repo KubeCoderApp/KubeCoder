@@ -19,9 +19,9 @@ showing, and nothing else. The worker's reaper acts on that — including in way
 since detaching a client closes its panel — but the rule it acts by is the worker's, stated where it
 lives, and no press in this window ever chose it.
 
-The rule names no particular action, and no particular mechanism: the sync behind the warning
-surface goes through KubeCoder's own APIs, the palette commands run `kc` where the operator can read
-it — a panel or a task terminal — and the
+The rule names no particular action, and no particular mechanism: the restart behind the warning
+surface and the palette's Stop entry go through KubeCoder's own APIs, the `kc project` commands run
+`kc` where the operator can read it — a panel or a task terminal — and the
 absent-manifest offer writes a file into the operator's own tree — each is an example of an
 operator-initiated action, none is the extent of what is allowed.
 
@@ -49,9 +49,10 @@ it by narrowing the remit above.
   [window-title.md](window-title.md).
 - **Environment warnings.** The controller records an environment's issues on the environment
   itself, and a window attached to an unhappy pod showed none of them. The extension reads the
-  environment once at activation and stands up a status-bar item and a startup notification; both carry the Sync
-  button that runs a sync against this environment — the extension acting back, on the operator's
-  press: [environment-warnings.md](environment-warnings.md).
+  environment once at activation and stands up a status-bar item and a startup notification; both
+  carry the **Restart** button that applies this environment's on-disk configuration by recreating
+  its pod — the extension acting back, on the operator's press:
+  [environment-warnings.md](environment-warnings.md).
 - **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to
   the pod could only reach by opening a terminal and typing them. The extension puts them on F1
   instead: starting a Claude session, and each `kc project` verb in the env's primary repo. Every one

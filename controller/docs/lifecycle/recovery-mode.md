@@ -50,9 +50,9 @@ in.
 Nothing else writes it — `set_op` deliberately does not, unlike the two markers it clears — so the
 mode survives a Stop and every op transition, and is left only by a bring-up that composes the env's
 own manifest successfully. Entry is automatic on every bring-up path, because there is only one:
-create, start and reset's re-bring-up all reach `_bring_up`, and everything that restarts an env —
-a full sync, the upgrade roll — reaches it through `start`. There is no `--force` and no deliberate
-"enter recovery" verb.
+create, start and reset's re-bring-up all reach `_bring_up`, and everything that recreates an env's
+pod — [restart](restart.md), the upgrade roll — reaches it through `start`. There is no `--force`
+and no deliberate "enter recovery" verb.
 
 Declared state rather than "recovery iff a refusal string is set" is what makes every reader below a
 lookup instead of an inference, and it is why a *stopped* recovery env still reads as one.
@@ -106,9 +106,12 @@ Both [dead-weight](../state/shared-repos.md) passes read the mode rather than th
 ## Leaving recovery takes a new pod
 
 The fix is made from inside the environment — that is what the floor buys — and applying it takes a
-bring-up: a **full** sync (which stops and starts the env), or a Stop followed by a Start. No other
-sync mode replaces the pod, so none of them can leave the mode; and because the running pod is the
-floor, a restored manifest that declares anything at all moves the composition fingerprint, so a
-safe-sync refuses with `409 restart-required` rather than reporting a clean no-op
-([sync.md](sync.md)). The next bring-up writes the mode from its own outcome, so a file that is still
-refused simply stays in recovery with its floor pod running.
+bring-up: a [restart](restart.md), or a Stop followed by a Start. A recovery env is **running**, so
+`restart` is available from inside the floor pod: it re-reads the fixed file, composes it and
+stop→starts, and the next bring-up writes the mode from its own outcome.
+
+A fix that is not a fix costs nothing on that path. Restart validates before it stops anything, so a
+file that still does not compose is refused `422` with the composition error while the floor pod
+keeps running and the mode is untouched — the dev reads the error and tries again. Reached the other
+way, through a Stop and a Start, the same file is refused inside the bring-up instead and the env
+simply re-enters recovery.

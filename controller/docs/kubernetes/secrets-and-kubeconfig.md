@@ -30,7 +30,7 @@ pod, and how the catalog behind it is read.
   `capabilities` the way `GH_TOKEN` is, and a key the live catalog lacks drops the service instead of
   omitting the variable.
 - **Values by reference; keys read.** `SecretCatalog` reads the catalog Secret's **key set** — and
-  only its keys — once per bring-up or sync, with no cache: the admissible secret names *are* those
+  only its keys — once per composition, with no cache: the admissible secret names *are* those
   keys, resolved live, which is why a manifest can name a key the moment ESO materialises it with no
   config change, and why a cache would make the delay between an ESO update and admission
   unpredictable. A catalog **value** is never read into the controller; it reaches the pod only as a
@@ -70,9 +70,7 @@ present-flags handed to the worker in `env.json`, so the worker can never list a
 did not mount. The volume list and the mount list iterate the same projection set, so a volume always
 has its matching subPath mount and the reverse.
 
-Because the grant lands as a mount, **the projected set is a restart-fingerprint member**
-(`kube_access`, [sync.md](../lifecycle/sync.md)): flipping `kubeDevWrite`/`kubePrdWrite` makes the
-next sync report that a restart is needed, and the restart applies the projection and the `env.json`
-present-flags together. The member reads the three projection volume **names**, and it compares the
-already-resolved effective grant — a grant inherited from the controller default and one forced on
-by the manifest reduce to the same value.
+Because the grant lands as a mount, a running pod cannot take a changed one on: flipping
+`kubeDevWrite`/`kubePrdWrite` reaches an environment through a
+[restart](../lifecycle/restart.md), which applies the projection and the `env.json` present-flags
+together.

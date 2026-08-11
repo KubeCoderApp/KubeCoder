@@ -207,7 +207,7 @@ relations:
     type: Association
     boundBy: "env:KUBECODER_CONTROLLER_URL"
     boundByDefaultValue: "http://kubecoder-controller:8080"
-  # worker in-pod CLI (env sync/rename/describe, status, catalog) for its own env only
+  # worker in-pod CLI (env restart/stop/rename/describe, status, catalog) for its own env only
   # (D101/D102). The VS Code extension is the other in-pod client on this interface.
   - id: rel:kubecoder-worker-consumes-controller
     source: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504

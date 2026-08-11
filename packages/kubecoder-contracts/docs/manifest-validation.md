@@ -4,7 +4,7 @@
 when `Manifest.model_validate` runs, rather than at Kubernetes pod or Service admission. The
 controller's reader turns the pydantic `ValidationError` into a `ManifestInvalid` carrying each
 validator's message and an addressable `loc` (`repos[0].path`), and surfaces it as a
-`422 validation-error` on sync. At bring-up it stops nothing: the environment comes up in
+`422 validation-error` on a restart. At bring-up it stops nothing: the environment comes up in
 [recovery mode](../../../controller/docs/lifecycle/recovery-mode.md), on a constant floor pod, and
 the message reaches the operator on the env's issues channel.
 

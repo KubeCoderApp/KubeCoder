@@ -1,6 +1,6 @@
 # Environment operations
 
-The mutating half of surface ①: `EnvironmentService` (`environment_service.py`) for the six
+The mutating half of surface ①: `EnvironmentService` (`environment_service.py`) for the seven
 lifecycle ops and `RenameService` (`rename_service.py`) for the display name. Every lifecycle op
 follows one shape — **validate synchronously**, so a bad request gets an immediate 4xx, then run the
 slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its pending state. The
@@ -8,7 +8,7 @@ slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its
 the terminal event. Bring-up and teardown internals are [provisioning.md](provisioning.md); the
 serialization between the two halves is [gate.md](gate.md).
 
-## The six lifecycle operations
+## The seven lifecycle operations
 
 - **create** — validate the `owner/Name` repo format → namespace whitelist →
   [admission](admission.md); write `metadata.json` (`op=create`), record the recent, schedule the
@@ -37,6 +37,10 @@ serialization between the two halves is [gate.md](gate.md).
   ([tunnel-reservations.md](tunnel-reservations.md)). Only `metadata.json` and the shared home
   survive; the wiped checkout is re-cloned and the manifest's home overlays and sidecar folders come
   back empty.
+- **restart** — the one composite: validate the env's on-disk config, then **stop** followed by
+  **start**. `running` only, and every refusal lands before the stop, so the old pod survives one.
+  Always `202`. It is how an authored configuration change reaches a running environment
+  ([restart.md](restart.md)).
 - **delete** — set `op=delete` and schedule the teardown, answering `202`. A `404` (already gone) is
   treated as success by the bot.
 

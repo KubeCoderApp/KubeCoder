@@ -18,7 +18,7 @@ controller rejected the request [<type>, status <status>]: <title> — <detail>
 ```
 
 The `type` slug is included deliberately. It is the stable, documented half of the problem body, so
-a caller can branch on `name-conflict`, `session-busy` or `restart-required` without parsing prose.
+a caller can branch on `name-conflict`, `session-busy` or `validation-error` without parsing prose.
 The `detail` is appended only when present.
 
 ## What is not an error

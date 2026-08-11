@@ -63,7 +63,8 @@ Two consequences the design accepts:
 ## Restarting on a chart change
 
 All three of the block's keys are read once, at container start: the image by the kubelet, the
-executor flags and the resource limits off the daemon's own command line and container spec. So the
-builder is its own restart-fingerprint member — raising `kaniko.resources.limits.memory` because
-builds OOM-kill, or adding an executor flag, reaches running environments on the next sync instead of
-waiting for an unrelated restart ([sync.md](../../controller/docs/lifecycle/sync.md)).
+executor flags and the resource limits off the daemon's own command line and container spec. So
+raising `kaniko.resources.limits.memory` because builds OOM-kill, or adding an executor flag,
+reaches a running environment only when its pod is next recreated — a
+[restart](../../controller/docs/lifecycle/restart.md), a Stop and a Start, or the deploy's own
+[upgrade roll](../../controller/docs/lifecycle/upgrade-roll.md).

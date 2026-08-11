@@ -14,7 +14,7 @@ the rest of each keyboard trades on what that env can recover to.
 
 | Status                  | Rows                                                                    |
 | ----------------------- | ----------------------------------------------------------------------- |
-| running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Sync, Rename]` / `[« Back]` |
+| running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Restart, Rename]` / `[« Back]` |
 | stopped                 | `[Start, Delete]` / `[Reset, Rename]` / `[« Back]`                      |
 | error                   | `[Retry, Kill]` / `[Delete, Rename]` / `[« Back]`                       |
 | stopping                | `[Kill, Rename]` / `[« Back]` — no Delete                               |
@@ -59,7 +59,7 @@ The rules fix the row *shape*, not which buttons pair up. `error` is `[Retry, Ki
 choice, not a derivation.
 
 The invariant is asserted **only** for env-detail keyboards; a test iterates every status. Every other
-keyboard below is exempt, and the sync needs-restart dialog is three single-button rows by design.
+keyboard below is exempt.
 The session detail is the second detail screen and is exempt too, though it is laid out to the same
 rules by hand: `[Stop, Clear]` over a lone `[« Back]`.
 

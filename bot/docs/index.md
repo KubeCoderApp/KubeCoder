@@ -63,8 +63,8 @@ How messages and buttons read to the operator.
   caps, the two budget-driven sections, and the charging rule that makes failed setup steps give way
   rather than the message.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
-  create, the two selection steps that are not gates (D104), the three-choice sync dialog, and the one
-  destructive action deliberately left ungated.
+  create, the two selection steps that are not gates (D104), and the one destructive action
+  deliberately left ungated.
 - [ux/refusals.md](ux/refusals.md) — how a `problem+json` refusal renders inline, the three
   special-cased types including the `internal` detail suppression, and the leak that suppression does
   **not** cover.

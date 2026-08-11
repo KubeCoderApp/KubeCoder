@@ -6,7 +6,7 @@ How the operator moves through the bot, and the one control that takes them back
 
 Commands are **parameterless**. Tapping a command or a button replies with the next set of tappable
 options rather than acting directly: `/create` opens the repo picker, `/ls` lists the envs as
-buttons, and the per-env actions (Stop, Start, Delete, Sync, Sessions, …) live on that env's
+buttons, and the per-env actions (Stop, Start, Restart, Delete, Sessions, …) live on that env's
 **detail** view — never as a top-level command you type an env id into. The whole surface is usable
 from a phone with thumbs, because the operator never has to remember or type an argument.
 
@@ -75,13 +75,12 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 | Env detail (the shared `_BACK`)               | the env list                    |
 | Repo picker / capacity view                   | the intro (`m:help`)            |
 | Repo-create confirm                           | the picker generation it came from |
-| Delete / reset / stop / kill confirm          | that env's detail               |
+| Delete / reset / stop / kill / restart confirm | that env's detail             |
 | Rename prompt, and its retired form           | that env's detail               |
 | Sessions list                                 | that env's detail               |
 | Session detail                                | the **Sessions list**           |
 | Session stop / clear confirm                  | that **session's detail**       |
 | Launch-folder picker                          | the **Sessions list**           |
-| Sync needs-restart dialog / sync result view  | that env's detail               |
 
 Two views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is
 consumed into ([typed-input.md](typed-input.md)), and the stale-tap recovery `view_expired()`, whose

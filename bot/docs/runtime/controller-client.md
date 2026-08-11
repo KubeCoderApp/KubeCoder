@@ -10,7 +10,7 @@ It wraps one shared `httpx.AsyncClient` created at boot with a **15 s** timeout
 ## Wire models pass through verbatim
 
 Every method returns the shared `kubecoder_contracts` model — `Environment`, `TunnelStatus`,
-`SessionView`, `CapacityView`, `SyncResult`, `RepoItem` — with no remodelling. Envelope-shaped
+`SessionView`, `CapacityView`, `RepoItem` — with no remodelling. Envelope-shaped
 responses are unwrapped to the thing the caller wants (`list_environments` returns the `items` list,
 `list_sessions` and `list_session_cwds` unwrap their response models), and that is the extent of it.
 This is what keeps `render.py` a function of the contract rather than of a bot-local view type.
@@ -29,13 +29,13 @@ render a refusal inline instead of raising. Three sources feed it:
   down therefore renders through the same refusal path as a deliberate refusal, never as a bare
   traceback.
 
-## The two deliberate special cases
+## The one deliberate special case
 
-- **`delete_environment` swallows a 404** and returns `None`. The controller treats delete-of-a-gone
-  env as success, and the bot follows; the caller renders the terminal deleted line.
-- **`sync_environment` swallows nothing.** A `409 restart-required` is a genuine `ControllerError`
-  that the dispatcher branches on by **problem type slug**, never by status, to raise the
-  needs-restart dialog. Every other refusal from a sync propagates to the generic refusal path.
+**`delete_environment` swallows a 404** and returns `None`. The controller treats delete-of-a-gone
+env as success, and the bot follows; the caller renders the terminal deleted line. Every other
+method swallows nothing: `restart_environment`'s refusals — an invalid config, an unreadable
+catalog, an env that is not running — all reach the generic refusal path, which already prints the
+problem's title and detail, so the composition error arrives intact.
 
 `cleanup_repo` is worth noting for the same reason in reverse: an env with nothing left to remove is
 a `200` with the env unchanged, so "nothing to do" is success, and only a genuine `409` — a copy
@@ -44,8 +44,9 @@ whose location the controller refuses to delete — raises.
 ## Bodies
 
 Request bodies are built from the contract's request models and dumped `by_alias=True`
-(`CreateEnvironmentRequest`, `RenameEnvironmentRequest`, `SyncRequest`, `SessionStartRequest`); the
-bot never hand-writes a JSON dict. `sync_environment` always sends `mode` explicitly.
+(`CreateEnvironmentRequest`, `RenameEnvironmentRequest`, `SessionStartRequest`); the
+bot never hand-writes a JSON dict. The lifecycle verbs — `restart_environment` among them — are
+body-less POSTs with nothing to choose.
 `start_session` sends **no body at all** when no cwd was chosen, which is byte-for-byte the
 cwd-less request the worker already handled; a chosen cwd is sent as a `SessionStartRequest`.
 `rename_environment` sends the operator's text verbatim, including the empty string for a clear —

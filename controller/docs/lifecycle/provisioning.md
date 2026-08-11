@@ -25,9 +25,10 @@ what fixes the rest of the model (D045, superseding D005/D032):
   Any other URL is cloned token-less, so a private non-github repo simply fails to clone, which is
   the correct outcome: the token was never a valid credential for it and there is no fallback to add.
   The primary repo URL is always github.com, so this bears only on manifest extra-repo URLs;
-- a **present checkout is never pulled, fetched, or reset** on any path — create, start or sync alike
-  (D045/D090). The ZFS folder may hold in-flight work, so the controller only ever clones what is
-  **missing**. Sync's clone-if-absent shim over the same rule is [sync.md](sync.md).
+- a **present checkout is never pulled, fetched, or reset** on any path — create, start and every
+  restart alike (D045/D090), all of which are this one bring-up. The ZFS folder may hold in-flight
+  work, so the controller only ever clones what is **missing**, through `GitClient.clone_if_absent`;
+  a checkout dropped from the manifest stays on disk. Nothing else in the controller clones.
 
 ### `repos[].path` is optional — the git-clone default (D160)
 
@@ -39,9 +40,9 @@ parse-time manifest `validation_error` naming the url, never a clone that escape
 
 The default is materialized **at parse, inside the contracts model**, before any validation runs, so
 `path` on the parsed `Manifest` is always a resolved, non-optional `str`. Every consumer of it — the
-clone destination above, `repoDirs`, the shared-repo mounts and annotation, sync results, the restart
-fingerprint, dead-weight bookkeeping — is written against a plain string and needs no default
-handling of its own, and any rule later added to `path` sees the **effective** value.
+clone destination above, `repoDirs`, the shared-repo mounts and annotation, dead-weight bookkeeping —
+is written against a plain string and needs no default handling of its own, and any rule later added
+to `path` sees the **effective** value.
 
 The derivation is **its own rule**, deliberately neither neighbouring parser: `gitclient.repo_slug`
 lowercases and DNS-slugifies to `owner-name` for the shared clone-pool dedup (D122), which would

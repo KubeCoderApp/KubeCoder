@@ -89,7 +89,7 @@ that mounts it starts. The volume is named `sharedrepo-<repo-slug>` — delibera
 prefix, which would false-match the `shared-tmp` runtime volume in any name-based classification.
 
 `validate_shared_repos` runs at the compose seam, before any of those reads, and raises
-`ManifestInvalid` (sync `422`; at bring-up the env enters
+`ManifestInvalid` (restart `422`; at bring-up the env enters
 [recovery mode](../lifecycle/recovery-mode.md)) for an unparseable url, a derived slug
 that is not a valid DNS-1123 label, or two shared repos deriving one clone folder. A duplicate mount
 `path` is already rejected across *all* repos by the manifest contract, which is strictly broader.
@@ -98,11 +98,12 @@ directory — the overmount would land the other repo's clone on top of `/work/<
 env's own `.kubecoder/config.yaml`. `validate_primary_repo_path` refuses that controller-side
 ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
-Because a shared repo changes the pod's **mount set**, an add, remove or toggle is restart-required:
-the composer stamps the sorted `"<mount path>=<repo-slug>"` pairs on the pod annotation
-`kubecoder.local/shared-repos`, which the restart fingerprint reads order-independently as its
-`shared_repos` member — an ordinary extra-repo change still yields no delta
-([sync.md](../lifecycle/sync.md)). The clone, collection and dead-weight model behind the pool is
+A shared repo changes the pod's **mount set**, so an add, remove or toggle reaches an environment
+through the pod recreate a [restart](../lifecycle/restart.md) performs. The composer also stamps the
+sorted
+`"<mount path>=<repo-slug>"` pairs on the pod annotation `kubecoder.local/shared-repos` — the pod's
+own record of a mount set no volume-name prefix can state; it is written and read back by nothing.
+The clone, collection and dead-weight model behind the pool is
 [shared-repos.md](../state/shared-repos.md).
 
 ## No container holds a Kubernetes credential (D136)

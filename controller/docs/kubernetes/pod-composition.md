@@ -11,7 +11,7 @@ and the sidecars with their init ordering ([sidecars.md](sidecars.md)).
 
 `compose()` makes no cluster read of its own: the admissible catalog secret names arrive as its
 `catalog_names` argument, resolved once per attempt by `PodComposer.catalog_names()` — this module's
-only I/O, and the reason composition belongs on the bring-up and sync paths alone
+only I/O, and the reason composition belongs on the bring-up and restart-validation paths alone
 ([manifest-guards.md](../lifecycle/manifest-guards.md),
 [admission.md](../lifecycle/admission.md)).
 
@@ -95,9 +95,8 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
 ## The pod's three controller-internal annotations
 
 None is a wire contract, and all three go into **one** merged `annotations` dict assigned exactly
-once: a second whole-dict assignment would clobber a key, and losing the tool-sidecars key silently
-corrupts the restart fingerprint's tool-versus-service classification. Two are conditional and belong
-to their own subjects — `kubecoder.local/tool-sidecars` ([sidecars.md](sidecars.md)) and
+once: a second whole-dict assignment would clobber a key. Two are conditional and belong to their own
+subjects — `kubecoder.local/tool-sidecars` ([sidecars.md](sidecars.md)) and
 `kubecoder.local/shared-repos` ([mounts.md](mounts.md)).
 
 The third, `kubecoder.local/deployment-id` (D156), is **unconditional** — every env pod, always. The
@@ -125,10 +124,8 @@ what its dev container suggests, entirely from sidecar limits.
 
 Three properties bound it:
 
-- **Memory only.** No other resource key ever gains a request. The dev container's fingerprint member
-  compares every non-memory key in *both* `limits` and `requests`, so a composer-injected cpu request
-  would churn a false `restart_required` delta on every running env
-  ([sync.md](../lifecycle/sync.md)).
+- **Memory only.** No other resource key ever gains a request, so the composed pod stays a faithful
+  rendering of what the profile and the manifest asked for.
 - **An explicit request always wins**, including an explicit `"0"`. A container with no memory limit,
   or no `resources` block at all (the two run-to-completion inits), is left alone — Kubernetes
   defaults a request only *from* a limit. An **empty** `requests` is zeroed like an absent one: a

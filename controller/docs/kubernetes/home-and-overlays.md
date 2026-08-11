@@ -25,12 +25,10 @@ stack ([sidecars.md](sidecars.md), D117), so the composition below is consumed t
 An overlay **masks** whatever the image baked at that path, so a dir that is overlaid must not also
 be a dir the image ships content in.
 
-A running pod cannot take on an overlay it was not composed with, so **the overlay stack is a
-restart-fingerprint member** (`home_overlays`, [sync.md](../lifecycle/sync.md)): adding or removing a
-`homeOverlays` entry — the manifest's own or one a selected toolchain brings — makes the next sync
-report that a restart is needed. The member is read off the dev container's mounts landing on a
-direct child of the home root, so it needs no annotation and no re-spelling of the configured home
-path. A reset takes the backing dirs with the rest of the env folder
+A running pod cannot take on an overlay it was not composed with, so adding or removing a
+`homeOverlays` entry — the manifest's own or one a selected toolchain brings — reaches an
+environment only through a [restart](../lifecycle/restart.md). A reset takes the backing dirs with
+the rest of the env folder
 ([storage-and-metadata.md](../state/storage-and-metadata.md)), so the overlays come back empty.
 
 ## `.kube` is fresh every start, so the kubeconfigs land in a clean dir
@@ -82,10 +80,10 @@ toolchain never gets its overlay dir created either.
 
 Every check is on the **derived** volume name (`home-<dir stripped of its leading dots>`), because
 that — not the authored string — becomes a Kubernetes object name, and a duplicate makes the pod
-invalid. `validate_home_overlays` runs both inside `_pod` (so the sync path, which provisions
-nothing, surfaces a `422`) and in bring-up before `ensure_env` (so a rejected create leaves no stray
-dir on disk); it raises `ManifestInvalid`, surfacing as a sync `422` or, at bring-up, as
-[recovery mode](../lifecycle/recovery-mode.md).
+invalid. `validate_home_overlays` runs both inside `_pod` (so restart's validation seam, which
+provisions nothing, surfaces a `422`) and in bring-up before `ensure_env` (so a rejected create
+leaves no stray dir on disk); it raises `ManifestInvalid`, surfacing as a restart `422` or, at
+bring-up, as [recovery mode](../lifecycle/recovery-mode.md).
 
 An exact-dirname repeat across sources — including a verbatim system-list dir like
 `.vscode-cli-data` — is a **silent dedup**, one volume each. The three rejections are: a

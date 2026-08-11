@@ -18,12 +18,14 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
   identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
   value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
-  `warningPresentation`/`syncingPresentation` for the status-bar item, `buildNotification` and
-  `followNotification`, the startup notification's copy and its follow-up, the two sync dialogs'
-  copy and buttons, the choice→mode maps, `afterSyncOutcome`, the post-sync routing, and
+  `warningPresentation`/`restartingPresentation` for the status-bar item, `buildNotification` and
+  `followNotification`, the startup notification's copy and its follow-up, `buildRestartDialog` and
+  `restartConfirmed`, the dialog's copy and its one button, `afterRestartOutcome`, the
+  post-restart routing, and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
   `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
-  task fields, the work-root resolution behind their working directories, the launched panel's
+  task fields, the work-root resolution behind their working directories, `buildStopDialog` and
+  `stopConfirmed`, the Stop entry's modal copy and button→act mapping, the launched panel's
   `createTerminal` builder `buildLaunchedCommandOptions` together with `launchIdOfTerminal`, the
   read-back of the id it injects, and `projectTask` + `buildProjectTaskPresentation`, the `kc project`
   task's inputs). Fully unit-assertable against object literals,
@@ -36,9 +38,10 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one unsettled read
   per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.js`
   (`readControllerConfig`, `fetchEnvironment`,
-  `requestSync` — the client of the controller's surface ①, over `node:http` or `node:https` by the
-  origin's scheme, resolving a decoded body, a controller problem carrying its `type` slug, or a
-  named failure).
+  `requestRestart` and `requestStop` — the client of the controller's surface ①, over `node:http` or
+  `node:https` by the origin's scheme, resolving a decoded body, a controller problem carrying its
+  `type` slug, or a named failure. Both writes are request-less POSTs and neither reads a body: any
+  2xx is acceptance).
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
   per-activation token, `mintLaunchId`, the per-press token naming one launched panel, and
   `declaredEventsPath`, the subscribe path that declares the window id),
@@ -57,8 +60,9 @@ importing another would make the pure half testable only through the filesystem 
 Only the host glue that cannot run without a `vscode` host: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
-status-bar item, the startup notification, the two modal sync dialogs and the flow's in-flight
-serialization), the palette commands' host halves (`runLaunchedCommand`, which creates the panel the
+status-bar item, the startup notification, the modal restart dialog and the flow's in-flight
+serialization), the palette commands' host halves (`runStopCommand`, which shows the Stop modal and
+POSTs, `runLaunchedCommand`, which creates the panel the
 session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
 terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over
@@ -86,7 +90,7 @@ reduced the same way before it crosses into `composeWindowTitle`: `folderName` a
 
 The startup notification's `Thenable` crosses the seam as itself: `extension.js` calls
 `showWarningMessage` and hands what comes back to `followNotification`, which owns both of its arms
-— the Sync press and a host that rejects rather than resolving to a dismissal. `extension.js` does
+— the Restart press and a host that rejects rather than resolving to a dismissal. `extension.js` does
 not await that chain, so nothing downstream catches it; keeping both arms in `lib/` is what puts
 the rejection one under `node --test`.
 

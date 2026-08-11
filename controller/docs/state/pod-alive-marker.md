@@ -63,7 +63,7 @@ facts *is* the incident, and nothing else in the system is.
 
 ## The evidence is bound to the op *instance*
 
-The confirming read takes time and the record is mutable while it is in flight. The full-sync restart
+The confirming read takes time and the record is mutable while it is in flight. A restart
 (`set_op(stop)` → `delete_pod` → `set_op(start)`) can run to completion during that round trip, and it
 holds no job slot, so nothing else suppresses it. Because it returns `op` to the *value* `start`, an
 in-lock check that only asked "is this still a bring-up op?" would write the **old** pod's evidence

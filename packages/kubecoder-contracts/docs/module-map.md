@@ -13,9 +13,6 @@ module rather than being filed under whichever surface came first.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
   requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
   capacity, the `/catalog` view, and the generic `ListResponse[T]` envelope.
-- **`sync.py`** — the per-env sync request and result: the mode, the per-repo outcomes, and the
-  restart reason — one nullable prose string, not a machine-readable field list, so the controller's
-  fingerprint members never reach the wire.
 
 ## Surface ② — controller events
 

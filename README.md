@@ -29,7 +29,7 @@ Two ship inside the environment pod:
   operator and Claude drive it with.
 - **vscode-extension** — carries the environment's state into the VS Code window
   attached to its pod: one re-attached terminal panel per live session on startup,
-  plus this environment's warnings and the sync the operator presses to act on them.
+  plus this environment's warnings and the restart the operator presses to act on them.
 
 They share **`packages/kubecoder-contracts`**, the Pydantic wire models the Go worker
 consumes as a generated projection.

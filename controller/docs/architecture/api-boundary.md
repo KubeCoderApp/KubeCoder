@@ -44,7 +44,7 @@ rule that keeps blocking work off the event loop is
 
 Two mechanical consequences a reader touching a route needs. An optional body carries a **default
 value**, not just an optional annotation — FastAPI treats a single Pydantic body param as required
-otherwise, so a body-less `POST .../sync`, `POST .../sessions`, `POST .../sessions/headless` or
+otherwise, so a body-less `POST .../sessions`, `POST .../sessions/headless` or
 `POST .../projects/{verb}` would 422 instead of taking its documented default. And **literal paths
 are declared before their parameterised siblings**: `/sessions/cwds` and the whole
 `/sessions/headless/…` block register ahead of `/sessions/{name}`, or the path param swallows them.
@@ -55,12 +55,13 @@ The mutating lifecycle operations are **asynchronous**: they validate in the req
 the work, and answer immediately. The terminal outcome arrives as a surface-② event
 ([events.md](../surfaces/events.md)) and is always observable by polling the environment.
 
-- **`create`, `delete` and `reset` answer a fixed `202`** with the environment in its pending state;
-  `create` also sets `Location: /environments/{envId}`.
+- **`create`, `delete`, `reset` and `restart` answer a fixed `202`** with the environment in its
+  pending state; `create` also sets `Location: /environments/{envId}`. `restart` has no
+  already-at-target case to answer, because it always schedules a bring-up.
 - **`stop`, `kill` and `start` are idempotent**: `200` when the environment is already in the target
   state, `202` when a transition was scheduled.
-- **A synchronous operation answers `200` with its result model** — `sync`, `rename`,
-  `repos/cleanup`, and the buffered worker proxies.
+- **A synchronous operation answers `200` with its result model** — `rename`, `repos/cleanup`, and
+  the buffered worker proxies.
 - **`204` means done with nothing to return** — `DELETE .../tunnel`, `DELETE .../sessions/{name}`,
   `POST .../sessions/headless/{name}/interrupt`.
 - **`202` with no body** is the headless message send: the turn is accepted and its output is read

@@ -53,8 +53,8 @@ one line per doc — read the entry for the area you are changing.
 - [environment-warnings.md](environment-warnings.md) — the surface that shows what the controller
   has to say about this environment: the single activation read and the absent timer, the status-bar
   item and the startup notification, recovery mode as the one thing the surface says in its own
-  voice, the two-dialog sync flow and the mode each button issues, the in-place syncing state, and
-  why a successful sync leaves the item standing.
+  voice, the one-dialog restart flow and its two outcomes, the in-place restarting state, and what
+  retires the item.
 
 ## Build and verification
 

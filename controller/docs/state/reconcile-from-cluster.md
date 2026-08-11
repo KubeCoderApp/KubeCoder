@@ -86,8 +86,8 @@ on its exposed port, would contradict the warning printed beside it.
 
 The ordinary read-model caveat still applies and is not special to a degrade: the manifest is read
 fresh while the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog —
-moves the card before it moves the pod. That gap is what the restart fingerprint reports
-([sync.md](../lifecycle/sync.md)). **Services are the exception**, being filtered against the pod:
+moves the card before it moves the pod, and only a [restart](../lifecycle/restart.md) closes it.
+**Services are the exception**, being filtered against the pod:
 one added since the pod was composed is not listed until the pod that runs it exists.
 
 ## `env-id` is the join key

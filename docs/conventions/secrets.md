@@ -46,7 +46,7 @@ catalog holds, read the leaf.
 ## The controller has no OpenBao identity
 
 It does not read OpenBao at all; it references the ESO-materialised Secret. It reads that Secret's
-**key set and nothing else**, live, one cluster read per bring-up and per sync with no cache — the
+**key set and nothing else**, live, one cluster read per composition with no cache — the
 admissible names *are* those keys, which is why a manifest can name a key the moment ESO materialises
 it, and why caching would make the delay between an ESO update and admission unpredictable. A catalog
 **value** is never read into the controller.
@@ -82,7 +82,7 @@ important the key is, and not which mechanism projects it.
 So is a catalog that cannot be read **at all** — absent, or any API failure. That case is
 deliberately never collapsed into an empty key set, which would silently strip every secret from
 every environment in the fleet on one bad read. A Secret that reads fine with no keys is the
-missing-key case, not the unreadable one. The sync path answers `503 secret-catalog-unavailable`
+missing-key case, not the unreadable one. A restart answers `503 secret-catalog-unavailable`
 ([errors.md](../../controller/docs/architecture/errors.md)); a bring-up has an environment to deliver
 and takes the refusal into
 [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) instead, the floor pod it composes

@@ -30,16 +30,13 @@ Front Service object names are `<env-id prefix>-<16 hex>`, the hex a hash of the
 reconcile below is create-if-absent-else-**replace** by name, so the hash is what keeps two different
 envs' names from colliding on one object.
 
-## Reconciled as a set, never restart-worthy
+## Reconciled as a set, on every bring-up
 
 `reconcile_front_services` converges an env's front Services to exactly the currently-offloaded ports,
 keyed by object name: create when absent, else read-modify-write the annotations and ports in place
 (preserving the allocated `clusterIP`), then delete every existing front Service not in the desired
 set. It is a set operation rather than a per-port apply because turning offload off leaves nothing
 behind to key on — the straggler is only discoverable by enumerating what the marker selects, and
-`desired=[]` removes them all. Bring-up and every non-restarting sync call it; a full sync converges
-them through the restart's own bring-up instead, so nothing double-reconciles.
-
-Front Services are a Service-layer concern only. They are **never** a
-[restart-fingerprint](../lifecycle/sync.md) member, so an offload change converges directly and never
-forces a pod restart.
+`desired=[]` removes them all. **Bring-up is its only caller**, and it calls it unconditionally, so a
+[restart](../lifecycle/restart.md) converges the front Services through its own bring-up like
+everything else it applies — there is no Service-layer path that converges them without one.

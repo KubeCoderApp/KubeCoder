@@ -97,8 +97,8 @@ rule working, not duplication to clean up.
 
 **A slice that changes user-visible behaviour updates the manual page that covers it, in the same
 slice.** User-visible means `.kubecoder/config.yaml` or `.kubecoder/project.yaml` keys, bot controls
-and flows, `kc` commands and their output, and sync/lifecycle semantics (what Reset does, when an env
-restarts). Planning, implementation and review all inherit this: a change touching one of those
+and flows, `kc` commands and their output, and lifecycle semantics (what Reset does, what a restart
+applies). Planning, implementation and review all inherit this: a change touching one of those
 surfaces that ships no manual update is incomplete, exactly as one that ships no test is.
 
 The rule is about *behaviour the operator relies on*, not internals. A refactor, a controller

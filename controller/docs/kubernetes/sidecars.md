@@ -70,8 +70,9 @@ yields no ports, volumes, overlays, activation entry or instruction section. The
 reduces to is byte-for-byte the one the same manifest without that entry produces — including the
 `kubecoder.local/tool-sidecars` annotation, whose emit gate reads the *composed* list, so a manifest
 whose only entry is a dropped selector omits the key rather than announcing a container the pod does
-not carry. That annotation is what lets the restart fingerprint tell tool sidecars from catalog
-service sidecars, since both are non-fixed init containers ([sync.md](../lifecycle/sync.md)).
+not carry. The annotation is the pod's own record of which of its non-fixed init containers are
+tools rather than catalog services; the composer writes it and nothing in the controller reads it
+back.
 
 ## Tool-container parity (D117)
 

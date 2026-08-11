@@ -38,20 +38,28 @@ and the per-env control token — both `.`-free — from ever resolving to one.
 ## The self-action guard is default-deny
 
 Authorization is expressed as **data**. A route declares its self-action, or `None` for
-operator-only, and `WHITELIST_SELF_ACTIONS` holds the permitted set: `sync`, `rename`, `read`. A
-recognized env principal is authorized **only** on a whitelisted self-action **and only** when the
-route's `{env_id}` matches the principal's own env. Everything else is refused before the action
-runs:
+operator-only, and `WHITELIST_SELF_ACTIONS` holds the permitted set — **the in-pod verb set**:
+`restart`, `stop`, `rename`, `read`. A recognized env principal is authorized **only** on a
+whitelisted self-action **and only** when the route's `{env_id}` matches the principal's own env.
+Everything else is refused before the action runs:
 
-- a non-whitelisted route — including the env's own `reset`/`stop`/`start`/`delete`, and every route
+- a non-whitelisted route — including the env's own `reset`/`start`/`kill`/`delete`, and every route
   with no `{env_id}` at all — or a cross-env attempt → **`403 forbidden`**;
 - an absent, unparseable, unknown-env or non-matching bearer → **`401 unauthenticated`**.
+
+**What the set is scoped by** (D101/D102): a verb belongs on it when a dev inside the pod needs it to
+work on their own environment without leaving it. `restart` is the one that applies a config fix
+([restart.md](../lifecycle/restart.md)); `stop` lets a dev shut their env down from inside it.
+`reset` is deliberately **not** a member, and its absence is not an oversight to be corrected later:
+it refuses any env that is not `stopped`, and a stopped env has no pod to call from, so an in-pod
+`reset` would refuse every invocation it could ever make.
 
 Adding a self-action is one whitelist entry plus one route declaration, never a guard rewrite. That
 is how `read` (D184) arrived: it lets an env principal self-read `GET /environments/{env_id}` for
 its own env, so an in-pod client (`kc status` / `kc env describe`, the VS Code extension's own read)
-reads this env's snapshot using the same token it syncs with. The route already carries `{env_id}`,
-so the existing own-env check governs it unchanged and the `Environment` response shape is untouched.
+reads this env's snapshot using the same token it restarts with. The route already carries
+`{env_id}`, so the existing own-env check governs it unchanged and the `Environment` response shape
+is untouched.
 
 The controller delivers the token to the pod as the `KUBECODER_ENV_TOKEN` secretKeyRef and its own
 in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var — those two plus the env-id the pod

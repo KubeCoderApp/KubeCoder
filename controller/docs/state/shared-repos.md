@@ -47,7 +47,7 @@ deletion path below. A manifest landing an extra there is refused at admission
 ([manifest-guards.md](../lifecycle/manifest-guards.md)) — but the detector reads
 `.kubecoder/config.yaml` straight off disk itself, past no admission seam at all, so the guard alone
 does not reach it: an operator who edits `.kubecoder/config.yaml` in the pod and lists **without
-syncing** gets there, as does any environment created before that guard existed. So the detector
+restarting** gets there, as does any environment created before that guard existed. So the detector
 skips an extra landing on the primary's directory before it applies the shadowed test, deciding from
 the env's own create reference in `EnvMetadata` rather than from the file it read. Orphaned detection
 needs no such skip: it only ever reports pool clones under `repos/`.

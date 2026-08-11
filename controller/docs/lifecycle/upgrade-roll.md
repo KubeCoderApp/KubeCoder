@@ -33,7 +33,7 @@ fleet indefinitely ([deploy-hazards.md](../../../docs/operations/deploy-hazards.
 | --- | --- |
 | **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value Helm re-evaluates on **every render**, so it moves on every deploy — which is why every deploy rolls the controller pod at all. |
 | **How the controller reads it** | One Downward API env var, `KUBECODER_DEPLOYMENT_ID ← fieldRef: metadata.annotations['deployment']`, resolved once at startup into `Settings.deployment_id` and never re-read. The value is **opaque** — compared, never parsed, carried verbatim. |
-| **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract, and deliberately **not** a restart-fingerprint member: after a deploy every running pod carries the *previous* id, and treating that as a manifest-shaped delta would 409 every safe-sync until the env was rolled. |
+| **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract, and this pass is its only reader — it says nothing about the environment's own configuration. |
 | **How the pass reads it back** | Off the **live cache** — `LivePod.deployment_id`, lifted by the same `live_pod_from_obj` extraction the watch uses. The pass takes no k8s read and parses no annotation of its own; `None` when the pod carries no stamp. |
 
 Comparing ids, rather than rolling unconditionally on every controller start, is what makes the pass
@@ -90,9 +90,11 @@ What falls out of them:
 
 ## The roll goes through `stop` → `start` — and that is load-bearing
 
-**Restart = `EnvironmentService.stop()` then `EnvironmentService.start()`** — the same pod-recreate
-the full-sync restart drives ([sync.md](sync.md)). Never a raw pod delete, and never a second
-restart primitive. That is not a convenience: it is the pod-delete rule
+**Restart = `EnvironmentService.stop()` then `EnvironmentService.start()`** — the same composite
+`EnvironmentService.restart` fronts with validation ([restart.md](restart.md)). The roll may adopt
+that primitive or keep driving the two halves itself; its stop→start and guard semantics are
+unchanged either way. What is not optional is the shape: never a raw pod delete. That is not a
+convenience — it is the pod-delete rule
 ([departure.md](departure.md)) satisfied by its option **(a)**. `stop()` records `op=stop` *before*
 it deletes the pod, and `set_op` is the pod-alive marker's one clearer, so by the time the pod goes
 away the env holds no evidence and the departure detector reads a rolled pod as a **commanded**
@@ -104,7 +106,7 @@ departure rather than an eviction. Without it the roll would flag every healthy 
 > itself first.** A future change to any pod path must not break this.
 
 The bring-up `start()` submits runs asynchronously on the existing executor and rides the old pod's
-termination grace exactly as the full-sync restart does (`create_pod`'s being-deleted 409 →
+termination grace exactly as a `restart` does (`create_pod`'s being-deleted 409 →
 `wait_for_pod_gone` → recreate). The pass returns as soon as the ops are issued.
 
 ## Fail-soft: the missing-id fallback

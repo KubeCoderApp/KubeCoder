@@ -22,7 +22,8 @@ because the surfaced URL is an https link: the controller offloads a tokenless r
 
 The `Start tunnel` tap starts the tunnel, then **GETs the env and re-renders the detail in place**.
 That second call is not redundant: `start_tunnel` returns a `TunnelStatus`, not an `Environment`, so
-there is no snapshot to render from — the same op → GET → render shape the sync flows use.
+there is no snapshot to render from — where a lifecycle verb answers with the env and re-renders
+from it directly.
 
 ## Device login
 

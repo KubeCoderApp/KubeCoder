@@ -27,7 +27,7 @@ than memorising the roster:
 - **ambient inputs** — `settings`, `config`, and the `K8sClient`;
 - **state** — the metadata store, the live pod/Service cache, the worker-status cache, and the
   `EnvironmentStore` projection over them;
-- **services the routes call** — environment, sync, rename, sessions, projects, tunnel, repos, repo
+- **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity;
 - **background subsystems and their loops** — the watch, recovery, tunnel reservations, the upgrade
   roll, the pod-alive observer, the departure detector, the event emitter and the notification
@@ -47,8 +47,8 @@ and nothing calls back up.
 dependency), `errors.py` (the problem+json handlers). Routes touch no cluster and no disk.
 
 **Service layer** — the lifecycle and projection logic. `environment_service.py` (create / stop /
-kill / start / delete / reset), `env_gate.py` (the per-env lifecycle gate, D127),
-`sync_service.py`, `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
+kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
+`rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
 periodic services `recovery.py`, `upgrade_roll.py`, `tunnel_reservations.py`; and the outbound
@@ -60,7 +60,7 @@ Kubernetes objects the environment service applies.
 `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
 `watch.py`, `manifest_reader.py`, and the `EventEmitter` in `events.py`. Beside them sit the pure
 derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
-table), `restart_fingerprint.py`, `layout.py` (the single on-disk env-layout derivation, D122),
+table), `layout.py` (the single on-disk env-layout derivation, D122),
 `naming.py` (env-id generation and every derived object name), `constants.py` (the labels stamped on
 every per-env object, D046), and `quantity.py` (Kubernetes memory arithmetic).
 

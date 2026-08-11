@@ -47,23 +47,23 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
   space or a doubled `" (Workspace)"` indicator fails rather than passing a looser `match`.
 - **Descriptor argv is asserted verbatim** for every name shape the worker allocates, with each
   descriptor holding its own array — the name must never acquire a quoting layer.
-- **The sync-flow table's negatives pin the dialog ceiling.** `afterSyncOutcome` after a
-  `partial-sync` or `full-sync` is asserted to route a `restart-required` problem to failure,
-  never to the second dialog — the mode gate, not only the controller's safe-sync-only
-  refuse-gate, is what makes "no third dialog" structural. Every row also asserts the returned
-  presentation is the warning one, so no terminated branch can leave the item spinning.
-- **The dialog copy carries negative assertions beside the exact strings.** The first dialog's
-  ruled bounds — no pending-change claim, no restart-needed-or-not claim, no fix/enough promise,
-  no headless-session warning — are asserted as absences, so a reworded dialog that drifts into a
-  forbidden claim fails even after its exact-string assertion is updated.
+- **The restart-flow table pins that no branch leaves the item spinning.** `afterRestartOutcome` has
+  exactly two answers — re-read on any 2xx, report on everything else — and every row asserts the
+  returned presentation is the warning one, so no terminated branch can leave the item in its
+  restarting state.
+- **The dialog copy carries negative assertions beside the exact strings.** The restart dialog's
+  ruled bounds — no pending-change claim, no fix/enough promise, no headless-session warning — are
+  asserted as absences, so a reworded dialog that drifts into a forbidden claim fails even after its
+  exact-string assertion is updated.
 - **`followNotification` is driven with a *rejecting* thenable, not only a resolving one**, and
   what the case asserts is that awaiting it **resolves**: with no rejection handler that await
   rejects instead, which is the unhandled rejection the un-awaited chain in `extension.js` would
   produce. A resolving-thenable case alone cannot fail on it.
-- **The "same issues after a successful sync" case is not a duplicate-input test.** A sync clears
-  no issue, so the post-sync re-read routinely returns the identical list; the assertion pins that
-  the rebuilt presentation is non-null and identical — the item keeps standing, and that is the
-  correct post-sync state rather than a failed one.
+- **The "same issues after an accepted restart" case is not a duplicate-input test.** The bring-up a
+  restart schedules rebuilds the issue list, so an unfixed condition comes back and the post-restart
+  re-read routinely returns an identical list; the assertion pins that the rebuilt presentation is
+  non-null and identical — the item keeps standing, and that is a correct state rather than a failed
+  restart.
 
 ## The localhost-http fixture pattern
 
@@ -99,10 +99,10 @@ Six assertions carry more than they appear to:
   concatenated to the path raw, so a base URL ending in `/` must reach the server as
   `//environments/<env-id>`. The test scripts exactly that and asserts the request line the server
   saw, which is what fails if anything ever starts normalising the origin the pod was handed.
-- **Two `409`s with different slugs are asserted as different outcomes.** The sync route answers
-  `409` on the restart refusal and on an env that is not running, so a suite that only checked the
-  status code would pass while discrimination collapsed. Each is asserted as a whole outcome object,
-  slug included.
+- **Two `409`s with different slugs are asserted as different outcomes.** The restart route answers
+  `409` both on an env that is not running (`conflict`) and on a node that cannot admit it
+  (`admission-blocked`), so a suite that only checked the status code would pass while discrimination
+  collapsed. Each is asserted as a whole outcome object, slug included.
 - **The viewer reporter's failure cases count `collect` calls, not warnings.** A refused connection
   must leave the heartbeat running, and since a repeated cause is warned only once, counting warn
   lines cannot tell "still reporting" from "stopped". A separate case asserts the memo *resets* on a
@@ -131,7 +131,7 @@ permission games.
 
 `extension.js` is the half where the guarantees are wiring-shaped: that activation never throws
 whatever its reads return, that the status-bar spinner is never left standing, that the one-shot
-startup notification never re-fires on the post-sync re-read, that a palette entry reaches the host
+startup notification never re-fires on the post-restart re-read, that a palette entry reaches the host
 call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
 assertions rather than claims. `withHarness` starts two real `http.createServer()` servers — the
 worker's localhost surface and the controller's — loads a fresh copy of `extension.js` and runs the
@@ -165,7 +165,7 @@ Four properties of it are deliberate:
   broken `extension.js` rather than reddening it.
 
 The two module-level in-flight guards are pinned by **racing** them — the harness can delay the
-worker's session read and the controller's sync open, which is what puts a second invocation inside a
+worker's session read and the controller's restart answer, which is what puts a second invocation inside a
 running flow. `openPanel`'s own re-read is the one guard that stays unpinnable from here: the planners
 dedupe against the same identity list first and nothing between that snapshot and the create is async,
 so the interleaving it answers cannot be provoked. What the re-run assertions pin is that dedup

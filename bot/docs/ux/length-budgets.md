@@ -45,14 +45,11 @@ instead of merely sharing a number.
 | Each failed step's output tail           | 600    |
 | Each port link's label                   | 30     |
 | Each port link's url                     | 90     |
-| Each sync repo path                      | 80     |
 | A degraded agent notification's body     | 3900   |
 | The restart broadcast's reason           | 200    |
 
-Two lists are additionally capped by **count**, with the remainder summarised as one `… and N more`
-line: at most 3 port links, and at most 15 sync repo outcomes. The sync cap and clamp live in the one
-shared `_repo_outcome_lines` helper, so the in-place result view and the post-restart outcomes report
-are byte-identical.
+One list is additionally capped by **count**, with the remainder summarised as one `… and N more`
+line: at most 3 port links.
 
 ## Two sections have a ceiling instead of a count cap
 
@@ -101,15 +98,6 @@ The branch maxima are **3110** (error) and **3636** (running), reachable with a 
 alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
 one is passed. The worst-case env is a **recovery** one, which is what makes those the maxima: the
 mode rider is 23 rendered characters of fixed chrome on the header that a normal env does not pay.
-
-The sync result view carries arithmetic of its own, guarded the same way: 15 clamped repo paths
-(1470) + the header, whose label is a display name of up to 64 raw characters escaped at `esc()`'s
-widest 6× expansion (398) + the *left unapplied* line carrying the longest restart reason the
-controller can send (285) + the joins (16) = **2169**, and
-`test_sync_result_view_worst_case_stays_under_budget` pins that rendered length. The reason's bound
-is not a copied literal: the guard imports `longest_restart_reason()` from the controller's closed
-vocabulary ([sync.md](../../../controller/docs/lifecycle/sync.md)), so a vocabulary that grows moves
-this number instead of silently eating the headroom.
 
 The session detail screen is not part of this sweep — it is not the env card. Of its three lines
 (name + state, the title, cwd + age) only the title is clamped, and it tops out at 360 rendered

@@ -29,12 +29,12 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
-| `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator | `200` if already stopped, else `202` |
+| `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/start` | bring the pod back up under the existing folder | operator | `200` if already running, else `202` |
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
 | `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only | operator | `202` |
-| `POST /environments/{envId}/sync` | clone what the manifest declares and is missing, and report (or apply) what needs a pod restart | operator · env `sync` | `200` `SyncResult` |
+| `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less | operator · env `restart` | `202` `Environment`, always |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
 

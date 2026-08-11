@@ -147,21 +147,22 @@ belong to the host:
 - that the **status-bar item renders over the tunnel** — the severity background, the `$(error)` /
   `$(warning)` codicon and the multi-line tooltip — and that clicking it fires the registered
   command;
-- that the **`$(sync~spin)` codicon actually rotates** while a sync is in flight and swaps back
+- that the **`$(sync~spin)` codicon actually rotates** while a restart is in flight and swaps back
   **in place** on the same item, rather than a second element appearing beside it;
-- that the **startup notification** shows once with its Sync button, and that the two **modal
-  dialogs** render their message and detail and hand back the pressed button;
-- what the window does on the **"Sync & Restart" branch**: the pod this window is attached to is
-  torn down mid-flight, so the post-sync re-read may never complete in it — the expected outcome
-  is no error in the dying window and a fresh surface from the new pod's activation read.
+- that the **startup notification** shows once with its Restart button, and that the **modal
+  dialogs** — the warning surface's Restart and the palette's Stop — render their message and detail
+  and hand back the pressed button;
+- what the window does on an **accepted restart**: the pod this window is attached to is torn down
+  mid-flight, so the post-restart re-read may never complete in it — the expected outcome is no
+  error in the dying window and a fresh surface from the new pod's activation read.
 
 **The check:** start a dev env whose `.kubecoder/config.yaml` names a catalog service that does
 not exist — composition drops the name and records a warning — and open the window: the
-notification and the item must both appear. For the refusal leg, first edit the config *inside the
-pod* to add a real restart-forcing change (a valid `services:` entry), since sync reads the
-checkout's copy and the dropped name alone leaves no pending delta. Then walk the dialogs: Sync →
-restart-required refusal → second dialog, and Sync & Restart → pod recreate → the reconnected
-window shows whatever its own activation read returns.
+notification and the item must both appear. Press Restart: the pod is recreated and the reconnected
+window shows whatever its own activation read returns. For the refusal leg, first break the config
+*inside the pod* (invalid YAML is enough — the controller re-reads the checkout's copy), then press
+Restart: the refusal must arrive as `title — detail` carrying the composition error, with the pod
+still running and the item back out of its restarting state.
 
 ## The viewer-presence round trip
 

@@ -77,13 +77,13 @@ incident report restacked on every request.
 
 ## Idempotent applies
 
-Every write is re-drivable, so an operator Retry or a sync restart never lands an env in `error` on a
+Every write is re-drivable, so an operator Retry or a restart never lands an env in `error` on a
 benign conflict:
 
 - **`_create_or_replace`** (ConfigMap/Secret) — create, and on a 409 replace in place.
 - **`create_service`** — create when absent, else read-modify-write only `spec.ports` on the read
   object, so the allocated `clusterIP` and the LoadBalancer ingress survive and an env keeps its LB IP
-  and `.home` DNS for its lifetime. No delete-and-recreate, so a `/start` or full sync applies
+  and `.home` DNS for its lifetime. No delete-and-recreate, so a `/start` or a restart applies
   `ports:`/`expose:` deltas without dropping the IP. Offload front Services reconcile as a set of
   their own — [https-offload.md](https-offload.md).
 - **deletes are 404-tolerant** — already gone is success.

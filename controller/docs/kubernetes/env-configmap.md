@@ -58,9 +58,10 @@ produces it, so a selector naming no catalog toolchain leaves no gap and shifts 
 instructions contribute no section at all.
 
 The text is **static** — no parameterization, no templating — and it rides `env.json` on the
-ConfigMap rather than the pod spec, so it participates in no restart-fingerprint member: editing a
-blurb reaches the pod on its next start without re-constituting it
-([sync.md](../lifecycle/sync.md)). The catalog's sibling `description` field (D183) is
+ConfigMap rather than the pod spec. The ConfigMap is written by the same bring-up that composes the
+pod, so an edited blurb reaches the environment on its next
+[restart](../lifecycle/restart.md), like everything else the manifest
+declares. The catalog's sibling `description` field (D183) is
 operator-facing and is **not** projected — the composer reads only `.instructions`
 ([config-model.md](../config/config-model.md)).
 

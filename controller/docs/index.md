@@ -25,7 +25,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   (validate synchronously → 202 + `Location` → async), and the status-code contract.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, including the
-  headless-drive and project-command proxies, `kill`, `rename` and `repos/cleanup`.
+  headless-drive and project-command proxies, `kill`, `restart`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): how a bearer resolves,
   the default-deny self-action guard, why the open surface is wider than the routes this API
   declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus the
@@ -83,7 +83,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D197), catalog-backed names that degrade rather than refuse, the service dropped whole when the
   catalog lacks a key its *catalog entry* declares, why a decision sits ahead of the dereference it
   governs, why an unknown `secrets` value is omitted (and wedges the pod into `error`), the required
-  catalog keys, and the one catalog resolution a bring-up or sync makes.
+  catalog keys, and the one catalog resolution a bring-up or restart makes.
 - [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
   (D205): the two modes, the constant floor and why config- and catalog-independence is the property
   rather than a detail, the durable mode's single writer and the paired refusal that validates with
@@ -93,9 +93,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
   manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
   rule (D135), and compose-and-apply order with token-stable re-drive (D128).
-- [lifecycle/sync.md](lifecycle/sync.md) — light-touch sync that never pulls and never deletes
-  (D090), the twelve restart-fingerprint members, the prose restart reason they are reported as,
-  and the safe / partial / full mode gate.
+- [lifecycle/restart.md](lifecycle/restart.md) — the one verb that applies a running env's on-disk
+  config (D206): the request-less route and its always-`202`, the step order that puts every refusal
+  ahead of the stop, the hoisted admission pre-check, and the start refusal that is recorded rather
+  than left as a silent `stopped`.
 - [lifecycle/recovery.md](lifecycle/recovery.md) — a bring-up whose process died: no pod long past
   grace is detected and **recorded**, never auto-re-driven (D2); why a slow bring-up is not fought
   and an error never goes sticky; interrupted deletes resumed, durable teardown and the
@@ -188,7 +189,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   once-if-absent dotfiles (D116), and the Claude preamble rendered outside the home (D137).
 - [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
   platform block, plain `env` declared at two levels and merged (D167), the `KUBECODER_*` block
-  projected natively onto tool sidecars and fingerprinted so it self-installs (D181), and the trust
+  projected natively onto tool sidecars and how an existing env picks it up (D181), and the trust
   boundary that draws.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
   sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115) and the
@@ -199,8 +200,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
   per-cluster write grants (D085).
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
-  front Services (D086): the marker label, and why they are reconciled as a set and never
-  restart-worthy.
+  front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
 
 ## Surfaces (`surfaces/`)
 

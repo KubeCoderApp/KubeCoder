@@ -32,7 +32,8 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc session interrupt <name>` | interrupt an in-flight turn; headless-only |
 | `kc session status <name> [--output=json]` | render one session's status, both kinds |
 | `kc session end <name>` | end a session, both kinds, idempotent |
-| `kc env sync [--mode m]` | reconcile this pod's own env via the controller (D101) |
+| `kc env restart` | apply this pod's own env config by having the controller recreate the pod (D101); no flag, no argument |
+| `kc env stop` | stop this pod's own env, and with it this pod; fires immediately, asks nothing |
 | `kc env rename <new name>` | rename this env's display name via the controller, then wait for it to reach the in-pod prompt |
 | `kc env describe [--output=json]` | full rundown of this env ([env-describe.md](env-describe.md)) |
 | `kc project setup\|build\|test\|lint [--project N]… [-v]` | run the selected components' statements, fail-fast ([project.md](project.md)) |
@@ -58,13 +59,14 @@ renders share one column-width convention — [cli-output.md](cli-output.md).
 ## Which commands leave the pod
 
 This is the split that matters when reading the tree. Most verbs are pure-local or talk to the
-worker's own loopback listeners. **Five dial the controller's surface ①** through
+worker's own loopback listeners. **Six dial the controller's surface ①** through
 `internal/controllerclient`, each for this env only, as a short-lived client process acting as the
 operator:
 
 | Verb | Call | Bearer |
 | --- | --- | --- |
-| `env sync` | `POST /environments/{envId}/sync` | the env self-action token |
+| `env restart` | `POST /environments/{envId}/restart` | the env self-action token |
+| `env stop` | `POST /environments/{envId}/stop` | the env self-action token |
 | `env rename` | `POST /environments/{envId}/rename` | the env self-action token |
 | `env describe` | `GET /environments/{envId}` | the env self-action token |
 | `status` | `GET /environments/{envId}` | the env self-action token |
@@ -107,7 +109,7 @@ typed, so the request arrives through that symlink and lands on the cobra arm li
 invocation ([binary-modes.md](binary-modes.md)). The bare `cexec` symlink short-circuits before cobra
 and so completes nothing at all; `kc cexec` is the completing route to the same grammar.
 
-Past the command and flag **names** cobra completes from the tree itself, five targets register
+Past the command and flag **names** cobra completes from the tree itself, four targets register
 candidates of their own (`cmd/worker/completion.go`):
 
 | Target | Candidates | Read from |
@@ -116,7 +118,6 @@ candidates of their own (`cmd/worker/completion.go`):
 | `kc cexec`'s first positional | this pod's tool sidecars | the activation map ([cexec-tool-activation.md](cexec-tool-activation.md)) |
 | `--project` at `setup`/`build`/`test`/`lint` | the manifest's component names | `.kubecoder/project.yaml` ([project.md](project.md)) |
 | `--output` at its five carriers | `human`, `json` | the constants the validator accepts ([cli-output.md](cli-output.md)) |
-| `kc env sync --mode` | `safe-sync`, `partial-sync`, `full-sync` | `internal/synccli`'s mode constants |
 
 **Nothing off-pod is dialled, under any deadline.** A TAB press sits on the operator's keystroke path,
 so `internal/controllerclient` appears on no completion path, however cheap a given endpoint looks.

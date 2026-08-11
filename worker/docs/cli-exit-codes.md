@@ -26,8 +26,8 @@ writer, and production binds no writer on the root, so it falls back to `os.Stde
 production must never `SetOut` the root — the same field carries every **help** render, which must
 keep going to stdout.
 
-A handful of exit-2 rejections are raised by the command itself rather than cobra: `env sync`'s
-invalid `--mode`, an unrecognised `--output` **value** at any of its five carriers
+A handful of exit-2 rejections are raised by the command itself rather than cobra: an unrecognised
+`--output` **value** at any of its five carriers
 ([cli-output.md](cli-output.md)), `create-headless`'s malformed `-e/--env` token, `kc project`'s
 unknown `--project` component, and `session attach`'s wrong positional count. A bad flag *value* is
 a rejection exactly as a bad flag *name* is; only who raises it differs. Those print their own
@@ -49,12 +49,18 @@ Commands that talk to the controller share a shape: **3** a refusal, **4** an au
 **5** unreachable, **1** anything else including a missing precondition (an unset self-action token,
 controller URL or env id).
 
-- **`env sync`** — 3 a `409` (both env-not-running and safe-sync restart-required) / 4 a `403` / 5
-  transport / 2 a bad or invalid `--mode` / 1 any other status, **`422` included**.
+- **`env restart`** and **`env stop`** — one mapping, shared (`internal/lifecyclecli`): 3 a refusal,
+  folding every refusal the two routes can answer (`409` not-running and `admission-blocked`, `422`
+  invalid or absent config, `503` unreadable catalog) / 4 a `403` / 5 transport / 1 a missing
+  precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray token is a
+  cobra usage 2 before the seam. A refusal prints the controller's problem **`title`, then its
+  `detail` on its own line(s)** — a refused restart carries the whole composition error, which is
+  what the dev fixes the file from — and falls back to the bare status only when the answer carried
+  no problem document at all.
 - **`env rename`** — 3 a refusal, folding **both** `422` invalid-name and `409` conflict/deleting / 4 a
-  `403` / 5 transport / 2 the wrong positional count / 1 any other status. Note the divergence: `422`
-  is exit 3 here and exit 1 under `env sync`. Exit 0 covers both "renamed and observed" and "renamed,
-  propagation unobserved" — the wait timing out is not a failure.
+  `403` / 5 transport / 2 the wrong positional count / 1 any other status. Exit 0 covers both
+  "renamed and observed" and "renamed, propagation unobserved" — the wait timing out is not a
+  failure.
 - **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. `status` exits 0 iff **both**
   health checks pass; both always run and print, so "worker down", "controller unreachable" and
   "controller reachable but not authenticated" are distinguishable in the *text* while the code stays

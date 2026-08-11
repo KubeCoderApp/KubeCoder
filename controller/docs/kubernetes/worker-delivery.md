@@ -98,6 +98,5 @@ One carve-out and one different API surface:
   `IfNotPresent`, never re-pulls a cached tag on the single shared node, and worker fixes stay
   invisible.
 
-The policy is not a restart-fingerprint member — neither the profile member nor the tool-content
-member reads it ([sync.md](../lifecycle/sync.md)) — so declaring it restarts nothing; it takes effect
-on the next pod recreate.
+Declaring the policy restarts nothing by itself: like everything else composed into the pod spec, it
+takes effect on the next pod recreate.

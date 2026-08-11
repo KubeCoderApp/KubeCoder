@@ -87,9 +87,10 @@ The `&` on the first line backgrounds the `cexec` client in the dev container, w
 the forward alive; the `curl` runs in the dev container against the pod-scoped `127.0.0.1`.
 
 The lifecycle routes are `POST /environments {"repo":"owner/Name"}` (create),
-`GET /environments`, `GET /environments/{id}`, `POST /environments/{id}/{stop,start,kill,reset}`,
-`DELETE /environments/{id}`, plus the `…/tunnel` and `…/sessions` sub-surfaces. The full inventory —
-including `/sync`, `/projects`, `/repos`, `/profiles`, `/capacity`, `/catalog` and `/logs/{envId}` —
+`GET /environments`, `GET /environments/{id}`,
+`POST /environments/{id}/{stop,start,kill,reset,restart}`, `DELETE /environments/{id}`, plus the
+`…/tunnel` and `…/sessions` sub-surfaces. The full inventory —
+including `/projects`, `/repos`, `/profiles`, `/capacity`, `/catalog` and `/logs/{envId}` —
 is [route-inventory.md](../../controller/docs/architecture/route-inventory.md).
 
 Prefer a **throwaway** env created against `pvginkel/KubeCoderTestRepo`: every env pod shares one

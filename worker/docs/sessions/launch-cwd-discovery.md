@@ -22,7 +22,7 @@ priced rather than special-cased, which is what makes listing the whole root aff
 
 The work root is **re-listed on every discovery**, and only the repo-dir list is snapshotted at
 construction. That is the point of the second pass: a repo that appears inside a running pod becomes
-a candidate on the next picker open, with no pod restart and nothing to sync.
+a candidate on the next picker open, with no pod restart and nothing to reconcile.
 
 De-duplication keys on the **resolved** root, so a repo named in `RepoDirs` is a manifest repo and
 never also a discovered extra, however the manifest spelled it; a manifest entry repeated twice
@@ -63,12 +63,14 @@ The scan is cached **per repo folder**, keyed by that folder's `git rev-parse HE
 - on each discovery, the cheap `HeadRev` (`rev-parse HEAD`) is read for every root;
 - an **unchanged** `HEAD` reuses the cached candidate list for that folder **without** re-running
   the more expensive `git ls-files`;
-- a **moved** `HEAD` (e.g. a Sync pulled the repo) re-scans that folder and refreshes its entry.
+- a **moved** `HEAD` (e.g. the dev pulled or switched branch) re-scans that folder and refreshes its
+  entry.
 
 Folders cache **independently** — one folder's moved `HEAD` never forces another to re-scan — and a
 missing/non-git/HEAD-less root is **not** cached (re-checked cheaply each call). This keeps the
-candidates correct across Sync **without coupling** discovery to the sync path: discovery observes a
-moved `HEAD` lazily on the next call. The cache is daemon-private in-memory state discarded on
+candidates correct **without coupling** discovery to anything that moves a checkout: discovery
+observes a moved `HEAD` lazily on the next call. The cache is daemon-private in-memory state
+discarded on
 process exit. Because both endpoints share one discoverer and the two HTTP listeners serve
 concurrently, the whole scan runs under a `sync.Mutex` (a coarse lock — the per-call git work is
 small and the cache-hit path is cheap).

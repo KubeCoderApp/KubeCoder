@@ -12,13 +12,17 @@ over `CALLBACK_DATA_MAX` UTF-8 bytes rather than letting Telegram silently rejec
 guard is a backstop for a construction bug, not the bound: every shipped verb is provably inside the
 limit at a max-length (57-char) controller-minted env id.
 
+That headroom is thinner than it looks and it shapes the slugs. A max-length env id plus the colon
+leaves **6 bytes** for a Form-1 verb, which is why restart is `rt` / `rtok` rather than a spelled-out
+`restart`: a new env-level verb picks a short slug or it does not fit.
+
 The dispatcher peels the verb with one `partition(":")`; a two-argument verb partitions the remaining
 `arg` on the next colon. Neither a hex token nor an integer index contains a colon, so the split
 round-trips unambiguously.
 
 ## Form 1 — the env id inline
 
-`e:<envId>`, `stop:<envId>`, `sync:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything acting on a
+`e:<envId>`, `stop:<envId>`, `rt:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything acting on a
 **whole env** carries the env id in the data. It fits, and it makes a stale tap safe by construction:
 the button names the env the operator was looking at, so an old broadcast's button acts on that env
 or on nothing.

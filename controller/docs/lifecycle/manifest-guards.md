@@ -11,12 +11,12 @@ environment may run at all is [admission.md](admission.md).
 - **create / start / reset** — `environment_service._bring_up` reads the manifest off the clone, then
   composes and applies. A `ManifestInvalid` here neither raises nor fails the attempt: the env comes
   up in **recovery mode** instead ([below](#a-refused-configuration-enters-recovery-mode-d205)).
-- **sync** — `sync_service.sync` composes its *candidate* **first**, ahead of the repo clones, the
-  `full_sync` stop→start and the front-Service reconcile, so a manifest refused at compose leaves the
-  running env untouched. It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted from
-  the checkout under a live env — to `422 validation-error`, told apart by `title` rather than by
-  slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
-  anything else the composer raises escapes to Starlette as a plain 500. Sync **refuses** on both
+- **restart** — `environment_service._compose_candidate` composes a *candidate* **first**, ahead of
+  the stop→start it fronts, so a manifest refused at compose leaves the running env untouched
+  ([restart.md](restart.md)). It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted
+  from the checkout under a live env — to `422 validation-error`, told apart by `title` rather than
+  by slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
+  anything else the composer raises escapes to Starlette as a plain 500. Restart **refuses** on both
   manifest faults rather than falling back — swapping a running env onto the floor would drop its
   repos, services and tools over a typo; only a bring-up enters recovery mode.
 
@@ -119,9 +119,10 @@ collision. Those refusals lose their subject rather than being suppressed.
 
 **The entries reach the environment by one route.** `compose()` returns them on `ComposedEnv.issues`
 and `_bring_up` appends them to the env's stored issue list. The composer does not file them itself
-because it cannot tell a real bring-up from sync's *candidate* composition, and a candidate creates
-no pod — an entry filed from there would claim a startup outcome that never happened. A sync
-therefore records nothing; the operator sees the omission on the env card, from the last bring-up.
+because it cannot tell a real bring-up from restart's *candidate* composition, and a candidate
+creates no pod — an entry filed from there would claim a startup outcome that never happened. The
+validation seam therefore records nothing; the operator sees the omission on the env card, from the
+last bring-up.
 The entries also survive a successful bring-up, because `_clear_error_on_success` drops
 `error`-severity entries only — that scoping is what makes a degrade visible at all, a degrade being
 by definition recorded by an attempt that then succeeds.
@@ -154,7 +155,7 @@ read `config.services[…]` as kwargs that evaluate before `_pod`'s — so it ru
 
 Degrading sharpens that hazard rather than removing it: a "drop the unknown service" filter applied
 after those kwargs have dereferenced the catalog still raises a bare `KeyError` out of `compose` — an
-unhandled 500 on sync, `internal` on create. What holds the placement structurally is that
+unhandled 500 on restart, `internal` on create. What holds the placement structurally is that
 `degrade_catalog_names` returns a *degraded manifest* and `compose` **rebinds its parameter to it**:
 every builder below is handed the degraded manifest because there is no other one in scope, so no
 dereference site can be forgotten.
@@ -211,14 +212,14 @@ catalog is back", which is the truth. A Secret that reads fine but carries no ke
 — it is read-OK-with-no-keys, and fails the required-key check above.
 
 Neither condition is a fault in the operator's `.kubecoder/config.yaml`, and the two seams say so
-differently because they can afford to. Sync answers a `503` under a title naming the *catalog*,
+differently because they can afford to. Restart answers a `503` under a title naming the *catalog*,
 kept in one constant. A bring-up has an environment to deliver, so it takes the refusal into
 [recovery mode](recovery-mode.md) instead, where the message rides the mode's own error entry — the
 `503`'s title has no second user, and the operator reads the catalog's name in the refusal text
 either way.
 
 **Resolving the admissible names costs a cluster round trip** — a live read of the Secret's key set,
-never its values — and a bring-up attempt or a sync makes exactly **one**.
+never its values — and a bring-up attempt or a restart's validation makes exactly **one**.
 `PodComposer.catalog_names()` is that read, called at the seam rather than inside composition: the
 create path calls it ahead of `storage.ensure_env`, so the set is settled before anything is
 provisioned from it, and both seams hand the resolved set to `compose()`, which never reads the

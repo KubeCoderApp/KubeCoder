@@ -13,8 +13,8 @@ the root [`docs/`](../../docs/index.md).
   reference and its two drift gates, the `scratch` ImageVolume layout with the one entry kaniko
   cannot let sit at the root, its two mount paths (D068/D121), and the no-VS-Code-tasks rule (D073).
 - [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `catalog` /
-  `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which five verbs dial the
-  controller** while the daemon dials nothing, and shell completion: how it is enabled, the five
+  `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which six verbs dial the
+  controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
   targets that register candidates, and the in-pod-only, silent-on-failure rules they all obey (D195).
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
   why none is silent, and the per-command code map.

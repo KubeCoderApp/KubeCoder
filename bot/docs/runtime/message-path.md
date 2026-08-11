@@ -21,7 +21,7 @@ Telegram's benign `BadRequest: message is not modified` — re-rendering identic
 not an error — and re-raises everything else.
 
 The returned id is what lets a flow track a **fresh-sent** result card so later surface-② events edit
-it: the typed rename's env card and the sync-with-restart's re-sent card both do this.
+it: the typed rename's env card does this.
 
 ## Exactly one `reply_markup`, and only on a fresh send
 

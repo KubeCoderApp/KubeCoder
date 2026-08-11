@@ -13,6 +13,7 @@ Anything destructive or expensive raises a confirm dialog first. The affirmative
 | Delete an env                 | `Yes, delete` | `delete_confirm`        |
 | Reset an env                  | `Yes, reset`  | `reset_confirm`         |
 | Stop an env                   | `Yes, stop`   | `stop_confirm`          |
+| Restart an env                | `Yes, restart`| `restart_confirm`       |
 | Kill a stuck or errored env   | `Yes, kill`   | `kill_confirm`          |
 | Stop a session                | `Yes, stop`   | `session_stop_confirm`  |
 | Clear a session               | `Yes, clear`  | `session_clear_confirm` |
@@ -38,6 +39,11 @@ the operator is never surprised:
   the env back up — and **deliberately omits** the shared-home line, because reset never touches the
   shared home and mentioning it would only add noise.
 - `stop_confirm` gates the *graceful* stop: it tears the pod down, and the env can be started again.
+- `restart_confirm` names the price rather than the benefit: a restart applies the on-disk config by
+  recreating the pod, so running sessions and tool-container state go with it. It also says that a
+  config the controller refuses is reported **without** touching the running env, because that is the
+  reason to tap it without hesitating. `Restart` sits on the running-env keyboard only — the
+  controller refuses it on anything else.
 - `kill_confirm` gates the *force*-kill; its copy is stronger and distinct, naming that the pod is
   **force-removed** to recover a stuck env. It stays generic across both of its callers
   ([button-rows.md](button-rows.md)).
@@ -77,18 +83,6 @@ message the operator sends becomes the new display name. `Clear` renames to an e
 controller treats as a reset back to the `env_id`. Setting a name is non-destructive, so there is
 nothing to gate. Where the refreshed card lands, and what happens to the prompt afterwards, is in
 [typed-input.md](typed-input.md).
-
-### The needs-restart sync dialog
-
-`sync_restart_dialog` is the one dialog with **three** choices rather than two. It states that a
-restart is needed and what is changing — the controller's own `restartReason`, a class-level prose
-clause spliced into the dialog's sentence and otherwise printed as it arrives, since the bot holds
-no restart vocabulary of its own — then offers `Sync + restart`, `Sync only (no restart)`, and
-`« Back` to abort. It is three single-button rows and is the deliberate exemption from the
-single-row-limit rule in [button-rows.md](button-rows.md).
-
-It is reached only by branching on the **problem type slug** `restart-required`, never on the 409
-status — every other 409 from a sync is an ordinary refusal ([refusals.md](refusals.md)).
 
 ### The one destructive action with no confirm
 

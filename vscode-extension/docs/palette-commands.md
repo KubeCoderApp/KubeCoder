@@ -1,12 +1,13 @@
 # The command palette surface
 
-Everything the extension puts on F1. Eight entries, each declared in `package.json` under
+Everything the extension puts on F1. Nine entries, each declared in `package.json` under
 `contributes.commands` and registered in `activate`, unconditionally:
 
 | Palette entry | Command id | What it does |
 | --- | --- | --- |
 | KubeCoder: Restore Session Terminals | `kubecoder.restoreSessions` | re-runs the boot restore ([restore-flow.md](restore-flow.md)) |
 | KubeCoder: Start Claude Session | `kubecoder.startSession` | a panel running `kc session --ui --attach --omit-current-folder` in the work root |
+| KubeCoder: Stop Environment | `kubecoder.stopEnvironment` | a modal confirmation, then `POST /environments/{envId}/stop` — the one palette entry that ends this window's own pod |
 | KubeCoder: Setup Project | `kubecoder.projectSetup` | `kc project setup` in the env's primary repo |
 | KubeCoder: Build Project | `kubecoder.projectBuild` | `kc project build`, likewise |
 | KubeCoder: Test Project | `kubecoder.projectTest` | `kc project test`, likewise |
@@ -14,7 +15,7 @@ Everything the extension puts on F1. Eight entries, each declared in `package.js
 | KubeCoder: List Project Components | `kubecoder.projectList` | `kc project list`, likewise |
 | KubeCoder: Project Info | `kubecoder.projectInfo` | `kc project info`, likewise |
 
-All eight are **contributed commands**: the extension registers no `TaskProvider` and contributes no
+All nine are **contributed commands**: the extension registers no `TaskProvider` and contributes no
 `taskDefinitions`, so none of this is reachable through "Tasks: Run Task" — and nothing is written
 into a repository's `.vscode/` to make it reachable (D073,
 [worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#no-vs-code-tasks)). The six `kc
@@ -32,10 +33,32 @@ needs no detection. The handlers are also deliberately **unguarded** — the pro
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
 
+## Stop Environment is the one entry that asks first
+
+It runs no `kc` and takes neither model below: it is a controller call, `POST
+/environments/{envId}/stop` over `lib/controller.js`, with a **modal confirmation** in front of it.
+That confirmation is the one #553 asked for and it lives here rather than in `kc env stop`, which
+fires immediately like every other `kc env` verb — a dialog belongs where there is a window to show
+it in.
+
+The reason this entry alone is gated is what it can end: the pod this window is attached to, and
+with it every session running in it. The dialog names the environment (its display name off
+`/run/kubecoder/env-name`, live, so a rename shows; the env id as the fallback) and says what
+stopping costs — the window loses its connection, the sessions end, and the environment stays
+stopped until it is started again. Only the `Stop` button acts; Cancel, Escape and a dismissal fire
+nothing.
+
+The copy, the button and the id live in `lib/commands.js` so the whole decision is assertable with no
+host; `extension.js` owns the `showWarningMessage` call and the POST. The precondition —
+`readControllerConfig(process.env)` — is read at **invocation**, like the `kc project` verbs', so the
+entry does not depend on the warning surface having been built. The warning surface's own **Restart**
+is deliberately not a palette entry ([environment-warnings.md](environment-warnings.md)), so Stop is
+the only lifecycle verb on F1.
+
 ## Two execution models, on purpose
 
-The entries do not all reach `kc` the same way, and the split is an **operator ruling** rather than
-an inconsistency to tidy up:
+The `kc`-running entries do not all reach `kc` the same way, and the split is an **operator ruling**
+rather than an inconsistency to tidy up:
 
 | | Start Claude Session | the six `kc project` verbs |
 | --- | --- | --- |
@@ -118,10 +141,10 @@ existence check would have passed it). It invents no fallback directory: with no
 no directory these commands could honestly run in.
 
 That check is load-bearing rather than defensive. A `/work/<Repo>` created by anything but the
-controller's clone is a state no later `kc env sync` heals — the clone is guarded on `dest/.git`
+controller's clone is a state no later restart heals — the clone is guarded on `dest/.git`
 being a directory, so a non-empty tree without one takes the clone branch, `git clone` refuses it,
-and sync never deletes (D045/D090). Nothing on this path may create that directory, which is why the
-create-offer below asks the same question again at the moment it writes.
+and the controller never deletes a checkout (D045/D090). Nothing on this path may create that
+directory, which is why the create-offer below asks the same question again at the moment it writes.
 
 **The guard set mirrors the verbs' own exit codes**, and is not a policy choice made here: `setup`,
 `build`, `test`, `lint` and `list` exit 1 on an absent `.kubecoder/project.yaml`, so those five check

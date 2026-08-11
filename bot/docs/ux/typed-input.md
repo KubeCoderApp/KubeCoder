@@ -41,7 +41,6 @@ deleted either way — the bot has no delete path.
 | Flow                          | Spent message      | Becomes                                    | Live view moved? |
 | ----------------------------- | ------------------ | ------------------------------------------ | ---------------- |
 | Typed rename, success         | the rename prompt  | `renamed_line()` — button-less             | **Yes** — the card is a new message below |
-| Sync + restart                | the tapped dialog  | `sync_outcomes_report()` — button-less     | **Yes** — the card is re-sent below       |
 | Typed rename, terminal refusal| the rename prompt  | `rename_not_applied()` — keeps `« Back`    | **No** — no card was created              |
 
 **When the view moved, the spent message is *consumed*: button-less** (`_consume`). That closes two
@@ -75,12 +74,15 @@ tracked one, an event edits it** — and landing *after* the consume, that turns
 card, leaving two live cards with the stale upper one carrying the very `« Back` that re-captures the
 tracking, and overwriting the outcomes report entirely.
 
-Both flows therefore **send, track, then consume**: `_do_rename` sends and tracks the fresh env card
-before consuming the prompt, and `_sync_restart` sends and tracks the re-sent card before consuming
-the dialog. That makes the consume the guaranteed *last* write to the spent message, which is what
-makes the race self-correcting — an event absorbed while the card send is in flight is simply
-overwritten, and the transient is a status the operator was about to see anyway. `_sync_restart` is
-where this bites hardest: it restarts the pod, so surface-② events are *guaranteed* to be in flight.
+`_do_rename` therefore **sends, tracks, then consumes**: the fresh env card is sent and tracked
+before the prompt is consumed. That makes the consume the guaranteed *last* write to the spent
+message, which is what makes the race self-correcting — an event absorbed while the card send is in
+flight is simply overwritten, and the transient is a status the operator was about to see anyway.
+
+The tapped lifecycle flows need none of this, restart included: each **edits the dialog in place**
+into the refreshed env card (`_lifecycle` → `send_or_edit` on the same `message_id`), so the live
+view never moves and there is no second message to consume — which is why a restart, whose
+surface-② events are *guaranteed* to be in flight, still needs no ordering rule of its own.
 
 One degrade worth knowing: a rename whose stash was lost to a restart mid-capture has no prompt
 message id. The consume then does nothing (there is nothing to retire), and the tapped path's fresh

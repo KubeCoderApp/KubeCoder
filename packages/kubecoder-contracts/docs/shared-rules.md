@@ -12,8 +12,7 @@ the bot, the mcp-server, or the worker needs them.
 
 `manifest.py`, with `PLATFORM_ENV_NAMES` and `PLATFORM_ENV_PREFIX`. The manifest's `env` validator
 applies it here; the controller imports the **predicate** (never the set) wherever it needs the same
-rule — guarding the profile-level `env` it reads from its own config, and telling a merged user env
-apart from the platform env when it computes the restart fingerprint.
+rule — guarding the profile-level `env` it reads from its own config.
 
 Two properties make it durable, and both are deliberate:
 

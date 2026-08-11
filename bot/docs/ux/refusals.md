@@ -42,13 +42,6 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
   line. The suppression is keyed on the **type**, not on the shape of the text, so it holds for
   whatever an `internal` problem carries next; a type with no case keeps rendering its detail.
 
-## The one refusal that is not a refusal
-
-A sync `409` whose problem **type slug** is `restart-required` is intercepted before `_refuse` and
-raised as the three-choice needs-restart dialog ([confirmations.md](confirmations.md)) — it is a choice
-to make, not an error to read. The branch is on the slug, never on the status, so every other 409 from
-a sync still refuses normally.
-
 ## The bound of the `internal` guarantee — the other path
 
 The suppression above is a property of **this path only**. The env card prints whatever the

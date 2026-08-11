@@ -20,8 +20,9 @@ the sibling-container exec client (`cexec`), and the image-builder client (`kani
 - **No daemon originates a call.** Nothing in the serve path imports
   `internal/controllerclient`, and neither socket daemon dials anything at all — each only answers
   its socket.
-  The **CLI** modes are a different matter — `kc env sync`, `env rename`, `env describe`, `catalog`
-  and `status` dial surface ① for their own env as short-lived client processes. Keep that split: a
+  The **CLI** modes are a different matter — `kc env restart`, `env stop`, `env rename`,
+  `env describe`, `catalog` and `status` dial surface ① for their own env as short-lived client
+  processes. Keep that split: a
   new *server*-path controller call is a design change.
 - **The module imports no `k8s.io/*` package.** `cexec` runs over the in-pod exec socket, not the
   Kubernetes API server; reintroducing a client-go dependency is a design change.

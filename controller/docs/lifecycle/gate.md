@@ -66,8 +66,8 @@ Because the generation bump (under the short lock) and the op write (after it) a
 one atomic step, a genuinely concurrent same-env start and stop have a few-instruction window in
 which a bring-up could stay current under `op=stop`. This is an accepted residual: the generation is
 the sole cancellation guard and *is* bumped atomically; the only production two-actor-same-env path
-(sync's full restart) is a sequential stop→start, never concurrent; and closing it would reintroduce
-a metadata write under the gate lock.
+([restart](restart.md)) is a sequential stop→start, never concurrent; and closing it would
+reintroduce a metadata write under the gate lock.
 
 ## What readers outside the gate get
 

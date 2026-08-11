@@ -44,11 +44,14 @@ environment's identity, so two env windows are tellable apart. The operator writ
 unknown catalog service dropped from the composition, say — the window would otherwise show none of
 them. At startup the extension reads this environment's snapshot from the controller once and, when
 the list is non-empty, stands up a status-bar item whose tooltip lists the issues and a one-shot
-notification carrying the first of them. Both offer **Sync**, which opens a dialog choosing between
-"Sync" and "Sync & Restart"; a sync refused because pending changes need the pod recreated offers
-"Sync Without Restart" or "Sync & Restart". The sync runs in-process against the controller's REST
-surface, scoped to this environment by the pod's own token. A sync clears no warning — only the
-restart does — so an item still standing after a successful sync is the expected result.
+notification carrying the first of them. Both offer **Restart**, which opens one confirmation dialog
+and then applies the environment's on-disk configuration by recreating its pod. The call runs
+in-process against the controller's REST surface, scoped to this environment by the pod's own token.
+The controller validates the configuration **before** it stops anything, so a faulty one is reported
+with its error while the environment keeps running.
+
+**KubeCoder: Stop Environment** joins the palette with a modal confirmation of its own — the one
+command that ends the pod this window is attached to.
 
 ## Build
 

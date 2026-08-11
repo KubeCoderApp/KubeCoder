@@ -65,7 +65,7 @@ An env is named by its **display label**: its operator-set display name when one
 else. Both `None` and the empty string count as unset.
 
 The label is the primary name in every view: the env list, the env-detail title, the confirm dialogs,
-the deleted line, the agent-notification scoping label, the sync sub-views and the capacity list.
+the deleted line, the agent-notification scoping label and the capacity list.
 **Callback routing and message tracking always key on the `env_id`**, never the label — a rename never
 changes the `env_id`.
 
@@ -75,8 +75,8 @@ set the label *is* the `env_id`, so that line is suppressed rather than printing
 
 Three sites hold no `Environment` and resolve the label another way:
 
-- **Confirm dialogs and the sync sub-views** GET the env first, purely to label the copy; a GET
-  failure renders the refusal and no dialog.
+- **Confirm dialogs** GET the env first, purely to label the copy; a GET failure renders the refusal
+  and no dialog.
 - **The capacity view** is passed an `env_id → label` map the handler builds from `list_environments`,
   because a `CapacityEnvironment` carries no name. An unmapped row falls back to its `env_id`.
 - **The `environment.deleted` and `agent.notification` payloads** carry the name themselves, so those
@@ -127,9 +127,7 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   returns an empty tail — leaving the line its figures alone — when either quantity is unparseable or
   the allocatable total is zero, so no ratio is guessed and nothing divides by zero. The factor is
   not clamped: committed above the total renders above `1.0×`, which is the point of showing it.
-- **The restart reason is not formatted at all.** The controller sends one prose clause
-  (`restartReason`, on a `SyncResult` and on the `restart-required` problem body), and both sites
-  that show it — the needs-restart dialog and the sync result view's *left unapplied* line — escape
-  it and print it verbatim. The bot keeps no slug→label map: a wording change belongs to the
-  controller's closed vocabulary, which is also what bounds the line
-  ([length-budgets.md](length-budgets.md)).
+- **A pod's restart reason is not formatted at all.** `PodInfo.restart_reason` is a raw Kubernetes
+  token (`OOMKilled`, `Error`), and the involuntary-restart broadcast escapes it and prints it
+  verbatim under its own clamp. The bot keeps no token→label map: inventing one would put the bot's
+  wording between the operator and what Kubernetes actually said.

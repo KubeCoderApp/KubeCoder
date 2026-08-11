@@ -41,16 +41,16 @@ typing indicator is pinned, with no harness change.
 ## `FakeController`
 
 Per-method canned attributes (`recents`, `matches`, `list_result`, `by_id`, `create_result`, `tunnel`,
-`sessions`, `cwds`, `session_op`, `capacity_view`, `delete_returns`, `sync_result`, `cleanup_returns`,
+`sessions`, `cwds`, `session_op`, `capacity_view`, `delete_returns`, `cleanup_returns`,
 `rename_returns`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a refusal.
 The `controller` pytest fixture supplies a fresh one per test.
 
 ## Canned contract objects
 
 Builders for the wire models keep tests readable: `make_env`, `ready_env`, `restarted_env`,
-`failed_setup_env`, `env_issue`, `make_session`, `make_sync_result`, `synced_repo`, `repo_item`,
+`failed_setup_env`, `env_issue`, `make_session`, `repo_item`,
 `scored`, `event`, `deleted_event`, `agent_notification_event`, and the prebuilt errors
-(`admission_error`, `controller_down_error`, `name_conflict_error`, `restart_required_error`,
+(`admission_error`, `controller_down_error`, `name_conflict_error`, `invalid_config_error`,
 `repo_cleanup_conflict_error`). Extend these rather than hand-building pydantic models inline.
 
 ## Observing a flow *mid*-round-trip

@@ -33,7 +33,8 @@ the surface-③ request gained nothing, the bot having no window to name. The re
 `deliverable`, the field surface ③ deliberately strips.
 
 **Tolerant projections of somebody else's document.** `controllerclient` decodes the controller's
-surface-① responses into its own subset types — the sync and rename results, the catalog view, and an
+surface-① responses into its own subset types — the rename result, the problem body's `title` and
+`detail`, the catalog view, and an
 `Environment` subset that reads only the fields `kc` renders. They are explicitly *not* contracts: the
 worker is a client here, and a tolerant subset means a controller field addition cannot break `kc`.
 `envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
