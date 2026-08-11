@@ -37,7 +37,7 @@ question (§2 step 4), never a permission one.
 
 1. **Fetch and rebase onto `origin/main`**, so the image you ship is a superset of what is already
    live on dev — a push from a lagging clone can revert another session's live dev change
-   ([deploy-hazards.md](deploy-hazards.md)). A conflicted rebase goes to the `rebase-agent`
+   ([deploy-hazards.md](deploy-hazards.md)). A conflicted rebase goes to the `dev:rebase-agent`
    sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a finding, not yours
    to resolve.
 
@@ -50,7 +50,7 @@ question (§2 step 4), never a permission one.
    nothing has run against, and the next check otherwise is CI — after the push. Re-run
    `kc project lint`, `build` and `test` (the full cross-component sweep including the manual's
    `mkdocs build --strict`) on the rebased tree. **A branch whose gates are red is not pushed**,
-   no special cases — mechanical breakage goes to the `test-fixer` sub-agent, anything else
+   no special cases — mechanical breakage goes to the `dev:test-fixer` sub-agent, anything else
    routes as a finding (§4) without pushing. Slice 099 pushed three rebase-only breaks this way;
    one reached prd and took IoTSupport down for ~25 minutes.
 
@@ -74,7 +74,7 @@ question (§2 step 4), never a permission one.
    **The driver checks this before the doc phase**, over every repo the run recorded as touched
    (`origin/<base>..<base>`, spec repo excluded): a repo left behind comes back to your session
    as a nudge — push what is owed, in whatever order the repos need — and past the second nudge
-   the run bails `unpushed` ([run-loop.md](../conventions/run-loop.md)). The order is yours to
+   the run bails `unpushed` (the dev plugin's `run-loop.md`). The order is yours to
    choose; the driver never pushes for you.
 
 5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
@@ -121,7 +121,7 @@ Your dispatch states the generation bar for this pass. Route every finding throu
   states: mechanical residue (comment or formatting fixes with no behaviour change, in files
   the slice's diff already touched) is fixed and committed on the spot, never carded. Never
   make a gate green by weakening what it checks. Mechanical *suite* breakage (a stale
-  assertion, a lint finding) is the `test-fixer` sub-agent's; everything else is a finding.
+  assertion, a lint finding) is the `dev:test-fixer` sub-agent's; everything else is a finding.
 - **When in doubt whether something blocks, report `findings` with the phase appended** — the
   reviewer of that phase is a cheaper judge than a shipped regression.
 

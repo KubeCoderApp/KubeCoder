@@ -9,10 +9,10 @@ the node it runs on is provisioned in `/work/Ansible` — a phase that lands in 
 [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md). The MVP is done;
 the repo runs in maintenance mode.
 
-**Every code change goes through the slice workflow** — `/triage` → `/plan-slice` → `/run-slice`
-(vendored in this repo: skills in `.claude/commands/`, agents in `.claude/agents/`, scripts in
-`tools/ai_workflow/`, contract docs in `docs/conventions/` — start at
-[`docs/conventions/run-loop.md`](docs/conventions/run-loop.md)). Do not edit application code ad
+**Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
+`/dev:run-slice`. It is the `dev` plugin, installed from the `aiworkflow` marketplace
+(`/work/AIWorkflow`), and it is not vendored here: the skills, agents, scripts and contract docs
+all live in `plugins/dev/` there — start at its `docs/run-loop.md`. Do not edit application code ad
 hoc unless the operator explicitly tells you to.
 
 - Spec repo: ../KubeCoderSpecs

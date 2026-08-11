@@ -107,7 +107,7 @@ is the whole subject of [config-key-rollout.md](config-key-rollout.md).
 
 ## Concurrent slice sessions share dev
 
-Several `/run-slice` sessions run in parallel against the same `main` and the same `kubecoder@dev`.
+Several `/dev:run-slice` sessions run in parallel against the same `main` and the same `kubecoder@dev`.
 Because the rollout is target-state and digest-pinned, **a push from a session whose code is behind
 `main` can revert another session's live dev change**: it rolls an image built from `main` — which
 lacks the other change's config support — against a ConfigMap that already carries the other

@@ -25,32 +25,20 @@ archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hin
 
 ## Cross-cutting conventions (`conventions/`)
 
-The development workflow is **vendored back into this repo** for the redesign
-(`../KubeCoderSpecs/ai-workflow-redesign/`): the skills in `.claude/commands/`, the agents in
-`.claude/agents/`, the scripts in `tools/ai_workflow/`, and the contract docs below. (Its home is
-the `dev` plugin, on the `aiworkflow` marketplace — disabled in this environment while the rebuild
-runs.)
+The development workflow is **not in this repo**. It is the `dev` plugin, installed from the
+`aiworkflow` marketplace (`/work/AIWorkflow`), and it owns its own contract docs — the phase queue,
+the plan template, the two loops, the state record, agent dispatch, preflight, the project contract
+and the residual-sweep lane all live in `plugins/dev/docs/` there. Read them at the source; a copy
+here would be a second truth that drifts.
 
-- [conventions/project-contract.md](conventions/project-contract.md) — the five things a repo must
-  provide to be drivable: the manifest, the three `CLAUDE.md` lines, and the host conventions.
-- [conventions/preflight.md](conventions/preflight.md) — `preflight.py`: the `--for triage|plan|run`
-  profiles each skill runs as step one, and what each exit code means.
-- [conventions/plan-loop.md](conventions/plan-loop.md) — `plan_loop.py`: the structural
-  write→review round behind `/plan-slice`, and the plan.md / attachments / verification.json
-  format it produces.
-- [conventions/plan-template.md](conventions/plan-template.md) — the concrete plan.md skeleton
-  and verification.json schema: heading rules, the `Target:` line, done-records, the driver's
-  `✅ DONE` stamp.
-- [conventions/run-loop.md](conventions/run-loop.md) — `run_loop.py`: the phased-plan queue, the
-  per-phase dev round, the consult/test/doc ladder, and the generation bar.
-- [conventions/runner-state.md](conventions/runner-state.md) — the run loop's run record:
-  `state.json`, `bailout.json` and the exit code are the entire interface a `/run-slice` session
-  reads.
-- [conventions/agent-dispatch.md](conventions/agent-dispatch.md) — how the two scripts spawn
-  sessions over `kc session`, which model each role runs on, and the nested-delegation rule.
-- [conventions/residual-sweep.md](conventions/residual-sweep.md) — the Solution Known lane:
-  cards whose acceptance criteria triage can write from the card text alone batch into a
-  generated, planning-free slice via `sweep_slice.py`, executed by the ordinary run loop.
+What this repo owes the plugin is the **project contract**: the manifest
+(`.kubecoder/project.yaml`), the four `CLAUDE.md` lines, and the two project-owned docs two of them
+point at — [operations/slice-test-plan.md](operations/slice-test-plan.md) and
+[operations/slice-doc-plan.md](operations/slice-doc-plan.md), which the run loop's test and doc
+phases execute.
+
+The rebuild that produced the current plugin was carried out in this repo and is recorded in
+`../KubeCoderSpecs/ai-workflow-redesign/`.
 
 KubeCoder-specific:
 

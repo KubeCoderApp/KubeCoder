@@ -50,7 +50,7 @@ Run what the changes touch:
   nav entry fails it.
 - The affected components' gates where doc-comment surfaces or doc-adjacent code changed.
 
-Mechanical suite breakage goes to the `test-fixer` sub-agent; anything non-mechanical is a
+Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-mechanical is a
 `question`/`blocked` hand-back, never a workaround.
 
 ## 4. Landing it — the driver's job, not yours
