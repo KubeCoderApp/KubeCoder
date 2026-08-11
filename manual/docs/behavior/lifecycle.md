@@ -17,7 +17,7 @@ be undone by doing the opposite.
 A sixth verb, **Restart**, is the Stop and the Start in one step, and it is how an edit to
 `.kubecoder/config.yaml` reaches a running environment: [restarting an environment](restart.md).
 
-None of the five touches the **shared home** — the one home every KubeCoder environment mounts, where
+None of them touches the **shared home** — the one home every KubeCoder environment mounts, where
 your Claude login, its conversation transcripts and your git identity live. It is not part of any
 environment, so no environment operation can take it from you. The full map of what each verb keeps
 and takes is [what survives, and what does not](persistence.md).

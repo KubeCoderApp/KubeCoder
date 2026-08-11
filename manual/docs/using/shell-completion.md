@@ -1,8 +1,8 @@
 # Tab completion for `kc`
 
 `kc` can complete itself in a pod shell. Command and flag names come for free once completion is
-switched on, and five kinds of *value* complete as well — session names, container names, component
-names, and the two flags with a fixed set of values — each read live from the environment you are
+switched on, and four kinds of *value* complete as well — session names, container names, component
+names, and the one flag with a fixed set of values — each read live from the environment you are
 standing in.
 
 It is off until you switch it on, and switching it on is three lines.
@@ -76,5 +76,5 @@ the environment is healthy. `kc project --project` offers nothing when the repos
 `.kubecoder/project.yaml`, and `kc cexec` offers nothing in an environment that runs no tool
 containers.
 
-Nothing completion does leaves the pod. None of the five ever calls the KubeCoder control plane, so
+Nothing completion does leaves the pod. None of the four ever calls the KubeCoder control plane, so
 TAB behaves exactly the same when the control plane is busy, upgrading or unreachable.

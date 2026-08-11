@@ -105,6 +105,7 @@ The same extension puts the environment's own verbs on the **command palette** �
 | **KubeCoder: Setup Project**, **Build Project**, **Test Project**, **Lint Project** | runs that [`kc project`](../reference/project-yaml.md) verb in a terminal |
 | **KubeCoder: List Project Components** | `kc project list`, in a terminal likewise |
 | **KubeCoder: Project Info** | `kc project info`, in a terminal likewise |
+| **KubeCoder: Stop Environment** | asks for confirmation, then [stops the environment](lifecycle.md#stop) — this window loses its connection |
 
 There is nothing to set up and nothing to copy from one repository to the next — attach the window
 and they are there. Nothing is written into your repository's `.vscode/` to provide them, and nothing
