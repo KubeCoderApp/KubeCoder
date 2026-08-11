@@ -13,7 +13,7 @@ objects the controller applies for an environment:
 **This module reads the cluster in exactly one place**: :meth:`PodComposer.catalog_names` resolves
 the admissible secret names from the LIVE catalog Secret (:class:`SecretCatalog`, one
 ``get_secret`` per resolution), and raises :class:`CatalogUnavailable` when that Secret cannot be
-read or omits one of :data:`REQUIRED_CATALOG_KEYS`. The bring-up and sync seams call it once per
+read or omits one of :data:`REQUIRED_CATALOG_KEYS`. The bring-up and restart seams call it once per
 attempt and hand the set to :meth:`compose`, which performs no I/O itself — so one resolution
 decides both the service data directories the create path provisions before composing and the
 services composition keeps. That read belongs to those two paths alone: an environment's
@@ -372,10 +372,10 @@ class ComposedEnv:
     # What composition had to drop or substitute to build the objects above — one ``warning`` per
     # unknown catalog-backed manifest name (:func:`degrade_catalog_names`), empty for a clean
     # manifest. THE ONLY ROUTE these decisions travel: ``_bring_up`` appends them to the env's
-    # stored startup-issues list, and the sync path — which composes a CANDIDATE and creates no pod
-    # from it — simply never reads the field. A degrade that recorded itself from inside the
+    # stored startup-issues list, and the restart path — which composes a CANDIDATE and creates no
+    # pod from it — simply never reads the field. A degrade that recorded itself from inside the
     # composer would file against a startup that never happened, on a list slice 103 clears at
-    # bring-up and not at sync.
+    # bring-up and not at restart.
     issues: list[EnvIssue]
 
 
@@ -430,10 +430,10 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     D115): ``manifest.home_overlays`` followed by every selected toolchain's ``home_overlays``.
 
     A pure, free-standing validator (not a composer method) so it can run both inside ``_pod``
-    (the sync path composes a candidate but never provisions) AND from ``_bring_up`` *before*
+    (the restart path composes a candidate but never provisions) AND from ``_bring_up`` *before*
     ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
-    :class:`ManifestInvalid`, surfacing as sync ``422`` / a create that enters recovery mode
+    :class:`ManifestInvalid`, surfacing as restart's ``422`` / a create that enters recovery mode
     (D205) like the other admission guards. A selector naming no catalog toolchain is
     dropped before it gets here (``_catalog_tools``), so a toolchain the pod never receives cannot
     refuse the environment on the strength of an overlay it never contributes. The contract layer
@@ -497,9 +497,9 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
 
 def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     """Reject a shared-repo set the controller can't realize (CT-03), a free-standing admission
-    guard mirroring :func:`validate_home_overlays`: run inside ``_pod`` (the sync path composes a
+    guard mirroring :func:`validate_home_overlays`: run inside ``_pod`` (the restart path composes a
     candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
-    anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / a
+    anything (the create path). Raises :class:`ManifestInvalid`, surfacing as restart's ``422`` / a
     create that enters recovery mode (D205) like the other admission guards.
     ``config`` is accepted for signature parity with the other guards (both are called at the same
     two seams); the checks need only the urls.
@@ -544,7 +544,7 @@ def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
     refused rather than realized.
 
     Run at the same two admission seams as :func:`validate_shared_repos` — ``_bring_up`` before
-    anything is cloned or provisioned, and the compose seam the sync path drives — but from
+    anything is cloned or provisioned, and the compose seam the restart path drives — but from
     :meth:`PodComposer.compose` rather than from ``_pod``, because only the former has the env's
     ``repo`` in scope. Compared on the EFFECTIVE path (the contract materializes a derived path at
     parse, so authored and derived participate alike) over EVERY extra, shared or not;
@@ -572,7 +572,7 @@ REQUIRED_CATALOG_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# ONE title for both unusable-catalog conditions on the SYNC seam's 503, settled here so the two
+# ONE title for both unusable-catalog conditions on the RESTART seam's 503, settled here so the two
 # cannot drift into separate wordings. It names the CATALOG: neither condition is a fault in the
 # operator's ``.kubecoder/config.yaml``, and a title saying so would send them to fix a file that is
 # fine. The bring-up seam has no use for it — it takes the same refusal into recovery mode (D205),
@@ -586,15 +586,16 @@ class CatalogUnavailable(Exception):
 
     Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
     must not reach the ``validation_error`` / ``.kubecoder/config.yaml is invalid`` mapping that
-    exception carries on sync, and the two are titled apart wherever they surface. At bring-up they
-    share ONE outcome — the environment enters recovery mode (D205) rather than dying, because a
-    catalog nobody can read leaves nothing to compose with and the floor needs none of it. It is an
-    upstream dependency failure, which is why the sync seam answers ``503`` rather than ``422``.
+    exception carries on restart, and the two are titled apart wherever they surface. At bring-up
+    they share ONE outcome — the environment enters recovery mode (D205) rather than dying, because
+    a catalog nobody can read leaves nothing to compose with and the floor needs none of it. It is
+    an upstream dependency failure, which is why the restart seam answers ``503`` rather than
+    ``422``.
 
     Kept strictly separate from "the catalog read fine but a manifest names a key it lacks", which
     stays a ``ManifestInvalid``. Collapsing an unreadable catalog into an empty admissible set would
-    turn one ESO hiccup into a fleet-wide admission outage hitting every running env's next sync —
-    the whole reason the two branches exist."""
+    turn one ESO hiccup into a fleet-wide admission outage hitting every running env's next
+    restart — the whole reason the two branches exist."""
 
 
 class SecretCatalog:
@@ -605,10 +606,10 @@ class SecretCatalog:
     decrypting catalog contents — catalog secrets reach a pod by ``secretKeyRef`` and are never read
     into the controller (D031); see ``docs/kubernetes/secrets-and-kubeconfig.md``.
 
-    One cluster read per resolution, no cache. Resolution happens per bring-up attempt and per sync,
-    not per projection pass, so the read is cheap where it lands; a cache would instead make the
-    delay between an ESO update and the controller admitting the new key unpredictable, and that
-    staleness window would become part of the admission contract."""
+    One cluster read per resolution, no cache. Resolution happens per bring-up attempt and per
+    restart, not per projection pass, so the read is cheap where it lands; a cache would instead
+    make the delay between an ESO update and the controller admitting the new key unpredictable,
+    and that staleness window would become part of the admission contract."""
 
     def __init__(self, k8s: K8sClient, secret_name: str) -> None:
         self._k8s = k8s
@@ -972,7 +973,7 @@ class PodComposer:
         :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of the
         controller's own :data:`REQUIRED_CATALOG_KEYS`.
 
-        The ONE resolution a bring-up attempt or a sync makes: both seams call this and hand the
+        The ONE resolution a bring-up attempt or a restart makes: both seams call this and hand the
         set to :meth:`compose`, which never reads the catalog itself. That is what couples the
         create path's two consumers of it — ``EnvironmentService._service_subfolders``, which
         provisions the service data directories *before* composition, and
@@ -1005,9 +1006,9 @@ class PodComposer:
         # Resolve away an unknown profile / service / secrets value HERE, ahead of the profile
         # lookup on the next line and of the ``config.services[...]`` reads in the ConfigMap +
         # Service builders below (their kwargs evaluate before ``_pod``'s, where the other two
-        # guards sit). This is the only placement that reaches the SYNC seam AND the only one that
-        # is early enough: a filter applied after those kwargs have already dereferenced the catalog
-        # still raises a raw KeyError → an unhandled 500 on sync. REBINDING ``manifest`` is how that
+        # guards sit). This is the only placement that reaches the RESTART seam AND the only one
+        # that is early enough: a filter applied after those kwargs have already dereferenced the
+        # catalog still raises a raw KeyError → an unhandled 500. REBINDING ``manifest`` is how that
         # is enforced rather than remembered — every builder below is handed the degraded manifest
         # because there is no other one left in scope.
         #
@@ -1336,15 +1337,15 @@ class PodComposer:
         # KeyError/500 (D115).
         selected = dict(_selected_toolchains(manifest, self._config))
         self._reject_reserved_tool_names(manifest, profile)
-        # Reject an unrealizable home_overlays entry at the compose seam so the SYNC path (which
+        # Reject an unrealizable home_overlays entry at the compose seam so the RESTART path (which
         # composes a candidate but never calls ensure_env) surfaces it as a 422 (D096/D115). The
         # CREATE path also calls this earlier in _bring_up, before provisioning — calling the pure
         # validator twice is harmless.
         validate_home_overlays(manifest, self._config)
         # Reject an unrealizable shared-repo url/slug (unparseable url, unsafe slug, duplicate
-        # slug/path) at the same compose seam (D122), so the sync path surfaces it as a 422 and the
-        # create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is read
-        # in _volumes/_dev_mounts/the annotation, so those never see an unparseable url.
+        # slug/path) at the same compose seam (D122), so the restart path surfaces it as a 422 and
+        # the create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is
+        # read in _volumes/_dev_mounts/the annotation, so those never see an unparseable url.
         validate_shared_repos(manifest, self._config)
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
@@ -2274,8 +2275,8 @@ class PodComposer:
         a floor that projected them would be created and then held in ``ContainerCreating`` forever
         by the kubelet's failed mount, in exactly the case the floor exists for.
         :meth:`compose_recovery` composes against an empty set and mounts no kubeconfig at all.
-        For the two live resolutions (:meth:`catalog_names`, at the bring-up and sync seams) the set
-        always contains :data:`REQUIRED_CATALOG_KEYS` — a catalog missing one raises rather than
+        For the two live resolutions (:meth:`catalog_names`, at the bring-up and restart seams) the
+        set always contains :data:`REQUIRED_CATALOG_KEYS` — a catalog missing one raises rather than
         answering — so the gate changes nothing there."""
         home = self._config.storage.home_path
         kube = f"{home}/{KUBE_OVERLAY_DIRNAME}"

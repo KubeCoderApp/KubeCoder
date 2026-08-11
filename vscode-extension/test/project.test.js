@@ -74,8 +74,8 @@ test('resolves the primary repo as repoDirs[0] joined onto the work root', () =>
 
 // The repo has to be on disk to be resolved. Everything downstream writes or runs inside
 // the directory this hands back, and a named-but-absent one is the reachable path to
-// creating it — which wedges every later `kc env sync` (the clone refuses a non-empty
-// destination with no .git, and sync never deletes).
+// creating it — which wedges every later `kc env restart` (the clone refuses a non-empty
+// destination with no .git, and bring-up never deletes).
 test('reports a primary repo that is not on disk rather than resolving to it', () => {
   const read = resolvePrimaryRepoDir(envPointingAt({ repoDirs: ['KubeCoder'] }), tempDir());
   assert.strictEqual(read.outcome, 'unresolved');
@@ -221,7 +221,7 @@ test('never overwrites a manifest that appeared since the check', () => {
 
 // The offer's mkdir is recursive, so a repo directory that went away between the plan and
 // the operator pressing the button would be created by it — a `/work/<Repo>` with no `.git`
-// that no later `kc env sync` heals. It reports instead, and leaves the path as it found it.
+// that no later `kc env restart` heals. It reports instead, and leaves the path as it found it.
 test('recreates nothing when the repo directory vanished while the offer stood', () => {
   const workRoot = tempDir();
   const repo = path.join(workRoot, 'KubeCoder');

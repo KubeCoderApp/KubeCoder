@@ -266,7 +266,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 		Issues: []controllerclient.Issue{{
 			Severity: "error",
 			Title:    "The environment is in recovery mode",
-			Detail:   "KubeCoder refused this environment's configuration: " + refusal + ". Fix .kubecoder/config.yaml, then sync the environment with a restart.",
+			Detail:   "KubeCoder refused this environment's configuration: " + refusal + ". Fix .kubecoder/config.yaml, then restart the environment.",
 		}},
 	}
 

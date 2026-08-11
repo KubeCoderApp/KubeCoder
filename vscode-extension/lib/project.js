@@ -102,8 +102,8 @@ function repoDirProblem(dir) {
 // (writeExampleManifest) is what keeps its recursive mkdir from CREATING one. The
 // controller's clone is guarded on `(dest/".git").is_dir()` alone (gitclient.py), so a
 // `/work/<Repo>` that exists non-empty without a `.git` takes the clone branch, `git
-// clone` refuses it, and sync never deletes (D045/D090) — no later `kc env sync` heals
-// that.
+// clone` refuses it, and bring-up never deletes (D045/D090) — no later `kc env restart`
+// heals that.
 function resolvePrimaryRepoDir(env, workRoot) {
   const source = resolveEnvJsonPath(env);
 

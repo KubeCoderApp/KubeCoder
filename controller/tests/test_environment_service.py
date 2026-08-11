@@ -773,7 +773,7 @@ def test_an_eso_sync_mid_bring_up_cannot_split_a_sidecar_from_its_data_directory
 
 def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path) -> None:
     # The card is the channel this whole slice points the operator at — controller-api.md: "the
-    # omission is reported on the environment, so a `kc env sync` caller has to look at the env card
+    # omission is reported on the environment, so a `kc env restart` caller has to look at the card
     # to see it". So the card must not contradict the warnings printed on it. Before slice 099 no
     # running env could carry an unknown catalog-backed name (the guard refused the manifest at both
     # seams), and the projection was written under that guarantee: it named the requested-but-

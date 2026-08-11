@@ -696,7 +696,7 @@ class EnvironmentService:
                 # THE RECORDING SEAM. Composition decides what to drop or substitute for an unknown
                 # catalog-backed name; those decisions become entries on THIS attempt's issue list,
                 # here and by no other route. The composer returns them instead of filing them
-                # itself because it cannot tell a real bring-up from the sync path's candidate — and
+                # itself because it cannot tell a real bring-up from restart's candidate — and
                 # a candidate builds no pod, so an entry filed from there would claim a startup
                 # outcome that never happened and then sit unclearable until the next bring-up.
                 #

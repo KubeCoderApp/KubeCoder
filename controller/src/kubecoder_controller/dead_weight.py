@@ -139,8 +139,8 @@ class DeadWeightDetector:
         # (slice 130): it holds `.kubecoder/config.yaml`, so reporting it offers the env's defining
         # manifest to the bot's Delete / EP-01. The controller refuses a manifest whose extra path
         # collides with it, but this detector reads the manifest straight off disk — an operator who
-        # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT syncing (and every env created
-        # before that guard shipped) reaches here past no admission seam at all.
+        # edits `.kubecoder/config.yaml` in the pod and lists WITHOUT restarting (and every env
+        # created before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
         manifest = (
             load_manifest_or_none(work_root, meta.repo)

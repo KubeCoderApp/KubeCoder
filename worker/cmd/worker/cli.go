@@ -413,9 +413,8 @@ func newSessionListCmd() *cobra.Command {
 // and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
 // into the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable
 // -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token is a
-// usage error (exit 2) raised in the CLI layer BEFORE any request/network (the env-sync usage-2
-// precedent). It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
-// subcommands.
+// usage error (exit 2) raised in the CLI layer BEFORE any request/network. It owns its exit code
+// via the `exit` seam (0 success / 1 failure), like the connect subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create-headless",
