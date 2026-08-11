@@ -16,7 +16,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // The completion fixture: one running interactive session, one STOPPED interactive session (the
@@ -540,17 +539,6 @@ func outputCarrierCommands(root *cobra.Command) []*cobra.Command {
 	return found
 }
 
-// envSyncModeCompletion returns `kc env sync`'s `--mode` completion function.
-func envSyncModeCompletion(t *testing.T) (*cobra.Command, cobra.CompletionFunc) {
-	t.Helper()
-	cmd := findCmd(t, findCmd(t, newRootCmd(), "env"), "sync")
-	fn, ok := cmd.GetFlagCompletionFunc("mode")
-	if !ok {
-		t.Fatal("env sync carries no --mode completion")
-	}
-	return cmd, fn
-}
-
 // R7: EVERY command carrying `--output` completes it, and they all offer the same closed pair. The
 // sweep is what makes that a convention rather than five edits — a carrier that registers the flag
 // without the completion cannot pass unnoticed.
@@ -616,55 +604,6 @@ func TestOutputCandidatesAreAcceptedValues(t *testing.T) {
 	}
 }
 
-// R7: `kc env sync --mode` offers ALL THREE modes — not the default alone, not a subset — bare, with
-// filenames suppressed.
-func TestEnvSyncCompletesEveryMode(t *testing.T) {
-	cmd, complete := envSyncModeCompletion(t)
-
-	got, directive := complete(cmd, nil, "")
-	if want := []string{"safe-sync", "partial-sync", "full-sync"}; !equalSlice(got, want) {
-		t.Errorf("--mode candidates = %q, want %q (all three, in synccli's order)", got, want)
-	}
-	if directive != cobra.ShellCompDirectiveNoFileComp {
-		t.Errorf("--mode directive = %v, want NoFileComp (a filename is never a sync mode)", directive)
-	}
-	for _, c := range got {
-		if strings.Contains(c, "\t") {
-			t.Errorf("candidate %q carries a description; only attach labels its rows", c)
-		}
-	}
-}
-
-// Every offered mode is one `env sync` accepts: it reaches the seam verbatim rather than the inline
-// switch's exit-2 rejection.
-func TestModeCandidatesAreAcceptedValues(t *testing.T) {
-	cmd, complete := envSyncModeCompletion(t)
-	candidates, _ := complete(cmd, nil, "")
-	if len(candidates) == 0 {
-		t.Fatal("no --mode candidates offered; there is nothing to check against the validator")
-	}
-
-	for _, value := range candidates {
-		t.Run(value, func(t *testing.T) {
-			orig := envSync
-			t.Cleanup(func() { envSync = orig })
-			calls, gotMode := 0, ""
-			envSync = func(_ synccli.Deps, mode string) int { calls++; gotMode = mode; return 0 }
-
-			code, stdout, stderr := runCLI(t, []string{"env", "sync", "--mode=" + value})
-			if code != 0 {
-				t.Fatalf("env sync --mode=%s exit = %d, want 0 — completion must never offer a value the flag rejects", value, code)
-			}
-			if calls != 1 || gotMode != value {
-				t.Errorf("env sync --mode=%s reached the seam %d times with %q, want once with the value verbatim", value, calls, gotMode)
-			}
-			if stdout != "" || stderr != "" {
-				t.Errorf("env sync --mode=%s printed (out=%q err=%q)", value, stdout, stderr)
-			}
-		})
-	}
-}
-
 // A closed value set is handed back whole, unfiltered by the word already typed — cobra passes the
 // list straight through and the generated shell script is what matches it, exactly as at the three
 // dynamic targets.
@@ -676,11 +615,6 @@ func TestStaticCompletionIgnoresTypedWord(t *testing.T) {
 	}
 	if got, _ := completeOutput(list, nil, "j"); !equalSlice(got, []string{"human", "json"}) {
 		t.Errorf("--output candidates after `j` = %q, want the whole set", got)
-	}
-
-	sync, completeMode := envSyncModeCompletion(t)
-	if got, _ := completeMode(sync, nil, "full"); !equalSlice(got, []string{"safe-sync", "partial-sync", "full-sync"}) {
-		t.Errorf("--mode candidates after `full` = %q, want the whole set", got)
 	}
 }
 
@@ -712,10 +646,10 @@ func TestCompletionBashScriptRegistersAgainstKc(t *testing.T) {
 // R15: a completion request resolves through the argv0-dispatch binary model (D125). It arrives the
 // way the generated script delivers it — a `kc`-basenamed argv[0], the whole line in argv — and the
 // candidates must land on the PROCESS stdout the script reads back, with nothing else on it. Exit 0
-// alone proves nothing here: a root help render exits 0 too. The target is `--mode`, whose candidates
-// are compiled in, so the assertion reaches no daemon and no file.
+// alone proves nothing here: a root help render exits 0 too. The target is `--output`, whose
+// candidates are compiled in, so the assertion reaches no daemon and no file.
 func TestCompletionResolvesThroughArgv0Dispatch(t *testing.T) {
-	argv := []string{"/opt/kubecoder/bin/kc", cobra.ShellCompRequestCmd, "env", "sync", "--mode", ""}
+	argv := []string{"/opt/kubecoder/bin/kc", cobra.ShellCompRequestCmd, "session", "list", "--output", ""}
 	var (
 		code   int
 		exited bool
@@ -725,7 +659,7 @@ func TestCompletionResolvesThroughArgv0Dispatch(t *testing.T) {
 	if !exited || code != 0 {
 		t.Fatalf("dispatch(%v) exited=%v exit=%d, want a clean exit 0", argv, exited, code)
 	}
-	want := []string{"safe-sync", "partial-sync", "full-sync", fmt.Sprintf(":%d", cobra.ShellCompDirectiveNoFileComp)}
+	want := []string{"human", "json", fmt.Sprintf(":%d", cobra.ShellCompDirectiveNoFileComp)}
 	if got := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"); !equalSlice(got, want) {
 		t.Errorf("stdout = %q, want exactly %q (the candidates, then cobra's directive line, and nothing else)", got, want)
 	}

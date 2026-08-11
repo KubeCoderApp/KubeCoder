@@ -14,12 +14,12 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
+	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
-	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // runCLI drives a freshly-built root command with the given args, capturing stdout/stderr and the
@@ -133,15 +133,15 @@ func TestSessionFlagPresence(t *testing.T) {
 	}
 }
 
-// TS-03-04 (was the memberless TS-01-03): env is now a non-memberless category that lists `sync`
-// AND `rename` as members, still with a non-empty one-line summary, visible in root help.
-func TestEnvCategoryHasSyncMember(t *testing.T) {
+// TS-03-04 (was the memberless TS-01-03): env is a non-memberless category listing all four of its
+// verbs, still with a non-empty one-line summary, visible in root help.
+func TestEnvCategoryHasItsMembers(t *testing.T) {
 	env := findCmd(t, newRootCmd(), "env")
 	got := map[string]bool{}
 	for _, c := range env.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"sync", "rename", "describe"} {
+	for _, want := range []string{"describe", "rename", "restart", "stop"} {
 		if !got[want] {
 			t.Errorf("env subcommands = %v, want to include %q", names(env.Commands()), want)
 		}
@@ -296,7 +296,7 @@ func TestRetiredSessionVerbsAreUsageErrors(t *testing.T) {
 	}
 }
 
-// TS-03-05 / TS-03-06 (was TS-02-06): bare `kc env` renders the env help (listing `sync`) to stdout
+// TS-03-05 / TS-03-06 (was TS-02-06): bare `kc env` renders the env help (listing `restart`) to stdout
 // and exits 0 — the bare category is deliberately untouched. A typo'd `kc env <unknown>` is the
 // opposite: a usage rejection naming the offending token (exit 2), so an in-env agent never gets a
 // success exit for a command that did nothing (slice 098).
@@ -305,8 +305,8 @@ func TestEnvCategoryHelpAndStrayToken(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("bare kc env exit = %d, want 0 (the category renders its help)", code)
 	}
-	if !strings.Contains(stdout, "sync") {
-		t.Errorf("bare kc env did not render the env help listing `sync`; got:\n%s", stdout)
+	if !strings.Contains(stdout, "restart") {
+		t.Errorf("bare kc env did not render the env help listing `restart`; got:\n%s", stdout)
 	}
 
 	code, _, stderr := runCLI(t, []string{"env", "bogus"})
@@ -617,70 +617,62 @@ func TestLaunchCwdRejectedOnAttach(t *testing.T) {
 	}
 }
 
-// --- TS-03: env sync command wiring ---
+// --- TS-03: the env lifecycle verbs' command wiring (slice 152) ---
 
-// TS-03-01: bare `env sync` calls the envSync seam once with the default mode "safe-sync" and
-// surfaces its returned code verbatim through exit.
-func TestEnvSyncDefaultMode(t *testing.T) {
-	origEnvSync := envSync
-	t.Cleanup(func() { envSync = origEnvSync })
+// Each verb reaches its OWN seam exactly once — the two are wired separately, so a swap would
+// otherwise pass unnoticed — and surfaces the seam's code verbatim through exit.
+func TestEnvLifecycleWiring(t *testing.T) {
+	for _, c := range []struct {
+		verb  string
+		calls [2]int // {restart, stop}
+	}{
+		{"restart", [2]int{1, 0}},
+		{"stop", [2]int{0, 1}},
+	} {
+		t.Run(c.verb, func(t *testing.T) {
+			origRestart, origStop := envRestart, envStop
+			t.Cleanup(func() { envRestart, envStop = origRestart, origStop })
 
-	var calls int
-	var gotMode string
-	envSync = func(_ synccli.Deps, mode string) int { calls++; gotMode = mode; return 4 }
+			var got [2]int
+			envRestart = func(lifecyclecli.Deps) int { got[0]++; return 4 }
+			envStop = func(lifecyclecli.Deps) int { got[1]++; return 4 }
 
-	code, _, _ := runCLI(t, []string{"env", "sync"})
-	if code != 4 {
-		t.Fatalf("env sync exit = %d, want 4 (the seam's code)", code)
-	}
-	if calls != 1 {
-		t.Errorf("envSync called %d times, want 1", calls)
-	}
-	if gotMode != "safe-sync" {
-		t.Errorf("envSync mode = %q, want safe-sync (the default)", gotMode)
-	}
-}
-
-// TS-03-02: `env sync --mode full-sync` calls the seam with the explicit mode and surfaces its code.
-func TestEnvSyncExplicitMode(t *testing.T) {
-	origEnvSync := envSync
-	t.Cleanup(func() { envSync = origEnvSync })
-
-	var gotMode string
-	envSync = func(_ synccli.Deps, mode string) int { gotMode = mode; return 0 }
-
-	code, _, _ := runCLI(t, []string{"env", "sync", "--mode", "full-sync"})
-	if code != 0 {
-		t.Fatalf("env sync --mode full-sync exit = %d, want 0", code)
-	}
-	if gotMode != "full-sync" {
-		t.Errorf("envSync mode = %q, want full-sync", gotMode)
+			code, _, _ := runCLI(t, []string{"env", c.verb})
+			if code != 4 {
+				t.Fatalf("env %s exit = %d, want 4 (the seam's code)", c.verb, code)
+			}
+			if got != c.calls {
+				t.Errorf("env %s reached (restart=%d, stop=%d), want %v", c.verb, got[0], got[1], c.calls)
+			}
+		})
 	}
 }
 
-// TS-03-03: an invalid --mode is a usage error (exit 2) raised in the cli layer BEFORE the seam — the
-// seam is never called, and a clear message is written to stderr. It is the COMMAND's own message: RunE
-// exits through the seam and returns nil, so cobra appends no usage block to it (slice 081 — the
-// command must not start dumping usage now that SilenceUsage is gone).
-func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
-	origEnvSync := envSync
-	t.Cleanup(func() { envSync = origEnvSync })
+// Both verbs are request-less all the way down: a stray positional and an unknown flag are cobra
+// usage errors (exit 2) raised BEFORE the seam, so neither can reach the controller. In particular
+// `--mode` — the flag sync carried — no longer exists at either verb.
+func TestEnvLifecycleTakesNoArgumentOrFlag(t *testing.T) {
+	for _, argv := range [][]string{
+		{"env", "restart", "full-sync"},
+		{"env", "restart", "--mode", "full-sync"},
+		{"env", "stop", "now"},
+		{"env", "stop", "--yes"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			origRestart, origStop := envRestart, envStop
+			t.Cleanup(func() { envRestart, envStop = origRestart, origStop })
+			var calls int
+			envRestart = func(lifecyclecli.Deps) int { calls++; return 0 }
+			envStop = func(lifecyclecli.Deps) int { calls++; return 0 }
 
-	var calls int
-	envSync = func(synccli.Deps, string) int { calls++; return 0 }
-
-	code, stdout, stderr := runCLI(t, []string{"env", "sync", "--mode", "bogus"})
-	if code != 2 {
-		t.Fatalf("env sync --mode bogus exit = %d, want 2 (usage error)", code)
-	}
-	if calls != 0 {
-		t.Error("env sync --mode bogus called the seam — validation must reject it first")
-	}
-	if !strings.Contains(stderr, "invalid --mode") || !strings.Contains(stderr, "bogus") {
-		t.Errorf("invalid --mode must print a clear stderr message; got:\n%s", stderr)
-	}
-	if strings.Contains(stdout, "Usage:") {
-		t.Errorf("env sync --mode bogus gained a usage block — the command reports itself and returns nil; got:\n%s", stdout)
+			code, _, _ := runCLI(t, argv)
+			if code != 2 {
+				t.Fatalf("%v exit = %d, want 2 (a usage error)", argv, code)
+			}
+			if calls != 0 {
+				t.Errorf("%v reached the seam — cobra must reject it first", argv)
+			}
+		})
 	}
 }
 
@@ -744,13 +736,13 @@ func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-07-04: `kc env --help` lists sync, rename, AND describe and exits 0.
-func TestEnvHelpListsSyncAndRename(t *testing.T) {
+// TS-07-04: `kc env --help` lists all four verbs and exits 0.
+func TestEnvHelpListsEveryVerb(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"env", "--help"})
 	if code != 0 {
 		t.Fatalf("env --help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"sync", "rename", "describe"} {
+	for _, want := range []string{"describe", "rename", "restart", "stop"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("env --help missing %q; got:\n%s", want, stdout)
 		}
@@ -1729,7 +1721,7 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 		{"session", "attach", "--help"},      // a leaf, one level down
 		{"session", "create-headless", "-h"}, // a leaf's shorthand
 		{"env"},                              // a bare category, whose RunE renders its own help
-		{"env", "sync", "--help"},            // a leaf under it
+		{"env", "restart", "--help"},         // a leaf under it
 		{"project"},                          // the other such category
 		{"project", "--help"},                // …and its explicit help
 		{"project", "build", "--help"},       // a factory-built verb

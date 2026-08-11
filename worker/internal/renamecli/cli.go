@@ -3,10 +3,10 @@
 // with the per-env self-action token (D101), then waits for the new name to land in the per-pod
 // /run/kubecoder/env-name file. It is a short-lived foreground CLI process, entirely off the worker
 // server's serve path, and a THIN client: the controller owns the rename (trim/clear/validation —
-// EP-01); the command passes the argument through (D-A3). It prints to Out/Err (never slog,
-// mirroring synccli) and returns a process exit code; it NEVER calls os.Exit.
+// EP-01); the command passes the argument through (D-A3). It prints to Out/Err (never slog) and
+// returns a process exit code; it NEVER calls os.Exit.
 //
-// Exit codes — DISTINCT from `env sync` (rename folds 422 into exit 3, env sync maps 422 to exit 1):
+// Exit codes:
 //   - 0 success (the rename applied; propagation observed OR "renamed, propagation unobserved"),
 //   - 3 a refusal: 422 invalid name OR 409 name-conflict / env-deleting,
 //   - 4 an authorization refusal: 403 (cross-env / non-whitelisted self-action),
@@ -33,7 +33,7 @@ type Deps struct {
 	EnvId string
 	// Client is the outbound surface-① client. It is nil when LoadErr != "" (the client is never
 	// constructed or dialed on a precondition failure).
-	Client controllerclient.Client
+	Client controllerclient.RenameClient
 	// Out is the success-summary sink (exit 0 only). Err is every non-zero exit's sink.
 	Out io.Writer
 	Err io.Writer
@@ -42,7 +42,7 @@ type Deps struct {
 	// non-empty LoadErr to exit 1 — the compilable, unit-testable home for the exit-1 guard.
 	LoadErr string
 
-	// --- the propagation-wait seams (the new addition over synccli) ---
+	// --- the propagation-wait seams ---
 
 	// NewClock builds a fresh clock per poll (overridable so the poll never sleeps in tests).
 	NewClock func() clock

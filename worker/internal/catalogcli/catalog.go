@@ -5,8 +5,8 @@
 // the catalog (D043). It prints to Out/Err (never slog — the CLI convention, D155) and returns a
 // process exit code; it NEVER calls os.Exit.
 //
-// Unlike `env sync`, `kc catalog` is TOKEN-LESS: GET /catalog is an open route (D182), so this
-// command needs only KUBECODER_CONTROLLER_URL and sends no bearer — it works in a pod whose
+// Unlike the self-action verbs, `kc catalog` is TOKEN-LESS: GET /catalog is an open route (D182), so
+// this command needs only KUBECODER_CONTROLLER_URL and sends no bearer — it works in a pod whose
 // self-action token is unset. The controller catalog decodes into worker-LOCAL shapes
 // (controllerclient.CatalogView), staying out of the internal/contracts codegen closure.
 package catalogcli

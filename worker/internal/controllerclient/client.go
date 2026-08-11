@@ -1,16 +1,16 @@
 // Package controllerclient is the worker's outbound HTTP client to the controller's inbound REST
-// API (surface ①). It serves the in-pod, operator- and agent-invoked `kc` introspection CLIs — `env
-// sync` and `env rename` (D101), `catalog`, and `status` — never the long-lived worker server, which
-// still originates no controller call (there is no worker->controller surface on the serve path;
-// D002). It is deliberately SEPARATE from localclient (which is localhost-only and documents itself
-// as the only caller) so the two surfaces — and their two distinct bearer tokens — never bleed
-// together.
+// API (surface ①). It serves the in-pod, operator- and agent-invoked `kc` CLIs — `env restart`, `env
+// stop` and `env rename` (D101), `env describe`, `catalog`, and `status` — never the long-lived
+// worker server, which still originates no controller call (there is no worker->controller surface
+// on the serve path; D002). It is deliberately SEPARATE from localclient (which is localhost-only and
+// documents itself as the only caller) so the two surfaces — and their two distinct bearer tokens —
+// never bleed together.
 //
 // The authenticated methods present the per-env SELF-ACTION token (KUBECODER_ENV_TOKEN) as the
 // bearer; Catalog presents NO token (GET /catalog is an open route, D182). The client never touches
 // the control token. It is stdlib-only (net/http + encoding/json) and decodes each response into a
-// worker-LOCAL shape — SyncResult, CatalogView, Environment — none of which is in the worker codegen
-// closure, so there is no internal/contracts change and the drift gate is unaffected.
+// worker-LOCAL shape — CatalogView, Environment — neither of which is in the worker codegen closure,
+// so there is no internal/contracts change and the drift gate is unaffected.
 package controllerclient
 
 import (
@@ -21,30 +21,48 @@ import (
 	"time"
 )
 
-// SyncStatus is the wire-status classification the caller switches on to map exit codes. It folds
-// the controller's responses into the five outcomes `env sync` cares about; the caller never sees a
-// raw status code except through OtherStatus.HTTPStatus.
-type SyncStatus int
+// LifecycleStatus is the wire-status classification the two request-less lifecycle self-actions —
+// `env restart` and `env stop` — switch on to map exit codes.
+type LifecycleStatus int
 
 const (
-	// StatusOK is a 200: Result carries the decoded SyncResult.
-	StatusOK SyncStatus = iota
-	// StatusConflict is a 409 (BOTH the env-not-running `conflict` slug and the safe-sync
-	// `restart-required` slug — treated identically for the exit code). RestartReason carries the
-	// prose reason the restart-required problem body states (empty for env-not-running).
-	StatusConflict
-	// StatusForbidden is a 403 (cross-env / non-whitelisted self-action).
-	StatusForbidden
-	// StatusOther is any other non-2xx (401/404/422/500): HTTPStatus is preserved for the message.
-	StatusOther
-	// StatusTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
-	StatusTransport
+	// LifecycleOK is any 2xx. The controller accepted the action; the Environment body it answers
+	// with is not decoded (see lifecycle).
+	LifecycleOK LifecycleStatus = iota
+	// LifecycleRefused is a 409 (`conflict` not-running / `admission-blocked`), a 422
+	// (`validation-error`, whose detail IS the composition error) or a 503
+	// (`secret-catalog-unavailable`) — the three refusals these verbs are contracted to render.
+	// Title/Detail carry the controller's own words.
+	LifecycleRefused
+	// LifecycleForbidden is a 403 (cross-env / non-whitelisted self-action).
+	LifecycleForbidden
+	// LifecycleOther is any other non-2xx (401/404/500): Title/Detail are still populated when the
+	// body carried a problem document, and HTTPStatus is the fallback when it did not.
+	LifecycleOther
+	// LifecycleTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
+	LifecycleTransport
 )
 
-// RenameStatus is the wire-status classification `env rename` switches on to map exit codes. It is
-// DISTINCT from SyncStatus: rename folds BOTH 422 (invalid name) AND 409 (name-conflict / deleting)
-// into one Refused outcome (both → exit 3), whereas Sync has only a 409 conflict and leaves 422 to
-// the other-status path. The caller never sees a raw status code except through HTTPStatus.
+// LifecycleResponse is the single typed classification Restart and Stop return: the caller switches
+// on Status and reads exactly the field that outcome populates.
+type LifecycleResponse struct {
+	Status LifecycleStatus
+	// Title and Detail are the RFC 9457 problem document's own words, decoded for EVERY non-2xx.
+	// Printing them is the point of the two verbs (a 422's Detail is the full composition error the
+	// dev must fix from inside their still-running pod); Detail is string|null on the wire and a null
+	// decodes to "".
+	Title  string
+	Detail string
+	// HTTPStatus is the raw status code, populated for every non-2xx — the caller's fallback when the
+	// answer carried no problem document at all.
+	HTTPStatus int
+	// Err is the transport error, populated for LifecycleTransport.
+	Err error
+}
+
+// RenameStatus is the wire-status classification `env rename` switches on to map exit codes: it
+// folds BOTH 422 (invalid name) AND 409 (name-conflict / deleting) into one Refused outcome (both →
+// exit 3). The caller never sees a raw status code except through HTTPStatus.
 type RenameStatus int
 
 const (
@@ -52,7 +70,7 @@ const (
 	// nil means the name was cleared).
 	RenameStatusOK RenameStatus = iota
 	// RenameStatusRefused folds 422 (invalid name) AND 409 (name-conflict / env-deleting) — both
-	// map to exit 3. This is the deliberate divergence from Sync (which never folds 422).
+	// map to exit 3.
 	RenameStatusRefused
 	// RenameStatusForbidden is a 403 (cross-env / non-whitelisted self-action).
 	RenameStatusForbidden
@@ -75,50 +93,20 @@ type RenameResponse struct {
 	Err error
 }
 
-// RepoSyncResult mirrors the controller's RepoSyncResult wire shape (worker-local, NOT a contract
-// type). Post-slice-042 the wire carries a single outcome per repo: the repo path and its outcome
-// (e.g. "cloned") — nothing else.
-type RepoSyncResult struct {
-	Path    string `json:"path"`
-	Outcome string `json:"outcome"`
-}
-
-// SyncResult mirrors the controller's SyncResult wire shape (worker-local, NOT a contract type).
-type SyncResult struct {
-	Mode  string           `json:"mode"`
-	Repos []RepoSyncResult `json:"repos"`
-	// RestartReason is why a restart is needed, as the controller's own class-level prose (a
-	// lowercase clause ending in "changed"); the wire type is string|null and a null decodes to "",
-	// which is also what "nothing detected" means. It means DETECTED, not left-unapplied — a
-	// full-sync returns it beside RestartPerformed.
-	RestartReason    string `json:"restartReason"`
-	RestartPerformed bool   `json:"restartPerformed"`
-}
-
-// SyncResponse is the single typed classification the client returns: the caller switches on Status
-// and reads exactly the field that outcome populates.
-type SyncResponse struct {
-	Status SyncStatus
-	// Result is the decoded SyncResult, populated for StatusOK.
-	Result SyncResult
-	// RestartReason is the prose reason a 409 restart-required problem body carries (empty for the
-	// env-not-running conflict). Populated for StatusConflict, where its NON-EMPTINESS is what tells
-	// the two 409 flavours apart — the controller sets the extension on the restart-required refusal
-	// only, and both flavours share the same status code.
-	RestartReason string
-	// HTTPStatus is the raw status code, populated for StatusOther (for the caller's message).
-	HTTPStatus int
-	// Err is the transport error, populated for StatusTransport.
-	Err error
-}
-
-// Client is the outbound surface-① client `env sync` depends on. It is an interface so the synccli
-// decision logic fakes it (no real network in tests).
-type Client interface {
-	// Sync issues POST {baseURL}/environments/{envId}/sync with {"mode": mode} and the self-action
+// LifecycleClient is the pair of request-less self-actions `kc env restart` and `kc env stop` depend
+// on. It is an interface so the lifecyclecli decision logic fakes it (no real network in tests).
+type LifecycleClient interface {
+	// Restart issues POST {baseURL}/environments/{envId}/restart with no body and the self-action
 	// token as the bearer, returning the typed classification (it never returns an error — a
-	// transport failure is folded into SyncResponse{Status: StatusTransport}).
-	Sync(envId, mode string) SyncResponse
+	// transport failure is folded into LifecycleResponse{Status: LifecycleTransport}).
+	Restart(envId string) LifecycleResponse
+	// Stop issues POST {baseURL}/environments/{envId}/stop the same way.
+	Stop(envId string) LifecycleResponse
+}
+
+// RenameClient is the outbound surface-① client `env rename` depends on. It is an interface so the
+// renamecli decision logic fakes it (no real network in tests).
+type RenameClient interface {
 	// Rename issues POST {baseURL}/environments/{envId}/rename with {"name": name} and the
 	// self-action token as the bearer, returning the typed classification (it never returns an error
 	// — a transport failure is folded into RenameResponse{Status: RenameStatusTransport}).
@@ -126,8 +114,8 @@ type Client interface {
 }
 
 // CatalogClient is the token-less catalog read `kc catalog` depends on. It is its OWN narrow
-// interface (not folded into Client) so the catalog CLI fakes exactly one method and the existing
-// Sync/Rename fakes are untouched. *HTTPClient satisfies it.
+// interface so the catalog CLI fakes exactly one method and the other CLIs' fakes are untouched.
+// *HTTPClient satisfies it.
 type CatalogClient interface {
 	// Catalog issues GET {baseURL}/catalog with NO Authorization header (the route is open, D182),
 	// returning the typed classification (it never returns an error — a transport failure is folded
@@ -173,7 +161,7 @@ type CatalogEntry struct {
 }
 
 // CatalogView is the worker-local decode of GET /catalog (NOT a contracts type — the same
-// worker-local-shape precedent as SyncResult). Its json tags double as `kc catalog --output=json`'s
+// worker-local-shape precedent as Environment). Its json tags double as `kc catalog --output=json`'s
 // own render shape, which is deliberately the controller's catalog projection verbatim.
 type CatalogView struct {
 	Services   []CatalogEntry `json:"services"`
@@ -278,7 +266,7 @@ type Issue struct {
 }
 
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
-// type — the SyncResult precedent). It is a TOLERANT subset: only the fields the `kc` introspection
+// type — the CatalogView precedent). It is a TOLERANT subset: only the fields the `kc` introspection
 // commands render. `kc status` reads Name + Status + Mode + Issues; `kc env describe` additionally
 // reads Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding fields leaves the
 // name+status decode `kc status` depends on unchanged.
@@ -330,11 +318,6 @@ func New(baseURL, selfActionToken string) *HTTPClient {
 	}
 }
 
-// syncRequest is the request body shape: the chosen sync mode, always sent explicitly.
-type syncRequest struct {
-	Mode string `json:"mode"`
-}
-
 // renameRequest is the EP-01 request body shape: the verbatim CLI argument (EP-01 owns
 // trim/clear/validation — the worker passes it through).
 type renameRequest struct {
@@ -342,59 +325,59 @@ type renameRequest struct {
 }
 
 // renameResult is the tolerant decode target for EP-01's 200 Environment — only `name` is read
-// (string|null). It is WORKER-LOCAL (NOT a contract type), mirroring SyncResult being worker-local.
+// (string|null). It is WORKER-LOCAL (NOT a contract type), mirroring Environment being worker-local.
 type renameResult struct {
 	Name *string `json:"name"`
 }
 
-// problemBody is the tolerant decode target for a 409 problem document — only restartReason is
-// read (absent => empty, the env-not-running flavour).
+// problemBody is the tolerant decode target for an RFC 9457 problem document: the title, and the
+// detail that carries the refusal's substance (`detail` is string|null — a null decodes to "").
 type problemBody struct {
-	RestartReason string `json:"restartReason"`
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
 }
 
-func (c *HTTPClient) Sync(envId, mode string) SyncResponse {
-	body, err := json.Marshal(syncRequest{Mode: mode})
-	if err != nil {
-		// Marshalling a fixed-shape struct cannot fail; treat any failure as transport.
-		return SyncResponse{Status: StatusTransport, Err: err}
-	}
+// Restart and Stop are the two request-less lifecycle self-actions. They differ only in the route
+// segment, so they share one implementation.
+func (c *HTTPClient) Restart(envId string) LifecycleResponse { return c.lifecycle(envId, "restart") }
 
-	url := c.baseURL + "/environments/" + envId + "/sync"
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+func (c *HTTPClient) Stop(envId string) LifecycleResponse { return c.lifecycle(envId, "stop") }
+
+func (c *HTTPClient) lifecycle(envId, action string) LifecycleResponse {
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/environments/"+envId+"/"+action, nil)
 	if err != nil {
-		return SyncResponse{Status: StatusTransport, Err: err}
+		return LifecycleResponse{Status: LifecycleTransport, Err: err}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return SyncResponse{Status: StatusTransport, Err: err}
+		return LifecycleResponse{Status: LifecycleTransport, Err: err}
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-		var out SyncResult
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			// A malformed 200 body is genuinely exceptional — surface it as an other-status so the
-			// caller prints a clear message and exits 1 (the status code is the only signal we have).
-			return SyncResponse{Status: StatusOther, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("decode sync result: %w", err)}
-		}
-		return SyncResponse{Status: StatusOK, Result: out}
-	case http.StatusConflict:
-		var p problemBody
-		// Decode tolerantly: the env-not-running conflict body omits restartReason (absent =>
-		// empty), and a decode failure simply leaves RestartReason empty. Either way the status is
-		// Conflict and the exit code is 3.
-		_ = json.NewDecoder(resp.Body).Decode(&p)
-		return SyncResponse{Status: StatusConflict, RestartReason: p.RestartReason}
-	case http.StatusForbidden:
-		return SyncResponse{Status: StatusForbidden}
-	default:
-		return SyncResponse{Status: StatusOther, HTTPStatus: resp.StatusCode}
+	// Any 2xx is acceptance, and the Environment body is deliberately not decoded: restart always
+	// answers 202 while stop answers 200 for an already-stopped env, and neither snapshot says
+	// anything the caller prints. Pinning 202 would make the CLI's success depend on a distinction
+	// the caller has no use for.
+	if resp.StatusCode/100 == 2 {
+		return LifecycleResponse{Status: LifecycleOK}
 	}
+
+	// Decode tolerantly: an answer carrying no problem document at all (a proxy's bare 503, say)
+	// simply leaves Title empty, and HTTPStatus is then the only signal the caller has.
+	var p problemBody
+	_ = json.NewDecoder(resp.Body).Decode(&p)
+	out := LifecycleResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	switch resp.StatusCode {
+	case http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable:
+		out.Status = LifecycleRefused
+	case http.StatusForbidden:
+		out.Status = LifecycleForbidden
+	default:
+		out.Status = LifecycleOther
+	}
+	return out
 }
 
 func (c *HTTPClient) Rename(envId, name string) RenameResponse {
@@ -429,8 +412,7 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 		return RenameResponse{Status: RenameStatusOK, Name: out.Name}
 	case http.StatusUnprocessableEntity, http.StatusConflict:
 		// The two-case fold: 422 (invalid name) AND 409 (name-conflict / env-deleting) are BOTH a
-		// refusal → exit 3. This is the deliberate divergence from Sync, which leaves 422 to the
-		// other-status path (exit 1).
+		// refusal → exit 3.
 		return RenameResponse{Status: RenameStatusRefused, HTTPStatus: resp.StatusCode}
 	case http.StatusForbidden:
 		return RenameResponse{Status: RenameStatusForbidden}
@@ -441,7 +423,7 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 
 // Catalog issues GET {baseURL}/catalog. It sets NO Authorization header — GET /catalog is an open
 // route (D182), so the read works in a pod whose self-action token is unset; this is the deliberate
-// divergence from Sync/Rename, which unconditionally present the bearer.
+// divergence from the self-action methods, which unconditionally present the bearer.
 func (c *HTTPClient) Catalog() CatalogResponse {
 	req, err := http.NewRequest(http.MethodGet, c.baseURL+"/catalog", nil)
 	if err != nil {

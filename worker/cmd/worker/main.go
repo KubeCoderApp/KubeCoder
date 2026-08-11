@@ -19,7 +19,8 @@
 // picker or creating one, with `--new` forcing the create and `--ui` forcing the picker —
 // `attach <name>` non-interactively attaches the exactly-named live tmux
 // session the VS Code session-restore extension's terminals reopen, never creating it); the `env`
-// category (`env sync` reconciles this pod's own env, `env rename` changes its display name); and `cexec
+// category (`env restart` applies this pod's own env config by recreating it, `env stop` stops it,
+// `env rename` changes its display name); and `cexec
 // <container> <cmd…>`, which execs into a sibling container in the same pod (the cexec package) and
 // exits the remote code. cexec is ALSO reached via the slice-017 `cexec` symlink (when
 // basename(argv[0]) is `cexec`), with the container as the first arg after argv[0] — a pre-cobra

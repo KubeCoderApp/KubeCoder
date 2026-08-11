@@ -21,7 +21,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // completionTimeout bounds the loopback session read a TAB press makes. The daemon is same-pod, so a
@@ -172,11 +171,6 @@ func staticValueCompletion(values ...string) func(*cobra.Command, []string, stri
 // drift from what validates. The third accepted form — the flag absent, which means human — is no
 // candidate: there is nothing to type for it.
 var outputValueCompletion = staticValueCompletion(outputHuman, outputJSON)
-
-// syncModeCompletion offers `kc env sync --mode`'s values, read from synccli's own constants — ALL
-// three, not the default alone and not a subset: each is a mode an operator has reason to ask for,
-// and each is one env sync's inline switch accepts.
-var syncModeCompletion = staticValueCompletion(synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull)
 
 // commaListPrefix splits the comma-list word being completed into the settled part — everything up
 // to and including the last comma, which every candidate must repeat — and the set of names already

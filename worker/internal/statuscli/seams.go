@@ -19,7 +19,7 @@ const probeTimeout = 5 * time.Second
 // config and checks the THREE preconditions `kc status` needs (env-id, KUBECODER_CONTROLLER_URL,
 // KUBECODER_ENV_TOKEN). On a config.Load error, or when any is empty, it sets Deps.LoadErr and leaves
 // Client nil (nothing is dialed). On success it builds the loopback probe (over cfg.ControlPort) and
-// the authenticated self-read client, and wires os.Stdout/os.Stderr. Mirrors synccli.NewDeps.
+// the authenticated self-read client, and wires os.Stdout/os.Stderr.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
 	if err != nil {

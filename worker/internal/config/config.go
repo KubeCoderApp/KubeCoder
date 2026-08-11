@@ -64,13 +64,13 @@ type Config struct {
 	Home         string
 	WorkRoot     string
 	GhToken      string
-	// SelfActionToken is the per-env self-action bearer the in-pod `env sync` CLI presents to
+	// SelfActionToken is the per-env self-action bearer the in-pod `kc env` CLIs present to
 	// surface ① (KUBECODER_ENV_TOKEN). It is DISTINCT from ControlToken and is never used by the
 	// worker server; empty string means "unset" (a broken/old-worker pod — the CLI maps that to a
 	// fatal precondition).
 	SelfActionToken string
 	// ControllerURL is the controller's in-cluster base URL (KUBECODER_CONTROLLER_URL) the in-pod
-	// `env sync` CLI dials. Empty string means "unset" (same precondition).
+	// `kc env` CLIs dial. Empty string means "unset" (same precondition).
 	ControllerURL string
 	// VscodeDataDir is the per-pod writable CLI data dir; empty when unset (D042/D061).
 	VscodeDataDir string

@@ -14,12 +14,12 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
+	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
-	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // exit is the single exit-code seam used at every exit site (the dispatch arms, the cexec symlink
@@ -51,8 +51,11 @@ var (
 	attachSession  = sessioncli.Attach
 	cexecRun       = cexec.Run
 	cexecDeps      = cexec.NewDeps
-	envSync        = synccli.Sync
-	envRename      = renamecli.Rename
+	// The two request-less lifecycle self-actions (slice 152): `kc env restart` applies this env's
+	// config by recreating its pod, `kc env stop` stops it. Both share lifecyclecli's Deps.
+	envRestart = lifecyclecli.Restart
+	envStop    = lifecyclecli.Stop
+	envRename  = renamecli.Rename
 	// envDescribe is the `kc env describe` seam (slice 089): the read-only per-env rundown that joins
 	// the worker's local instruction fields with the controller self-read, mapped to its *cli decision
 	// function like the other env verbs so registration + flag plumbing is unit-testable with a fake.
@@ -155,7 +158,7 @@ func isBuildDaemonInvocation(argv []string) bool {
 // diagnostic rather than exit 2 with zero output. Two invariants follow and are load-bearing:
 //   - Every action RunE surfaces its code through the `exit` seam and then returns NIL. A non-nil RunE
 //     return would now make cobra append a usage block after the command's own message; the commands
-//     that report an error themselves (`env sync`'s bad --mode, `create-headless`'s malformed --env,
+//     that report an error themselves (an unrecognised `--output` value, `create-headless`'s malformed --env,
 //     `session attach`'s positional count, cexec's grammar) rely on that nil to stay quiet.
 //   - Production sets NO out/err writer on the root (neither here nor in dispatch), so cobra's error
 //     line (ErrOrStderr) AND its usage block (OutOrStderr — the root's OUT writer) both fall back to
@@ -290,7 +293,7 @@ func sessionDeps(cmd *cobra.Command) sessioncli.Deps {
 // and the flag absent — an explicitly given `--output=""` included, which is why this is a plain
 // string switch on the value and no carrier probes Flags().Changed("output").
 //
-// An unrecognised value is the COMMAND's own usage rejection (the `env sync --mode` shape): one line
+// An unrecognised value is the COMMAND's own usage rejection: one line
 // on the err writer, exit 2 through the seam, and NO usage block — so a caller that gets false must
 // `return nil` from its RunE rather than an error, or cobra appends usage to it.
 func checkOutputValue(cmd *cobra.Command, output string) bool {
@@ -554,9 +557,9 @@ func newEndCmd() *cobra.Command {
 }
 
 // newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with
-// `sync`, `rename`, and `describe` as its members. Bare `kc env` renders the env help on stdout and
-// exits 0; a typo'd `kc env <unknown>` is the tree's resolved-command rejection instead — the error
-// line plus this command's usage block, exit 2 — matching the `session` parent.
+// `describe`, `rename`, `restart` and `stop` as its members. Bare `kc env` renders the env help on
+// stdout and exits 0; a typo'd `kc env <unknown>` is the tree's resolved-command rejection instead —
+// the error line plus this command's usage block, exit 2 — matching the `session` parent.
 //
 // `Args` and `RunE` are load-bearing TOGETHER, not separately: cobra's execute() returns
 // flag.ErrHelp at its `!Runnable()` check BEFORE it reaches ValidateArgs (cobra v1.9.1), so NoArgs
@@ -565,14 +568,14 @@ func newEndCmd() *cobra.Command {
 func newEnvCmd() *cobra.Command {
 	env := &cobra.Command{
 		Use:   "env",
-		Short: "Per-env operations (sync / rename / describe)",
-		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name; `describe` prints a full rundown of this environment.",
+		Short: "Per-env operations (describe / rename / restart / stop)",
+		Long:  "env groups per-environment operations. `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
 	}
-	env.AddCommand(newEnvSyncCmd(), newEnvRenameCmd(), newEnvDescribeCmd())
+	env.AddCommand(newEnvDescribeCmd(), newEnvRenameCmd(), newEnvRestartCmd(), newEnvStopCmd())
 	return env
 }
 
@@ -616,8 +619,7 @@ func newEnvDescribeCmd() *cobra.Command {
 // new name to land in /run/kubecoder/env-name. cobra.ExactArgs(1) makes a zero/extra-arg invocation
 // a usage error (exit 2) raised BEFORE any config load or network call; the single positional is
 // passed through verbatim (EP-01 owns trim/clear/validation — D-A3). It surfaces renamecli.Rename's
-// own integer code (0/1/3/4/5) verbatim through the `exit` seam, like `env sync`. Note its exit map
-// DIFFERS from `env sync`: rename folds a 422 invalid name into exit 3, where sync maps 422 to 1.
+// own integer code (0/1/3/4/5) verbatim through the `exit` seam.
 func newEnvRenameCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rename <new name>",
@@ -631,34 +633,47 @@ func newEnvRenameCmd() *cobra.Command {
 	}
 }
 
-// newEnvSyncCmd builds `kc env sync`: the in-pod self-action that reconciles this pod's OWN env
-// by calling surface ① with the per-env self-action token (D101). It validates `--mode` itself —
-// an invalid value is a usage error (exit 2) raised BEFORE any config load or network call, so the
-// usage-2 path stays entirely in the cli/exit layer — then surfaces synccli.Sync's own integer code
-// (0/1/3/4/5) verbatim through the `exit` seam, like the session subcommands.
-func newEnvSyncCmd() *cobra.Command {
-	var mode string
-	cmd := &cobra.Command{
-		Use:   "sync",
-		Short: "Reconcile this env to its current manifest via the controller",
-		Long:  "sync reconciles this pod's own environment to its on-disk manifest by calling the controller's sync API with this env's self-action token. --mode selects the sync mode (safe-sync default).",
-		Args:  cobra.NoArgs,
+// newEnvRestartCmd builds `kc env restart`: the in-pod self-action that applies this env's on-disk
+// configuration by recreating its pod, calling surface ① with the per-env self-action token (D101).
+// It takes NO flag and NO argument — there is nothing to choose — so `cobra.NoArgs` plus the absent
+// flag set make every stray token a usage error (exit 2) before any config load or network call. The
+// controller validates BEFORE it stops anything, so a refusal reaches this pod while it is still
+// running and carries the composition error that explains it.
+func newEnvRestartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart",
+		Short: "Apply this env's configuration by recreating its pod (refusing, untouched, if it does not compose)",
+		Long: "restart applies this pod's own environment configuration by calling the controller's restart API " +
+			"with this env's self-action token. The controller re-reads .kubecoder/config.yaml and composes the " +
+			"candidate BEFORE it stops anything: an invalid file is refused with the full composition error while " +
+			"this pod keeps running, so the fix-and-retry loop never leaves the environment. On success the pod is " +
+			"recreated, which ends this command's own session along with every other one in it.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			switch mode {
-			case synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull:
-			default:
-				fmt.Fprintf(cmd.ErrOrStderr(), "invalid --mode %q: want one of %s|%s|%s\n",
-					mode, synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull)
-				exit(2)
-				return nil
-			}
-			exit(envSync(synccli.NewDeps(), mode))
+			exit(envRestart(lifecyclecli.NewDeps()))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&mode, "mode", synccli.ModeSafe, "sync mode: safe-sync | partial-sync | full-sync")
-	_ = cmd.RegisterFlagCompletionFunc("mode", syncModeCompletion)
-	return cmd
+}
+
+// newEnvStopCmd builds `kc env stop`: the in-pod self-action that stops this env — and therefore
+// this pod — over the same seam. It fires immediately: no prompt, no --yes and no --force, the shape
+// every `kc env` verb has (the confirmation #553 asks for is the VS Code command's, where a dialog
+// belongs).
+func newEnvStopCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Stop this environment (and with it this pod)",
+		Long: "stop stops this pod's own environment by calling the controller's stop API with this env's " +
+			"self-action token. The environment stays restartable from the bot, the MCP adapter or VS Code — but " +
+			"nothing inside the pod survives it, this command's own session included. It fires immediately and " +
+			"asks nothing.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(envStop(lifecyclecli.NewDeps()))
+			return nil
+		},
+	}
 }
 
 // newCexecCmd builds the `cexec` command with DisableFlagParsing=true so pflag NEVER touches the

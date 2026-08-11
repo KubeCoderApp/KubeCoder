@@ -1,0 +1,224 @@
+package lifecyclecli
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+)
+
+// fakeClient is a scripted controllerclient.LifecycleClient: it returns a canned LifecycleResponse
+// and records which method saw which env-id (and whether it was called at all — the precondition
+// tests assert it is NOT dialed).
+type fakeClient struct {
+	resp     controllerclient.LifecycleResponse
+	calls    int
+	gotVerb  string
+	gotEnvId string
+}
+
+func (f *fakeClient) Restart(envId string) controllerclient.LifecycleResponse {
+	return f.record("restart", envId)
+}
+
+func (f *fakeClient) Stop(envId string) controllerclient.LifecycleResponse {
+	return f.record("stop", envId)
+}
+
+func (f *fakeClient) record(verb, envId string) controllerclient.LifecycleResponse {
+	f.calls++
+	f.gotVerb = verb
+	f.gotEnvId = envId
+	return f.resp
+}
+
+func newDeps(c controllerclient.LifecycleClient) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	return Deps{EnvId: "env-abc", Client: c, Out: &out, Err: &errb}, &out, &errb
+}
+
+// verbs is the table every shared-behaviour case runs over: the two commands differ only in the
+// method they reach and the word they lead their messages with.
+var verbs = []struct {
+	name string
+	run  func(Deps) int
+}{
+	{"restart", Restart},
+	{"stop", Stop},
+}
+
+// Each verb reaches its OWN client method with this pod's env-id, exits 0, and says so on Out with
+// nothing on Err.
+func TestAcceptedReachesItsOwnMethod(t *testing.T) {
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			fc := &fakeClient{resp: controllerclient.LifecycleResponse{Status: controllerclient.LifecycleOK}}
+			d, out, errb := newDeps(fc)
+
+			if code := v.run(d); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if fc.calls != 1 || fc.gotVerb != v.name || fc.gotEnvId != "env-abc" {
+				t.Errorf("client called %d times as (%q,%q), want 1 as (%s,env-abc)", fc.calls, fc.gotVerb, fc.gotEnvId, v.name)
+			}
+			if !strings.Contains(out.String(), v.name+" accepted") {
+				t.Errorf("Out must confirm the acceptance; got:\n%s", out.String())
+			}
+			if errb.Len() != 0 {
+				t.Errorf("Err should be empty on success; got: %s", errb.String())
+			}
+		})
+	}
+}
+
+// R9's headline: a 422 refusal renders the controller's problem TITLE and DETAIL — the whole
+// composition error, verbatim, so the dev fixes the file without leaving the still-running pod.
+// A bare `unexpected controller status 422` here would defeat the slice's own recovery story.
+func TestRefusalRendersTitleAndDetail(t *testing.T) {
+	const detail = "services.postgres: unknown catalog entry 'postgres17'\nports[1].type: 'grpc' is not one of http|https|tcp|udp|tcp/udp"
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+				Status:     controllerclient.LifecycleRefused,
+				Title:      ".kubecoder/config.yaml is invalid",
+				Detail:     detail,
+				HTTPStatus: 422,
+			}}
+			d, out, errb := newDeps(fc)
+
+			if code := v.run(d); code != 3 {
+				t.Fatalf("exit = %d, want 3", code)
+			}
+			s := errb.String()
+			if !strings.Contains(s, v.name+" refused: .kubecoder/config.yaml is invalid\n") {
+				t.Errorf("the refusal must lead with the problem's title; got:\n%s", s)
+			}
+			// Asserted WHOLE: a truncated or reworded detail is the failure this test exists to catch.
+			if !strings.Contains(s, detail) {
+				t.Errorf("the refusal must carry the detail verbatim; got:\n%s", s)
+			}
+			if out.Len() != 0 {
+				t.Errorf("Out should be empty on a refusal; got: %s", out.String())
+			}
+		})
+	}
+}
+
+// A detail-less refusal (the 409s: `conflict` not-running and `admission-blocked`) prints the title
+// alone rather than a blank line.
+func TestRefusalWithoutDetailPrintsTitleOnly(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+		Status:     controllerclient.LifecycleRefused,
+		Title:      "environment is not running",
+		HTTPStatus: 409,
+	}}
+	d, _, errb := newDeps(fc)
+
+	if code := Restart(d); code != 3 {
+		t.Fatalf("exit = %d, want 3", code)
+	}
+	if got := errb.String(); got != "restart refused: environment is not running\n" {
+		t.Errorf("stderr = %q, want the title line alone", got)
+	}
+}
+
+// An answer carrying no problem document at all (a proxy's bare 503) still says something
+// actionable: the status code is then the only signal there is.
+func TestRefusalWithoutAProblemDocumentNamesTheStatus(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+		Status:     controllerclient.LifecycleRefused,
+		HTTPStatus: 503,
+	}}
+	d, _, errb := newDeps(fc)
+
+	if code := Restart(d); code != 3 {
+		t.Fatalf("exit = %d, want 3", code)
+	}
+	if !strings.Contains(errb.String(), "503") {
+		t.Errorf("a document-less refusal must name the status; got:\n%s", errb.String())
+	}
+}
+
+// A 403 is exit 4 with the authorization message — its own outcome, not folded into the refusal.
+func TestForbidden(t *testing.T) {
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			fc := &fakeClient{resp: controllerclient.LifecycleResponse{Status: controllerclient.LifecycleForbidden}}
+			d, _, errb := newDeps(fc)
+
+			if code := v.run(d); code != 4 {
+				t.Fatalf("exit = %d, want 4", code)
+			}
+			if !strings.Contains(errb.String(), v.name+" forbidden") {
+				t.Errorf("forbidden must print a clear stderr message naming the verb; got:\n%s", errb.String())
+			}
+		})
+	}
+}
+
+// A transport failure is exit 5, and the message carries the cause.
+func TestTransport(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+		Status: controllerclient.LifecycleTransport,
+		Err:    errors.New("dial tcp: connection refused"),
+	}}
+	d, _, errb := newDeps(fc)
+
+	if code := Stop(d); code != 5 {
+		t.Fatalf("exit = %d, want 5", code)
+	}
+	s := errb.String()
+	if !strings.Contains(s, "unreachable") || !strings.Contains(s, "connection refused") {
+		t.Errorf("transport message missing the cause; got:\n%s", s)
+	}
+}
+
+// Any other status is exit 1 — and it too renders the problem document when the answer carried one.
+func TestOtherStatus(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+		Status:     controllerclient.LifecycleOther,
+		Title:      "environment not found",
+		HTTPStatus: 404,
+	}}
+	d, _, errb := newDeps(fc)
+
+	if code := Restart(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "restart failed: environment not found") {
+		t.Errorf("other-status message must carry the problem's title; got:\n%s", errb.String())
+	}
+}
+
+// A Deps{LoadErr} returns 1, prints the message to Err, and NEVER dials the client (Client stays nil
+// — reaching it would panic, so that it does not is the proof).
+func TestPreconditionNeverDialsTheClient(t *testing.T) {
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			var errb bytes.Buffer
+			d := Deps{LoadErr: "controller self-actions are not configured for this pod: KUBECODER_ENV_TOKEN unset (broken or outdated pod)", Err: &errb}
+
+			if code := v.run(d); code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if !strings.Contains(errb.String(), "KUBECODER_ENV_TOKEN") {
+				t.Errorf("precondition message missing the missing var; got:\n%s", errb.String())
+			}
+		})
+	}
+}
+
+// A config.Load failure is the other precondition flavour, and reports the wrapped error.
+func TestPreconditionConfigLoadFailed(t *testing.T) {
+	var errb bytes.Buffer
+	d := Deps{LoadErr: "cannot load env config: decode env.json: boom", Err: &errb}
+
+	if code := Restart(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "cannot load env config") {
+		t.Errorf("config-load message missing; got:\n%s", errb.String())
+	}
+}

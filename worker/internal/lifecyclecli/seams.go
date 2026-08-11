@@ -1,4 +1,4 @@
-package synccli
+package lifecyclecli
 
 import (
 	"fmt"
@@ -13,9 +13,8 @@ import (
 // config and reads the env-id, controller URL, and self-action token. On a config.Load error, or
 // when any of the three is empty, it sets Deps.LoadErr to a clear message and leaves Client nil (the
 // controller is never dialed). On success it builds the real outbound client and wires
-// os.Stdout/os.Stderr. The int (exit 1) is produced by Sync from a non-empty LoadErr — mirroring
-// sessioncli.NewDeps but with the added LoadErr channel so the precondition path stays unit-testable
-// without reaching package main's exit seam.
+// os.Stdout/os.Stderr. The int (exit 1) is produced by Restart/Stop from a non-empty LoadErr, so the
+// precondition path stays unit-testable without reaching package main's exit seam.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
 	if err != nil {
@@ -55,5 +54,5 @@ func missingPreconditionMessage(cfg *config.Config) string {
 	if cfg.SelfActionToken == "" {
 		missing = append(missing, "KUBECODER_ENV_TOKEN")
 	}
-	return fmt.Sprintf("env sync is not configured for this pod: %s unset (broken or outdated pod)", strings.Join(missing, ", "))
+	return fmt.Sprintf("controller self-actions are not configured for this pod: %s unset (broken or outdated pod)", strings.Join(missing, ", "))
 }

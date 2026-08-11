@@ -89,7 +89,8 @@ nav:
           - kc env: reference/cli/kc-env.md
           - kc env describe: reference/cli/kc-env-describe.md
           - kc env rename: reference/cli/kc-env-rename.md
-          - kc env sync: reference/cli/kc-env-sync.md
+          - kc env restart: reference/cli/kc-env-restart.md
+          - kc env stop: reference/cli/kc-env-stop.md
           - kc project: reference/cli/kc-project.md
           - kc project build: reference/cli/kc-project-build.md
           - kc project info: reference/cli/kc-project-info.md

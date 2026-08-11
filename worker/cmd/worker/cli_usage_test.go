@@ -7,10 +7,10 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
-	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // --- slice 081: no `kc` rejection is ever silent ---
@@ -38,7 +38,7 @@ func stubAllSeams(t *testing.T) *int {
 
 	origConnect, origAttach := connectSession, attachSession
 	origCexec := cexecRun
-	origSync, origRename := envSync, envRename
+	origRestart, origStop, origRename := envRestart, envStop, envRename
 	origRun, origList, origInfo := projectRun, projectList, projectInfo
 	origHeadless, origSend := createHeadlessSession, sendSession
 	origInterrupt, origStatus, origEnd := interruptSession, statusSession, endSession
@@ -46,7 +46,7 @@ func stubAllSeams(t *testing.T) *int {
 	t.Cleanup(func() {
 		connectSession, attachSession = origConnect, origAttach
 		cexecRun = origCexec
-		envSync, envRename = origSync, origRename
+		envRestart, envStop, envRename = origRestart, origStop, origRename
 		projectRun, projectList, projectInfo = origRun, origList, origInfo
 		createHeadlessSession, sendSession = origHeadless, origSend
 		interruptSession, statusSession, endSession = origInterrupt, origStatus, origEnd
@@ -58,7 +58,8 @@ func stubAllSeams(t *testing.T) *int {
 	connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { return bump() }
 	attachSession = func(sessioncli.AttachDeps, []string) int { return bump() }
 	cexecRun = func(cexec.Deps, []string) int { return bump() }
-	envSync = func(synccli.Deps, string) int { return bump() }
+	envRestart = func(lifecyclecli.Deps) int { return bump() }
+	envStop = func(lifecyclecli.Deps) int { return bump() }
 	envRename = func(renamecli.Deps, string) int { return bump() }
 	projectRun = func(projectcli.Deps, string, []string, bool) int { return bump() }
 	projectList = func(projectcli.Deps, bool) int { return bump() }
@@ -133,8 +134,10 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 			[]string{"unknown command", "bogus"}, "kc session"},
 
 		// --- env ---
-		{"env sync bogus flag", []string{"env", "sync", "--nope"},
-			[]string{"unknown flag", "--nope"}, "kc env sync"},
+		{"env restart bogus flag", []string{"env", "restart", "--nope"},
+			[]string{"unknown flag", "--nope"}, "kc env restart"},
+		{"env stop stray token", []string{"env", "stop", "now"},
+			[]string{"unknown command", "now"}, "kc env stop"},
 		{"env rename without a name", []string{"env", "rename"},
 			[]string{"accepts 1 arg(s), received 0"}, "kc env rename"},
 
@@ -216,8 +219,8 @@ func TestRootUnknownCommandKeepsPointerShape(t *testing.T) {
 // TestSelfReportedErrorsCarryNoUsageBlock: a command that reports its OWN error and exits its own code
 // through the `exit` seam (then `return nil`) must NOT gain a usage block now that SilenceUsage is
 // gone. `session attach` is the pin here — it deliberately has no Args validator, so Attach owns the
-// positional-count check (its own message, exit 2) and cobra must add nothing. (`env sync --mode
-// bogus` and `create-headless -e <malformed>` carry the same pin inside their own tests.)
+// positional-count check (its own message, exit 2) and cobra must add nothing. (An unrecognised
+// `--output` value and `create-headless -e <malformed>` carry the same pin inside their own tests.)
 func TestSelfReportedErrorsCarryNoUsageBlock(t *testing.T) {
 	orig := attachSession
 	t.Cleanup(func() { attachSession = orig })
@@ -258,7 +261,8 @@ func TestSuccessPathsPrintNothingExtra(t *testing.T) {
 		{[]string{"session", "interrupt", "claude"}, 0},
 		{[]string{"session", "status", "claude", "--output=json"}, 0},
 		{[]string{"session", "end", "claude"}, 0},
-		{[]string{"env", "sync", "--mode", "full-sync"}, 0},
+		{[]string{"env", "restart"}, 0},
+		{[]string{"env", "stop"}, 0},
 		{[]string{"env", "rename", "newname"}, 0},
 		{[]string{"project", "build", "--project", "a,b", "-v"}, 0},
 		{[]string{"project", "list", "--output", "json"}, 0},

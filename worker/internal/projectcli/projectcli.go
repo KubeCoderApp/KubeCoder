@@ -71,7 +71,7 @@ const (
 
 // Exit codes owned by the runner (surfaced verbatim through the cli-layer `exit` seam):
 //   - exitUsage (2): an unknown component named in `--project` — a usage-style error raised before
-//     any statement runs (mirrors `env sync`'s invalid-`--mode` → 2).
+//     any statement runs.
 //   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or the first
 //     non-zero statement (fail-fast, WK-02).
 const (

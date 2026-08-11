@@ -9,18 +9,14 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
-// fakeClient is a scripted controllerclient.Client: it returns a canned RenameResponse and records
-// the env-id + name each Rename received (and whether it was called at all — the precondition test
-// asserts it is NOT dialed). It never returns from Sync (synccli's surface), which is unused here.
+// fakeClient is a scripted controllerclient.RenameClient: it returns a canned RenameResponse and
+// records the env-id + name each Rename received (and whether it was called at all — the
+// precondition test asserts it is NOT dialed).
 type fakeClient struct {
 	resp     controllerclient.RenameResponse
 	calls    int
 	gotEnvId string
 	gotName  string
-}
-
-func (f *fakeClient) Sync(string, string) controllerclient.SyncResponse {
-	panic("renamecli fakeClient.Sync should never be called")
 }
 
 func (f *fakeClient) Rename(envId, name string) controllerclient.RenameResponse {
@@ -65,7 +61,7 @@ type readResult struct {
 	err     error
 }
 
-func deps(c controllerclient.Client, clk *fakeClock, read func(string) (string, bool, error)) (Deps, *bytes.Buffer, *bytes.Buffer) {
+func deps(c controllerclient.RenameClient, clk *fakeClock, read func(string) (string, bool, error)) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	return Deps{
 		EnvId:       "env-abc",

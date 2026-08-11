@@ -96,9 +96,8 @@ func outputCarriers() []outputCarrier {
 
 // TestUnrecognisedOutputValueRejected: `--output=yaml` — the card's reproduction — exits 2 at every
 // carrier with the COMMAND's own one-line message naming the accepted values, and the action seam
-// never runs, so the rejection lands before any controller / daemon / manifest work. It is the
-// `env sync --mode` shape: no cobra `Error:` line and no usage block, because the RunE exits through
-// the seam and returns nil.
+// never runs, so the rejection lands before any controller / daemon / manifest work: no cobra
+// `Error:` line and no usage block, because the RunE exits through the seam and returns nil.
 func TestUnrecognisedOutputValueRejected(t *testing.T) {
 	forms := []struct {
 		name string

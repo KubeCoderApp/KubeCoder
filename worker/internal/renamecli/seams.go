@@ -15,8 +15,7 @@ import (
 // when any of the three is empty, it sets Deps.LoadErr to a clear message and leaves Client nil (the
 // controller is never dialed). On success it builds the real outbound client, the real clock, the
 // real envname.Read seam + cfg.EnvNamePath (the field, defaulted from envname.DefaultPath), and
-// wires os.Stdout/os.Stderr. The int (exit 1) is produced by Rename from a non-empty LoadErr —
-// mirroring synccli.NewDeps, with the propagation-wait seams added.
+// wires os.Stdout/os.Stderr. The int (exit 1) is produced by Rename from a non-empty LoadErr.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
 	if err != nil {

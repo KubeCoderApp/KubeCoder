@@ -4,7 +4,7 @@
 # kc env
 
 ```text
-env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name; `describe` prints a full rundown of this environment.
+env groups per-environment operations. `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.
 
 Usage:
   kc env [flags]
@@ -13,7 +13,8 @@ Usage:
 Available Commands:
   describe    Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, and memory limit; --output=json emits the projected view
   rename      Rename this env's display name via the controller (clears it on a blank name)
-  sync        Reconcile this env to its current manifest via the controller
+  restart     Apply this env's configuration by recreating its pod (refusing, untouched, if it does not compose)
+  stop        Stop this environment (and with it this pod)
 
 Flags:
   -h, --help   help for env
