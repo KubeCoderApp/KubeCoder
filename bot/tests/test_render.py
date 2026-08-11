@@ -2618,8 +2618,7 @@ def test_not_running_detail_omits_restart() -> None:  # TS-01-02 / BT-01
 
 
 def test_restart_confirm_offers_one_confirmation_and_a_way_back() -> None:  # BT-02
-    # ONE dialog with two controls — the three-way "how do you want to sync?" choice is gone with
-    # the modes. Mirrors the stop/kill/delete/reset confirm shape exactly.
+    # ONE dialog with two controls, mirroring the stop/kill/delete/reset confirm shape exactly.
     msg = render.restart_confirm("e-1", "My Env")
     data = _flat_data(msg)
     assert data == [cb(render.CB_RESTART_OK, "e-1"), cb(render.CB_ENV, "e-1")]

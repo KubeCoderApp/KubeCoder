@@ -3162,7 +3162,7 @@ def test_manifest_repos_resolve_independently_and_keep_order() -> None:
 
 def test_extra_repo_omitted_and_explicit_path_parse_equal() -> None:
     # CT-02: an omitted `path` and an explicit one with the same effective value parse to EQUAL
-    # models — which is why dropping a redundant `path` does not churn the restart fingerprint.
+    # models, so a redundant `path` can be dropped from a manifest without changing what it means.
     derived = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib.git"})
     authored = ExtraRepo.model_validate(
         {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}
