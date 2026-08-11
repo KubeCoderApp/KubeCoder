@@ -418,7 +418,7 @@ func TestWithoutABuilderSaysHowToGetOne(t *testing.T) {
 	if got.code != exitSetup {
 		t.Fatalf("exit code = %d, want %d", got.code, exitSetup)
 	}
-	for _, want := range []string{"no image builder", manifestKey, ".kubecoder/config.yaml"} {
+	for _, want := range []string{"no image builder", manifestKey, ".kubecoder/config.yaml", "kc env restart"} {
 		if !strings.Contains(got.client, want) {
 			t.Errorf("the not-enabled message is missing %q: %q", want, got.client)
 		}

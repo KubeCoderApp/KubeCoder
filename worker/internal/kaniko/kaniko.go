@@ -146,7 +146,7 @@ func Run(d Deps, argv []string) int {
 	}
 
 	if d.Socket == "" {
-		fmt.Fprintf(d.Err, "kaniko: this environment has no image builder; add `%s` to .kubecoder/config.yaml and sync the environment\n", manifestKey)
+		fmt.Fprintf(d.Err, "kaniko: this environment has no image builder; add `%s` to .kubecoder/config.yaml, then run `kc env restart`\n", manifestKey)
 		return exitSetup
 	}
 
