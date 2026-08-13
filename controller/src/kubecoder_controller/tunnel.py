@@ -29,7 +29,14 @@ import httpx
 from kubecoder_contracts import EnvStatus, ProblemType, TunnelStatus
 
 from .auth import read_control_token
-from .errors import ProblemException
+from .errors import (
+    ENV_NOT_READY_DETAIL,
+    ENV_NOT_READY_TITLE,
+    ENV_REQUEST_FAILED_DETAIL,
+    ENV_UNREACHABLE_DETAIL,
+    ENV_UNREACHABLE_TITLE,
+    ProblemException,
+)
 from .k8s import K8sClient
 from .live import LiveCache
 from .store import EnvironmentStore
@@ -82,7 +89,12 @@ class TunnelService:
             raise self._worker_origin(env_id, op, exc) from exc
 
     def _resolve(self, env_id: str) -> tuple[str, str]:
-        """(pod IP, control token) for a running env, or a mapped ProblemException."""
+        """(pod IP, control token) for a running env, or a mapped ProblemException.
+
+        The two pre-flight guards refuse in the **same** words. Both fire on an env the store
+        already calls ``running`` — not-running was refused two checks above — so neither is a
+        cause the caller can act on differently, and which one fired is a diagnostic: it goes to
+        the log."""
         env = self._store.get(env_id)
         if env is None:
             raise ProblemException(
@@ -94,13 +106,21 @@ class TunnelService:
             )
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
+            logger.debug("tunnel op refused env=%s: no pod IP yet", env_id)
             raise ProblemException(
-                502, ProblemType.worker_unreachable, "environment pod has no IP yet"
+                502,
+                ProblemType.worker_unreachable,
+                ENV_NOT_READY_TITLE,
+                detail=ENV_NOT_READY_DETAIL,
             )
         token = read_control_token(self._k8s, env_id)
         if token is None:
+            logger.debug("tunnel op refused env=%s: no control token", env_id)
             raise ProblemException(
-                502, ProblemType.worker_unreachable, "control token is unavailable"
+                502,
+                ProblemType.worker_unreachable,
+                ENV_NOT_READY_TITLE,
+                detail=ENV_NOT_READY_DETAIL,
             )
         return pod.pod_ip, token
 
@@ -111,7 +131,12 @@ class TunnelService:
         failed" and names neither, and all three tunnel ops funnel through here, so without these
         two tags the line identifies neither the environment nor what was attempted."""
         logger.warning("worker tunnel %s unreachable env=%s: %s", op, env_id, exc)
-        return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
+        return ProblemException(
+            502,
+            ProblemType.worker_unreachable,
+            ENV_UNREACHABLE_TITLE,
+            detail=ENV_UNREACHABLE_DETAIL,
+        )
 
     @staticmethod
     def _worker_origin(env_id: str, op: str, exc: httpx.HTTPStatusError) -> ProblemException:
@@ -127,7 +152,8 @@ class TunnelService:
 
         The level follows the outcome, as in the other two proxies: the mapped 409 is an ordinary
         result whose curated title says what happened, so it logs at ``debug``; the 500
-        fall-through leaves the operator a bare title, so it logs at ``warning``."""
+        fall-through tells the operator only that the environment failed, never why, so it logs at
+        ``warning``."""
         status = exc.response.status_code
         if status == 409:
             problem = ProblemException(
@@ -136,7 +162,12 @@ class TunnelService:
                 "code-tunnel is not enabled for this environment",
             )
         else:
-            problem = ProblemException(500, ProblemType.internal, "worker tunnel op failed")
+            problem = ProblemException(
+                500,
+                ProblemType.internal,
+                "the code-tunnel request failed inside the environment",
+                detail=ENV_REQUEST_FAILED_DETAIL,
+            )
         log = logger.warning if problem.problem.status == 500 else logger.debug
         log("worker tunnel %s failed env=%s status=%s: %s", op, env_id, status, exc)
         return problem

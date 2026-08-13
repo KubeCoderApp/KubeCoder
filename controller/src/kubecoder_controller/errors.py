@@ -31,6 +31,25 @@ INTERNAL_DETAIL = (
     "the controller log holds the traceback"
 )
 
+# What the three worker-proxy modules (sessions, projects, tunnel) refuse in. Shared rather than
+# triplicated: the guards they sit behind are byte-identical in all three, and copy that drifts
+# apart between them would tell the same person three different things about one environment. The
+# ``type`` slugs and the statuses stay each module's own — only the human half is shared.
+ENV_NOT_READY_TITLE = "the environment is not ready to take requests"
+ENV_NOT_READY_DETAIL = (
+    "the environment may still be coming up; give it a few seconds and try again, and if it "
+    "stays this way stop the environment and start it again"
+)
+ENV_UNREACHABLE_TITLE = "the environment is not responding"
+ENV_UNREACHABLE_DETAIL = (
+    "KubeCoder could not reach the environment to run this request; try again, and if it keeps "
+    "failing stop the environment and start it again"
+)
+ENV_REQUEST_FAILED_DETAIL = (
+    "the environment reported a failure; try again, and if it keeps failing stop the environment "
+    "and start it again — the controller log holds what it reported"
+)
+
 # How much of a failure's own text an operator-facing message carries. The cause is embedded
 # *ahead of* the instruction that follows it ("Start it once the cause is cleared"), so no
 # exception may push that instruction out of view: long enough for a sentence, short enough to stay

@@ -10,7 +10,14 @@ import pytest
 
 from kubecoder_contracts import ProjectCommandResult, ProjectListResponse, ProjectView
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.errors import (
+    ENV_NOT_READY_DETAIL,
+    ENV_NOT_READY_TITLE,
+    ENV_REQUEST_FAILED_DETAIL,
+    ENV_UNREACHABLE_DETAIL,
+    ENV_UNREACHABLE_TITLE,
+    ProblemException,
+)
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -175,12 +182,25 @@ def test_projects_409_when_not_running(
 
 
 def test_projects_502_when_no_pod_ip(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """The pre-flight guard refuses in the shared not-ready copy — the internal wait state it
+    fired on is a diagnostic and goes to the log instead."""
     svc = _service(config, settings, metadata_store, FakeWorker(), pod_ip=None)
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
-    assert exc.value.problem.status == 502
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.title == ENV_NOT_READY_TITLE
+    assert problem.detail == ENV_NOT_READY_DETAIL
+    assert "no pod IP yet" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_projects_502_when_worker_unreachable(
@@ -235,7 +255,8 @@ def test_worker_500_problem_carries_no_raw_exception_text(
     problem = exc.value.problem
     assert problem.status == 500
     assert problem.type == "internal"
-    assert problem.detail is None
+    assert problem.title == "the project command failed inside the environment"
+    assert problem.detail == ENV_REQUEST_FAILED_DETAIL  # curated prose, not the worker's text
     body = problem.model_dump_json()
     assert "http://" not in body
     assert "developer.mozilla.org" not in body
@@ -260,7 +281,8 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     problem = exc.value.problem
     assert problem.status == 502
     assert problem.type == "worker-unreachable"
-    assert problem.detail is None
+    assert problem.title == ENV_UNREACHABLE_TITLE
+    assert problem.detail == ENV_UNREACHABLE_DETAIL
     assert "connection refused" in caplog.text
     assert f"env={ENV_ID}" in caplog.text
 
@@ -288,18 +310,31 @@ def test_curated_worker_404_logs_below_warning(
 
 
 def test_projects_502_when_control_token_absent(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A running env whose control Secret carries no token: 502 ``worker-unreachable``, and the
-    worker is never dialled (there is no token to present)."""
+    worker is never dialled (there is no token to present).
+
+    Its copy is the *same* as the no-pod-IP guard's — both mean an env that cannot take the
+    request yet, and the operator's route out of either is identical — so only the log tells
+    them apart."""
     worker = FakeWorker()
     svc = _service(config, settings, metadata_store, worker, with_secret=False)
 
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
 
-    assert exc.value.problem.status == 502
-    assert exc.value.problem.type == "worker-unreachable"
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.type == "worker-unreachable"
+    assert problem.title == ENV_NOT_READY_TITLE
+    assert problem.detail == ENV_NOT_READY_DETAIL
+    assert "no control token" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
     assert worker.calls == []
 
 

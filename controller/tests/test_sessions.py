@@ -22,7 +22,14 @@ from kubecoder_contracts import (
     StatusSnapshot,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.errors import (
+    ENV_NOT_READY_DETAIL,
+    ENV_NOT_READY_TITLE,
+    ENV_REQUEST_FAILED_DETAIL,
+    ENV_UNREACHABLE_DETAIL,
+    ENV_UNREACHABLE_TITLE,
+    ProblemException,
+)
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -283,12 +290,25 @@ def test_sessions_409_when_not_running(
 
 
 def test_sessions_502_when_no_pod_ip(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """The pre-flight guard refuses in the shared not-ready copy — the internal wait state it
+    fired on is a diagnostic and goes to the log instead."""
     svc = _service(config, settings, metadata_store, FakeWorker(), pod_ip=None)
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
-    assert exc.value.problem.status == 502
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.title == ENV_NOT_READY_TITLE
+    assert problem.detail == ENV_NOT_READY_DETAIL
+    assert "no pod IP yet" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_sessions_502_when_worker_unreachable(
@@ -680,8 +700,8 @@ def test_worker_500_problem_carries_no_raw_exception_text(
     problem = exc.value.problem
     assert problem.status == 500  # unchanged — the bot branches on type, not on detail
     assert problem.type == "internal"
-    assert problem.title == "worker session op failed"
-    assert problem.detail is None
+    assert problem.title == "the session request failed inside the environment"
+    assert problem.detail == ENV_REQUEST_FAILED_DETAIL  # curated prose, not the worker's text
     body = problem.model_dump_json()
     assert "http://" not in body
     assert "developer.mozilla.org" not in body
@@ -714,10 +734,29 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     problem = exc.value.problem
     assert problem.status == 502
     assert problem.type == "worker-unreachable"
-    assert problem.title == "worker is unreachable"
-    assert problem.detail is None
+    assert problem.title == ENV_UNREACHABLE_TITLE
+    assert problem.detail == ENV_UNREACHABLE_DETAIL
     assert "connection refused" in caplog.text  # the FakeWorker's raw transport message
     assert f"env={ENV_ID}" in caplog.text
+
+
+def test_worker_proxy_copy_names_no_daemon_and_says_what_to_do() -> None:
+    """The copy all three worker proxies share (sessions, projects, tunnel), pinned once.
+
+    "worker" is the daemon's name and "pod" is how it is deployed; neither is a noun the person
+    driving the environment has any use for. And a refusal that names no next step leaves them
+    nothing to do — which is the defect this copy exists to remove."""
+    for text in (
+        ENV_NOT_READY_TITLE,
+        ENV_NOT_READY_DETAIL,
+        ENV_UNREACHABLE_TITLE,
+        ENV_UNREACHABLE_DETAIL,
+        ENV_REQUEST_FAILED_DETAIL,
+    ):
+        assert "worker" not in text
+        assert "pod" not in text
+    for detail in (ENV_NOT_READY_DETAIL, ENV_UNREACHABLE_DETAIL, ENV_REQUEST_FAILED_DETAIL):
+        assert "try again" in detail
 
 
 def test_worker_404_keeps_its_curated_copy(
@@ -779,8 +818,10 @@ def test_response_stream_failure_logs_the_worker_problem_body(
             asyncio.run(svc.response(ENV_ID, "claude", None, None))
 
     assert exc.value.problem.status == 500
-    assert exc.value.problem.detail is None  # nothing leaked to the operator...
-    assert "claude binary missing" in caplog.text  # ...and the cause is in the log
+    # Curated prose, and the worker's own words are not in it...
+    assert exc.value.problem.detail == ENV_REQUEST_FAILED_DETAIL
+    assert "claude binary missing" not in exc.value.problem.model_dump_json()
+    assert "claude binary missing" in caplog.text  # ...they are in the log
     assert f"env={ENV_ID}" in caplog.text
 
 
@@ -788,18 +829,31 @@ def test_response_stream_failure_logs_the_worker_problem_body(
 
 
 def test_sessions_502_when_control_token_absent(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A running env whose control Secret carries no token: 502 ``worker-unreachable``, and the
-    worker is never dialled (there is no token to present)."""
+    worker is never dialled (there is no token to present).
+
+    Its copy is the *same* as the no-pod-IP guard's — both mean an env that cannot take the
+    request yet, and the operator's route out of either is identical — so only the log tells
+    them apart."""
     worker = FakeWorker()
     svc = _service(config, settings, metadata_store, worker, with_secret=False)
 
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
 
-    assert exc.value.problem.status == 502
-    assert exc.value.problem.type == "worker-unreachable"
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.type == "worker-unreachable"
+    assert problem.title == ENV_NOT_READY_TITLE
+    assert problem.detail == ENV_NOT_READY_DETAIL
+    assert "no control token" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
     assert worker.calls == []
 
 

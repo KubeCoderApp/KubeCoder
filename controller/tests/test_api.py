@@ -1265,7 +1265,7 @@ def test_tunnel_open_404_when_worker_unreachable_502(
     # TS-01-05: an unreachable worker → 502 from the service → collapsed to a bare 404.
     client, context = _tunnel_ctx(config, settings, metadata_store)
     context.tunnel_service.status = _stub_status(
-        ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
+        ProblemException(502, ProblemType.worker_unreachable, "the environment is not responding")
     )
     _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
 

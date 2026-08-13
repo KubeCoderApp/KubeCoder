@@ -289,7 +289,9 @@ def test_clear_failure_is_logged_and_dropped_without_crash() -> None:
         )
         emit = RecordingEmit()
         clear = RecordingClear(
-            exc=ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
+            exc=ProblemException(
+                502, ProblemType.worker_unreachable, "the environment is not responding"
+            )
         )
         sub, _emit, _clear, _refresh, _evict = _subscriber(stream, emit=emit, clear=clear)
         task = asyncio.create_task(sub.run())
