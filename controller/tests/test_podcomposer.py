@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kubecoder_contracts import EnvIssue, IssueSeverity, Manifest, is_platform_env_name
+from kubecoder_contracts import Manifest, is_platform_env_name
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.constants import (
@@ -42,9 +42,10 @@ from kubecoder_controller.podcomposer import (
     WORKER_VOLUME_NAME,
     CatalogUnavailable,
     PodComposer,
-    degrade_catalog_names,
     persistent_overlay_dirs,
+    recovery_manifest,
     short_tunnel_name,
+    validate_catalog_names,
     validate_home_overlays,
     validate_primary_repo_path,
     validate_shared_repos,
@@ -2175,11 +2176,6 @@ def test_activation_map_is_empty_object_when_no_tool_sidecar_is_composed() -> No
     }
     # a no-tools manifest → the key is ALWAYS present and equals {}
     assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
-    # ...and so does a manifest whose every entry is a selector dropped for naming no catalog
-    # toolchain (slice 099): the map is keyed by the container names cexec targets, and a dropped
-    # toolchain has none. "Only when no tools are DECLARED" stopped being the condition here.
-    dropped = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
-    assert dropped.config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
 
 
 def test_activation_map_run_properties_reach_channel() -> None:
@@ -2482,171 +2478,31 @@ def test_toolchain_exposed_port_collision_rejected() -> None:
     assert "esp-idf-8080" in str(exc.value)
 
 
-def test_unknown_toolchain_use_composes_as_if_it_had_never_been_selected() -> None:
-    # TS-POD-07 (CT-14), inverted by slice 099 (qa_log A9). THE ORACLE TEST for the drop, and the
-    # standard build-toolchains.md already sets for an unselected toolchain: "a deployment/manifest
-    # that does not select it is byte-for-byte unaffected". A dropped one must reduce to exactly
-    # that — so the assertion is the whole ComposedEnv, not a list of artifacts someone has to keep
-    # complete. A toolchain contributes artifacts across seven call sites; any per-artifact test is
-    # a checklist that silently stops covering the next one added.
-    #
-    # The surviving selector is loaded with every knob a toolchain has — instructions, an
-    # activation wrapper, a /dev/shm size, home overlays and an exposed port — so it contributes at
-    # every one of the seven sites and the comparison has the most to catch. The ghost is
-    # declared BETWEEN two surviving entries, which is what makes this an ordering assertion too —
-    # a drop that left a gap, or shifted the init containers, would not compare equal.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    esp = config_dict["toolchains"]["esp-idf"]
-    esp["instructions"] = "idf.py is on PATH"
-    esp["activationWrapper"] = ["/opt/esp/export.sh"]
-    esp["shmSize"] = "512Mi"
-    esp["skipParityChecks"] = True
-    rich = {"use": "esp-idf", "expose": [8080]}
-    clean = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [rich, _TOOL_RENAMED]}, config_dict=config_dict
-    )
-    degraded = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [rich, {"use": "ghost"}, _TOOL_RENAMED]},
-        config_dict=config_dict,
-    )
-
-    assert dataclasses.replace(degraded, issues=clean.issues) == clean
-    (issue,) = _warnings(degraded)
-    assert "ghost" in _issue_text(issue)
+def test_unknown_toolchain_use_refuses_the_environment() -> None:
+    # TS-POD-07 (CT-14), and slice 153's inversion of slice 099's A9 drop: a selector naming no
+    # catalog toolchain refuses the transition instead of being composed around. The ghost is
+    # declared BETWEEN two resolvable entries, so a walk that only looked at the first or the last
+    # would still pass while missing it.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {
+                **SAMPLE_MANIFEST,
+                "tools": [{"use": "esp-idf", "expose": [8080]}, {"use": "ghost"}, _TOOL_RENAMED],
+            }
+        )
+    assert "ghost" in str(exc.value)
+    # ...and the entries that DO resolve are not implicated by the message.
+    assert "esp-idf" not in str(exc.value)
 
 
-def test_dropped_toolchain_leaves_nothing_at_any_of_the_seven_sites() -> None:
-    # The oracle above proves the composition is unaffected; this one localises a failure to a site,
-    # which the oracle cannot. Every artifact class a toolchain contributes is asserted absent for
-    # the dropped selector and PRESENT for the surviving one, so a half-drop cannot pass by
-    # emitting nothing at all.
-    #
-    # Four of these sites index the resolved {use: ToolchainConfig} map from a loop over the tools
-    # entries — instruction sections, Service ports, the sidecar emission, and the parity/activation
-    # fold. If the drop reached the map but not the loop, each is a raw KeyError — an
-    # unhandled 500 rather than problem+json. Asserting only one of the four would
-    # pass on a partial lockstep fix.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["toolchains"]["esp-idf"]["instructions"] = "idf.py is on PATH"
-    composed = _compose_manifest(
-        {
-            **SAMPLE_MANIFEST,
-            "tools": [{"use": "esp-idf", "expose": [8080]}, {"use": "ghost", "expose": [9999]}],
-        },
-        config_dict=config_dict,
-    )
-
-    env_json = json.loads(composed.config_map["data"]["env.json"])
-    assert [s["name"] for s in env_json["instructionSections"]] == ["esp-idf"]  # site 3
-    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
-    assert "esp-idf-8080" in port_names and "ghost-9999" not in port_names  # site 4
-    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
-    assert "esp-idf" in init_names and "ghost" not in init_names  # site 5
-    volume_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
-    assert "home-espressif" in volume_names  # sites 1 + 6: the survivor's overlay
-    assert not any("ghost" in name for name in volume_names)
-    assert set(_activation_map(composed)) == {"esp-idf"}  # site 7
-    annotation = composed.pod["metadata"]["annotations"][TOOL_SIDECARS_ANNOTATION]
-    assert set(annotation.split(",")) == {"esp-idf"}  # the annotation walk
-
-    (issue,) = _warnings(composed)
-    assert "ghost" in _issue_text(issue)
-
-
-@pytest.mark.parametrize("inline_tools", [0, 1, 2])
-def test_one_entry_per_dropped_selector_whatever_the_sidecar_count(inline_tools: int) -> None:
-    # CT-30, the multiplicity guard, and the reason this degrade could not simply reuse the shape of
-    # the other three. They are each decided ONCE inside compose(); the toolchain's chokepoint is
-    # reached ten or more times per composition, and the count RISES with the manifest's sidecar
-    # count (persistent_overlay_dirs re-enters it once per tool sidecar via the parity mounts). A
-    # warning filed at the chokepoint would therefore be filed ten or more times, a number no fixed
-    # assertion can pin — which is why the requirement is count-INDEPENDENT and this test is
-    # parametrized over sidecar count rather than written against one fixture.
-    tools = [{"use": "ghost"}] + [
-        {**_TOOL, "name": f"inline-{i}"} for i in range(inline_tools)
-    ]
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": tools})
-
-    assert len(_warnings(composed)) == 1
-
-
-def test_a_manifest_of_only_dropped_selectors_composes_like_no_tools_block() -> None:
-    # The edge where the annotation walk and its EMIT GATE have to agree. The gate used to read the
-    # raw manifest.tools, so a manifest whose only entry is a dropped selector would emit a
-    # tool-sidecars annotation carrying one dangling name — a pod claiming a sidecar it does not
-    # have, against D6's self-identification contract. Both halves now read the composed list.
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
-    baseline = _compose()  # SAMPLE_MANIFEST declares no tools at all
-
-    assert TOOL_SIDECARS_ANNOTATION not in composed.pod["metadata"]["annotations"]
-    assert _activation_map(composed) == {}
-    assert dataclasses.replace(composed, issues=baseline.issues) == baseline
-
-
-def test_dropped_toolchain_named_like_a_reserved_container_does_not_fail_the_env() -> None:
-    # The policy fork A9 resolves: "dropped" means it disappears, so a dropped toolchain contributes
-    # no reserved-name candidate either. The reserved-name CHECK walks every effective tool name, so
-    # a selector named like a controller-emitted container would otherwise still fail an environment
-    # it is no longer part of — the toolchain would be both absent and fatal at once.
-    #
-    # 'home-seed' is NOT in this catalog, so the selector is dropped rather than resolved; the
-    # sibling test_toolchain_reserved_name_collision_rejected adds it to the catalog and still
-    # rejects, which is what keeps the guard itself pinned.
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]})
-
-    init_names = [c["name"] for c in composed.pod["spec"]["initContainers"]]
-    assert init_names.count("home-seed") == 1  # the controller's own init, and only it
-    assert len(_warnings(composed)) == 1
-
-
-def test_dropping_the_only_port_source_yields_a_port_less_env() -> None:
-    # The knock-on: _service returns None when no ports remain, so an env whose only exposed port
-    # came from a dropped toolchain legitimately composes with NO Service. Correct, not a fault —
-    # pinned because `composed.service is None` reads like a bug to a later reader.
-    composed = _compose_manifest(
-        {
-            **SAMPLE_MANIFEST,
-            "tools": [{"use": "ghost", "expose": [9999]}],
-            "ports": [],
-            "services": [],
-        }
-    )
-
-    assert composed.service is None
-    assert len(_warnings(composed)) == 1
-
-
-@pytest.mark.parametrize(
-    ("manifest_extra", "toolchain_extra"),
-    [
-        # the port-name collision (test_toolchain_exposed_port_collision_rejected's premise)
-        ({"ports": [{"name": "esp-idf-8080", "port": 5000, "type": "http"}]}, {}),
-        # the manifest-vs-toolchain derived overlay-name collision
-        ({"homeOverlays": ["gradle"]}, {"homeOverlays": [".gradle"]}),
-        # the DNS-1123-unsafe toolchain overlay
-        ({}, {"homeOverlays": [".Foo"]}),
-    ],
-)
-def test_a_dropped_toolchain_no_longer_reaches_the_rejections_it_used_to(
-    manifest_extra: dict, toolchain_extra: dict
-) -> None:
-    # Three rejections are DELIBERATELY LOST by A9, recorded here so a reviewer can tell a ruled
-    # consequence from a regression. Each case is the exact manifest+catalog pair that still refuses
-    # while the toolchain resolves (the three sibling tests above assert that) — with the catalog
-    # entry removed, and nothing else changed. A toolchain the pod never receives contributes no
-    # overlay name to collide, no unsafe name to reject, and no port to collide, so all three
-    # refusals lose their subject rather than being suppressed.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["toolchains"]["esp-idf"].update(toolchain_extra)
-    manifest_dict = {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf", "expose": [8080]}]}
-    manifest_dict.update(manifest_extra)
+def test_a_toolchain_named_like_a_reserved_container_refuses_whether_or_not_it_resolves() -> None:
+    # The fork slice 099's A9 opened and 153 closes: a dangling selector used to lose its
+    # reserved-name collision along with everything else it contributed (it was "both absent and
+    # fatal at once"), so which refusal fired depended on whether the catalog happened to hold the
+    # entry. Both spellings now refuse — the sibling below with the catalog entry present, this one
+    # without it — so the outcome no longer turns on catalog membership.
     with pytest.raises(ManifestInvalid):
-        _compose_manifest(manifest_dict, config_dict=config_dict)  # ...while it resolves
-
-    del config_dict["toolchains"]["esp-idf"]
-    composed = _compose_manifest(manifest_dict, config_dict=config_dict)
-
-    assert len(_warnings(composed)) == 1
+        _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]})
 
 
 def test_toolchain_reserved_name_collision_rejected() -> None:
@@ -4016,254 +3872,159 @@ def test_compose_never_mutates_the_config() -> None:
         assert _requests(_sidecar(second, name)) == {"memory": "0"}, name
 
 
-# --- the catalog-backed manifest names DEGRADE (slice 099: profile / services / secrets) -------
-#     Every one of these asserted a REJECTION until slice 099. The environment now starts, the
-#     unknown name is dropped or substituted, and what was decided is carried out of compose on
-#     ComposedEnv.issues as a `warning`. A bare "it composed" assertion is not enough for any of
-#     them: the point is that the operator is TOLD what went missing.
+# --- every catalog-backed manifest name REFUSES (slice 153: one validator, five names) ---------
+#     Slice 099 made these five drop or substitute and start the environment anyway; slice 153
+#     rips that whole family out. A dangling name now refuses the transition — a 422 on a running
+#     env's restart, recovery mode on every cold path — and the seams read `str(exc)` as the text
+#     the operator is shown, so each test asserts WHAT the refusal names, not merely that it fired.
 
 
-def _warnings(composed) -> list[EnvIssue]:
-    """The degrade entries composition recorded, asserted to be warnings — never errors. `error`
-    means the environment could not start (D165), and none of these stops it starting."""
-    assert all(issue.severity is IssueSeverity.warning for issue in composed.issues)
-    return composed.issues
-
-
-def _issue_text(issue: EnvIssue) -> str:
-    return f"{issue.title} {issue.detail or ''}"
-
-
-def test_unknown_profile_composes_on_the_default_with_a_warning() -> None:
-    # TS-CAT-01, inverted by slice 099 (qa_log A3/Q8): a manifest naming a profile absent from
-    # config.profiles no longer refuses — it composes on the CONFIGURED DEFAULT and says so. The
-    # substitution is the whole point, so assert the composed container is the default profile's,
-    # not merely that compose() returned.
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "profile": "ghost"})
-
-    assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
-    (issue,) = _warnings(composed)
-    text = _issue_text(issue)
-    assert "ghost" in text  # what was asked for
-    assert "claude-dev" in text  # ...and what was composed instead
-    assert issue.time is not None  # a recorded decision, not a per-read re-derivation
+def test_unknown_profile_refuses() -> None:
+    # TS-CAT-01, restored by slice 153: a manifest naming a profile absent from config.profiles
+    # refuses instead of composing on the configured default. The substitution is gone from the
+    # compose half entirely, so the pod that was silently built on the wrong profile is never built.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "profile": "ghost"})
+    assert "ghost" in str(exc.value)
 
 
 @pytest.mark.parametrize("entry", ["ghost", {"use": "ghost", "expose": [9000]}])
-def test_unknown_service_is_dropped_from_every_composition_site(entry) -> None:
-    # TS-CAT-02, inverted. A services entry naming a service absent from config.services — in
-    # EITHER authoring form — is DROPPED, and the drop must reach every site that dereferences the
-    # catalog, not just the sidecar. A half-drop is the failure mode: the ConfigMap and Service
-    # builders read config.services[...] as kwargs that evaluate BEFORE _pod's, so a filter applied
-    # any later is still a raw KeyError (an unhandled 500 on the restart seam).
-    # postgres is given an `instructions` blurb so site 1 has something POSITIVE to assert: the
-    # known service contributes a section and the dropped one contributes none. Without it the
-    # sample catalog produces no sections at all and the assertion would pass vacuously.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["services"]["postgres"]["instructions"] = "psql is on :5432"
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "services": [entry, "postgres"]}, config_dict=config_dict
-    )
-
-    env_json = json.loads(composed.config_map["data"]["env.json"])
-    assert [s["name"] for s in env_json["instructionSections"]] == ["postgres"]  # site 1
-    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
-    assert not any(name.startswith("ghost") for name in port_names)  # site 2
-    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
-    assert "ghost" not in init_names  # sites 3 + 5 (the init list head IS the service sidecar)
-    assert "postgres" in init_names  # ...and the known service survived
-    volume_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
-    assert "svc-ghost" not in volume_names  # site 4
-    assert "svc-postgres" in volume_names
-
-    (issue,) = _warnings(composed)
-    assert "ghost" in _issue_text(issue)
+def test_unknown_service_refuses_in_either_authoring_form(entry) -> None:
+    # TS-CAT-02, restored. A `services` entry naming no catalog service refuses in EITHER authoring
+    # form — the bare name and the {use, expose} selector unwrap through the same walk, so a
+    # validator that read only `manifest.services` as strings would pass the first and miss the
+    # second.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "services": [entry, "postgres"]})
+    assert "ghost" in str(exc.value)
+    assert "postgres" not in str(exc.value)  # the resolvable sibling is not implicated
 
 
-def test_service_named_against_empty_catalog_is_dropped_with_a_warning() -> None:
-    # TS-CAT-03, inverted: `services` defaults to {} in the config — naming any service against an
-    # EMPTY catalog drops it and warns, rather than refusing or crashing.
+def test_service_named_against_an_empty_catalog_refuses() -> None:
+    # TS-CAT-03: `services` defaults to {} in the config — naming any service against an EMPTY
+    # catalog refuses rather than crashing on a dereference.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["services"] = {}
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "services": ["postgres"]}, config_dict=config_dict
-    )
-
-    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
-    assert "postgres" not in init_names
-    (issue,) = _warnings(composed)
-    assert "postgres" in _issue_text(issue)
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "services": ["postgres"]}, config_dict=config_dict)
+    assert "postgres" in str(exc.value)
 
 
-def test_service_whose_declared_secret_is_missing_is_dropped_whole() -> None:
-    # Slice 135, and the ruling behind it: a service is dropped ENTIRELY when the live catalog lacks
-    # a key its catalog entry declares — not merely stripped of the env var, which would leave a
-    # sidecar that starts and then fails every request. So assert the same sites the unknown-name
-    # drop asserts (sidecar, data volume, exposed port), and that the environment still composes.
-    # An unseeded key, which is the expected landing state for a chart entry whose catalog property
-    # OpenBao does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
-    # SAMPLE_CATALOG_KEYS member is a REQUIRED_CATALOG_KEYS entry, whose absence is fatal.)
-    composed = _compose_secret_service(
-        secrets={"SOPS_AGE_KEY": "unseeded-catalog-key"},
-        services=[{"use": "gitproxy", "expose": [6061]}, "postgres"],
-    )
-
-    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
-    assert "gitproxy" not in init_names
-    assert "postgres" in init_names  # the sibling service is untouched
-    assert "svc-gitproxy" not in {v["name"] for v in composed.pod["spec"]["volumes"]}
-    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
-    assert not any(name.startswith("gitproxy") for name in port_names)
-
-    (issue,) = _warnings(composed)
-    text = _issue_text(issue)
-    assert "gitproxy" in text  # the service that went missing
-    assert "unseeded-catalog-key" in text  # ...and the catalog key it wanted
-    # The manifest is blameless here — the fault is the catalog's — so the remedy points at ESO and
-    # the catalog Secret, not at .kubecoder/config.yaml.
-    assert "ESO" in text and CATALOG_SECRET_NAME in text
-    assert ".kubecoder/config.yaml" not in text
+def test_a_service_whose_catalog_entry_declares_a_missing_key_refuses() -> None:
+    # The half of R1 the manifest cannot see: the CATALOG entry — not the operator's file — declares
+    # a key the live catalog does not hold. Slice 135 dropped the service whole for it; 153 refuses,
+    # because a sidecar started without one of its declared secrets is healthy-looking and broken on
+    # every request, and an env missing a service it asked for is not a normal-mode env.
+    # An unseeded key is the expected landing state for a chart entry whose catalog property OpenBao
+    # does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
+    # SAMPLE_CATALOG_KEYS member is a REQUIRED_CATALOG_KEYS entry, whose absence is fatal instead.)
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_secret_service(
+            secrets={"SOPS_AGE_KEY": "unseeded-catalog-key"},
+            services=[{"use": "gitproxy", "expose": [6061]}, "postgres"],
+        )
+    message = str(exc.value)
+    assert "gitproxy" in message  # the service that cannot be composed
+    assert "unseeded-catalog-key" in message  # ...and the catalog key it wanted
+    _assert_bare_fact(message)
 
 
-def test_dropping_the_only_exposed_service_yields_a_port_less_env() -> None:
-    # The edge the drop creates: _service returns None when no ports remain, so an env whose only
-    # exposed service is unknown legitimately composes with NO Service at all. Correct, not a fault
-    # — and worth pinning, because "composed.service is None" looks like a bug to a later reader.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "services": [{"use": "ghost", "expose": [9000]}], "ports": []}
-    )
-
-    assert composed.service is None
-    assert len(_warnings(composed)) == 1
-
-
-def test_unknown_secret_value_omits_the_env_var_and_asks_about_eso() -> None:
-    # TS-CAT-04, inverted, and the case the whole slice started from (card #252). It is the secrets
-    # VALUES (the catalog keys) that are checked, not the env var names. An unknown value means the
-    # env var is simply NOT INJECTED — so the blind secretKeyRef that would wedge the pod in
-    # CreateContainerConfigError/Pending is never emitted, exactly as the old refusal ensured — and
-    # the environment starts anyway. The other secrets are unaffected.
-    composed = _compose_manifest(
-        {
-            **SAMPLE_MANIFEST,
-            "secrets": {"OPENAI_API_KEY": "openai-api-key", "GHOST": "ghost-key"},
-        }
-    )
-
-    dev_env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
-    assert "GHOST" not in dev_env
-    assert dev_env["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"] == {
-        "name": CATALOG_SECRET_NAME,
-        "key": "openai-api-key",
-    }
-
-    (issue,) = _warnings(composed)
-    text = _issue_text(issue)
-    assert "GHOST" in text  # the env var that went missing
-    assert "ghost-key" in text  # ...and the catalog key it wanted
-    # CT-21 / qa_log A1: the operator's expected cause is a key just added to OpenBao and to a
-    # manifest but not yet materialised, so the wording must send them to look at ESO.
-    assert "ESO" in text
-    assert CATALOG_SECRET_NAME in text
-
-
-def test_each_unknown_name_files_its_own_entry() -> None:
-    # TS-CAT-05, inverted. The old guard aggregated all three into ONE "; "-joined message because
-    # it had one exception to raise. A list has no such constraint, and one entry per problem is
-    # what lets the operator fix them independently.
-    composed = _compose_manifest(
-        {
-            **SAMPLE_MANIFEST,
-            "profile": "ghost-profile",
-            "services": ["ghost-service"],
-            "secrets": {"OPENAI_API_KEY": "ghost-key"},
-        }
-    )
-
-    issues = _warnings(composed)
-    assert len(issues) == 3
-    texts = [_issue_text(issue) for issue in issues]
-    assert sum("ghost-profile" in t for t in texts) == 1
-    assert sum("ghost-service" in t for t in texts) == 1
-    assert sum("ghost-key" in t for t in texts) == 1
-
-
-def test_a_degraded_name_does_not_mask_a_fatal_manifest_fault() -> None:
-    # Re-pointed by task 03a. It was written against the unknown toolchain `use` as its fatal half,
-    # which A9 has now made a degrade too — so the fatal is taken from a guard that still refuses:
-    # a homeOverlays entry deriving an invalid DNS-1123 volume name.
-    #
-    # The claim is unchanged and is the one worth keeping: degrading one kind does not swallow a
-    # fault on another. The profile is substituted, composition proceeds all the way into _pod, and
-    # the unrealizable overlay raises there — and the fault the operator is told about is the one
-    # that actually stopped the environment, not the one that was quietly worked around.
+def test_unknown_secret_value_refuses_naming_the_env_var_and_the_key() -> None:
+    # TS-CAT-04, restored, and the case slice 099 started from (card #252). It is the secrets
+    # VALUES (the catalog keys) that are checked, never the env var names — so the message names
+    # BOTH: the env var locates the line in .kubecoder/config.yaml, the key says what is absent.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest(
-            {**SAMPLE_MANIFEST, "profile": "ghost-profile", "homeOverlays": [".Foo"]}
+            {
+                **SAMPLE_MANIFEST,
+                "secrets": {"OPENAI_API_KEY": "openai-api-key", "GHOST": "ghost-key"},
+            }
         )
-    assert "home-Foo" in str(exc.value)
-    assert "ghost-profile" not in str(exc.value)
+    message = str(exc.value)
+    assert "GHOST" in message  # the env var that cannot be injected
+    assert "ghost-key" in message  # ...and the catalog key it wanted
+    assert "openai-api-key" not in message  # the sibling that resolves is not implicated
+    _assert_bare_fact(message)
 
 
-def test_all_four_catalog_backed_names_file_their_own_entry() -> None:
-    # The cross-path case, and what proves the two code paths file onto ONE list consistently. The
-    # toolchain runs on its own path — decided in _catalog_tools, ten-plus times per composition —
-    # while the other three are decided once inside degrade_catalog_names' manifest rewrite. A
-    # manifest that mistypes all four still yields exactly four independently fixable entries, and
-    # the environment composes.
-    composed = _compose_manifest(
-        {
-            **SAMPLE_MANIFEST,
-            "profile": "ghost-profile",
-            "services": ["ghost-service"],
-            "secrets": {"OPENAI_API_KEY": "ghost-key"},
-            "tools": [{"use": "ghost-toolchain"}],
-        }
-    )
+def _assert_bare_fact(message: str) -> None:
+    """The refusal states the bare fact (slice 153 ruling): the catalog holds no such key, named.
 
-    texts = [_issue_text(issue) for issue in _warnings(composed)]
-    assert len(texts) == 4
-    for needle in ("ghost-profile", "ghost-service", "ghost-key", "ghost-toolchain"):
-        assert sum(needle in t for t in texts) == 1
+    NEGATIVE by construction, because that is the half a positive check cannot see. No ESO
+    vocabulary and no hourly-refresh or force-a-sync hint: the add race is not special-cased (R5),
+    and a message teaching the dev to wait for it would be that carve-out in prose.
+    `CatalogUnavailable` keeps its own "Has ESO synced the catalog?" — that is the 503 path, where
+    ESO genuinely is the diagnosis.
+    """
+    assert "ESO" not in message
+    assert "sync" not in message.lower()
+    assert "refresh" not in message.lower()
+
+
+def test_one_refusal_names_every_miss() -> None:
+    # TS-CAT-05, restored with the bar raised: the old family filed one warning per name, and the
+    # replacement must not collapse into a fix-one-restart-repeat loop. All five names at once —
+    # including the catalog service whose own entry declares an absent key — yield ONE refusal
+    # naming all five, so the dev fixes them in a single edit.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    block = copy.deepcopy(SECRET_SERVICE_BLOCK)
+    block["secrets"] = {"SOPS_AGE_KEY": "unseeded-catalog-key"}
+    config_dict["services"]["gitproxy"] = block
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {
+                **SAMPLE_MANIFEST,
+                "profile": "ghost-profile",
+                "services": ["ghost-service", "gitproxy"],
+                "secrets": {"OPENAI_API_KEY": "ghost-key"},
+                "tools": [{"use": "ghost-toolchain"}],
+            },
+            config_dict=config_dict,
+        )
+    message = str(exc.value)
+    for needle in (
+        "ghost-profile",
+        "ghost-service",
+        "unseeded-catalog-key",
+        "ghost-toolchain",
+        "ghost-key",
+    ):
+        assert needle in message, needle
 
 
 def test_manifest_without_profile_composes_on_the_default() -> None:
     # TS-CAT-06: `profile` is OPTIONAL — an absent one resolves to config.default_profile (whose
-    # own catalog membership is checked at config load). NOT a degrade: this is the fleet-wide
-    # regression slice 099 could introduce, since most environments never name a profile at all.
+    # own catalog membership is checked at config load). NOT a refusal: this is the fleet-wide
+    # regression the validator could introduce, since most environments never name a profile at all.
     manifest_dict = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "profile"}
     composed = _compose_manifest(manifest_dict)
     assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
-    assert composed.issues == []  # asking for the default is not a mistake to warn about
 
 
 def test_empty_profile_composes_on_the_default() -> None:
     # TS-CAT-06: an EMPTY profile is falsy, and ControllerConfig.profile resolves `name or
-    # default_profile` — so it means the default, exactly as an absent key does. The degrade check
-    # gates on the same falsiness, which is why `profile: ""` is a fallback and not a substitution.
+    # default_profile` — so it means the default, exactly as an absent key does. The validator gates
+    # on the same falsiness, which is why `profile: ""` is a fallback and not a refusal.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "profile": ""})
     assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
-    assert composed.issues == []
 
 
 def test_empty_services_and_secrets_compose() -> None:
     # TS-CAT-06: empty `services` / `secrets` blocks are valid — no service sidecar, no catalog env
-    # ref, nothing dropped and so nothing to warn about.
+    # ref, and nothing to resolve, so nothing to refuse.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "services": [], "secrets": {}})
     init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
     assert "postgres" not in init_names and "minio" not in init_names
     dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
     assert "OPENAI_API_KEY" not in dev_env
-    assert composed.issues == []
 
 
-def test_degrade_catalog_names_is_pure() -> None:
-    # TS-CAT-07: the degrade is a pure function of (manifest, config, catalog_names) — callable
-    # directly, repeatable, and it does NOT mutate the manifest it was handed. That last part is
-    # what lets compose() rebind its parameter safely, and it is what keeps the caller's on-disk
-    # manifest (which store.py also reads) describing what the operator wrote
-    # rather than what composition settled for. The admissible names arrive as a PARAMETER: that is
-    # what keeps this pure at all, since resolving them is a cluster read.
+def test_validate_catalog_names_is_pure() -> None:
+    # TS-CAT-07: the validator is a pure function of (manifest, config, catalog_names) — callable
+    # directly, repeatable, and it mutates nothing. That is what lets it run TWICE on the create
+    # path: once in the pre-provision region, where a refusal costs no mkdir, and again inside
+    # compose(), which is the only seam restart's candidate reaches. The admissible names arrive as
+    # a PARAMETER, which is what keeps it pure at all, since resolving them is a cluster read.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     names = frozenset(SAMPLE_CATALOG_KEYS)
     clean = Manifest.model_validate(SAMPLE_MANIFEST)
@@ -4271,21 +4032,13 @@ def test_degrade_catalog_names_is_pure() -> None:
         {**SAMPLE_MANIFEST, "profile": "ghost", "services": ["ghost-service"]}
     )
 
-    assert degrade_catalog_names(
-        clean, config, names, catalog_secret_name=CATALOG_SECRET_NAME
-    ).issues == []
-    # the clean manifest is passed straight through — no needless copy
-    assert (
-        degrade_catalog_names(
-            clean, config, names, catalog_secret_name=CATALOG_SECRET_NAME
-        ).manifest
-        is clean
-    )
+    assert validate_catalog_names(clean, config, names) is None
+    assert validate_catalog_names(clean, config, names) is None  # repeatable, no state
 
-    first = degrade_catalog_names(bad, config, names, catalog_secret_name=CATALOG_SECRET_NAME)
-    second = degrade_catalog_names(bad, config, names, catalog_secret_name=CATALOG_SECRET_NAME)
-    assert len(first.issues) == len(second.issues) == 2
-    assert first.manifest.profile is None and first.manifest.services == []
+    for _ in range(2):
+        with pytest.raises(ManifestInvalid) as exc:
+            validate_catalog_names(bad, config, names)
+        assert "ghost" in str(exc.value) and "ghost-service" in str(exc.value)
     assert bad.profile == "ghost"  # the input is untouched
     assert bad.services == ["ghost-service"]
 
@@ -4323,7 +4076,6 @@ def test_compose_never_resolves_the_catalog_itself() -> None:
     # ...and the handed set is what admits names: the manifest's `openai-api-key` is projected.
     dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
     assert "OPENAI_API_KEY" in dev_env
-    assert composed.issues == []
 
 
 def test_admissible_names_come_from_the_live_secret_not_a_config_list() -> None:
@@ -4347,17 +4099,16 @@ def test_a_config_shaped_secret_catalog_key_is_not_a_source_of_names() -> None:
     # still carrying `secretCatalog` does not parse (extra=forbid — see test_config), and a name
     # present ONLY in such a list therefore cannot be admitted by any route. Here: the live Secret
     # is authoritative, so a manifest naming a key absent from IT is NOT injected, even though the
-    # name would have been in the old config list. (Slice 099 task 03 turned the refusal this
-    # asserted into the degrade below; the source-of-truth claim is unchanged.)
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
-        catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
-    )
+    # name would have been in the old config list. Here: the live Secret is authoritative, so a
+    # manifest naming a key absent from IT refuses, even though the name would have been in the old
+    # config list.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
+            catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
+        )
 
-    dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
-    assert "OPENAI_API_KEY" not in dev_env
-    (issue,) = _warnings(composed)
-    assert "openai-api-key" in _issue_text(issue)
+    assert "openai-api-key" in str(exc.value)
 
 
 def test_unreadable_catalog_is_fatal_and_never_an_empty_set() -> None:
@@ -4392,16 +4143,18 @@ def test_catalog_read_error_is_fatal_not_an_escaping_exception() -> None:
     assert "could not be read" in str(exc.value)
 
 
-def test_readable_catalog_missing_a_manifest_name_degrades_rather_than_failing() -> None:
-    # CT-07's split, asserted from the OTHER side, and now inverted by task 03 exactly as task 02
-    # said it would be. The split itself is what still matters: an UNREADABLE catalog fails the
-    # composition (the two tests above), while a readable catalog missing a name the operator asked
-    # for merely degrades. Collapsing the two would turn one ESO hiccup into a fleet-wide outage.
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
+def test_readable_catalog_missing_a_manifest_name_is_a_manifest_fault_not_a_catalog_one() -> None:
+    # CT-07's split, asserted from the OTHER side, and the one slice 153 deliberately did NOT
+    # collapse: both halves refuse now, but they refuse as different classes. An UNREADABLE catalog
+    # is CatalogUnavailable — a 503 that hits every env's next restart alike and blames nothing the
+    # operator wrote — while a readable catalog missing a name they asked for is ManifestInvalid, a
+    # 422 naming their own file. Collapsing the two would turn one ESO hiccup into a fleet-wide
+    # admission outage titled as the operator's mistake.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
 
-    assert composed.pod is not None  # composition SUCCEEDED — there is a pod to apply
-    (issue,) = _warnings(composed)
-    assert "never-declared" in _issue_text(issue)
+    assert "never-declared" in str(exc.value)
+    assert not isinstance(exc.value, CatalogUnavailable)
 
 
 @pytest.mark.parametrize("missing", sorted(REQUIRED_CATALOG_KEYS))
@@ -4934,7 +4687,6 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     assert composed.service is None
     assert composed.front_services == []
     assert "svc-postgres" not in vols
-    assert composed.issues == []  # nothing to degrade — the floor names nothing catalog-backed
 
     assert worker_env["codeTunnel"]["tunnelName"] == short_tunnel_name(ENV_ID)
 
@@ -4968,6 +4720,19 @@ def test_the_recovery_pod_names_no_catalog_key_and_is_the_same_pod_without_one()
     assert CATALOG_SECRET_NAME not in json.dumps(readable.pod)
     assert unreadable.pod == readable.pod
     assert unreadable.config_map == readable.config_map
+
+
+def test_the_floor_is_unrefusable_by_the_catalog_validator() -> None:
+    # `compose_recovery` composes the floor THROUGH `compose`, so slice 153's validator runs over it
+    # like any other manifest — with `catalog_names=frozenset()`, the emptiest set there is. The
+    # floor must still compose: an unusable catalog is one of the faults that routes here, so a
+    # validator the floor could trip would refuse the environment in the very case recovery exists
+    # for, and there is no second floor to fall back to.
+    empty = _compose_recovery(catalog=fake_secret_catalog(()))
+    assert empty.pod["metadata"]["name"] == ENV_ID
+    # ...and the floor names nothing catalog-backed for the validator to check in the first place.
+    floor = recovery_manifest("pvginkel/DesignAssistant")
+    assert (floor.profile, floor.services, floor.tools, floor.secrets) == (None, [], [], {})
 
 
 def test_the_recovery_shape_follows_the_deployments_default_profile() -> None:

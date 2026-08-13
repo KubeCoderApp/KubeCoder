@@ -78,14 +78,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from kubecoder_contracts import (
-    EnvIssue,
     GithubLevel,
     InstructionSection,
-    IssueSeverity,
     Manifest,
     ManifestCapabilities,
     ManifestTool,
@@ -105,7 +102,6 @@ from .config import (
     ControllerConfig,
     ImageBuilderConfig,
     ProfileConfig,
-    ServiceConfig,
     ToolchainConfig,
 )
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
@@ -369,14 +365,6 @@ class ComposedEnv:
     # independent of the main LB Service above.
     front_services: list[dict[str, Any]]
     pod: dict[str, Any]
-    # What composition had to drop or substitute to build the objects above — one ``warning`` per
-    # unknown catalog-backed manifest name (:func:`degrade_catalog_names`), empty for a clean
-    # manifest. THE ONLY ROUTE these decisions travel: ``_bring_up`` appends them to the env's
-    # stored startup-issues list, and the restart path — which composes a CANDIDATE and creates no
-    # pod from it — simply never reads the field. A degrade that recorded itself from inside the
-    # composer would file against a startup that never happened, on a list slice 103 clears at
-    # bring-up and not at restart.
-    issues: list[EnvIssue]
 
 
 def short_tunnel_name(env_id: str) -> str:
@@ -396,9 +384,7 @@ def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> lis
     dirname across all three sources, preserving order (system → manifest → toolchain). This single
     helper is the source of truth for BOTH the pod volumes/mounts (``_volumes`` / ``_dev_mounts``)
     AND the host ``home/<dir>`` mkdir+chown (``storage.ensure_env``), so the dirs the pod mounts
-    always equal the dirs storage provisions. A selector naming no catalog toolchain contributes
-    nothing here (``_catalog_tools``), and this runs on the create path ahead of ``ensure_env``, so
-    a dropped toolchain's overlay dir is never provisioned either."""
+    always equal the dirs storage provisions."""
     dirs = list(SYSTEM_PERSISTENT_OVERLAY_DIRS)
     seen = set(dirs)
     for overlay in manifest.home_overlays:
@@ -434,12 +420,11 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
     :class:`ManifestInvalid`, surfacing as restart's ``422`` / a create that enters recovery mode
-    (D205) like the other admission guards. A selector naming no catalog toolchain is
-    dropped before it gets here (``_catalog_tools``), so a toolchain the pod never receives cannot
-    refuse the environment on the strength of an overlay it never contributes. The contract layer
-    already rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
-    operator-authored config but the same derived-name + DNS-1123 checks apply so a typo surfaces
-    cleanly rather than as an invalid pod.
+    (D205) like the other admission guards. It runs after :func:`validate_catalog_names` on both
+    seams, so every selector resolves. The contract layer already rejected
+    blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is operator-authored
+    config but the same derived-name + DNS-1123 checks apply so a typo surfaces cleanly rather than
+    as an invalid pod.
 
     The collision checks are all on the **derived** volume name ``_overlay_volume(entry)`` (=
     ``home-<entry.lstrip('.')>``), because that — not the authored string — is what becomes a
@@ -661,207 +646,68 @@ class SecretCatalog:
         return names
 
 
-@dataclass(frozen=True)
-class DegradedManifest:
-    """What :func:`degrade_catalog_names` decided: the manifest composition will actually build
-    from, and one ``warning`` per name it had to drop or substitute to get there.
+def validate_catalog_names(
+    manifest: Manifest, config: ControllerConfig, catalog_names: frozenset[str]
+) -> None:
+    """Refuse a manifest naming a catalog-backed entry the catalog does not hold — the ONE validator
+    over all five such names: ``profile`` (against ``config.profiles``), every ``services`` entry
+    (``config.services``), every ``tools`` selector's ``use`` (``config.toolchains``), every
+    ``secrets`` **value** and every catalog key a selected service's own catalog entry declares
+    (both against ``catalog_names``).
 
-    ``manifest`` is the input with three of the four unknown catalog-backed names **resolved away**
-    — an unknown ``profile`` blanked (so the resolver falls back to the default), an unknown
-    ``services`` entry removed, an unknown ``secrets`` entry removed. Composition reads this one and
-    never the original, which is what makes those three drops reach every dereference site at once
-    (see :meth:`PodComposer.compose`). An unknown ``tools[].use`` is recorded here but dropped by
-    :func:`_catalog_tools`, which reaches the create path's pre-``compose`` provisioning too.
+    Raises :class:`ManifestInvalid`, which is what routes the refusal to its two destinations with
+    no mapping code of its own: a ``422 validation-error`` on a RUNNING env's restart, with the old
+    pod left alone, and RECOVERY MODE on every cold path (D205/D206).
 
-    ``issues`` is empty for a clean manifest — the overwhelmingly common case, where the returned
-    ``manifest`` is the input object itself."""
+    **One refusal names every miss**, so a config with three dangling names is fixed in one edit
+    rather than one restart per name. The message is read twice — as the ``422``'s ``detail`` while
+    the pod runs, and as the stored recovery refusal — so it states the bare fact and leaves the
+    remedy to the seam that wraps it.
 
-    manifest: Manifest
-    issues: list[EnvIssue]
+    Pure: ``catalog_names`` is the caller's already-resolved key set (a cluster read
+    :meth:`PodComposer.catalog_names` pays for once per attempt), so this runs both inside
+    ``compose`` — the only seam restart's candidate reaches — and from ``_bring_up``'s pre-provision
+    region, where a refusal costs no mkdir. Calling it twice on the create path is harmless.
 
-
-def _degrade_warning(title: str, detail: str) -> EnvIssue:
-    """One degrade entry for the env's startup-issues list (slice 103's channel).
-
-    Always ``warning``, never ``error``: ``error`` means the environment could not start, and none
-    of these stops it starting (D165). The ``time`` is set — this is a decision recorded when it was
-    made, not a condition re-derived on every read, so it follows the stored-entry convention rather
-    than the live producers' null."""
-    return EnvIssue(
-        severity=IssueSeverity.warning,
-        title=title,
-        detail=detail,
-        time=datetime.now(UTC),
-    )
-
-
-def unresolvable_service_secrets(
-    service: ServiceConfig, catalog_names: frozenset[str]
-) -> list[str]:
-    """The catalog keys ``service.secrets`` declares that the live catalog does not hold, sorted.
-
-    Non-empty ⇒ the service is DROPPED (:func:`degrade_catalog_names`): a sidecar that started
-    without one of its declared secrets would be healthy-looking and broken on every request.
-
-    The predicate both halves of that drop share — the composer's, and
-    ``EnvironmentService._service_subfolders``, which decides the service data directories before
-    ``compose`` is ever called. Neither may re-derive it: divergence leaves an orphan
-    ``sidecars/<subfolder>`` for a sidecar that was never composed."""
-    return sorted({key for key in service.secrets.values() if key not in catalog_names})
-
-
-def degrade_catalog_names(
-    manifest: Manifest,
-    config: ControllerConfig,
-    catalog_names: frozenset[str],
-    *,
-    catalog_secret_name: str,
-) -> DegradedManifest:
-    """Resolve away the catalog-backed manifest names that do not exist, recording what that cost.
-
-    The four names the composer would otherwise dereference blind — ``profile`` (against
-    ``config.profiles``), every ``services`` entry (``config.services``), every ``secrets``
-    **value** (against ``catalog_names``) and every ``tools`` selector's ``use``
-    (``config.toolchains``) — no longer refuse the manifest. An unknown one is **decided around**
-    and the decision written down:
-
-    ===================== ================================ ==================================
-    manifest name         composition does                 records
-    ===================== ================================ ==================================
-    unknown ``secrets``   omits that env var               a warning naming the env var + key
-    unknown ``profile``   substitutes the configured       a warning naming both
-                          default
-    unknown ``services``  drops the entry entirely         a warning naming the service
-    unknown ``tools[].``  drops the toolchain entirely     a warning naming the selector
-    ``use``
-    ===================== ================================ ==================================
-
-    A known ``services`` entry takes the same drop for a second reason: the CATALOG entry declares
-    a ``secrets`` key the live catalog does not hold (:func:`unresolvable_service_secrets`). The
-    manifest is blameless there — the fault is the catalog's — so only the warning's remedy
-    differs.
-
-    The environment **starts** in every case. The operator's reason for wanting this is diagnosis
-    ergonomics: an unknown name is very hard to correct from *outside* a dead environment, and a
-    running one is what makes the problem fixable at all.
-
-    NOT a degrade, and the distinction is the one most easily broken here: an **absent or empty**
+    NOT a refusal, and the distinction is the one most easily broken here: an **absent or empty**
     ``profile`` is a legitimate request for the default, not a mistake. ``ControllerConfig.profile``
-    resolves ``name or default_profile``, so the check below is FALSY-gated to agree with it. Gating
-    on ``is not None`` instead would file a warning against every environment that never named a
-    profile.
+    resolves ``name or default_profile``, so the check below is FALSY-gated to agree with it.
 
-    ``catalog_names`` is the admissible secret-name set, resolved LIVE from the catalog Secret by
-    :meth:`SecretCatalog.names`; ``catalog_secret_name`` is that Secret's name, which the secret
-    warning points the operator at. Taking the set as a parameter is what keeps this function
-    **pure**: resolving it is a cluster read, and the bring-up/restart seam pays for it once per
-    attempt (:meth:`PodComposer.catalog_names`).
+    The two conditions that stay fatal are not here: a catalog that cannot be read at all, and one
+    missing a controller-enumerated key, both raise :class:`CatalogUnavailable` out of
+    :meth:`SecretCatalog.names` while ``catalog_names`` is being resolved — the ``503`` line, where
+    the operator's file is blameless. A manifest name unknown *because* the catalog is unusable
+    therefore never reaches this function."""
+    problems: list[str] = []
 
-    The two conditions that stay FATAL are not here and are not affected: a catalog that cannot be
-    read at all, and one missing a controller-enumerated key, both raise :class:`CatalogUnavailable`
-    out of :meth:`SecretCatalog.names` while ``catalog_names`` is being resolved. A manifest name
-    that is unknown *because* the catalog is unusable therefore never reaches this function — the
-    fatal branch wins and composition fails, as it must.
-
-    **Three of the four drops are applied by the returned manifest; the toolchain's is not.** This
-    function only RECORDS the dropped ``tools[].use`` — :func:`_catalog_tools` is what removes it
-    from composition, because the create path resolves toolchains before ``compose`` is ever called
-    and a drop carried by the rebind alone would still provision their overlay dirs. Both halves
-    read ``config.toolchains``, so they decide the same selectors."""
-    issues: list[EnvIssue] = []
-    updates: dict[str, Any] = {}
-
-    # FALSY, not ``is not None`` — see the docstring: ``profile: ""`` means the default and always
-    # has. Blanking the name is how the substitution is applied: ``ControllerConfig.profile(None)``
-    # resolves ``default_profile``, whose own catalog membership ``config.py`` checks at load, so
-    # the fallback cannot itself miss.
     if manifest.profile and manifest.profile not in config.profiles:
-        issues.append(
-            _degrade_warning(
-                f"profile {manifest.profile!r} is not in the catalog, so the environment was "
-                f"composed on the default profile {config.default_profile!r} instead",
-                "Correct the profile name in .kubecoder/config.yaml, then restart the environment "
-                "to compose it on the profile you asked for.",
-            )
-        )
-        updates["profile"] = None
+        problems.append(f"profile {manifest.profile!r} is not in the catalog")
 
-    # ``_normalized_services`` is the ONE place a ``services`` entry is unwrapped, and it yields one
-    # pair per entry in order — so zipping it against the raw entries drops the unknown ones while
-    # keeping each survivor in its authored form (bare name or ``{use, expose}`` selector).
-    kept_services: list[str | ServiceSelector] = []
-    for entry, (name, _expose) in zip(
-        manifest.services, _normalized_services(manifest), strict=True
-    ):
+    for name, _expose in _normalized_services(manifest):
         service = config.services.get(name)
         if service is None:
-            issues.append(
-                _degrade_warning(
-                    f"service {name!r} is not in the catalog, so it was dropped from the "
-                    "environment",
-                    "The environment is running without it — no sidecar, no data directory and no "
-                    "exposed ports. Correct the service name in .kubecoder/config.yaml, then "
-                    "restart the environment.",
-                )
-            )
+            problems.append(f"service {name!r} is not in the catalog")
             continue
-        # A catalog service is dropped WHOLE when the catalog lacks a key it declares — the
-        # operator's manifest is fine, so the remedy named here is the catalog's, not the
-        # manifest's.
-        missing = unresolvable_service_secrets(service, catalog_names)
-        if missing:
-            issues.append(
-                _degrade_warning(
-                    f"service {name!r} was dropped from the environment: the catalog is missing "
-                    + ", ".join(repr(key) for key in missing),
-                    "The environment is running without it — no sidecar, no data directory and no "
-                    f"exposed ports. Has ESO synced the catalog Secret {catalog_secret_name!r} "
-                    "yet? Once the key is there the environment has to be restarted to pick the "
-                    "service up.",
-                )
+        # The catalog ENTRY's own declared keys, not the manifest's. The operator's file is
+        # blameless here, but a sidecar started without one of them would be healthy-looking and
+        # broken on every request, so it refuses alike.
+        for key in sorted({key for key in service.secrets.values() if key not in catalog_names}):
+            problems.append(
+                f"service {name!r} needs the catalog key {key!r}, which the catalog does not hold"
             )
-            continue
-        kept_services.append(entry)
-    if len(kept_services) != len(manifest.services):
-        updates["services"] = kept_services
 
-    kept_secrets: dict[str, str] = {}
-    for env_var, key in manifest.secrets.items():
-        if key in catalog_names:
-            kept_secrets[env_var] = key
-            continue
-        issues.append(
-            _degrade_warning(
-                f"secret {env_var} was not injected: the catalog holds no key {key!r}",
-                f"The environment is running without {env_var}. Has ESO synced the catalog "
-                f"Secret {catalog_secret_name!r} yet? The variable is injected at startup, so "
-                "once the key is there the environment has to be restarted to pick it up.",
-            )
-        )
-    if len(kept_secrets) != len(manifest.secrets):
-        updates["secrets"] = kept_secrets
-
-    # The fourth name, whose DROP is not applied here — see the docstring and ``_catalog_tools``.
-    # Filed from this one call so the count is a property of the manifest, not of how often
-    # composition happens to resolve the selectors (``_selected_toolchains`` runs ten or more times
-    # per compose, a figure that rises with the sidecar count). One entry per dropped selector per
-    # attempt, whatever the manifest declares. The contract layer already rejects a repeated tool
-    # name, so no dedup is needed on top.
     for entry in manifest.tools:
         if isinstance(entry, ToolchainSelector) and entry.use not in config.toolchains:
-            issues.append(
-                _degrade_warning(
-                    f"toolchain {entry.use!r} is not in the catalog, so it was dropped from the "
-                    "environment",
-                    "The environment is running without its sidecar, exposed ports, home overlays "
-                    "and instructions. Correct the tool's 'use' name in .kubecoder/config.yaml, "
-                    "then restart the environment.",
-                )
+            problems.append(f"toolchain {entry.use!r} is not in the catalog")
+
+    for env_var, key in manifest.secrets.items():
+        if key not in catalog_names:
+            problems.append(
+                f"secret {env_var} names the catalog key {key!r}, which the catalog does not hold"
             )
 
-    return DegradedManifest(
-        manifest.model_copy(update=updates) if updates else manifest, issues
-    )
+    if problems:
+        raise ManifestInvalid("; ".join(problems))
 
 
 def _zero_memory_request(container: dict[str, Any]) -> None:
@@ -975,13 +821,11 @@ class PodComposer:
 
         The ONE resolution a bring-up attempt or a restart makes: both seams call this and hand the
         set to :meth:`compose`, which never reads the catalog itself. That is what couples the
-        create path's two consumers of it — ``EnvironmentService._service_subfolders``, which
-        provisions the service data directories *before* composition, and
-        :func:`degrade_catalog_names`, which drops the services — to one answer. Two reads could
-        disagree: ESO rewrites the Secret asynchronously and the slow clone/chown region sits
-        between them. The disagreement leaves either an orphan ``sidecars/<subfolder>`` or a
-        composed sidecar whose data directory the kubelet then creates root-owned (the hostPath
-        mount is ``DirectoryOrCreate``), which no later bring-up repairs.
+        create path's two consumers of it — :func:`validate_catalog_names`, which refuses the
+        environment before anything is provisioned, and composition itself — to one answer. Two
+        reads could disagree: ESO rewrites the Secret asynchronously and the slow clone/chown region
+        sits between them, so a manifest admitted by the first read could be refused by the second
+        with the env's storage already provisioned.
 
         The create seam calls it inside its manifest ``try``, still ahead of ``storage.ensure_env``:
         neither condition is fatal — both enter recovery mode (D205) — but the resolution has to
@@ -1003,29 +847,17 @@ class PodComposer:
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
         # manifest/WorkerEnvConfig, so it stays off the worker Go-codegen closure — A2a/CN-01).
         #
-        # Resolve away an unknown profile / service / secrets value HERE, ahead of the profile
-        # lookup on the next line and of the ``config.services[...]`` reads in the ConfigMap +
-        # Service builders below (their kwargs evaluate before ``_pod``'s, where the other two
-        # guards sit). This is the only placement that reaches the RESTART seam AND the only one
-        # that is early enough: a filter applied after those kwargs have already dereferenced the
-        # catalog still raises a raw KeyError → an unhandled 500. REBINDING ``manifest`` is how that
-        # is enforced rather than remembered — every builder below is handed the degraded manifest
-        # because there is no other one left in scope.
-        #
-        # The fourth name, an unknown ``tools[].use``, is only RECORDED here — ``_catalog_tools``
-        # drops it, one layer below the rebind, because the create path resolves toolchains before
-        # this method is reached at all.
+        # Refuse a dangling catalog-backed name HERE, ahead of the profile lookup on the next line
+        # and of the ``config.services[...]`` reads in the ConfigMap + Service builders below (their
+        # kwargs evaluate before ``_pod``'s, where the other guards sit). This is the only placement
+        # that reaches the RESTART seam AND the only one that is early enough: a check made after
+        # those kwargs have already dereferenced the catalog is a raw KeyError → an unhandled 500.
+        # Every dereference below therefore indexes a name this has proven present.
         #
         # ``catalog_names`` is the caller's already-resolved key set and is never re-read here: the
         # create seam decides the ``sidecars/<subfolder>`` dirs off the same set before this method
         # is reached (:meth:`catalog_names`).
-        degraded = degrade_catalog_names(
-            manifest,
-            self._config,
-            catalog_names,
-            catalog_secret_name=self._catalog_secret_name,
-        )
-        manifest = degraded.manifest
+        validate_catalog_names(manifest, self._config, catalog_names)
         # The one admission guard that cannot live in ``_pod`` with the other two: the collision it
         # refuses is defined against the env's ``repo``, which ``_pod`` is not handed. It runs ahead
         # of every builder below because two of them would otherwise realize the collision —
@@ -1045,10 +877,6 @@ class PodComposer:
                 name,
                 kubeconfigs=self._kubeconfig_projections(manifest, catalog_names),
             ),
-            # Carried OUT of composition rather than recorded from inside it: only a real bring-up
-            # may file against the env's startup-issues list, and the composer cannot tell which
-            # caller it has. See ``ComposedEnv.issues``.
-            issues=degraded.issues,
         )
 
     def compose_recovery(
@@ -1137,9 +965,8 @@ class PodComposer:
         ``ToolchainConfig``) — the same blurb renders in every env using that catalog entry — while
         an inline ``ManifestTool`` carries its OWN ``.instructions`` (no catalog entry to inherit
         from). The catalog ``ToolchainConfig`` — never the selector, which has no ``instructions``
-        field — is a selector's source. A single ordered pass over ``_catalog_tools`` (indexing the
-        resolved toolchains by ``use``) keeps inline tools and selectors in authored order, and
-        drops a selector naming no catalog toolchain from the loop and the index together. Empty
+        field — is a selector's source. A single ordered pass over ``manifest.tools`` (indexing the
+        resolved toolchains by ``use``) keeps inline tools and selectors in authored order. Empty
         (``""``) instructions contribute NO entry."""
         sections: list[InstructionSection] = []
         for name, _expose in _normalized_services(manifest):
@@ -1147,7 +974,7 @@ class PodComposer:
             if instructions:
                 sections.append(InstructionSection(name=name, instructions=instructions))
         selected = dict(_selected_toolchains(manifest, self._config))
-        for entry in _catalog_tools(manifest, self._config):
+        for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
                 name = entry.use
                 instructions = selected[name].instructions
@@ -1332,9 +1159,7 @@ class PodComposer:
         # builder that lands them, so the pod cannot mount a file it has no volume for (D085).
         uid = self._config.storage.home_uid
         # Resolve the toolchain selectors ONCE up front, before any config.toolchains[...]
-        # dereference in the emission loop. A selector naming no catalog toolchain is already gone
-        # from both this map and the emission loop below (_catalog_tools), so neither can produce a
-        # KeyError/500 (D115).
+        # dereference in the emission loop.
         selected = dict(_selected_toolchains(manifest, self._config))
         self._reject_reserved_tool_names(manifest, profile)
         # Reject an unrealizable home_overlays entry at the compose seam so the RESTART path (which
@@ -1350,7 +1175,7 @@ class PodComposer:
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
-        for entry in _catalog_tools(manifest, self._config):
+        for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
                 init_containers.append(
                     self._toolchain_sidecar(
@@ -1938,9 +1763,9 @@ class PodComposer:
             mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
             container["volumeMounts"] = mounts
         # The declared catalog secrets — the ONE thing this composer injects into an otherwise
-        # verbatim service container. Appended after the catalog's own ``env`` entries; every key is
-        # known present, because a service declaring one the catalog lacks was dropped whole by
-        # ``degrade_catalog_names`` before composition reached here.
+        # verbatim service container. Appended after the catalog's own ``env`` entries; every key
+        # is known present, because a service declaring one the catalog lacks refused the
+        # environment in ``validate_catalog_names`` before composition reached here.
         if service.secrets:
             env = list(container.get("env", []))
             env.extend(
@@ -2378,39 +2203,6 @@ def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
     return result
 
 
-def _catalog_tools(
-    manifest: Manifest, config: ControllerConfig
-) -> list[ManifestTool | ToolchainSelector]:
-    """The ``tools`` entries composition builds from: the manifest's list with every selector whose
-    ``use`` names no ``config.toolchains`` entry **removed**.
-
-    THE single chokepoint for the unknown-``use`` degrade, and the reason it is a filter over the
-    entries rather than a check at each dereference. A toolchain contributes artifacts across seven
-    call sites — sidecar, overlay dirs, Service ports, volumes, activation map, instruction section,
-    annotation member — and four of those sites index the
-    resolved ``{use: ToolchainConfig}`` map from a loop over the entries. Drop a name from the map
-    while a loop still yields it and the result is a raw ``KeyError``, which no route maps: an
-    unhandled 500. Filtering the entry list itself is what makes those two halves
-    incapable of disagreeing — every walk below is derived from this one, so a dropped selector is
-    invisible to all of them at once.
-
-    It is also why the drop does NOT live in :func:`degrade_catalog_names` with the other three
-    names. That function's degraded manifest reaches composition only through ``compose``'s rebind,
-    and the create path resolves toolchains BEFORE ``compose`` is called —
-    ``validate_home_overlays`` and ``persistent_overlay_dirs`` in ``_bring_up``, the latter feeding
-    ``storage.ensure_env``. A
-    drop confined to ``compose`` would still mkdir the ``home/<dir>`` overlay of a toolchain the pod
-    never gets. This placement is the only one where the disk and the pod cannot disagree.
-
-    The environment **starts**; the warning naming the dropped selector is filed once per attempt by
-    :func:`degrade_catalog_names` (A9 — all four catalog-backed manifest names degrade alike)."""
-    return [
-        entry
-        for entry in manifest.tools
-        if not isinstance(entry, ToolchainSelector) or entry.use in config.toolchains
-    ]
-
-
 def _normalized_tools(
     manifest: Manifest, config: ControllerConfig
 ) -> list[tuple[str, list[int], bool]]:
@@ -2422,13 +2214,9 @@ def _normalized_tools(
     selector). Callers that need only the catalog selectors filter on the ``is_selector`` flag;
     callers that need every effective pod-container name (the reserved-name check, the annotation)
     walk the whole list. A bare-selector entry (no ``.name``/``.image``) never reaches a
-    ManifestTool-shaped read.
-
-    Walks :func:`_catalog_tools`, not ``manifest.tools``, so a dropped selector contributes no
-    effective name anywhere: no annotation member, and no reserved-name candidate — a toolchain the
-    pod does not get cannot collide with a container the composer does emit."""
+    ManifestTool-shaped read."""
     result: list[tuple[str, list[int], bool]] = []
-    for entry in _catalog_tools(manifest, config):
+    for entry in manifest.tools:
         if isinstance(entry, ToolchainSelector):
             result.append((entry.use, list(entry.expose), True))
         else:
@@ -2440,15 +2228,13 @@ def _selected_toolchains(
     manifest: Manifest, config: ControllerConfig
 ) -> list[tuple[str, ToolchainConfig]]:
     """Resolve the manifest's toolchain selectors against the catalog (slice 054), in selector
-    declaration order. A selector naming no catalog toolchain was already filtered out by
-    :func:`_catalog_tools`, so the lookup here cannot miss and this function cannot raise.
-
-    Both ``persistent_overlay_dirs`` and ``validate_home_overlays`` route through here, which is
-    what carries the drop to the create path's pre-``compose`` provisioning as well as to the
-    pod."""
+    declaration order. Indexed, not ``.get``: :func:`validate_catalog_names` refuses a selector
+    naming no catalog toolchain ahead of every caller of this — the two pre-provision ones
+    (``persistent_overlay_dirs``, ``validate_home_overlays``) and the composition ones alike — so
+    the lookup here cannot miss."""
     return [
         (entry.use, config.toolchains[entry.use])
-        for entry in _catalog_tools(manifest, config)
+        for entry in manifest.tools
         if isinstance(entry, ToolchainSelector)
     ]
 
@@ -2478,11 +2264,11 @@ def _tool_parity_entries(
     ``_tool_activation_map`` and ``_shm_volumes`` consume — keyed by the same effective name
     ``cexec`` targets — in ``tools`` declaration order.
 
-    Both the loop and the resolved map come from ``_catalog_tools``, so ``selected[use]`` cannot
-    KeyError on a dropped selector: it is absent from both sides at once."""
+    Both the loop and the resolved map walk ``manifest.tools``, so ``selected[use]`` cannot
+    KeyError."""
     selected = dict(_selected_toolchains(manifest, config))
     entries: list[_ToolParityEntry] = []
-    for entry in _catalog_tools(manifest, config):
+    for entry in manifest.tools:
         if isinstance(entry, ToolchainSelector):
             toolchain = selected[entry.use]
             entries.append(

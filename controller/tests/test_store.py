@@ -2208,10 +2208,11 @@ def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 
 
-# --- the projection of a DEGRADED manifest (slice 099) ---------------------------------
-# Slice 099 made "an env running on a substituted profile / without a dropped service" a routine,
-# supported state: before it, the catalog guard refused such a manifest at both seams, so no running
-# env could carry an unknown catalog-backed name and the projection never met one.
+# --- the projection of a DIVERGENT on-disk manifest -------------------------------------
+# The projection reads the ON-DISK file, which is never guaranteed to describe the running pod: the
+# dev edits it mid-session, and a recovery env's file names by definition something the catalog does
+# not hold. Slice 153 refuses such a config at the compose seams, and that changes nothing here —
+# the projection still has to claim only what the environment is actually running.
 #
 # The default profile here is UNLIKE the fallbacks the projection used to fall through to, in every
 # field it feeds: 4Gi (production's figure — HelmCharts values.yaml) rather than the old
@@ -2244,11 +2245,11 @@ _DEGRADE_CONFIG: dict[str, Any] = {
 def test_the_card_names_the_profile_the_env_is_composed_on(
     settings: Settings, metadata_store: MetadataStore, authored: str, expected: str
 ) -> None:
-    # An unknown `profile` is substituted at compose (podcomposer.degrade_catalog_names) and the
-    # substitution is recorded as a warning. The card has to agree with that warning: naming the
-    # requested-but-unknown profile would put a `profile:` field on the card contradicting the
-    # warning beside it, and — worse — hand `/capacity` a memory limit belonging to no profile at
-    # all, so a degraded env would be charged 8Gi while its pod reserves 4Gi.
+    # A `profile` the catalog does not hold is the on-disk state of every env slice 153 routes to
+    # the recovery floor, and `EnvironmentBuilder.build` indexes `profiles[...]` with a deliberate
+    # subscript — so the fallback is what keeps the card renderable at all for exactly that
+    # population. It also decides what `/capacity` is handed: naming a profile the deployment does
+    # not have would charge the env a memory limit belonging to no profile at all.
     env_id = "e-profile-projection"
     write_env(
         metadata_store, env_id, "pvginkel/DA", manifest={**SAMPLE_MANIFEST, "profile": authored}
@@ -2269,11 +2270,11 @@ def test_the_card_names_the_profile_the_env_is_composed_on(
 def test_a_dropped_service_is_not_projected_as_a_running_one(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Composition drops a `services` entry naming no catalog entry outright — no sidecar, no data
-    # directory, no exposed ports — so the card must not list it. Projecting it took `state` from
-    # pod readiness and carried `expose` straight through from the selector, so a ready env's card
-    # asserted that a service which was never composed was ready and serving :9000, on the same
-    # card as the warning saying it had been dropped.
+    # Slice 142 R1's live-container filter, at the projection seam (the service-level twin of the
+    # profile fallback above). A `services` entry the running pod does not carry — a mid-edit file,
+    # or a recovery env's own config — must not be listed: projecting it took `state` from pod
+    # readiness and carried `expose` straight through from the selector, so a ready env's card
+    # asserted that a service the pod never ran was ready and serving :9000.
     env_id = "e-service-projection"
     write_env(
         metadata_store,
@@ -2298,7 +2299,7 @@ def test_a_dropped_service_is_not_projected_as_a_running_one(
     env = store.get(env_id)
     assert env is not None
     assert [s.name for s in env.services] == ["postgres"]
-    # The surviving entry keeps its own projection — the drop is a skip, not a truncation.
+    # The surviving entry keeps its own projection — the filter is a skip, not a truncation.
     assert env.services[0].state == "ready"
 
 

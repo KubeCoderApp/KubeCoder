@@ -119,7 +119,7 @@ class EnvMetadata(BaseModel):
     #
     # It is a LIST, not a single slot: a fatal step can follow an out-of-band verdict with no clear
     # in between (``upgrade_roll._record_failure``, which is explicitly not gated on the absence of
-    # an error), and slice 099 appends warnings alongside. **No dedup and no cap** — the existing
+    # an error), and an attempt appends warnings alongside. **No dedup and no cap** — the existing
     # no-error gates (``departure._suspect``, ``recovery._is_stuck``) already deliver
     # one-incident-one-message, so a cap would trade a real behaviour (keeping every failure of the
     # current attempt) for a hypothetical one.
@@ -231,10 +231,11 @@ class EnvMetadata(BaseModel):
     def has_error(self) -> bool:
         """**The** predicate for *"has this env recorded a failure"* — one definition, every gate.
 
-        Deliberately NOT ``bool(self.issues)``: once warnings can be stored (slice 099's compose
-        degrades), *"the list is non-empty"* is a different question, and answering it here would
-        silently change every gate that asks this one — a warning-only env would stop being flagged
-        by the stuck detector, would lose its curated bring-up rider, and would derive ``error``.
+        Deliberately NOT ``bool(self.issues)``: warnings can be stored (the chown warnings, the
+        tunnel-slot degrade), so *"the list is non-empty"* is a different question, and answering it
+        here would silently change every gate that asks this one — a warning-only env would stop
+        being flagged by the stuck detector, would lose its curated bring-up rider, and would derive
+        ``error``.
         Every reader of the stored list that means *failure* resolves through this property."""
         return self.latest_error is not None
 
@@ -610,10 +611,10 @@ class MetadataStore:
         """Append one entry to the env's startup-issues list — an **append**, never an overwrite.
 
         Takes an issue of **either severity**: an ``error`` (a step that failed the attempt, or an
-        out-of-band runtime verdict) or a ``warning`` (a problem the attempt carried on past —
-        slice 099's compose degrades file onto exactly this seam). The store does not care which;
-        severity is what the readers gate on (:attr:`EnvMetadata.has_error`) and what the on-success
-        clear scopes by (:meth:`clear_error_issues`).
+        out-of-band runtime verdict) or a ``warning`` (a problem the attempt carried on past — the
+        chown warnings and the tunnel-slot degrade file onto exactly this seam). The store does not
+        care which; severity is what the readers gate on (:attr:`EnvMetadata.has_error`) and what
+        the on-success clear scopes by (:meth:`clear_error_issues`).
 
         Under the env lock, like every other mutator: an append is a read-modify-write, so two
         concurrent recorders would otherwise lose one of the two entries."""
@@ -646,8 +647,8 @@ class MetadataStore:
         error is current (a fatal problem fails the attempt, so an error still present at success is
         necessarily a stale out-of-band one), while a warning the attempt itself recorded is exactly
         what the operator must still be told about a green environment. Tidying this back into an
-        unconditional clear silently destroys slice 099's compose degrades — the whole reason this
-        list exists."""
+        unconditional clear silently destroys the warnings a successful attempt files about itself —
+        the whole reason this list exists."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:

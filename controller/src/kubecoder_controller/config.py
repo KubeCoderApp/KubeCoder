@@ -159,11 +159,12 @@ class ServiceConfig(ConfigModel):
     # NOT gated on the environment's declared ``capabilities`` — a catalog service is operator-
     # curated, so an env selecting it receives whatever keys the entry names.
     #
-    # A key the LIVE catalog does not hold drops the whole service (sidecar, data directory and
-    # exposed ports) with a warning, exactly as an unknown service name does — see
-    # ``podcomposer.unresolvable_service_secrets``. The env-var NAME is checked at startup by
-    # :func:`assert_service_secret_env_names` — POSIX shape, and no collision with a name the
-    # container's own ``env`` declares; the catalog key deliberately carries no shape rule.
+    # A key the LIVE catalog does not hold refuses the whole environment, exactly as an unknown
+    # service name does — see ``podcomposer.validate_catalog_names``. The env-var NAME is checked at
+    # startup by :func:`assert_service_secret_env_names` — POSIX shape, and no collision with a name
+    # the container's own ``env`` declares; the catalog key deliberately carries no shape rule, and
+    # is deliberately NOT checked at startup: the catalog is live and the config load is not, so an
+    # operator's key removal must not become a controller that will not boot.
     secrets: dict[str, str] = Field(default_factory=dict)
 
 
@@ -528,14 +529,12 @@ class ControllerConfig(ConfigModel):
 
     def profile(self, name: str | None) -> ProfileConfig:
         """Resolve a profile by name, falling back to the default. Raises KeyError for an unknown
-        explicit name — which no manifest reaches: ``podcomposer.degrade_catalog_names`` blanks an
+        explicit name — which no manifest reaches: ``podcomposer.validate_catalog_names`` refuses an
         unknown ``profile`` at the head of ``compose``, so what arrives here is either a known name
-        or ``None``, and a mistyped profile composes on the default with a recorded warning. The
-        default name itself is checked against ``profiles`` at config load, so the fallback cannot
-        miss either. The projection does not call this at all — it resolves the composed name for
-        itself in
-        ``store._composed_profile_name``, then indexes ``profiles`` with a name it has just proven
-        present."""
+        or ``None``. The default name itself is checked against ``profiles`` at config load, so the
+        fallback cannot miss either. The projection does not call this at all — it resolves a name
+        for itself in ``store._composed_profile_name``, then indexes ``profiles`` with a name it has
+        just proven present."""
         key = name or self.default_profile
         return self.profiles[key]
 
@@ -722,7 +721,10 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
     the same reason.
 
     The catalog KEY (the value) carries no shape rule at all: it names an ESO-materialised Secret
-    key, and one the live catalog lacks is a degrade, not a startup failure.
+    key, and one the live catalog lacks refuses the environments that select this service at their
+    next transition (``podcomposer.validate_catalog_names``) — never the controller at startup. The
+    catalog is live and this load is not: checking it here would turn an operator's key removal into
+    a controller that will not boot.
 
     Offenders accumulate, like :func:`assert_profile_env_names`'s do — one message per redeploy, not
     one more per fix."""

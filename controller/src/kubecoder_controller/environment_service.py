@@ -79,7 +79,7 @@ from .podcomposer import (
     PodComposer,
     persistent_overlay_dirs,
     recovery_manifest,
-    unresolvable_service_secrets,
+    validate_catalog_names,
     validate_home_overlays,
     validate_primary_repo_path,
     validate_shared_repos,
@@ -262,8 +262,8 @@ class EnvironmentService:
         2. re-read ``.kubecoder/config.yaml`` fresh off disk and compose the candidate — ``422``
            with the full composition error for an invalid *or absent* file, ``503`` for an
            unreadable secret catalog. An absent file refuses rather than falling back to D060's
-           default: degrading here would drop a running env's repos, services and tools, and the
-           bring-up path is the one that degrades;
+           default: that would silently strip a running env's repos, services and tools, and D060's
+           default is the ONBOARDING manifest, for an env that has none yet;
         3. node admission, the check ``start`` runs — hoisted **ahead of** the stop, which is the
            whole of #428's fix (``start``'s own re-check used to be the first thing that could
            refuse, by which point the pod was already gone);
@@ -490,7 +490,7 @@ class EnvironmentService:
         appends to it as it runs, and on success drops the errors while keeping the warnings
         (:meth:`_clear_error_on_success`, rule 3). An abort at one of the three safe points does
         **neither**: it leaves the warnings it appended since its own clear standing, deliberately —
-        a supersede says the operator changed their mind, not that a degrade this attempt recorded
+        a supersede says the operator changed their mind, not that a warning this attempt recorded
         was wrong — and the next attempt begins by clearing. Its **failure** it does not record at
         all (:meth:`_record_attempt_error`), whether it aborts at a safe point or raises between
         them."""
@@ -543,7 +543,7 @@ class EnvironmentService:
 
                 # THE RECOVERY DECISION (slice 151, R2). Everything this region can refuse — an
                 # unreadable secret catalog, an unparseable/invalid `.kubecoder/config.yaml`, and
-                # the three pre-provision validators — lands the env in RECOVERY MODE: composed
+                # the four pre-provision validators — lands the env in RECOVERY MODE: composed
                 # from the constant floor (podcomposer.recovery_manifest) instead of leaving it in
                 # `error` with no pod, and `refusal` carries the message onto the durable mode once
                 # the pod exists. The operator's file is never rewritten (ensure_manifest writes
@@ -560,13 +560,13 @@ class EnvironmentService:
                 # It is NOT a manifest check: it raises CatalogUnavailable — not ManifestInvalid —
                 # when the catalog Secret cannot be read at all or omits one of the controller's own
                 # enumerated keys, because the operator's manifest is fine and must not be titled as
-                # though it were at fault. The manifest's OWN catalog-backed names are not checked
-                # at this seam at all: an unknown one refuses nothing — compose() degrades around it
-                # and records a warning. The key set is this attempt's ONLY resolution: it decides
-                # the service subfolders below AND is handed to compose(), which does not read the
-                # catalog itself — a second read could answer differently across the slow region
-                # between them (ESO rewrites the Secret asynchronously) and leave a composed sidecar
-                # whose data directory was never provisioned.
+                # though it were at fault. The manifest's OWN catalog-backed names are a separate
+                # question, decided by validate_catalog_names below. The key set is this attempt's
+                # ONLY resolution: it decides the service subfolders below AND is handed to
+                # compose(), which does not read the catalog itself — a second read could answer
+                # differently across the slow region between them (ESO rewrites the Secret
+                # asynchronously) and leave a composed sidecar whose data directory was never
+                # provisioned.
                 refusal: str | None = None
                 catalog_names: frozenset[str] = frozenset()
                 try:
@@ -591,9 +591,13 @@ class EnvironmentService:
 
                     # Validate the manifest BEFORE provisioning, so a rejected manifest enters
                     # recovery here without ever mkdir'ing a stray dir or cloning anything
-                    # (D096/D115/D122).
-                    # All three validators are pure; compose() re-runs them, which is why the create
+                    # (D096/D115/D122). A dangling catalog-backed name is refused HERE for the same
+                    # reason and not only inside compose(): compose() is not called until after
+                    # ensure_env has mkdir'd a directory per selected service, so a refusal that
+                    # landed only there would provision storage for an env going to the floor.
+                    # All four validators are pure; compose() re-runs them, which is why the create
                     # path can afford to call them twice.
+                    validate_catalog_names(manifest, self._config, catalog_names)
                     validate_home_overlays(manifest, self._config)
                     validate_shared_repos(manifest, self._config)
                     validate_primary_repo_path(manifest, repo)
@@ -615,7 +619,7 @@ class EnvironmentService:
                 state_chown_ok = self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),
-                    self._service_subfolders(manifest, catalog_names),
+                    self._service_subfolders(manifest),
                 )
 
                 for extra in manifest.repos:
@@ -642,9 +646,8 @@ class EnvironmentService:
                 # root-owned state/ makes the worker's session create 500 forever — so the chown
                 # methods SIGNAL the failure back here instead of only logging, and each failed
                 # tree stores a `warning` naming the Start/Reset remedy. A stored warning on the
-                # existing issues list, exactly as 099's compose degrades (below): cleared by the
-                # next attempt (rule 2) and kept through a successful one (_clear_error_on_success
-                # drops only errors).
+                # existing issues list: cleared by the next attempt (rule 2) and kept through a
+                # successful one (_clear_error_on_success drops only errors).
                 if not state_chown_ok:
                     self._append_chown_warning(env_id, _STATE_CHOWN_WARNING)
                 if not work_chown_ok:
@@ -693,21 +696,6 @@ class EnvironmentService:
                     composed = self._composer.compose_recovery(
                         env_id, repo, control_token, self_action_token, name
                     )
-                # THE RECORDING SEAM. Composition decides what to drop or substitute for an unknown
-                # catalog-backed name; those decisions become entries on THIS attempt's issue list,
-                # here and by no other route. The composer returns them instead of filing them
-                # itself because it cannot tell a real bring-up from restart's candidate — and
-                # a candidate builds no pod, so an entry filed from there would claim a startup
-                # outcome that never happened and then sit unclearable until the next bring-up.
-                #
-                # Appended BEFORE the apply, so an attempt that goes on to fail still carries what
-                # composition dropped: the list describes the attempt, not only its successes. They
-                # survive a SUCCESSFUL attempt too — _clear_error_on_success drops errors only, and
-                # that scoping is what makes a degrade visible at all (a degrade is by definition
-                # recorded by an attempt that then succeeds).
-                for issue in composed.issues:
-                    logger.warning("env %s composed with a degradation: %s", env_id, issue.title)
-                    self._meta.append_issue(env_id, issue)
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)
                 if composed.service is not None:  # port-less envs get no Service (PodComposer)
@@ -790,11 +778,10 @@ class EnvironmentService:
         and *then* takes recovery's append.
 
         **The severity scoping is a decision, not an oversight — do not "tidy" it into an
-        unconditional clear.** A warning is recorded by an attempt that goes on to SUCCEED (slice
-        099's compose degrades: a dropped service, a substituted profile), and it is precisely then
-        that the operator must still be told. Clearing it here would leave a green environment with
-        no record of what was silently dropped, which is the failure this list was created to
-        prevent."""
+        unconditional clear.** A warning is recorded by an attempt that goes on to SUCCEED (a failed
+        state/ or work/ chown, a cap-exhausted tunnel slot), and it is precisely then that the
+        operator must still be told. Clearing it here would leave a green environment with no record
+        of what it is missing, which is the failure this list was created to prevent."""
         meta = self._meta.read(env_id)
         if meta is not None and meta.has_error:
             try:
@@ -934,40 +921,35 @@ class EnvironmentService:
     def _record_tunnel_degrade(self, env_id: str, warning: EnvIssue | None) -> None:
         """Store the §10b cap-exhausted tunnel degrade, when the funnel produced one.
 
-        Recorded BY THE ATTEMPT — after the rule-2 clear, like the compose degrades — because an
-        entry appended at the entry point would be erased by that clear; and as a warning it
-        survives the on-success error clear, so a green env still shows it (degrade over refuse)."""
+        Recorded BY THE ATTEMPT — after the rule-2 clear — because an entry appended at the entry
+        point would be erased by that clear; and as a warning it survives the on-success error
+        clear, so a green env still shows it (degrade over refuse)."""
         if warning is None:
             return
         logger.warning("env %s starts without a code-tunnel slot: %s", env_id, warning.detail)
         self._meta.append_issue(env_id, warning)
 
-    def _service_subfolders(self, manifest: Manifest, catalog_names: frozenset[str]) -> list[str]:
+    def _service_subfolders(self, manifest: Manifest) -> list[str]:
         """The data subfolder to provision per manifest-declared catalog service.
 
-        Skipping exactly what the composer drops is the load-bearing part, and there are two
-        reasons a service is dropped: an unknown name (the tolerant ``.get``) and a catalog key the
-        entry declares that the live catalog does not hold
-        (``podcomposer.unresolvable_service_secrets``, shared with the composer rather than
-        re-derived). ``catalog_names`` is the attempt's single resolution, which ``compose`` is
-        handed too, so the second rule cannot answer differently on either side of the slow clone
-        region. What is still only pinned by test is this walk's own re-implementation of the
+        Indexed, not ``.get``: ``validate_catalog_names`` has already refused a manifest naming a
+        service the catalog lacks (or one whose entry declares a catalog key it lacks), and a
+        refused attempt provisions nothing because it composes the floor, which declares no
+        services. What is still only pinned by test is this walk's own re-implementation of the
         ``ServiceSelector`` unwrap: diverge there, and the env gets either an orphan
         ``sidecars/<subfolder>`` for a sidecar that was never composed, or a composed sidecar with
         no data directory."""
         subfolders: list[str] = []
         for entry in manifest.services:
             name = entry.use if isinstance(entry, ServiceSelector) else entry
-            service = self._config.services.get(name)
-            if service is not None and not unresolvable_service_secrets(service, catalog_names):
-                subfolders.append(service.subfolder)
+            subfolders.append(self._config.services[name].subfolder)
         return subfolders
 
     def _append_chown_warning(self, env_id: str, warning: tuple[str, str]) -> None:
         """Append one stored bring-up chown ``warning`` (state/ or work/, slice 110 T3). Timed —
         a bring-up-time outcome, unlike the live producers' ``time=None`` — and appended onto the
         existing ``EnvMetadata.issues`` list (no metadata.json shape change), so it rides the
-        attempt's clear lifecycle exactly as 099's compose degrades do."""
+        attempt's clear lifecycle like every other warning an attempt files about itself."""
         title, detail = warning
         self._meta.append_issue(
             env_id,

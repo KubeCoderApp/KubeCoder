@@ -420,43 +420,45 @@ def test_a_catalog_missing_an_enumerated_key_enters_recovery(tmp_path: Path) -> 
     assert env.env_id in h.core.pods_named
 
 
-def test_create_unknown_toolchain_use_degrades_and_provisions_no_overlay_dir(
+def test_create_with_a_dangling_toolchain_refuses_before_it_provisions(
     tmp_path: Path,
 ) -> None:
-    # TS-ENV-02 (CT-14), inverted by slice 099 (qa_log A9). The environment no longer lands in
-    # `error` with nothing applied — it STARTS with the toolchain dropped. The "no stray dir" half
-    # survives and gets STRONGER: the dir must still not appear, but now while the create succeeds,
-    # which is a claim the old refusal could not make (nothing was provisioned because nothing ran).
+    # TS-ENV-02 (CT-14), and THE PLACEMENT ASSERTION of slice 153. A create whose manifest names no
+    # catalog toolchain lands on the floor in recovery mode rather than starting with the toolchain
+    # dropped (099's A9) or dying with nothing applied (the behaviour before it).
     #
-    # This is the disk half of the drop, and the reason the filter sits below compose() rather than
-    # inside it: persistent_overlay_dirs feeds storage.ensure_env from _bring_up BEFORE compose is
-    # called, so a drop confined to the composer would mkdir the overlay dir of a toolchain the pod
-    # never gets. Asserted as an exact set — the mirror of test_create_provisions_toolchain_overlays
-    # — so an unexpected extra dir fails rather than passing a "the one I named is absent" check.
+    # The validator has to fire in _bring_up's PRE-PROVISION region, not only inside compose():
+    # compose is not called until ensure_env has already mkdir'd a dir per overlay and per selected
+    # service, so a refusal that landed only there would provision storage for an env that then goes
+    # to the floor. Asserted as an exact set — the mirror of
+    # test_create_provisions_toolchain_overlays — so a stray dir fails rather than passing a
+    # "the one I named is absent" check.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
         "tools": [{"use": "ghost"}],
+        "homeOverlays": [".gradle"],
     }
-    git = WritingGit(manifest)
-    h = _harness(tmp_path, git=git)
+    h = _harness(tmp_path, git=WritingGit(manifest))
 
     env = h.service.create(REPO)
     env_dir = h.meta.env_dir(env.env_id)
 
     refreshed = h.store.get(env.env_id)
     assert refreshed is not None
-    assert refreshed.status != EnvStatus.error
-    assert env.env_id in h.core.pods_named  # a pod WAS applied — the environment runs
-    assert _recorded(h, env.env_id) is None  # nothing error-severity was recorded
+    assert refreshed.status != EnvStatus.error  # the floor pod is up, not a dead env
+    assert refreshed.mode is EnvMode.recovery
+    assert env.env_id in h.core.pods_named
+    assert _recorded(h, env.env_id) is None  # a mode, not a recorded error
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.recovery_refusal is not None
+    assert "ghost" in meta.recovery_refusal
+    assert meta.issues == []  # nothing files onto the issue list any more
+
+    # Neither the ghost's overlay nor the manifest's own reaches the disk: the floor declares
+    # neither, and the refusal preceded ensure_env.
     provisioned = {p.name for p in (env_dir / "home").iterdir()}
     assert provisioned == set(SYSTEM_PERSISTENT_OVERLAY_DIRS)
-
-    # ...and the pod mounts exactly what was provisioned. The create path resolves the selectors
-    # BEFORE compose (for ensure_env) and again inside it (for the volumes), so it reaches the drop
-    # more times than the restart path does for the same manifest. Both halves must land on the same
-    # set: provision without mounting and the dir is orphaned, mount without provisioning and the
-    # pod references a hostPath that does not exist.
     pod = h.core.pods_named[env.env_id]
     mounted = {
         v["name"]
@@ -464,10 +466,6 @@ def test_create_unknown_toolchain_use_degrades_and_provisions_no_overlay_dir(
         if v["name"].startswith("home-") and "hostPath" in v
     }
     assert mounted == {f"home-{d.lstrip('.')}" for d in provisioned}
-
-    texts = _issue_texts(h, env.env_id)
-    assert len(texts) == 1
-    assert "ghost" in texts[0]
 
 
 def _issue_texts(h: Harness, env_id: str) -> list[str]:
@@ -483,17 +481,17 @@ def _issue_texts(h: Harness, env_id: str) -> list[str]:
         ("profile", "ghost-profile", "ghost-profile"),
         ("services", ["ghost-service"], "ghost-service"),
         ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+        ("tools", [{"use": "ghost-toolchain"}], "ghost-toolchain"),
     ],
 )
-def test_create_unknown_catalog_name_degrades_and_the_env_starts(
+def test_create_with_a_dangling_catalog_name_enters_recovery(
     tmp_path: Path, key: str, value: Any, needle: str
 ) -> None:
-    # TS-ENV-05, inverted by slice 099 (card #252, qa_log A3/Q8). A create whose manifest mistypes a
-    # catalog-backed name — the profile, a services entry, or a secrets VALUE — no longer lands in
-    # `error` with nothing applied. The environment STARTS with the name dropped or substituted, and
-    # the operator is told what went missing on the env's own issue list. The operator's reason:
-    # correcting one of these from outside a dead environment is what they were SSHing to the node
-    # to do.
+    # TS-ENV-05, restored by slice 153 with recovery as the destination. Every catalog-backed name a
+    # manifest can author — the profile, a services entry, a secrets VALUE, a tools selector — takes
+    # the SAME cold-path route: the floor pod, `recovery`, and the refusal on the durable mode
+    # naming what does not resolve. Parametrized over all four because "one validator, one
+    # destination" is precisely the ruling, and a per-name test cannot pin it.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}, key: value}
     h = _harness(tmp_path, git=WritingGit(manifest))
 
@@ -502,26 +500,22 @@ def test_create_unknown_catalog_name_degrades_and_the_env_starts(
     refreshed = h.store.get(env.env_id)
     assert refreshed is not None
     assert refreshed.status != EnvStatus.error
-    assert env.env_id in h.core.pods_named  # a pod WAS applied — the environment runs
-    assert _recorded(h, env.env_id) is None  # nothing error-severity was recorded
-
-    texts = _issue_texts(h, env.env_id)
-    assert len(texts) == 1
-    assert needle in texts[0]
+    assert refreshed.mode is EnvMode.recovery
+    assert env.env_id in h.core.pods_named  # the floor pod WAS applied — the env is reachable
+    assert _recorded(h, env.env_id) is None
     meta = h.meta.read(env.env_id)
     assert meta is not None
-    assert meta.issues[0].severity == IssueSeverity.warning
+    assert needle in (meta.recovery_refusal or "")
+    assert meta.issues == []
 
 
-def test_a_refused_manifest_supersedes_the_degradable_names_it_also_carries(
-    tmp_path: Path,
-) -> None:
-    # Re-pointed three times: task 03a made this test's former fatal half (an unknown toolchain
-    # `use`) a degrade, slice 128 made the refusal itself one, and slice 151 makes it RECOVERY. What
-    # must not blur is WHICH problem the operator is told about: validate_home_overlays refuses
-    # before composition is ever reached, so compose never sees the 'ghost-profile' this manifest
-    # also asks for and records no substitution. The refusal is the whole story, and it names the
-    # overlay.
+def test_a_manifest_carrying_two_faults_refuses_once(tmp_path: Path) -> None:
+    # Re-pointed four times: task 03a made this test's former fatal half (an unknown toolchain
+    # `use`) a degrade, slice 128 made the refusal itself one, slice 151 made it RECOVERY, and 153
+    # makes the dangling name refuse too. What must not blur is that the operator gets ONE story:
+    # the pre-provision validators run in order and the first refusal is the whole message, so a
+    # manifest with a dangling profile AND an unrealizable overlay lands on the floor with one
+    # refusal, not a pile of entries alongside it.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -536,57 +530,9 @@ def test_a_refused_manifest_supersedes_the_degradable_names_it_also_carries(
     assert env.env_id in h.core.pods_named  # the environment runs, on the floor
     assert _recorded(h, env.env_id) is None
     assert meta is not None
-    assert meta.issues == []  # composition never ran, so it filed no substitution warning
+    assert meta.issues == []
     assert meta.mode is EnvMode.recovery
-    assert meta.recovery_refusal is not None
-    assert "home-Foo" in meta.recovery_refusal
-    assert "ghost-profile" not in meta.recovery_refusal
-
-
-def test_a_degrade_warning_survives_a_successful_bring_up(tmp_path: Path) -> None:
-    # CT-31, and the one test nothing else in this slice would catch. A degrade is BY DEFINITION
-    # filed by an attempt that then succeeds, so the whole feature rests on slice 103's clear rule 3
-    # — on success, clear only `error`-severity entries. _clear_error_on_success runs AFTER the
-    # compose that files the warning, so an unconditional clear there would wipe every warning
-    # milliseconds after writing it and leave the operator with nothing.
-    #
-    # It must drive a real _bring_up: the composer-level tests in test_podcomposer never enter it
-    # and stay green on exactly that broken implementation.
-    manifest = {
-        "cwd": "DesignAssistant",
-        "capabilities": {"github": "rw"},
-        "secrets": {"GHOST": "ghost-key"},
-    }
-    h = _harness(tmp_path, git=WritingGit(manifest))
-
-    env = h.service.create(REPO)
-
-    refreshed = h.store.get(env.env_id)
-    assert refreshed is not None and refreshed.status != EnvStatus.error  # the attempt SUCCEEDED
-    texts = _issue_texts(h, env.env_id)  # ...and the warning is still there afterwards
-    assert len(texts) == 1
-    assert "GHOST" in texts[0] and "ghost-key" in texts[0]
-
-
-def test_degrade_warnings_do_not_accumulate_across_attempts(tmp_path: Path) -> None:
-    # The other half of the clear lifecycle: a second bring-up of the same broken manifest clears
-    # the list first (slice 103's rule 2), so the operator sees ONE entry per problem, not one per
-    # restart. Verified rather than assumed — this is 103's machinery, and what is being proved is
-    # that 099 files onto it rather than around it.
-    manifest = {
-        "cwd": "DesignAssistant",
-        "capabilities": {"github": "rw"},
-        "secrets": {"GHOST": "ghost-key"},
-    }
-    h = _harness(tmp_path, git=WritingGit(manifest))
-
-    env = h.service.create(REPO)
-    assert len(_issue_texts(h, env.env_id)) == 1
-    h.meta.set_op(env.env_id, EnvOp.stop)
-
-    h.service.start(env.env_id)  # re-drive: a second real bring-up of the same manifest
-
-    assert len(_issue_texts(h, env.env_id)) == 1
+    assert "ghost-profile" in (meta.recovery_refusal or "")
 
 
 # --- slice 110 T3: a bring-up chown failure stores a warning ----------------------------
@@ -663,11 +609,14 @@ def test_chown_warning_cleared_on_next_start(tmp_path: Path, monkeypatch) -> Non
     assert _issue_texts(h, env.env_id) == []  # cleared, and no new warning
 
 
-def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -> None:
-    # CT-12's sixth site, and the desync trap. _service_subfolders re-implements the ServiceSelector
-    # unwrap OUTSIDE the composer and runs BEFORE compose, so nothing structurally couples it to the
-    # composer's drop — only its tolerant `.get`. Assert BOTH halves agree: a test that checked only
-    # "no sidecar" passes on a half-drop that leaves an orphan sidecars/<subfolder> dir behind.
+def test_an_unknown_service_refuses_before_a_data_directory_is_provisioned(
+    tmp_path: Path,
+) -> None:
+    # CT-12's sixth site, restored as a refusal. `_service_subfolders` runs BEFORE compose and used
+    # to carry the composer's drop through a tolerant `.get`; it now indexes the catalog directly,
+    # which is only safe because the validator refuses ahead of it in the same region. The
+    # assertion is the disk: a refused create mkdir's NO sidecars dir at all — not even for the
+    # sibling service that would have resolved — because the floor declares none.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -677,26 +626,21 @@ def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -
 
     env = h.service.create(REPO)
 
-    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
-    assert sorted(p.name for p in sidecars.iterdir()) == ["postgres"]
-    pod = h.core.pods_named[env.env_id]
-    init_names = {c["name"] for c in pod["spec"]["initContainers"]}
-    assert "ghost-service" not in init_names
-    assert "postgres" in init_names
-    assert "ghost-service" in _issue_texts(h, env.env_id)[0]
+    assert not (h.meta.env_dir(env.env_id) / "sidecars").exists()
+    init_names = {c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]}
+    assert "ghost-service" not in init_names and "postgres" not in init_names
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.mode is EnvMode.recovery
+    assert "ghost-service" in (meta.recovery_refusal or "")
 
 
-@pytest.mark.parametrize(
-    ("catalog_key", "kept"), [("github-rw", True), ("unseeded-catalog-key", False)]
-)
-def test_service_dropped_for_a_missing_catalog_key_gets_no_data_directory(
-    tmp_path: Path, catalog_key: str, kept: bool
+def test_a_service_whose_declared_key_is_present_composes_and_gets_its_data_directory(
+    tmp_path: Path,
 ) -> None:
-    # Slice 135's half of the desync trap above: _service_subfolders runs BEFORE compose and decides
-    # the sidecars/<subfolder> dirs off the raw manifest, so it has to know the SECOND drop reason
-    # (a catalog key the service declares that the live catalog lacks) as well as the first. Both
-    # cases are driven, because a walk that provisioned nothing would pass the drop half alone.
-    service = {**copy.deepcopy(SECRET_SERVICE_BLOCK), "secrets": {"GITHUB_TOKEN": catalog_key}}
+    # The positive half, kept: a catalog service whose declared key the live catalog DOES hold
+    # composes normally and gets its data directory, so the refusal below cannot pass by
+    # provisioning nothing for everyone.
+    service = {**copy.deepcopy(SECRET_SERVICE_BLOCK), "secrets": {"GITHUB_TOKEN": "github-rw"}}
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -712,25 +656,48 @@ def test_service_dropped_for_a_missing_catalog_key_gets_no_data_directory(
 
     sidecars = h.meta.env_dir(env.env_id) / "sidecars"
     init_names = {c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]}
-    expected = ["gitproxy", "postgres"] if kept else ["postgres"]
-    assert sorted(p.name for p in sidecars.iterdir()) == expected
-    assert ("gitproxy" in init_names) is kept
-    issues = _issue_texts(h, env.env_id)
-    if kept:
-        assert issues == []
-    else:
-        assert len(issues) == 1 and "gitproxy" in issues[0]
+    assert sorted(p.name for p in sidecars.iterdir()) == ["gitproxy", "postgres"]
+    assert "gitproxy" in init_names
+    assert _issue_texts(h, env.env_id) == []
+    assert h.meta.read(env.env_id).mode is EnvMode.normal
 
 
-def test_an_eso_sync_mid_bring_up_cannot_split_a_sidecar_from_its_data_directory(
+def test_a_service_entry_declaring_an_absent_catalog_key_refuses(tmp_path: Path) -> None:
+    # The fifth name, and the one the operator's own file cannot show them: the CATALOG entry
+    # declares a key the live catalog does not hold. Slice 135 dropped the service whole; 153
+    # refuses, and the refusal names the service and the key so the message is actionable from
+    # inside the floor pod.
+    service = {
+        **copy.deepcopy(SECRET_SERVICE_BLOCK),
+        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
+    }
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["gitproxy", "postgres"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+    )
+
+    env = h.service.create(REPO)
+
+    assert not (h.meta.env_dir(env.env_id) / "sidecars").exists()
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.mode is EnvMode.recovery
+    refusal = meta.recovery_refusal or ""
+    assert "gitproxy" in refusal and "unseeded-catalog-key" in refusal
+
+
+def test_the_attempt_resolves_the_catalog_once_and_decides_on_that_answer(
     tmp_path: Path,
 ) -> None:
-    # Why the attempt resolves the catalog ONCE and hands the set to compose. The subfolder walk
-    # runs before the slow clone/chown region and the composer's drop after it, so two reads of a
-    # Secret ESO rewrites asynchronously could straddle one attempt — and the drop warning steers
-    # the operator into exactly that window (seed the key, restart). The unrepairable half is a
-    # composed sidecar with no data dir: the hostPath volume is DirectoryOrCreate, so the kubelet
-    # creates it root-owned and _ensure_chowned_dir never touches a dir it did not create.
+    # Why the attempt resolves the catalog ONCE and hands the set to both the validator and compose.
+    # The validator runs before the slow clone/chown region and compose after it, so two reads of a
+    # Secret ESO rewrites asynchronously could straddle one attempt — admitting a name on the first
+    # read and refusing it on the second, with the env's storage already provisioned in between.
     class _CatalogGainingAKey(FakeCoreV1):
         """The catalog Secret gains ``late-key`` immediately after its first read."""
 
@@ -763,50 +730,41 @@ def test_an_eso_sync_mid_bring_up_cannot_split_a_sidecar_from_its_data_directory
 
     env = h.service.create(REPO)
 
-    assert core.catalog_reads == 1  # the mechanism: one resolution, consumed by both halves
-    # ...and the behaviour it buys — both halves took the first read's answer.
-    init_names = {c["name"] for c in h.core.pods_named[env.env_id]["spec"]["initContainers"]}
-    assert "gitproxy" not in init_names
-    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
-    assert sorted(p.name for p in sidecars.iterdir()) == ["postgres"]
+    assert core.catalog_reads == 1  # the mechanism: one resolution, consumed by every decision
+    # ...and the behaviour it buys — the whole attempt took the first read's answer, so the env is
+    # on the floor with nothing half-provisioned against a later one.
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.mode is EnvMode.recovery
+    assert not (h.meta.env_dir(env.env_id) / "sidecars").exists()
 
 
-def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path) -> None:
-    # The card is the channel this whole slice points the operator at — controller-api.md: "the
-    # omission is reported on the environment, so a `kc env restart` caller has to look at the card
-    # to see it". So the card must not contradict the warnings printed on it. Before slice 099 no
-    # running env could carry an unknown catalog-backed name (the guard refused the manifest at both
-    # seams), and the projection was written under that guarantee: it named the requested-but-
-    # unknown profile and listed the dropped service with `state` taken from pod readiness — a card
-    # asserting a never-composed service was ready, beside a warning saying it had been dropped.
-    #
-    # Driven through a real create rather than the projection seam, so the card is checked against
-    # the pod that was actually applied.
+def test_the_card_of_a_recovery_env_renders_under_a_divergent_on_disk_profile(
+    tmp_path: Path,
+) -> None:
+    # The projection half of the rip-out (slice 153's ruling of that name).
+    # `store._composed_profile_name` is KEPT: the projection reads the ON-DISK file, which for
+    # exactly this population names a
+    # profile the catalog does not hold — and `EnvironmentBuilder.build` indexes `profiles[...]`
+    # with a deliberate subscript. Without the fallback the env card raises KeyError for precisely
+    # the envs this slice routes to the floor, taking out the surface the dev has to read to fix it.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
         "profile": "ghost-profile",
-        "services": [{"use": "ghost-service", "expose": [9000]}, "postgres"],
+        "services": ["ghost-service"],
     }
     h = _harness(tmp_path, git=WritingGit(manifest))
 
     env = h.service.create(REPO)
 
     card = h.store.get(env.env_id)
-    assert card is not None
-    assert card.profile == "claude-dev"  # what it composed on, not what it asked for
-    assert [s.name for s in card.services] == ["postgres"]
-    # The pod is the arbiter of both claims.
-    pod = h.core.pods_named[env.env_id]
-    assert "ghost-service" not in {c["name"] for c in pod["spec"]["initContainers"]}
-    assert pod["spec"]["containers"][0]["image"] == h.config.profiles["claude-dev"].main_container[
-        "image"
-    ]
-    # ...and the names the card no longer shows are exactly the ones the warnings account for.
-    texts = _issue_texts(h, env.env_id)
-    assert len(texts) == 2
-    assert any("ghost-profile" in t and "claude-dev" in t for t in texts)
-    assert any("ghost-service" in t for t in texts)
+    assert card is not None  # it RENDERS — no KeyError out of the projection
+    assert card.profile == "claude-dev"  # the default, never a name the catalog lacks
+    assert card.mode is EnvMode.recovery
+    # ...and the refusal is what the operator reads on the card, as the recovery-mode error.
+    errors = [i for i in card.issues if i.severity is IssueSeverity.error]
+    assert len(errors) == 1
+    assert "ghost-profile" in (errors[0].detail or "")
 
 
 def _cache_composed_pod(h: Harness, env_id: str, *, ready: bool = False) -> None:
@@ -817,64 +775,63 @@ def _cache_composed_pod(h: Harness, env_id: str, *, ready: bool = False) -> None
     h.cache.set_pod(env_id, replace(pod, phase="Running", ready=True) if ready else pod)
 
 
-def test_the_card_drops_a_service_the_pod_does_not_run(tmp_path: Path) -> None:
-    # Slice 142 (#447): a service composition dropped for a catalog key the LIVE catalog does not
-    # hold is no longer listed as ready with port links that reach nothing. The card is assembled by
-    # store.EnvironmentBuilder, which still holds no k8s client on purpose
-    # (test_the_read_path_never_resolves_the_catalog) — it cannot re-derive that drop, so it reads
-    # it back off the container names of the pod that was actually applied. The pod stays the
-    # arbiter of both claims, and the warning stays the channel that names the drop.
-    service = {
-        **copy.deepcopy(SECRET_SERVICE_BLOCK),
-        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
-    }
-    manifest = {
-        "cwd": "DesignAssistant",
-        "capabilities": {"github": "rw"},
-        "services": ["gitproxy", "postgres"],
-    }
+def _diverged_service_env(tmp_path: Path, git_manifest: dict) -> tuple[Harness, str]:
+    """An env whose ON-DISK config.yaml selects a service its running pod was not composed with.
+
+    The ordinary mid-edit divergence slice 142 R1's filter exists for, and the only way to reach
+    that population now that a dangling name refuses: the pod was composed from a manifest naming
+    only `postgres`, and the dev has since edited the file to add `gitproxy` — a perfectly
+    resolvable service the env simply is not running yet. Only a restart applies it.
+    """
     h = _harness(
         tmp_path,
-        git=WritingGit(manifest),
-        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
+        git=WritingGit(git_manifest),
+        overrides={
+            "services": {
+                **SAMPLE_CONFIG["services"],
+                "gitproxy": copy.deepcopy(SECRET_SERVICE_BLOCK),
+            }
+        },
     )
-
     env = h.service.create(REPO)
-    _cache_composed_pod(h, env.env_id, ready=True)
+    _on_disk(h, env.env_id, {**git_manifest, "services": ["gitproxy", "postgres"]})
+    return h, env.env_id
 
-    card = h.store.get(env.env_id)
+
+_DIVERGED_MANIFEST = {
+    "cwd": "DesignAssistant",
+    "capabilities": {"github": "rw"},
+    "services": ["postgres"],
+}
+
+
+def test_the_card_drops_a_service_the_pod_does_not_run(tmp_path: Path) -> None:
+    # Slice 142 (#447), KEPT by slice 153 (R7): a service the live pod does not run is not listed as
+    # ready with port links that reach nothing. The card is assembled by store.EnvironmentBuilder,
+    # which holds no k8s client on purpose (test_the_read_path_never_resolves_the_catalog) — it
+    # reads the divergence back off the container names of the pod that was actually applied. No
+    # posture on the compose side removes this: the on-disk file can always be ahead of the pod.
+    h, env_id = _diverged_service_env(tmp_path, _DIVERGED_MANIFEST)
+    _cache_composed_pod(h, env_id, ready=True)
+
+    card = h.store.get(env_id)
     assert card is not None
     assert [s.name for s in card.services] == ["postgres"]
-    assert card.services[0].state == "ready"  # the surviving service is untouched
-    pod = h.core.pods_named[env.env_id]
-    assert "gitproxy" not in {c["name"] for c in pod["spec"]["initContainers"]}
-    assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
+    assert card.services[0].state == "ready"  # the service the pod DOES run is untouched
+    assert "gitproxy" not in {
+        c["name"] for c in h.core.pods_named[env_id]["spec"]["initContainers"]
+    }
 
 
 def test_the_card_drops_a_service_the_starting_pod_does_not_run(tmp_path: Path) -> None:
-    # The same drop while the pod is still coming up: the filter is gated on the pod's PRESENCE, not
-    # on its readiness, so a starting env must not list the dropped service either — `pending` with
-    # port links that reach nothing is the same lie the ready card stopped telling, only quieter.
-    # The services that survive keep the `pending` a not-yet-ready pod gives them.
-    service = {
-        **copy.deepcopy(SECRET_SERVICE_BLOCK),
-        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
-    }
-    manifest = {
-        "cwd": "DesignAssistant",
-        "capabilities": {"github": "rw"},
-        "services": ["gitproxy", "postgres"],
-    }
-    h = _harness(
-        tmp_path,
-        git=WritingGit(manifest),
-        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
-    )
+    # The same divergence while the pod is still coming up: the filter is gated on the pod's
+    # PRESENCE, not on its readiness, so a starting env must not list the extra service either —
+    # `pending` with port links that reach nothing is the same lie the ready card stopped telling,
+    # only quieter. The services that survive keep the `pending` a not-yet-ready pod gives them.
+    h, env_id = _diverged_service_env(tmp_path, _DIVERGED_MANIFEST)
+    _cache_composed_pod(h, env_id)  # the pod exists and has not reached Ready
 
-    env = h.service.create(REPO)
-    _cache_composed_pod(h, env.env_id)  # the pod exists and has not reached Ready
-
-    card = h.store.get(env.env_id)
+    card = h.store.get(env_id)
     assert card is not None
     assert [s.name for s in card.services] == ["postgres"]
     assert card.services[0].state == "pending"
@@ -922,36 +879,20 @@ def test_the_card_keeps_a_service_whose_container_declares_its_own_name(
     assert _issue_texts(h, env.env_id) == []  # nothing was dropped
 
 
-def test_a_pod_less_env_still_lists_a_service_dropped_for_a_missing_catalog_key(
+def test_a_pod_less_env_still_lists_the_services_its_config_selects(
     tmp_path: Path,
 ) -> None:
     # The accepted gap ruled in slice 142: with no pod there is no composition to filter against, so
-    # the projection lists what the manifest selects, exactly as it did before. Harmless — such an
-    # env claims neither `ready` nor a reachable port link — and a compose-time record would be
-    # stale here anyway: it would describe the last run, not what the next start composes once the
-    # missing catalog key may have appeared.
-    service = {
-        **copy.deepcopy(SECRET_SERVICE_BLOCK),
-        "secrets": {"GITHUB_TOKEN": "unseeded-catalog-key"},
-    }
-    manifest = {
-        "cwd": "DesignAssistant",
-        "capabilities": {"github": "rw"},
-        "services": ["gitproxy", "postgres"],
-    }
-    h = _harness(
-        tmp_path,
-        git=WritingGit(manifest),
-        overrides={"services": {**SAMPLE_CONFIG["services"], "gitproxy": service}},
-    )
+    # the projection lists what the on-disk config selects, exactly as it did before. Harmless —
+    # such an env claims neither `ready` nor a reachable port link — and a compose-time record would
+    # be stale here anyway: it describes the last run, not what the next start composes.
+    h, env_id = _diverged_service_env(tmp_path, _DIVERGED_MANIFEST)
+    h.cache.set_pod(env_id, None)  # no pod snapshot to filter against
 
-    env = h.service.create(REPO)  # nothing feeds the live cache — no pod snapshot
-
-    card = h.store.get(env.env_id)
+    card = h.store.get(env_id)
     assert card is not None
     assert [s.name for s in card.services] == ["gitproxy", "postgres"]
     assert all(s.state == "pending" for s in card.services)
-    assert any("gitproxy" in t for t in _issue_texts(h, env.env_id))
 
 
 # 'cache' is the alternate-dotting bypass (derived home-cache collides with the system .cache on
@@ -1510,9 +1451,51 @@ def test_restart_refuses_an_invalid_config_with_the_composition_error(tmp_path: 
     assert h.meta.read(env_id).op == EnvOp.create  # untouched — no lifecycle op ran
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("profile", "ghost-profile", "ghost-profile"),
+        ("services", ["ghost-service"], "ghost-service"),
+        ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+        ("tools", [{"use": "ghost-toolchain"}], "ghost-toolchain"),
+    ],
+)
+def test_restart_refuses_a_dangling_catalog_name_before_the_stop(
+    tmp_path: Path, key: str, value: Any, needle: str
+) -> None:
+    # Slice 153's OTHER destination (R2): on a RUNNING env the same fault is refuse-before-stop, not
+    # recovery. The env keeps everything it is running with — pod, Services, repos and its issue
+    # list — and the dev fixes the file from inside the environment the refusal preserved. Driven
+    # over all four manifest-authored names because "one refusal class for all of them" is the
+    # ruling, and it reaches this seam through a completely different code path from bring-up's.
+    running = {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]}
+    h, env_id = _running_env(tmp_path, manifest=running)
+    clones_before = len(h.service._git.clones)
+    _on_disk(h, env_id, {**running, key: value})
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == ProblemType.validation_error
+    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    assert needle in exc.value.problem.detail
+    # Nothing moved: the pod is the one it was running, the Service still stands, no clone ran, and
+    # the refusal filed nothing on the issue list — restart composes a CANDIDATE and applies none of
+    # it.
+    assert ("pod", env_id) not in h.core.deleted
+    assert env_id in h.core.services_named
+    assert len(h.service._git.clones) == clones_before
+    meta = h.meta.read(env_id)
+    assert meta is not None
+    assert meta.issues == [] and meta.mode is EnvMode.normal
+    assert meta.op == EnvOp.create  # untouched — no lifecycle op ran
+
+
 def test_restart_refuses_a_deleted_config_rather_than_degrading(tmp_path: Path) -> None:
     # The deleted-under-a-running-env case does NOT fall back to D060's default manifest: doing so
-    # would silently strip a running env's repos, services and tools. Only bring-up degrades.
+    # would silently strip a running env's repos, services and tools. Bring-up refuses it into
+    # recovery instead; nothing on any path degrades around it.
     h, env_id = _running_env(tmp_path)
     (h.meta.env_dir(env_id) / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml").unlink()
 

@@ -73,8 +73,8 @@ class LivePod:
     deployment_id: str | None = None
     # Every container name the pod's SPEC declares — main containers plus the native sidecars
     # (slice 142, #447). What composition actually built, read back off the pod: the projection
-    # cannot re-derive the drop of a catalog service whose entry names a key the live catalog does
-    # not hold (that would take a cluster read, and the read path holds no k8s client), so it
+    # reads the ON-DISK config, which can name a service the running pod was not composed with (a
+    # mid-edit file, or a recovery env's own), and it holds no k8s client to re-derive that, so it
     # filters the projected service list against these names instead.
     container_names: frozenset[str] = frozenset()
 

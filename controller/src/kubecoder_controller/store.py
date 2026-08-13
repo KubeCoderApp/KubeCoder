@@ -121,27 +121,21 @@ def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
 
 
 def _composed_profile_name(manifest: Manifest | None, config: ControllerConfig) -> str:
-    """The profile the environment is **composed on** — not always the one it asked for.
+    """The profile the projection may claim — the requested one only when the catalog holds it.
 
-    Since slice 099 a ``profile`` naming no catalog entry no longer refuses the manifest:
-    ``podcomposer.degrade_catalog_names`` substitutes ``config.default_profile`` and records a
-    warning naming both. So "an environment running on a profile its manifest does not name" is a
-    supported state, and the projection has to resolve the name the way composition does or the env
-    card contradicts the very warning it carries — reporting a ``profile`` the environment is
-    demonstrably not running, and with it the wrong ``memory_limit`` — the figure the ``/capacity``
-    view reports for an env that has **no pod** (a running env's row sums every container limit in
-    its live pod spec instead; see [admission.md](../../docs/lifecycle/admission.md)).
+    The projection reads the **on-disk** file, which can diverge from what the pod was composed
+    from: an operator mid-edit, or an env in recovery mode whose config names a profile the catalog
+    does not have. The fallback is what keeps the env card honest in both cases and, structurally,
+    what makes ``EnvironmentBuilder.build``'s deliberate ``profiles[...]`` subscript safe — without
+    it the card raises ``KeyError`` for exactly the envs a dangling profile puts on the floor.
 
-    **This is not the read-time reconstruction Q8 rejected.** Nothing here re-derives the
-    compose-time *decision*: no warning is produced, the catalog Secret is not read, and an unknown
-    name is not diagnosed — the entry that names it was written at compose time and is projected as
-    recorded. This is the same manifest-through-``ControllerConfig`` resolution the projection
-    already performs for the ports, the services and the tunnel defaults, made to agree with the
-    composer's answer instead of falling through to a constant.
+    Nothing here diagnoses the divergence: no issue is produced and the catalog Secret is not read.
+    This is the same manifest-through-``ControllerConfig`` resolution the projection already
+    performs for the ports, the services and the tunnel defaults.
 
-    The membership test is deliberately **falsy-gated**, matching ``degrade_catalog_names`` and
-    ``ControllerConfig.profile``'s ``name or default_profile``: an absent or empty ``profile`` is a
-    legitimate request for the default, not a substitution."""
+    The membership test is deliberately **falsy-gated**, matching ``ControllerConfig.profile``'s
+    ``name or default_profile``: an absent or empty ``profile`` is a legitimate request for the
+    default."""
     requested = manifest.profile if manifest else None
     if requested and requested in config.profiles:
         return requested
@@ -527,9 +521,7 @@ class EnvironmentBuilder:
         lb_ip = service.load_balancer_ip if service else None
         ws = worker_status
 
-        # The manifest's own override wins; otherwise the profile the env is composed on decides —
-        # the SUBSTITUTED one for a degraded manifest, which is the profile whose autoStart the pod
-        # was actually built from.
+        # The manifest's own override wins; otherwise the profile decides.
         auto_start = (
             manifest.code_tunnel.auto_start
             if (manifest and manifest.code_tunnel is not None)
@@ -650,24 +642,24 @@ class EnvironmentBuilder:
     def _build_services(
         self, manifest: Manifest | None, pod: LivePod | None, dns_name: str
     ) -> list[ServiceStatus]:
-        """The env's service sidecars, as composition built them.
+        """The env's service sidecars, as the running pod actually holds them.
+
+        The on-disk manifest is what this reads, and it is never guaranteed to describe the pod: the
+        dev edits the file mid-session, and a recovery env's file names by definition something the
+        catalog does not hold. So both guards below are about DIVERGENCE, not about anything the
+        compose side decides.
 
         A ``services`` entry naming no catalog entry is **skipped**, for the same reason
-        ``_composed_profile_name`` substitutes: since slice 099 composition drops such an entry
-        outright — no sidecar, no exposed ports, no data directory — so it is not part of this
-        environment and projecting it would put "``ghost`` is ready on :9000" on the same card as
-        the warning saying ``ghost`` was dropped. The dropped name is reported by that warning,
-        which is the channel that owns it.
+        ``_composed_profile_name`` falls back — the alternative is a ``KeyError`` out of the env
+        card for exactly the population whose card is the surface they have to read to fix it.
 
-        That covers the unknown NAMES alone. Composition drops a service for a second reason — its
-        catalog entry declares a key the LIVE catalog does not hold (slice 135) — and that decision
-        is not re-derivable here: resolving the catalog is a cluster read, and the read path
-        deliberately holds no k8s client. So it is read back off the **pod** instead (slice 142): a
-        service is listed only when the pod's spec declares the container composition emits for it,
-        which is the catalog container's own ``name`` where it declares one (``_service_sidecar``
-        ``setdefault``s the service name otherwise). An env with **no** pod is not filtered — there
-        is no composition to disagree with, and such an env claims neither ``ready`` nor a reachable
-        port link."""
+        The pod filter (slice 142) is the second half: a service is listed only when the pod's spec
+        declares the container composition emits for it, which is the catalog container's own
+        ``name`` where it declares one (``_service_sidecar`` ``setdefault``s the service name
+        otherwise). Re-deriving what the pod holds is not an option here — resolving the catalog is
+        a cluster read and the read path deliberately holds no k8s client. An env with **no** pod is
+        not filtered: there is no composition to disagree with, and such an env claims neither
+        ``ready`` nor a reachable port link."""
         if manifest is None:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
