@@ -20,6 +20,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -146,7 +147,7 @@ func Run(d Deps, jsonOutput bool) int {
 		fmt.Fprintln(d.Err, "kc env describe: controller unreachable:", res.Err)
 		return 1
 	default: // EnvReadOther
-		fmt.Fprintf(d.Err, "kc env describe: unexpected controller status %d\n", res.HTTPStatus)
+		cliproblem.Report(d.Err, "kc env describe", res.Title, res.Detail, res.HTTPStatus)
 		return 1
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -71,7 +72,7 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 		fmt.Fprintln(d.Out, accepted)
 		return 0
 	case controllerclient.LifecycleRefused:
-		report(d.Err, verb+" refused", res)
+		cliproblem.Report(d.Err, verb+" refused", res.Title, res.Detail, res.HTTPStatus)
 		return 3
 	case controllerclient.LifecycleForbidden:
 		fmt.Fprintf(d.Err, "%s forbidden: this env's self-action token is not authorized for the request\n", verb)
@@ -80,23 +81,7 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5
 	default: // LifecycleOther
-		report(d.Err, verb+" failed", res)
+		cliproblem.Report(d.Err, verb+" failed", res.Title, res.Detail, res.HTTPStatus)
 		return 1
-	}
-}
-
-// report renders the controller's problem document the way the dev needs to read it: its title on
-// the lead line, then its detail on its own line(s). The detail is the whole point — a refused
-// restart carries the full composition error, and the dev fixes the file from this text without
-// leaving the pod. An answer that carried no problem document leaves the status code as the only
-// thing there is to say.
-func report(err io.Writer, lead string, res controllerclient.LifecycleResponse) {
-	if res.Title == "" {
-		fmt.Fprintf(err, "%s: the controller answered %d\n", lead, res.HTTPStatus)
-		return
-	}
-	fmt.Fprintf(err, "%s: %s\n", lead, res.Title)
-	if res.Detail != "" {
-		fmt.Fprintln(err, res.Detail)
 	}
 }

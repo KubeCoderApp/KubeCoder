@@ -194,16 +194,36 @@ func TestCatalogTransport(t *testing.T) {
 	}
 }
 
-// A non-2xx (CatalogOther) returns 1 with a stderr message naming the status.
+// A non-2xx (CatalogOther) returns 1, printing the controller's own words when it sent a problem
+// document (#478) and the bare status when it did not.
 func TestCatalogOtherStatus(t *testing.T) {
-	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOther, HTTPStatus: 500}}
-	d, _, errb := newDeps(fc)
-
-	if code := Run(d, false); code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
+	cases := []struct {
+		name string
+		resp controllerclient.CatalogResponse
+		want string
+	}{
+		{"problem document", controllerclient.CatalogResponse{
+			Status:     controllerclient.CatalogOther,
+			Title:      "the secret catalog is unavailable",
+			Detail:     "try again shortly",
+			HTTPStatus: 503,
+		}, "kc catalog: the secret catalog is unavailable\ntry again shortly\n"},
+		{"no problem document", controllerclient.CatalogResponse{
+			Status: controllerclient.CatalogOther, HTTPStatus: 500,
+		}, "kc catalog: the controller answered 500\n"},
 	}
-	if !strings.Contains(errb.String(), "500") {
-		t.Errorf("other-status message must name the status; got:\n%s", errb.String())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeCatalogClient{resp: tc.resp}
+			d, _, errb := newDeps(fc)
+
+			if code := Run(d, false); code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if errb.String() != tc.want {
+				t.Errorf("stderr = %q, want %q", errb.String(), tc.want)
+			}
+		})
 	}
 }
 

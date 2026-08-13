@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -66,7 +67,7 @@ func Run(d Deps, jsonOutput bool) int {
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 1
 	default: // CatalogOther
-		fmt.Fprintf(d.Err, "kc catalog: unexpected controller status %d\n", res.HTTPStatus)
+		cliproblem.Report(d.Err, "kc catalog", res.Title, res.Detail, res.HTTPStatus)
 		return 1
 	}
 }

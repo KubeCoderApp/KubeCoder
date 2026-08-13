@@ -213,6 +213,40 @@ func TestControllerUnauthenticatedDistinctFromUnreachable(t *testing.T) {
 	}
 }
 
+// Any other non-2xx (404/500) puts the controller's own title on the controller row and its detail
+// indented beneath it — the same shape the issues block uses — instead of a status code (#478). An
+// answer that carried no problem document falls back to that code, which is then all there is.
+func TestControllerOtherStatusQuotesTheController(t *testing.T) {
+	cases := []struct {
+		name string
+		resp controllerclient.EnvResponse
+		want string
+	}{
+		{"problem document", controllerclient.EnvResponse{
+			Status:     controllerclient.EnvReadOther,
+			Title:      "this environment no longer exists",
+			Detail:     "it was deleted; nothing here will come back",
+			HTTPStatus: 404,
+		}, "controller:     FAILED (this environment no longer exists)\n    it was deleted; nothing here will come back\n"},
+		{"no problem document", controllerclient.EnvResponse{
+			Status: controllerclient.EnvReadOther, HTTPStatus: 500,
+		}, "controller:     FAILED (the controller answered 500)\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeEnvReadClient{resp: tc.resp}
+			d, out, _ := newDeps(probeOK, fc)
+
+			if code := Run(d); code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("report missing:\n%s\ngot:\n%s", tc.want, out.String())
+			}
+		})
+	}
+}
+
 // A null display name falls back to the env-id on the environment line.
 func TestEnvNameFallsBackToEnvId(t *testing.T) {
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{

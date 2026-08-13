@@ -197,9 +197,16 @@ func TestRenameOKNoOpReturnsImmediately(t *testing.T) {
 }
 
 // TS-06-06: StatusRefused → exit 3 (NOT exit 1 — rename maps 422 to 3, both 422 and 409 land here),
-// a clear stderr message, and NO poll runs (the read seam is never called).
-func TestRenameRefusedExitsThree(t *testing.T) {
-	fc := &fakeClient{resp: controllerclient.RenameResponse{Status: controllerclient.RenameStatusRefused}}
+// and NO poll runs (the read seam is never called). The refusal QUOTES the controller — which of the
+// two it was is in the problem document, so the message no longer guesses "invalid, in use, or the
+// env is being deleted" at a controller that had already told them apart (#478).
+func TestRenameRefusedQuotesTheController(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.RenameResponse{
+		Status:     controllerclient.RenameStatusRefused,
+		Title:      "another environment already uses that name",
+		Detail:     "pick a name no other environment has",
+		HTTPStatus: 409,
+	}}
 	clk := &fakeClock{}
 	var reads int
 	d, out, errb := deps(fc, clk, scriptedRead([]readResult{{present: false}}, &reads))
@@ -207,11 +214,30 @@ func TestRenameRefusedExitsThree(t *testing.T) {
 	if code := Rename(d, "bad"); code != 3 {
 		t.Fatalf("exit = %d, want 3 (refused; NOT 1)", code)
 	}
-	if strings.TrimSpace(errb.String()) == "" {
-		t.Error("a refusal must print a clear stderr message")
+	if got := errb.String(); got != "rename refused: another environment already uses that name\npick a name no other environment has\n" {
+		t.Errorf("stderr = %q, want the controller's title and detail", got)
 	}
 	if out.Len() != 0 {
 		t.Errorf("Out should be empty on a refusal; got: %s", out.String())
+	}
+	if reads != 0 {
+		t.Errorf("no poll must run on a refusal, got %d reads", reads)
+	}
+}
+
+// A refusal whose answer carried no problem document at all still says something: the status code is
+// then the only thing there is to say, and the exit class is unmoved.
+func TestRenameRefusedWithoutAProblemDocumentNamesTheStatus(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.RenameResponse{Status: controllerclient.RenameStatusRefused, HTTPStatus: 409}}
+	clk := &fakeClock{}
+	var reads int
+	d, _, errb := deps(fc, clk, scriptedRead([]readResult{{present: false}}, &reads))
+
+	if code := Rename(d, "bad"); code != 3 {
+		t.Fatalf("exit = %d, want 3", code)
+	}
+	if !strings.Contains(errb.String(), "409") {
+		t.Errorf("a document-less refusal must name the status; got:\n%s", errb.String())
 	}
 	if reads != 0 {
 		t.Errorf("no poll must run on a refusal, got %d reads", reads)
@@ -259,22 +285,38 @@ func TestRenameTransportExitsFive(t *testing.T) {
 	}
 }
 
-// TS-06-09: StatusOther HTTPStatus=500 → exit 1 with a stderr message naming the unexpected status;
-// no poll runs.
+// TS-06-09: StatusOther → exit 1 and no poll, with the controller's own words on stderr when it sent
+// a problem document and the bare status when it did not.
 func TestRenameOtherStatusExitsOne(t *testing.T) {
-	fc := &fakeClient{resp: controllerclient.RenameResponse{Status: controllerclient.RenameStatusOther, HTTPStatus: 500}}
-	clk := &fakeClock{}
-	var reads int
-	d, _, errb := deps(fc, clk, scriptedRead([]readResult{{present: false}}, &reads))
+	cases := []struct {
+		name string
+		resp controllerclient.RenameResponse
+		want string
+	}{
+		{"problem document", controllerclient.RenameResponse{
+			Status: controllerclient.RenameStatusOther, Title: "the controller hit an unexpected error", HTTPStatus: 500,
+		}, "rename failed: the controller hit an unexpected error\n"},
+		{"no problem document", controllerclient.RenameResponse{
+			Status: controllerclient.RenameStatusOther, HTTPStatus: 500,
+		}, "rename failed: the controller answered 500\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeClient{resp: tc.resp}
+			clk := &fakeClock{}
+			var reads int
+			d, _, errb := deps(fc, clk, scriptedRead([]readResult{{present: false}}, &reads))
 
-	if code := Rename(d, "foo"); code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
-	}
-	if !strings.Contains(errb.String(), "500") {
-		t.Errorf("other-status message must name the status; got:\n%s", errb.String())
-	}
-	if reads != 0 {
-		t.Errorf("no poll must run on an other-status, got %d reads", reads)
+			if code := Rename(d, "foo"); code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if errb.String() != tc.want {
+				t.Errorf("stderr = %q, want %q", errb.String(), tc.want)
+			}
+			if reads != 0 {
+				t.Errorf("no poll must run on an other-status, got %d reads", reads)
+			}
+		})
 	}
 }
 

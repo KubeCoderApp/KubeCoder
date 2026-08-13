@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -76,7 +77,7 @@ func Rename(d Deps, name string) int {
 		}
 		return 0
 	case controllerclient.RenameStatusRefused:
-		fmt.Fprintln(d.Err, "rename refused: the controller rejected the name (invalid, in use, or the env is being deleted)")
+		cliproblem.Report(d.Err, "rename refused", res.Title, res.Detail, res.HTTPStatus)
 		return 3
 	case controllerclient.RenameStatusForbidden:
 		fmt.Fprintln(d.Err, "rename forbidden: this env's self-action token is not authorized for the request")
@@ -85,7 +86,7 @@ func Rename(d Deps, name string) int {
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5
 	default: // RenameStatusOther
-		fmt.Fprintf(d.Err, "rename failed: unexpected controller status %d\n", res.HTTPStatus)
+		cliproblem.Report(d.Err, "rename failed", res.Title, res.Detail, res.HTTPStatus)
 		return 1
 	}
 }

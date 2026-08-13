@@ -20,6 +20,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -79,7 +80,8 @@ func Run(d Deps) int {
 	case controllerclient.EnvReadTransport:
 		fmt.Fprintf(d.Out, "controller:     FAILED (unreachable: %v)\n", res.Err)
 	default: // EnvReadOther
-		fmt.Fprintf(d.Out, "controller:     FAILED (unexpected controller status %d)\n", res.HTTPStatus)
+		fmt.Fprintf(d.Out, "controller:     FAILED (%s)\n", cliproblem.Line(res.Title, res.HTTPStatus))
+		printDetail(d.Out, res.Detail)
 	}
 
 	if workerErr != nil || !controllerOK {
@@ -100,12 +102,19 @@ func printIssues(out io.Writer, issues []controllerclient.Issue) {
 	fmt.Fprintln(out, "issues:")
 	for _, issue := range issues {
 		fmt.Fprintf(out, "  [%s] %s\n", issue.Severity, issue.Title)
-		if issue.Detail == "" {
-			continue
-		}
-		for _, line := range strings.Split(issue.Detail, "\n") {
-			fmt.Fprintf(out, "    %s\n", line)
-		}
+		printDetail(out, issue.Detail)
+	}
+}
+
+// printDetail writes prose beneath the line it belongs to, one indented line per source line — the
+// report's one shape for a detail, whether it came from the issue channel or from the problem
+// document a refused self-read carried.
+func printDetail(out io.Writer, detail string) {
+	if detail == "" {
+		return
+	}
+	for _, line := range strings.Split(detail, "\n") {
+		fmt.Fprintf(out, "    %s\n", line)
 	}
 }
 

@@ -298,6 +298,48 @@ func TestRenameOtherStatusPreservesCode(t *testing.T) {
 	}
 }
 
+// Every non-2xx rename answer carries the controller's own words: it has already told the refusals
+// apart (an invalid name, a name in use, an env being deleted), so the caller quotes it instead of
+// guessing between them (#478).
+func TestRenameDecodesTheProblemDocument(t *testing.T) {
+	cases := []struct {
+		code   int
+		body   string
+		status controllerclient.RenameStatus
+		title  string
+		detail string
+	}{
+		{http.StatusUnprocessableEntity,
+			`{"type":"validation-error","status":422,"title":"that display name is not allowed","detail":"a name may hold letters, digits, spaces and dashes"}`,
+			controllerclient.RenameStatusRefused, "that display name is not allowed",
+			"a name may hold letters, digits, spaces and dashes"},
+		{http.StatusConflict,
+			`{"type":"conflict","status":409,"title":"another environment already uses that name"}`,
+			controllerclient.RenameStatusRefused, "another environment already uses that name", ""},
+		{http.StatusInternalServerError,
+			`{"type":"internal","status":500,"title":"the controller hit an unexpected error","detail":"retry it"}`,
+			controllerclient.RenameStatusOther, "the controller hit an unexpected error", "retry it"},
+	}
+	for _, c := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(c.code)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		res := controllerclient.New(srv.URL, testToken).Rename(testEnvID, "bad")
+		srv.Close()
+		if res.Status != c.status {
+			t.Errorf("status for %d = %v, want %v", c.code, res.Status, c.status)
+		}
+		if res.Title != c.title || res.Detail != c.detail {
+			t.Errorf("%d decoded (%q,%q), want (%q,%q)", c.code, res.Title, res.Detail, c.title, c.detail)
+		}
+		if res.HTTPStatus != c.code {
+			t.Errorf("HTTPStatus = %d, want %d", res.HTTPStatus, c.code)
+		}
+	}
+}
+
 // TS-05-07: a base URL pointing at a closed server (no HTTP response) classifies as
 // RenameStatusTransport with a non-nil Err.
 func TestRenameTransportFailure(t *testing.T) {

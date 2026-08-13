@@ -93,6 +93,22 @@ func TestCatalogOtherStatusPreservesCode(t *testing.T) {
 	}
 }
 
+// A non-2xx that DID carry a problem document hands the controller's own words to the caller — the
+// catalog read's half of #478.
+func TestCatalogCarriesTheProblemDocument(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"type":"secret-catalog-unavailable","status":503,"title":"the secret catalog is unavailable","detail":"try again shortly"}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, "").Catalog()
+	if res.Title != "the secret catalog is unavailable" || res.Detail != "try again shortly" {
+		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Title, res.Detail)
+	}
+}
+
 // A malformed 200 body classifies as CatalogOther (exceptional decode failure) rather than panicking.
 func TestCatalogMalformed200IsOther(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -311,6 +327,25 @@ func TestSelfReadOtherStatusPreservesCode(t *testing.T) {
 		if res.HTTPStatus != code {
 			t.Errorf("HTTPStatus = %d, want %d", res.HTTPStatus, code)
 		}
+	}
+}
+
+// A non-2xx that DID carry a problem document hands the controller's own words to the caller — what
+// `kc status` and `kc env describe` print in place of a status code (#478).
+func TestSelfReadCarriesTheProblemDocument(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"type":"not-found","status":404,"title":"this environment no longer exists","detail":"it was deleted; nothing here will come back"}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, testToken).SelfRead(testEnvID)
+	if res.Status != controllerclient.EnvReadOther {
+		t.Fatalf("status = %v, want EnvReadOther", res.Status)
+	}
+	if res.Title != "this environment no longer exists" || res.Detail != "it was deleted; nothing here will come back" {
+		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Title, res.Detail)
 	}
 }
 

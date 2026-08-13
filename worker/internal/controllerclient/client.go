@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
@@ -74,7 +75,8 @@ const (
 	RenameStatusRefused
 	// RenameStatusForbidden is a 403 (cross-env / non-whitelisted self-action).
 	RenameStatusForbidden
-	// RenameStatusOther is any other non-2xx (401/404/500): HTTPStatus is preserved for the message.
+	// RenameStatusOther is any other non-2xx (401/404/500): Title/Detail carry the controller's own
+	// words and HTTPStatus is the fallback for an answer that carried no problem document.
 	RenameStatusOther
 	// RenameStatusTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	RenameStatusTransport
@@ -87,7 +89,13 @@ type RenameResponse struct {
 	// Name is the controller's returned display name, populated for RenameStatusOK. It is the poll
 	// TARGET (nil → expect the file absent; non-nil → expect the file present with content *Name).
 	Name *string
-	// HTTPStatus is the raw status code, populated for RenameStatusOther (for the caller's message).
+	// Title and Detail are the RFC 9457 problem document's own words, decoded for EVERY non-2xx: the
+	// controller has already told the refusals apart (an invalid name, a name in use, an env being
+	// deleted), so the caller quotes it rather than guessing between them.
+	Title  string
+	Detail string
+	// HTTPStatus is the raw status code, populated for every non-2xx — the caller's fallback when the
+	// answer carried no problem document at all.
 	HTTPStatus int
 	// Err is the transport error, populated for RenameStatusTransport.
 	Err error
@@ -140,7 +148,8 @@ type CatalogStatus int
 const (
 	// CatalogOK is a 200: View carries the decoded catalog.
 	CatalogOK CatalogStatus = iota
-	// CatalogOther is any non-2xx (or a malformed 200): HTTPStatus is preserved for the message.
+	// CatalogOther is any non-2xx (or a malformed 200): Title/Detail carry the controller's own words
+	// and HTTPStatus is the fallback for an answer that carried no problem document.
 	CatalogOther
 	// CatalogTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	CatalogTransport
@@ -175,6 +184,9 @@ type CatalogResponse struct {
 	Status CatalogStatus
 	// View is the decoded catalog, populated for CatalogOK.
 	View CatalogView
+	// Title and Detail are the RFC 9457 problem document's own words, decoded for every non-2xx.
+	Title  string
+	Detail string
 	// HTTPStatus is the raw status code, populated for CatalogOther (for the caller's message).
 	HTTPStatus int
 	// Err is the transport (or malformed-body) error, populated for CatalogTransport / CatalogOther.
@@ -193,7 +205,9 @@ const (
 	// EnvReadUnauthenticated folds 401 (absent/garbage bearer) AND 403 (a token for a different env):
 	// the controller is reachable but did not accept this env's token for its own read.
 	EnvReadUnauthenticated
-	// EnvReadOther is any other non-2xx (404/500) or a malformed 200: HTTPStatus is preserved.
+	// EnvReadOther is any other non-2xx (404/500) or a malformed 200: Title/Detail carry the
+	// controller's own words and HTTPStatus is the fallback for an answer that carried no problem
+	// document.
 	EnvReadOther
 	// EnvReadTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	EnvReadTransport
@@ -295,6 +309,9 @@ type EnvResponse struct {
 	Status EnvReadStatus
 	// Env is the decoded snapshot, populated for EnvReadOK.
 	Env Environment
+	// Title and Detail are the RFC 9457 problem document's own words, decoded for every non-2xx.
+	Title  string
+	Detail string
 	// HTTPStatus is the raw status code, populated for EnvReadUnauthenticated / EnvReadOther.
 	HTTPStatus int
 	// Err is the transport (or malformed-body) error, populated for EnvReadTransport / EnvReadOther.
@@ -337,6 +354,15 @@ type problemBody struct {
 	Detail string `json:"detail"`
 }
 
+// decodeProblem reads the problem document a non-2xx answer carries, for every method. It is
+// TOLERANT: an answer that is no problem document at all (a proxy's bare 503) leaves both fields
+// empty, and the status code is then the caller's only signal.
+func decodeProblem(body io.Reader) problemBody {
+	var p problemBody
+	_ = json.NewDecoder(body).Decode(&p)
+	return p
+}
+
 // Restart and Stop are the two request-less lifecycle self-actions. They differ only in the route
 // segment, so they share one implementation.
 func (c *HTTPClient) Restart(envId string) LifecycleResponse { return c.lifecycle(envId, "restart") }
@@ -364,10 +390,7 @@ func (c *HTTPClient) lifecycle(envId, action string) LifecycleResponse {
 		return LifecycleResponse{Status: LifecycleOK}
 	}
 
-	// Decode tolerantly: an answer carrying no problem document at all (a proxy's bare 503, say)
-	// simply leaves Title empty, and HTTPStatus is then the only signal the caller has.
-	var p problemBody
-	_ = json.NewDecoder(resp.Body).Decode(&p)
+	p := decodeProblem(resp.Body)
 	out := LifecycleResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
 	switch resp.StatusCode {
 	case http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable:
@@ -401,24 +424,29 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-		var out renameResult
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if resp.StatusCode == http.StatusOK {
+		var res renameResult
+		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 			// A malformed 200 body is genuinely exceptional — surface it as an other-status so the
 			// caller prints a clear message and exits 1 (the status code is the only signal we have).
 			return RenameResponse{Status: RenameStatusOther, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("decode rename result: %w", err)}
 		}
-		return RenameResponse{Status: RenameStatusOK, Name: out.Name}
+		return RenameResponse{Status: RenameStatusOK, Name: res.Name}
+	}
+
+	p := decodeProblem(resp.Body)
+	out := RenameResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	switch resp.StatusCode {
 	case http.StatusUnprocessableEntity, http.StatusConflict:
 		// The two-case fold: 422 (invalid name) AND 409 (name-conflict / env-deleting) are BOTH a
-		// refusal → exit 3.
-		return RenameResponse{Status: RenameStatusRefused, HTTPStatus: resp.StatusCode}
+		// refusal → exit 3. Which of them it was is in the problem document, not in the class.
+		out.Status = RenameStatusRefused
 	case http.StatusForbidden:
-		return RenameResponse{Status: RenameStatusForbidden}
+		out.Status = RenameStatusForbidden
 	default:
-		return RenameResponse{Status: RenameStatusOther, HTTPStatus: resp.StatusCode}
+		out.Status = RenameStatusOther
 	}
+	return out
 }
 
 // Catalog issues GET {baseURL}/catalog. It sets NO Authorization header — GET /catalog is an open
@@ -437,7 +465,8 @@ func (c *HTTPClient) Catalog() CatalogResponse {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return CatalogResponse{Status: CatalogOther, HTTPStatus: resp.StatusCode}
+		p := decodeProblem(resp.Body)
+		return CatalogResponse{Status: CatalogOther, Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
 	}
 	var out CatalogView
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -465,16 +494,20 @@ func (c *HTTPClient) SelfRead(envId string) EnvResponse {
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-		var out Environment
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if resp.StatusCode == http.StatusOK {
+		var env Environment
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 			return EnvResponse{Status: EnvReadOther, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("decode environment: %w", err)}
 		}
-		return EnvResponse{Status: EnvReadOK, Env: out}
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return EnvResponse{Status: EnvReadUnauthenticated, HTTPStatus: resp.StatusCode}
-	default:
-		return EnvResponse{Status: EnvReadOther, HTTPStatus: resp.StatusCode}
+		return EnvResponse{Status: EnvReadOK, Env: env}
 	}
+
+	p := decodeProblem(resp.Body)
+	out := EnvResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		out.Status = EnvReadUnauthenticated
+	} else {
+		out.Status = EnvReadOther
+	}
+	return out
 }

@@ -342,7 +342,15 @@ func TestControllerFailureModes(t *testing.T) {
 	}{
 		{"transport", controllerclient.EnvResponse{Status: controllerclient.EnvReadTransport, Err: errors.New("dial tcp: refused")}, "unreachable"},
 		{"unauthenticated", controllerclient.EnvResponse{Status: controllerclient.EnvReadUnauthenticated, HTTPStatus: 403}, "not authenticated"},
-		{"other", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 500}, "unexpected controller status"},
+		// The controller's own words, not a status code (#478) — and the code only when it sent none.
+		{"other", controllerclient.EnvResponse{
+			Status:     controllerclient.EnvReadOther,
+			Title:      "this environment no longer exists",
+			Detail:     "it was deleted; nothing here will come back",
+			HTTPStatus: 404,
+		}, "kc env describe: this environment no longer exists\nit was deleted; nothing here will come back\n"},
+		{"other without a problem document", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 500},
+			"kc env describe: the controller answered 500\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
