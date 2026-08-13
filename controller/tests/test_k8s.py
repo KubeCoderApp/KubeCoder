@@ -36,6 +36,7 @@ from kubecoder_controller import k8s as k8s_module
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import front_service_labels
+from kubecoder_controller.environment_service import _BRING_UP_FAILED_DETAIL
 from kubecoder_controller.k8s import (
     IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
     POD_DELETE_WAIT_SECONDS,
@@ -474,8 +475,8 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
     # The bring-up fails (as it must: no pod was created), and the account of WHY says the
     # controller deleted the pod and the pod did not go. It does NOT say the pod "already exists":
     # the controller had just deleted it, and that sentence is the lie this test exists to prevent.
-    # Since slice 111 that account is the log's, not the card's — the catch-all arm records a
-    # title-only entry, so the env explains itself by its title and carries no exception text.
+    # Since slice 111 that account is the log's, not the card's — the catch-all arm records prose
+    # curated for the operator and no exception text at all.
     monkeypatch.setattr(k8s_module, "POD_DELETE_WAIT_SECONDS", 0.0)  # the wait gives up at once
     core = FakeCoreV1(linger_delete_polls=99)  # ...against a delete that never clears
     context = make_context(config, settings, metadata_store, core_v1=core)
@@ -506,7 +507,7 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
     assert "never created" in logged
     recorded = metadata_store.read(RETRY_ENV).latest_error
     assert recorded.title == "environment bring-up failed"
-    assert "already exists" not in recorded.detail  # the curated prose, not the chained 409
+    assert recorded.detail == _BRING_UP_FAILED_DETAIL  # the curated prose, not the chained 409
     assert context.store.get(RETRY_ENV).status is EnvStatus.error  # and the env stays `error`
 
 

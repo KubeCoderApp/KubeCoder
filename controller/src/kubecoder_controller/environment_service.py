@@ -1043,6 +1043,10 @@ class EnvironmentService:
     def _require_env(self, env_id: str) -> Environment:
         env = self._store.get(env_id)
         if env is None:  # the metadata we just wrote should always be readable
+            # The problem below names no env — a ``ProblemException`` is rendered without a log
+            # line, so this is the only record of WHICH env raced away, and ``create`` mints its id
+            # in-process where the request carries none.
+            logger.error("env %s: the record could not be read back after writing it", env_id)
             raise ProblemException(
                 500,
                 ProblemType.internal,

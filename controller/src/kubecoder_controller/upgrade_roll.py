@@ -500,17 +500,21 @@ class UpgradeRollService:
             # end-state as below, through the existing path.
             self._env_service.start(env_id)
         except Exception as exc:  # noqa: BLE001 — a refused restart is RECORDED, never swallowed
-            cause = cause_text(exc)
+            # ``exc_info``: the arm returns instead of re-raising, so no other logger will ever see
+            # this exception — and an internal fault contributes no words to the record below, only
+            # a pointer to this traceback (``errors.CAUSE_UNKNOWN``).
             logger.warning(
-                "env %s: the upgrade roll removed the pod but the restart was refused (%s); "
+                "env %s: the upgrade roll removed the pod but the restart was refused; "
                 "recording the error — the env must read `error`, never a silent `stopped`",
                 env_id,
-                cause,
+                exc_info=exc,
             )
             # ``pod=None``: ``stop()`` succeeded, so the pod the env is left with is *no pod*. Not
             # read back off the cache — the DELETED event may not have landed yet, and deriving from
             # a pod that is already on its way out would name a state that no longer exists.
-            self._record_failure(env_id, _start_refused_error(cause, datetime.now(UTC)), pod=None)
+            self._record_failure(
+                env_id, _start_refused_error(cause_text(exc), datetime.now(UTC)), pod=None
+            )
             return _Outcome.failed
         return _Outcome.rolled
 
@@ -527,11 +531,14 @@ class UpgradeRollService:
             self._env_service.stop(env_id)
             return True
         except Exception as exc:  # noqa: BLE001 — a wedged delete escalates; it never wedges the env
+            # ``exc_info``: a force-Kill that then succeeds returns ``rolled``, so this traceback is
+            # the only record the graceful delete ever failed. The log takes the exception itself —
+            # ``cause_text`` writes for the operator's card, not for here.
             logger.warning(
-                "env %s: the upgrade roll's graceful pod delete failed (%s); escalating to the "
+                "env %s: the upgrade roll's graceful pod delete failed; escalating to the "
                 "force-Kill path",
                 env_id,
-                cause_text(exc),
+                exc_info=exc,
             )
         try:
             self._env_service.kill(env_id)

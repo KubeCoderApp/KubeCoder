@@ -2970,19 +2970,26 @@ def test_the_teardown_catch_all_records_a_curated_detail_and_no_exception_text(
     assert h.store.get(env_id).status_reason == _TEARDOWN_FAILED_DETAIL
 
 
-def test_an_unreadable_readback_refuses_without_stating_an_invariant(tmp_path: Path) -> None:
+def test_an_unreadable_readback_refuses_without_stating_an_invariant(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     # The guard every verb runs its snapshot through. Its premise — the record was just written, so
     # it must be readable — is the controller's own invariant and said nothing to the operator; what
-    # they get instead names what happened to their environment and what to do about it.
+    # they get instead names what happened to their environment and what to do about it. The env id
+    # goes to the log, which a rendered ProblemException does not write: on `create` the request
+    # carries no id, so this line is the only place the raced-away env is named.
     h = _harness(tmp_path)
 
-    with pytest.raises(ProblemException) as exc:
-        h.service._require_env("env-raced-away")
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        with pytest.raises(ProblemException) as exc:
+            h.service._require_env("env-raced-away")
 
     problem = exc.value.problem
     assert problem.status == 500 and problem.type == ProblemType.internal  # unmoved
     assert "vanished" not in problem.title  # the invariant it used to state
     assert "run it again if it did not" in problem.detail  # what the operator does about it
+    assert "env-raced-away" not in json.dumps(problem.model_dump(mode="json"))
+    assert "env-raced-away" in caplog.text
 
 
 def test_stop_clears_the_recorded_error_and_keeps_the_warnings(tmp_path: Path) -> None:

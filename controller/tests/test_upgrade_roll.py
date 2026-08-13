@@ -592,6 +592,38 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert metadata_store.read("env-b").issues == []
 
 
+def test_a_start_refused_by_an_internal_fault_leaves_its_traceback_in_the_log(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #532, the other class this arm records: an internal fault puts no words of its own on the
+    # card and points at the controller's log instead. The arm SWALLOWS the exception (it returns
+    # `failed`, so the pass-level backstop never sees it), which makes this log line the only place
+    # that pointer can be made good.
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-a", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-a", deployment_id=OLD)
+
+    def refuse(_env_id: str) -> None:  # what a roll still running into the shutdown really hits
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(context.env_service, "start", refuse)
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    detail = metadata_store.read("env-a").latest_error.detail
+    assert CAUSE_UNKNOWN in detail  # the card says the log holds the traceback…
+    assert "cannot schedule" not in detail  # …and carries none of the exception itself
+    logged = [r for r in caplog.records if r.exc_info is not None]
+    assert len(logged) == 1  # …and the log really does hold it
+    assert "cannot schedule new futures after shutdown" in str(logged[0].exc_info[1])
+
+
 def test_no_env_is_left_running_a_stale_pod(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -1406,6 +1438,10 @@ def test_a_failed_roll_logs_the_failure(
     text = caplog.text
     assert "graceful pod delete failed" in text
     assert "escalating to the force-Kill path" in text
+    # The escalation swallows the delete's exception — a force-Kill that then succeeds returns
+    # `rolled` and the failure would otherwise leave no trace — so that line carries the traceback.
+    escalation = [r for r in caplog.records if "escalating" in r.getMessage()]
+    assert escalation[0].exc_info is not None
     assert "force-Kill escalation also failed" in text
     assert "recording the error" in text
     summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
