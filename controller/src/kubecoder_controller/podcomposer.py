@@ -1068,7 +1068,7 @@ class PodComposer:
         # the type read from the toolchain catalog's ``ports`` (default tcp). A toolchain exposing
         # nothing adds nothing.
         selected = dict(_selected_toolchains(manifest, self._config))
-        for name, expose, is_selector in _normalized_tools(manifest, self._config):
+        for name, expose, is_selector in _normalized_tools(manifest):
             if not is_selector:
                 continue
             port_types = {sp.port: sp.type for sp in selected[name].ports}
@@ -1210,7 +1210,7 @@ class PodComposer:
         # catalog-service sidecars (both are non-fixed init containers — D6). Built from EFFECTIVE
         # names (a selector's ``use``): the annotation states which sidecars this pod carries, and a
         # manifest declaring no ``tools`` omits it entirely rather than announcing nothing.
-        tool_names = [name for name, _, _ in _normalized_tools(manifest, self._config)]
+        tool_names = [name for name, _, _ in _normalized_tools(manifest)]
         if tool_names:
             annotations[TOOL_SIDECARS_ANNOTATION] = ",".join(tool_names)
         shared_repos = self._normalized_shared_repos(manifest)
@@ -1290,10 +1290,7 @@ class PodComposer:
         # selector, which now names nothing.
         if self._image_builder(manifest) is not None:
             reserved.add(IMAGE_BUILDER_CONTAINER_NAME)
-        # Walks the COMPOSED tool list: a selector dropped for naming no catalog toolchain emits no
-        # container, so it has no name to collide with one the composer does emit. "Dropped" means
-        # it disappears (A9) — it must not be able to fail the environment it is no longer part of.
-        for name, _expose, _is_selector in _normalized_tools(manifest, self._config):
+        for name, _expose, _is_selector in _normalized_tools(manifest):
             if name in reserved:
                 raise ManifestInvalid(
                     f"tool name {name!r} collides with a reserved container name"
@@ -2200,9 +2197,7 @@ def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
     return result
 
 
-def _normalized_tools(
-    manifest: Manifest, config: ControllerConfig
-) -> list[tuple[str, list[int], bool]]:
+def _normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
     """Fold every composed ``tools`` entry to ``(effective_name, expose, is_selector)`` — the
     toolchain counterpart of :func:`_normalized_services` (slice 054).
 

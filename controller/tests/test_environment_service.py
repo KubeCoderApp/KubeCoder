@@ -533,6 +533,10 @@ def test_a_manifest_carrying_two_faults_refuses_once(tmp_path: Path) -> None:
     assert meta.issues == []
     assert meta.mode is EnvMode.recovery
     assert "ghost-profile" in (meta.recovery_refusal or "")
+    # The negative half is the pin: `.Foo` derives the volume name `home-Foo`, which is what
+    # validate_home_overlays' DNS-1123 raise would name. Its absence proves the second validator
+    # never ran and nothing accumulated both messages into one refusal.
+    assert "home-Foo" not in (meta.recovery_refusal or "")
 
 
 # --- slice 110 T3: a bring-up chown failure stores a warning ----------------------------
