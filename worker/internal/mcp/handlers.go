@@ -63,7 +63,7 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			Message: &message,
 		})
 		if delivered == 0 {
-			return toolError("notification not delivered: no controller subscriber took it; retry"), nil
+			return toolError("the notification was not delivered to the operator; retry"), nil
 		}
 		return toolOK("notification forwarded"), nil
 	}
@@ -94,7 +94,7 @@ func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			SessionName: &name,
 		})
 		if delivered == 0 {
-			return toolError("clear not delivered: no controller subscriber took it; retry"), nil
+			return toolError("the clear was not carried out; retry"), nil
 		}
 		return toolOK("clear forwarded"), nil
 	}

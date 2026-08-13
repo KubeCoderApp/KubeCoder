@@ -181,7 +181,7 @@ func consumeResponse(ctx context.Context, d DriveDeps, name, responseFile string
 			attempts++
 		}
 		if attempts > maxStreamAttempts {
-			fmt.Fprintln(d.Err, "response stream dropped repeatedly without a result; giving up")
+			fmt.Fprintf(d.Err, "lost contact with session %q before it answered; the turn may still be running — run `kc session status %s` to check\n", name, name)
 			return exitDriveFailure
 		}
 		d.Sleep(reconnectBackoff)

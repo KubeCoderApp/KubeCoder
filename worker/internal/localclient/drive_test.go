@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -33,7 +32,7 @@ func TestCreateHeadless(t *testing.T) {
 	}
 }
 
-// TestSendHeadlessStatusMap maps 202→nil, 409→ErrBusy, 404→ErrNotFound, 500→a transport error.
+// TestSendHeadlessStatusMap maps 202→nil, 409→ErrBusy, 404→ErrNotFound, 500→ErrRequestFailed.
 func TestSendHeadlessStatusMap(t *testing.T) {
 	cases := []struct {
 		status  int
@@ -65,9 +64,13 @@ func TestSendHeadlessStatusMap(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("status %d: SendHeadless err = %v, want %v", tc.status, err, tc.wantErr)
 			}
+			// V08: the curated fall-through never swallows a case the client already tells apart.
+			if errors.Is(err, localclient.ErrRequestFailed) {
+				t.Errorf("status %d: SendHeadless err = %v, want the sentinel, not the fall-through", tc.status, err)
+			}
 		default:
-			if err == nil || errors.Is(err, localclient.ErrBusy) || errors.Is(err, localclient.ErrNotFound) {
-				t.Errorf("status %d: SendHeadless err = %v, want a plain transport error", tc.status, err)
+			if !errors.Is(err, localclient.ErrRequestFailed) {
+				t.Errorf("status %d: SendHeadless err = %v, want ErrRequestFailed", tc.status, err)
 			}
 		}
 	}
@@ -147,7 +150,7 @@ func TestEndSession(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv500.Close()
-	if err := localclient.NewWithBaseURL(srv500.URL).EndSession("claude"); err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatalf("EndSession against 500 err = %v, want an error naming the status", err)
+	if err := localclient.NewWithBaseURL(srv500.URL).EndSession("claude"); !errors.Is(err, localclient.ErrRequestFailed) {
+		t.Fatalf("EndSession against 500 err = %v, want ErrRequestFailed", err)
 	}
 }

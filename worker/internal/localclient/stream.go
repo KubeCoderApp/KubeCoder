@@ -79,7 +79,7 @@ func (c *HTTPClient) StreamResponse(ctx context.Context, name string, offset int
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("GET /local/sessions/headless/%s/response: status %d", name, resp.StatusCode)
+		return nil, ErrRequestFailed
 	}
 
 	out := make(chan ResponseEvent)

@@ -412,6 +412,29 @@ func TestSendPersistentStreamFailureGivesUp(t *testing.T) {
 	}
 }
 
+// V09: a run of drops that never carries a terminal result gives up naming the state the user's
+// session is in and the command that checks it — not the reconnect machinery that ran out.
+func TestSendPersistentDropNamesTheSessionsState(t *testing.T) {
+	// Each script opens, yields nothing and closes: a drop with no progress, so the attempt ceiling
+	// trips rather than resetting.
+	scripts := make([]streamScript, maxStreamAttempts+2)
+	f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusIdle), streams: scripts}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 1 {
+		t.Fatalf("Send code = %d, want 1 after repeated drops (never hang)", code)
+	}
+	got := errb.String()
+	if !strings.Contains(got, `lost contact with session "claude"`) || !strings.Contains(got, "kc session status claude") {
+		t.Errorf("stderr = %q, want the session's state plus the command that checks it", got)
+	}
+	for _, mechanism := range []string{"stream", "dropped", "offset"} {
+		if strings.Contains(got, mechanism) {
+			t.Errorf("stderr = %q, must not name the internal %q", got, mechanism)
+		}
+	}
+}
+
 // --- interrupt ---
 
 func TestInterruptHeadlessOK(t *testing.T) {

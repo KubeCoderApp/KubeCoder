@@ -123,8 +123,14 @@ func TestAttachNeverAppears(t *testing.T) {
 	if len(attached) != 0 {
 		t.Fatalf("attached = %v, want none (never attach a session that never appeared)", attached)
 	}
-	if !strings.Contains(errb.String(), "never appeared") {
-		t.Errorf("stderr = %q, want a never-appeared message", errb.String())
+	// V09: the refusal names the state the user is in and the command that lists what does exist,
+	// never the mechanism that decided it.
+	got := errb.String()
+	if !strings.Contains(got, `session "claude" is not running`) || !strings.Contains(got, "kc session list") {
+		t.Errorf("stderr = %q, want the not-running verdict plus the next step", got)
+	}
+	if strings.Contains(got, "tmux") {
+		t.Errorf("stderr = %q, must not name tmux", got)
 	}
 }
 
@@ -211,8 +217,8 @@ func TestAttachWithoutATerminalStillReportsNeverAppeared(t *testing.T) {
 	if code := Attach(d, []string{"claude"}); code != 3 {
 		t.Fatalf("exit = %d, want 3 (liveness is the more specific verdict and is reached first)", code)
 	}
-	if !strings.Contains(errb.String(), "never appeared") {
-		t.Errorf("stderr = %q, want the never-appeared message, not the terminal refusal", errb.String())
+	if !strings.Contains(errb.String(), "is not running") {
+		t.Errorf("stderr = %q, want the not-running verdict, not the terminal refusal", errb.String())
 	}
 	if len(attached) != 0 {
 		t.Fatalf("attached = %v, want none", attached)

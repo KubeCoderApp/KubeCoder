@@ -91,6 +91,20 @@ func resultText(res *mcpsdk.CallToolResult) string {
 	return b.String()
 }
 
+// assertUndeliveredReadsHonestly is V10 on both tools' undelivered answers: the model is told the
+// delivery did not happen and to retry, in words naming none of the machinery that decided it.
+func assertUndeliveredReadsHonestly(t *testing.T, text string) {
+	t.Helper()
+	if !strings.Contains(text, "retry") {
+		t.Errorf("undelivered result should tell the agent to retry: %q", text)
+	}
+	for _, mechanism := range []string{"subscriber", "controller", "forward", "hub", "fan-out", "buffer"} {
+		if strings.Contains(text, mechanism) {
+			t.Errorf("undelivered result = %q, must not name the internal %q", text, mechanism)
+		}
+	}
+}
+
 // TS-01-01 / TS-01-02 / CN-01: the advertised tools are exactly the two canonical defs, with
 // name/description/argument-schema structurally equal to the tool-definition bytes imported from
 // the contracts package (parsed, not re-typed). The defs are parsed straight from
@@ -208,9 +222,7 @@ func TestNotificationUndeliveredNoSubscriber(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("notification with no subscriber returned success, want IsError (undelivered)")
 	}
-	if !strings.Contains(resultText(res), "retry") {
-		t.Errorf("undelivered result should tell the agent to retry: %q", resultText(res))
-	}
+	assertUndeliveredReadsHonestly(t, resultText(res))
 	if got := len(fn.ForwardsSnapshot()); got != 1 {
 		t.Errorf("forwards = %d, want 1 (forward still attempted best-effort even undelivered)", got)
 	}
@@ -243,9 +255,7 @@ func TestNotificationUndeliveredFullSubscriberBuffer(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("notification into a full subscriber buffer returned success, want IsError (undelivered)")
 	}
-	if !strings.Contains(resultText(res), "retry") {
-		t.Errorf("undelivered result should tell the agent to retry: %q", resultText(res))
-	}
+	assertUndeliveredReadsHonestly(t, resultText(res))
 	if got := len(fn.ForwardsSnapshot()); got != 1 {
 		t.Errorf("forwards = %d, want 1 (forward still attempted best-effort even undelivered)", got)
 	}
@@ -360,9 +370,7 @@ func TestClearUndeliveredNoSubscriber(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("clear with no subscriber returned success, want IsError (undelivered)")
 	}
-	if !strings.Contains(resultText(res), "retry") {
-		t.Errorf("undelivered clear result should tell the agent to retry: %q", resultText(res))
-	}
+	assertUndeliveredReadsHonestly(t, resultText(res))
 	forwards := fn.ForwardsSnapshot()
 	if len(forwards) != 1 {
 		t.Fatalf("forwards = %d, want 1 (clear forward still attempted best-effort)", len(forwards))
@@ -384,9 +392,7 @@ func TestClearUndeliveredFullSubscriberBuffer(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("clear into a full subscriber buffer returned success, want IsError (undelivered)")
 	}
-	if !strings.Contains(resultText(res), "retry") {
-		t.Errorf("undelivered clear result should tell the agent to retry: %q", resultText(res))
-	}
+	assertUndeliveredReadsHonestly(t, resultText(res))
 	if got := len(fn.ForwardsSnapshot()); got != 1 {
 		t.Errorf("forwards = %d, want 1 (clear forward still attempted best-effort)", got)
 	}

@@ -58,7 +58,7 @@ func (c *HTTPClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contra
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("POST /local/sessions/headless: status %d", resp.StatusCode)
+		return out, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, err
@@ -67,7 +67,7 @@ func (c *HTTPClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contra
 }
 
 // SendHeadless POSTs one message to a headless session, mapping the status codes: 202 → nil (the
-// turn started), 409 → ErrBusy, 404 → ErrNotFound, anything else → a transport-shaped error.
+// turn started), 409 → ErrBusy, 404 → ErrNotFound, anything else → ErrRequestFailed.
 func (c *HTTPClient) SendHeadless(name, message string) error {
 	body, err := json.Marshal(contracts.HeadlessSendRequest{Message: message})
 	if err != nil {
@@ -86,11 +86,11 @@ func (c *HTTPClient) SendHeadless(name, message string) error {
 	case http.StatusNotFound:
 		return ErrNotFound
 	default:
-		return fmt.Errorf("POST /local/sessions/headless/%s/messages: status %d", name, resp.StatusCode)
+		return ErrRequestFailed
 	}
 }
 
-// InterruptHeadless POSTs .../interrupt: 204 → nil, 404 → ErrNotFound, else a transport error.
+// InterruptHeadless POSTs .../interrupt: 204 → nil, 404 → ErrNotFound, else ErrRequestFailed.
 func (c *HTTPClient) InterruptHeadless(name string) error {
 	resp, err := c.http.Post(c.baseURL+"/local/sessions/headless/"+name+"/interrupt", "application/json", nil)
 	if err != nil {
@@ -103,7 +103,7 @@ func (c *HTTPClient) InterruptHeadless(name string) error {
 	case http.StatusNotFound:
 		return ErrNotFound
 	default:
-		return fmt.Errorf("POST /local/sessions/headless/%s/interrupt: status %d", name, resp.StatusCode)
+		return ErrRequestFailed
 	}
 }
 
@@ -120,7 +120,7 @@ func (c *HTTPClient) StatusSession(name string) (contracts.StatusSnapshot, error
 		return out, ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("GET /local/sessions/%s: status %d", name, resp.StatusCode)
+		return out, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, err
@@ -141,7 +141,7 @@ func (c *HTTPClient) EndSession(name string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("DELETE /local/sessions/%s: status %d", name, resp.StatusCode)
+		return ErrRequestFailed
 	}
 	return nil
 }

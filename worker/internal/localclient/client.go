@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -69,6 +68,12 @@ type OpenResponse struct {
 // ErrNotFound is the typed error OpenExisting returns for a 404 (an unknown session name) so the CLI
 // can branch on it (vs. a transport/5xx error).
 var ErrNotFound = errors.New("session not found")
+
+// ErrRequestFailed is the fall-through every op returns for a status its own switch does not map —
+// ErrBusy and ErrNotFound claim the two the code can tell apart, and this one is what is left when
+// it can tell nothing further apart. Every print site wraps it behind a lead naming the op, so it
+// names no method, path or status code of its own; a `kc` mode has no log to put those in either.
+var ErrRequestFailed = errors.New("this environment could not carry out the request; retry it, and if it keeps failing run `kc env restart`")
 
 // Client is the localhost sub-path surface the binary modes depend on. It is an interface so
 // the sessioncli decision logic fakes it (no real network in tests).
@@ -145,7 +150,7 @@ func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("GET /local/sessions: status %d", resp.StatusCode)
+		return out, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, err
@@ -164,7 +169,7 @@ func (c *HTTPClient) Cwds() ([]string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET /local/sessions/cwds: status %d", resp.StatusCode)
+		return nil, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
@@ -184,7 +189,7 @@ func (c *HTTPClient) Start(cwd, windowId, launchId string, suppressEmit bool) (c
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return contracts.SessionOpResult{}, false, fmt.Errorf("POST /local/sessions: status %d", resp.StatusCode)
+		return contracts.SessionOpResult{}, false, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return contracts.SessionOpResult{}, false, err
@@ -211,7 +216,7 @@ func (c *HTTPClient) OpenExisting(name, windowId, launchId string) (bool, error)
 		return false, ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("POST /local/sessions/%s/open: status %d", name, resp.StatusCode)
+		return false, ErrRequestFailed
 	}
 	var out OpenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {

@@ -97,7 +97,7 @@ func Attach(d AttachDeps, args []string) int {
 	// reserved for an attach/exec failure on the path below, which is where the brief's "tmux not
 	// found / exec failure" case actually fires.
 	if !d.TmuxAlive(name) && !waitForSession(d, name) {
-		fmt.Fprintf(d.Err, "tmux session %q never appeared within %.0fs\n", name, attachWaitSeconds)
+		fmt.Fprintf(d.Err, "session %q is not running (it did not come up within %.0fs); run `kc session list` to see the sessions this environment has\n", name, attachWaitSeconds)
 		return 3
 	}
 

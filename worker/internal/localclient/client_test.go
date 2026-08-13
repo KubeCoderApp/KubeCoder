@@ -1,6 +1,7 @@
 package localclient_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -58,7 +59,7 @@ func TestClientCwds(t *testing.T) {
 	}
 }
 
-// TS-01-02: a non-200 surfaces as an error naming the route+status (mirrors List()'s error shape).
+// TS-01-02: a non-200 surfaces as the shared curated refusal and no candidate list.
 func TestClientCwdsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -69,14 +70,55 @@ func TestClientCwdsError(t *testing.T) {
 
 	c := localclient.NewWithBaseURL(srv.URL)
 	cwds, err := c.Cwds()
-	if err == nil {
-		t.Fatal("Cwds against 500 returned nil error, want non-nil")
-	}
-	if !strings.Contains(err.Error(), "/local/sessions/cwds") || !strings.Contains(err.Error(), "500") {
-		t.Errorf("err = %v, want it to name the route + status", err)
+	if !errors.Is(err, localclient.ErrRequestFailed) {
+		t.Errorf("err = %v, want ErrRequestFailed", err)
 	}
 	if cwds != nil {
 		t.Errorf("cwds = %v, want nil on error", cwds)
+	}
+}
+
+// V07: a status no op maps itself returns ONE curated refusal from all ten producers — no method, no
+// path, no status code — so every `kc session` print site reads as one actionable sentence behind its
+// own lead, and none needs a case of its own.
+func TestUnmappedStatusIsOneCuratedRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"type":"internal","status":500,"title":"boom"}`))
+	}))
+	defer srv.Close()
+
+	c := localclient.NewWithBaseURL(srv.URL)
+	ops := []struct {
+		name string
+		call func() error
+	}{
+		{"List", func() error { _, err := c.List(); return err }},
+		{"Cwds", func() error { _, err := c.Cwds(); return err }},
+		{"Start", func() error { _, _, err := c.Start("/work/x", "", "", false); return err }},
+		{"OpenExisting", func() error { _, err := c.OpenExisting("claude", "", ""); return err }},
+		{"CreateHeadless", func() error { _, err := c.CreateHeadless(contracts.HeadlessCreateRequest{}); return err }},
+		{"SendHeadless", func() error { return c.SendHeadless("claude", "hi") }},
+		{"InterruptHeadless", func() error { return c.InterruptHeadless("claude") }},
+		{"StatusSession", func() error { _, err := c.StatusSession("claude"); return err }},
+		{"EndSession", func() error { return c.EndSession("claude") }},
+		{"StreamResponse", func() error { _, err := c.StreamResponse(context.Background(), "claude", 0); return err }},
+	}
+	for _, op := range ops {
+		if err := op.call(); !errors.Is(err, localclient.ErrRequestFailed) {
+			t.Errorf("%s against 500: err = %v, want ErrRequestFailed", op.name, err)
+		}
+	}
+
+	msg := localclient.ErrRequestFailed.Error()
+	for _, mechanism := range []string{"GET", "POST", "DELETE", "/local/", "status", "500"} {
+		if strings.Contains(msg, mechanism) {
+			t.Errorf("ErrRequestFailed = %q, must not name %q", msg, mechanism)
+		}
+	}
+	if !strings.Contains(msg, "kc env restart") {
+		t.Errorf("ErrRequestFailed = %q, want it to name what to do next", msg)
 	}
 }
 
