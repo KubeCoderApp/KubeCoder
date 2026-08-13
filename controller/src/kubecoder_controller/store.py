@@ -149,10 +149,10 @@ def _curated_status_reason(
 
     A recorded **error**'s detail always wins — the most recently appended one
     (``EnvMetadata.latest_error``), so the newest failure explains the env exactly as it did when
-    recording an error overwrote rather than appended. A **title-only** entry therefore rides no
-    reason at all: the two bare ``except Exception`` arms curate nothing rather than put an
-    exception repr on the wire (#268), and this rider is the second surface that text used to reach.
-    An errored env with no rider is the designed outcome, not a hole to backfill from the title.
+    recording an error overwrote rather than appended. What rides here is therefore whatever prose
+    the producer curated and never an exception repr (#268) — this rider is the second surface that
+    text used to reach. A **title-only** entry rides no reason at all, which is a valid entry
+    rather than a hole to backfill from the title.
 
     Otherwise, only for a still-coming-up env (the derived pending statuses
     ``provisioning``/``starting`` — NOT ``pod.ready``, so a Failed-phase or wedged-Pending pod

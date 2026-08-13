@@ -116,6 +116,21 @@ _WORK_CHOWN_WARNING = (
     "to re-apply ownership.",
 )
 
+# What the two bare ``except Exception`` arms record beside their title. Curated prose, never the
+# caught exception — an httpx/Kubernetes/git repr names nothing the operator can act on, and the
+# ``logger.exception`` beside each arm is where it belongs (#268). Each names the state the
+# environment is left in and the control that retries it.
+_BRING_UP_FAILED_DETAIL = (
+    "KubeCoder could not finish building this environment, so it is not in the state you asked "
+    "for. Start it again to retry. What failed is internal to KubeCoder, and its own log holds "
+    "the particulars."
+)
+_TEARDOWN_FAILED_DETAIL = (
+    "KubeCoder could not finish deleting this environment, so some of what it created may still "
+    "exist. Delete it again to retry. What failed is internal to KubeCoder, and its own log holds "
+    "the particulars."
+)
+
 
 class EnvironmentService:
     def __init__(
@@ -743,9 +758,11 @@ class EnvironmentService:
                 logger.info("env %s composed and applied", env_id)
             except Exception:  # noqa: BLE001 — any bring-up failure → recorded error state
                 logger.exception("env %s bring-up failed", env_id)
-                # Title only: what this arm catches is an httpx/k8s repr, which the log above holds
-                # and the wire must not (#268).
-                self._record_attempt_error(env_id, generation, "environment bring-up failed", None)
+                # A curated detail, never what this arm caught: that is an httpx/k8s repr, which
+                # the log above holds and the wire must not (#268).
+                self._record_attempt_error(
+                    env_id, generation, "environment bring-up failed", _BRING_UP_FAILED_DETAIL
+                )
 
     def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
         """The env's (control token, self-action token) for compose — **reused** from a present
@@ -874,8 +891,8 @@ class EnvironmentService:
                 self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
             except Exception:  # noqa: BLE001 — a teardown failure is recorded, not raised
                 logger.exception("env %s teardown failed", env_id)
-                # Title only, as the bring-up arm: the raw text stays in the log (#268).
-                self._record_error(env_id, "environment teardown failed", None)
+                # A curated detail, as the bring-up arm: the raw text stays in the log (#268).
+                self._record_error(env_id, "environment teardown failed", _TEARDOWN_FAILED_DETAIL)
 
     def _teardown_locked(self, env_id: str, repo: str, name: str | None) -> None:
         """The ordered teardown body, run under the job slot (see :meth:`_teardown`)."""
@@ -1027,7 +1044,14 @@ class EnvironmentService:
         env = self._store.get(env_id)
         if env is None:  # the metadata we just wrote should always be readable
             raise ProblemException(
-                500, ProblemType.internal, f"environment {env_id!r} vanished after write"
+                500,
+                ProblemType.internal,
+                "the environment could not be read back",
+                detail=(
+                    "KubeCoder could not read this environment's record back after writing it; "
+                    "check the environment list to see whether the command took effect, and run "
+                    "it again if it did not"
+                ),
             )
         return env
 

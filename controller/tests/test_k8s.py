@@ -505,7 +505,8 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
     assert "the controller deleted it" in logged  # the sentence it replaces it with
     assert "never created" in logged
     recorded = metadata_store.read(RETRY_ENV).latest_error
-    assert recorded.title == "environment bring-up failed" and recorded.detail is None
+    assert recorded.title == "environment bring-up failed"
+    assert "already exists" not in recorded.detail  # the curated prose, not the chained 409
     assert context.store.get(RETRY_ENV).status is EnvStatus.error  # and the env stays `error`
 
 

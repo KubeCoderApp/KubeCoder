@@ -26,8 +26,12 @@ from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_gate import JobKind, SafePoint
-from kubecoder_controller.environment_service import EnvironmentService
-from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.environment_service import (
+    _BRING_UP_FAILED_DETAIL,
+    _TEARDOWN_FAILED_DETAIL,
+    EnvironmentService,
+)
+from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
@@ -1568,6 +1572,29 @@ def test_a_start_refused_after_the_stop_is_recorded_as_an_error(tmp_path: Path) 
     assert h.store.get(env_id).status == EnvStatus.error  # NOT a silent `stopped`
 
 
+def test_a_start_refused_by_an_internal_fault_puts_no_exception_text_on_the_card(
+    tmp_path: Path,
+) -> None:
+    # #532/#268, the other half of the arm above. The refusal the test above records is a
+    # ProblemException — prose this controller wrote — and it still rides the card. An internal
+    # fault is the class that leaked: its `str` is an implementation sentence naming nothing to act
+    # on, so it contributes no words of its own and the actionable instruction behind it survives.
+    h, env_id = _running_env(tmp_path)
+
+    def boom(_env_id: str) -> None:
+        raise RuntimeError("connection pool exhausted at /var/lib/kubecoder/envs")
+
+    h.service.start = boom  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        h.service.restart(env_id)
+
+    detail = _recorded(h, env_id).detail
+    assert CAUSE_UNKNOWN in detail
+    assert "connection pool" not in detail and "/var/lib" not in detail
+    assert "Start it once the cause is cleared" in detail  # the instruction is not pushed out
+
+
 def test_a_refused_restart_leaves_the_issue_list_alone(tmp_path: Path) -> None:
     # A refusal mutates NOTHING — the issue list included. `start` clears the list at its entry
     # point, so a restart that reached `start` would drop whatever the env was carrying; every
@@ -2899,13 +2926,14 @@ def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
     assert h.store.get(env_id).status == EnvStatus.deleting  # …and it is still resumable
 
 
-def test_the_bring_up_catch_all_records_a_title_only_error(
+def test_the_bring_up_catch_all_records_a_curated_detail_and_no_exception_text(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     # #268. What the catch-all arm catches is an httpx/k8s/git exception, and its repr names
-    # nothing the operator can act on — yet it reached them on BOTH wire surfaces: the entry's
-    # `detail`, and the `status_reason` rider the store derives from that detail. Neither carries
-    # it now; the raw text is in the log, which is where the diagnosis belongs.
+    # nothing the operator can act on — so it reaches neither wire surface: not the entry's
+    # `detail`, not the `status_reason` rider the store derives from that detail. What does reach
+    # them is prose written for this failure — the state the env is left in and the control that
+    # retries it — while the raw text stays in the log, where the diagnosis belongs.
     h = _harness(tmp_path, git=WritingGit(fail=True))  # the clone raises GitError("clone exploded")
 
     with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
@@ -2913,17 +2941,21 @@ def test_the_bring_up_catch_all_records_a_title_only_error(
 
     recorded = _recorded(h, env.env_id)
     assert recorded.title == "environment bring-up failed"
-    assert recorded.detail is None  # title only — no substitute prose either
+    assert recorded.detail == _BRING_UP_FAILED_DETAIL
+    assert "Start it again" in recorded.detail  # the next step, not just the symptom
     projected = h.store.get(env.env_id)
     assert projected.status == EnvStatus.error  # the env is still held for inspection…
-    assert projected.status_reason is None  # …and explains itself by its entry alone
+    assert projected.status_reason == _BRING_UP_FAILED_DETAIL  # …and the rider says the same
     assert "clone exploded" not in json.dumps(projected.model_dump(mode="json"))
     assert "clone exploded" in caplog.text  # the diagnosis is kept, off the wire
 
 
-def test_the_teardown_catch_all_records_a_title_only_error(tmp_path: Path) -> None:
+def test_the_teardown_catch_all_records_a_curated_detail_and_no_exception_text(
+    tmp_path: Path,
+) -> None:
     # The same arm's teardown half (#268): a pod that will not go raises out of _teardown_locked,
-    # and that sentence is controller-internal too.
+    # and that sentence is controller-internal too — but the env is left half-deleted, which the
+    # operator IS owed, along with the verb that re-triggers the teardown.
     h = _harness(tmp_path)
     env_id = h.service.create(REPO).env_id
     h.k8s.wait_for_pod_gone = lambda _name: False  # type: ignore[method-assign]
@@ -2932,8 +2964,25 @@ def test_the_teardown_catch_all_records_a_title_only_error(tmp_path: Path) -> No
 
     recorded = _recorded(h, env_id)
     assert recorded.title == "environment teardown failed"
-    assert recorded.detail is None
-    assert h.store.get(env_id).status_reason is None
+    assert recorded.detail == _TEARDOWN_FAILED_DETAIL
+    assert "Delete it again" in recorded.detail
+    assert "still terminating" not in recorded.detail  # not _teardown_locked's own RuntimeError
+    assert h.store.get(env_id).status_reason == _TEARDOWN_FAILED_DETAIL
+
+
+def test_an_unreadable_readback_refuses_without_stating_an_invariant(tmp_path: Path) -> None:
+    # The guard every verb runs its snapshot through. Its premise — the record was just written, so
+    # it must be readable — is the controller's own invariant and said nothing to the operator; what
+    # they get instead names what happened to their environment and what to do about it.
+    h = _harness(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service._require_env("env-raced-away")
+
+    problem = exc.value.problem
+    assert problem.status == 500 and problem.type == ProblemType.internal  # unmoved
+    assert "vanished" not in problem.title  # the invariant it used to state
+    assert "run it again if it did not" in problem.detail  # what the operator does about it
 
 
 def test_stop_clears_the_recorded_error_and_keeps_the_warnings(tmp_path: Path) -> None:

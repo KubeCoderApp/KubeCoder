@@ -56,6 +56,9 @@ ENV_REQUEST_FAILED_DETAIL = (
 # one.
 CAUSE_CAP = 160
 
+# What a failure with no operator-facing words of its own contributes instead (#268).
+CAUSE_UNKNOWN = "the controller hit an unexpected error, and its log holds the traceback"
+
 
 def cause_text(exc: BaseException) -> str:
     """The failure as **one short, readable line** for an operator-facing message.
@@ -64,14 +67,17 @@ def cause_text(exc: BaseException) -> str:
     and the instruction the operator must act on sits *behind* this text — so it has to stay one
     readable sentence's worth, whatever was raised.
 
-    A :class:`ProblemException` already is one: it stringifies to its title (*"node srvk8s4 is at
-    its environment limit"*). A ``kubernetes`` ``ApiException`` — what a failed pod delete raises —
-    is **not**: its ``__str__`` is a transport dump (``(500)`` / ``Reason: …`` / ``HTTP response
-    headers: HTTPHeaderDict({…})`` / ``HTTP response body: {…}`` — ``kubernetes/client/rest.py``),
-    and merely collapsing its newlines would put a wall of HTTP headers in front of the actionable
-    half of the error card. It is therefore reduced to the two parts that identify the failure —
-    **status and reason** — and everything else is collapsed to one line. Both are then capped at
-    :data:`CAUSE_CAP`."""
+    Three classes, and only two contribute the exception's own words. A :class:`ProblemException`
+    stringifies to its title (*"node srvk8s4 is at its environment limit"*) — prose this controller
+    wrote for the operator, and exactly what a start-refused message exists to embed. A
+    ``kubernetes`` ``ApiException`` — what a failed pod delete raises — is reduced to the two parts
+    that identify the failure, **status and reason**: its ``__str__`` is a transport dump (``(500)``
+    / ``Reason: …`` / ``HTTP response headers: HTTPHeaderDict({…})`` / ``HTTP response body: {…}``
+    — ``kubernetes/client/rest.py``), and merely collapsing its newlines would put a wall of HTTP
+    headers in front of the actionable half of the error card. **Anything else is an internal
+    fault**, whose ``str`` is an implementation repr naming nothing the operator can act on — a
+    git/httpx sentence, an on-disk path — so it contributes no text of its own and yields
+    :data:`CAUSE_UNKNOWN`. The two worded classes are capped at :data:`CAUSE_CAP`."""
     # The kubernetes client is otherwise confined to ``k8s.py``, which imports this exception type
     # at its use sites the same way.
     from kubernetes.client.rest import ApiException
@@ -79,8 +85,10 @@ def cause_text(exc: BaseException) -> str:
     if isinstance(exc, ApiException):
         reason = " ".join(str(exc.reason).split()) if exc.reason else ""
         text = f"the Kubernetes API answered {exc.status} {reason}".strip()
-    else:
+    elif isinstance(exc, ProblemException):
         text = " ".join(str(exc).split())
+    else:
+        return CAUSE_UNKNOWN
     if len(text) > CAUSE_CAP:
         text = text[:CAUSE_CAP].rstrip() + "…"
     return text

@@ -32,7 +32,12 @@ from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.env_gate import JobKind
-from kubecoder_controller.errors import CAUSE_CAP, ProblemException, cause_text
+from kubecoder_controller.errors import (
+    CAUSE_CAP,
+    CAUSE_UNKNOWN,
+    ProblemException,
+    cause_text,
+)
 from kubecoder_controller.live import live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE
@@ -1154,24 +1159,28 @@ def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
     assert len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP
 
 
-def test_cause_names_a_k8s_failure_caps_every_type_and_leaves_a_problem_alone() -> None:
-    # CT-24, the pure function. The k8s dump is reduced to the two parts that identify the failure;
-    # anything else is collapsed to one line and capped, so no exception can push the instruction
-    # that follows it out of view; and the admission 409 still yields its title — today's behaviour,
-    # which the recorded start-refused message relies on.
+def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -> None:
+    # CT-24 + #532, the pure function. Three classes: the k8s dump is reduced to the two parts that
+    # identify the failure; the admission 409 still yields its title — prose this controller wrote,
+    # which the recorded start-refused message exists to embed; and an internal fault contributes no
+    # text of its own, because its `str` is an implementation sentence the operator cannot act on.
     exc = _dumping_api_exception()
     assert "HTTP response headers" in str(exc)  # what the k8s client really raises…
     # …and what shows
     assert cause_text(exc) == "the Kubernetes API answered 500 Internal Server Error"
 
-    capped = cause_text(RuntimeError("boom. " * 200))
-    assert len(capped) <= CAUSE_CAP + 1  # the cap, plus the ellipsis that says it was cut
-    assert capped.endswith("…")
-
     problem = ProblemException(
         409, ProblemType.admission_blocked, "node srvk8s4 is at its environment limit"
     )
     assert cause_text(problem) == "node srvk8s4 is at its environment limit"
+    long_problem = ProblemException(409, ProblemType.conflict, "boom. " * 200)
+    capped = cause_text(long_problem)
+    assert len(capped) <= CAUSE_CAP + 1  # the cap, plus the ellipsis that says it was cut
+    assert capped.endswith("…")
+
+    internal = cause_text(RuntimeError("read of /var/lib/kubecoder/envs/e-1 failed: EIO"))
+    assert internal == CAUSE_UNKNOWN
+    assert "/var/lib" not in internal and len(internal) <= CAUSE_CAP
 
 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------
