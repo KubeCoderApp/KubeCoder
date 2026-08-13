@@ -2219,7 +2219,7 @@ def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
 # ``DEFAULT_MEMORY_LIMIT`` "8Gi", and ``autoStart: false`` rather than the old ``auto_start = True``
 # initialiser. Under SAMPLE_CONFIG's own 8Gi/true profile every assertion below passes on the
 # pre-fix projection, which is exactly why the bug survived the suite.
-_DEGRADE_CONFIG: dict[str, Any] = {
+_DIVERGENCE_CONFIG: dict[str, Any] = {
     **SAMPLE_CONFIG,
     "profiles": {
         "claude-dev": {
@@ -2237,8 +2237,8 @@ _DEGRADE_CONFIG: dict[str, Any] = {
 @pytest.mark.parametrize(
     ("authored", "expected"),
     [
-        ("ghost-profile", "claude-dev"),  # unknown → the substitution composition made
-        ("", "claude-dev"),  # empty → asking for the default, not a degrade
+        ("ghost-profile", "claude-dev"),  # unknown → the projection's own fallback
+        ("", "claude-dev"),  # empty → asking for the default outright
         ("claude-dev", "claude-dev"),  # known → itself, untouched
     ],
 )
@@ -2255,14 +2255,14 @@ def test_the_card_names_the_profile_the_env_is_composed_on(
         metadata_store, env_id, "pvginkel/DA", manifest={**SAMPLE_MANIFEST, "profile": authored}
     )
     store, cache, _wsc = _store(
-        ControllerConfig.model_validate(_DEGRADE_CONFIG), settings, metadata_store
+        ControllerConfig.model_validate(_DIVERGENCE_CONFIG), settings, metadata_store
     )
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
 
     env = store.get(env_id)
     assert env is not None
     assert env.profile == expected
-    # The substituted profile's OWN limit and tunnel default, not a constant standing in for them.
+    # The fallback profile's OWN limit and tunnel default, not a constant standing in for them.
     assert env.memory_limit == "4Gi"
     assert env.capabilities.code_tunnel.auto_start is False
 

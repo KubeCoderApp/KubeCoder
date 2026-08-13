@@ -2621,7 +2621,7 @@ def test_extra_on_primary_repo_path_enters_recovery_before_provision(
 # before the attempt is even queued, and the job slot is taken on the worker thread, so an
 # out-of-band recorder can append across an unbounded queued window), and on success scoped to
 # `error` entries only (rule 3 — a warning the attempt itself recorded is exactly what the operator
-# must still be told about a green env; it is the seam slice 099 files onto).
+# must still be told about a green env; the chown warnings and the tunnel-slot degrade land there).
 
 ERR = EnvIssue(severity=IssueSeverity.error, title="an out-of-band verdict", detail="stale")
 WARN = EnvIssue(severity=IssueSeverity.warning, title="degraded", detail="a service was dropped")
@@ -2630,9 +2630,9 @@ WARN = EnvIssue(severity=IssueSeverity.warning, title="degraded", detail="a serv
 class AppendingGit(WritingGit):
     """A git client that appends an issue from **inside** the bring-up's execution.
 
-    The clone runs after rule 2's clear and before the success tail, which is precisely the window
-    slice 099's compose degrades land in — so this is the seam that exercises rule 3 without
-    inventing a degrade path in composition (that is 099's slice, not this one)."""
+    The clone runs after rule 2's clear and before the success tail, which is precisely the window a
+    warning the attempt records about itself lands in — so this exercises rule 3 without depending
+    on which producer filed the warning."""
 
     def __init__(
         self, manifest: Any, store: MetadataStore, env_id: str, *issues: EnvIssue
@@ -2725,9 +2725,9 @@ def test_a_warning_appended_while_the_bringup_is_queued_does_not_survive_it(
     # RULE 2 ISOLATED. For an ERROR, the queued-window entry is covered twice over — rule 2 erases
     # it, and rule 3 would drop it on success anyway — so an error-only test cannot tell the two
     # apart. A WARNING can: rule 3 deliberately KEEPS warnings, so if this entry is gone after the
-    # attempt, it is rule 2 that took it. That is the stated boundary of the guarantee slice 099
-    # files against — a warning survives an attempt only if the attempt's own EXECUTION recorded
-    # it; one that landed in the queued window belongs to no attempt and is erased.
+    # attempt, it is rule 2 that took it. That is the stated boundary of rule 3's guarantee — a
+    # warning survives an attempt only if the attempt's own EXECUTION recorded it; one that landed
+    # in the queued window belongs to no attempt and is erased.
     executor = DeferredExecutor()
     h, env_id = _stopped_env(tmp_path)
     h.service._executor = executor
@@ -2763,10 +2763,10 @@ def test_a_stale_queued_entry_is_gone_even_when_the_attempt_fails(tmp_path: Path
 def test_a_warning_appended_during_the_attempt_survives_a_successful_bringup(
     tmp_path: Path,
 ) -> None:
-    # CT-30 RULE 3, and THE guarantee slice 099 files against: a warning recorded by an attempt
-    # that then SUCCEEDS is still there afterwards. This is the test a later "tidy the on-success
-    # clear back to unconditional" change must break — without it, an env comes up green with no
-    # record of what composition silently dropped.
+    # CT-30 RULE 3, and THE guarantee the warning families file against: a warning recorded by an
+    # attempt that then SUCCEEDS is still there afterwards. This is the test a later "tidy the
+    # on-success clear back to unconditional" change must break — without it, an env comes up green
+    # with no record of the warning its own attempt filed.
     h = _harness(tmp_path)
     env = h.service.create(REPO)  # the create's bring-up ran inline and succeeded
     env_id = env.env_id

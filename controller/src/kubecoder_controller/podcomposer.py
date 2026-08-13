@@ -1014,9 +1014,8 @@ class PodComposer:
         ``activationWrapper`` is added ONLY when the tool declares one (omitted entirely
         otherwise — never ``null``, never ``[]``). Written for EVERY
         tool (not just wrapper-declaring ones); the whole map is ``{}`` when composition emits no
-        tool sidecar at all — a manifest declaring no ``tools``, or one whose every entry is a
-        selector dropped for naming no catalog toolchain. The channel-object keys mirror the catalog
-        authoring keys 1:1.
+        tool sidecar at all — a manifest declaring no ``tools``. The channel-object keys mirror the
+        catalog authoring keys 1:1.
 
         ``execSocket`` is what makes a container reachable (slice 125): ``cexec`` refuses a target
         with no socket before it dials anything, so this map must carry an entry for exactly the
@@ -1067,7 +1066,7 @@ class PodComposer:
                 ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
         # Toolchain exposed ports mirror the services branch (slice 054): <toolchain>-<port> naming,
         # the type read from the toolchain catalog's ``ports`` (default tcp). A toolchain exposing
-        # nothing adds nothing, and a dropped selector is absent from both the loop and the map.
+        # nothing adds nothing.
         selected = dict(_selected_toolchains(manifest, self._config))
         for name, expose, is_selector in _normalized_tools(manifest, self._config):
             if not is_selector:
@@ -1209,10 +1208,8 @@ class PodComposer:
         annotations: dict[str, str] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
         # Self-identify the tool sidecars, which the pod spec alone cannot tell from
         # catalog-service sidecars (both are non-fixed init containers — D6). Built from EFFECTIVE
-        # names (a selector's ``use``). Both the members AND the emit gate read the COMPOSED tool
-        # list, never ``manifest.tools``: the annotation states which sidecars this pod carries, so
-        # a manifest whose only entry is a dropped selector must omit it entirely rather than
-        # announce a container that was never emitted.
+        # names (a selector's ``use``): the annotation states which sidecars this pod carries, and a
+        # manifest declaring no ``tools`` omits it entirely rather than announcing nothing.
         tool_names = [name for name, _, _ in _normalized_tools(manifest, self._config)]
         if tool_names:
             annotations[TOOL_SIDECARS_ANNOTATION] = ",".join(tool_names)
