@@ -59,8 +59,8 @@ import (
 //   - exitTransport (125): the socket transport failed. Distinguished from a remote non-zero by a
 //     cexec-injected stderr line, not the code alone.
 //   - exitSetup (255): cexec's own setup / usage error (bad args, the A3 mutual-exclusion violations,
-//     a container with no exec socket, a malformed activation file, a declared activation wrapper the
-//     preflight cannot resolve, or a request the daemon refuses).
+//     a tool this environment does not have, an activation channel that cannot be read, a declared
+//     activation wrapper the preflight cannot resolve, or a request the daemon refuses).
 //   - otherwise the remote command's exit code is passed through verbatim, and a signal-killed remote
 //     command reports 128+N the way a shell does.
 const (
@@ -126,10 +126,10 @@ type Deps struct {
 	// Activation delivers the per-tool activation map (the controller-projected
 	// KUBECODER_TOOL_ACTIVATION_JSON file, D117/IC-02). Each per-tool value is the object
 	// {execSocket, skipParityChecks, activationWrapper} the controller writes for every tool.
-	// ok=false => the file is absent or unreadable, so no container has a known socket and every
-	// target is unreachable (255). ok=true => return the raw JSON bytes to parse; a parse failure
-	// (including an empty/0-byte file, or an old array-form value) is a setup error (255). It is a
-	// seam so the pure resolveActivation/parseActivation logic is fakeable with no filesystem.
+	// ok=false => the file is absent or unreadable, so the environment can say nothing about which
+	// tools it has (255). ok=true => return the raw JSON bytes to parse; a parse failure (including
+	// an empty/0-byte file, or an old array-form value) means the same and maps the same way. It is
+	// a seam so the pure resolveActivation/parseActivation logic is fakeable with no filesystem.
 	Activation func() (data []byte, ok bool)
 
 	// Probe runs the on-connect preflight body as ONE non-TTY, no-stdin round-trip in the target
@@ -175,8 +175,8 @@ func Run(d Deps, argv []string) int {
 	}
 
 	// Resolve the target's activation — its exec socket, the skip-parity flag, and the activation
-	// wrapper (D117/IC-02). A malformed activation file is a setup error (255) — an unambiguous
-	// controller bug — surfaced before anything runs (A4), and so is a target with no exec socket.
+	// wrapper (D117/IC-02). Both of R1's cases are setup errors (255) surfaced before anything runs
+	// (A4): an environment that cannot say which tools it has, and a name it does not have.
 	act, err := resolveActivation(d, inv.Container)
 	if err != nil {
 		fmt.Fprintln(d.Err, "cexec:", err)
@@ -342,26 +342,26 @@ type toolActivation struct {
 	Wrapper          []string
 }
 
-// resolveActivation reads the activation seam and resolves the target container's activation into a
-// toolActivation (D117/IC-02). A malformed activation file → a non-nil error the caller maps to a
-// setup exit (255).
+// resolveActivation reads the activation seam and resolves the target tool's activation into a
+// toolActivation (D117/IC-02). Every failure is a non-nil error the caller maps to a setup exit
+// (255), in one of the two shapes R1 rules cexec must tell apart.
 //
-// Three cases mean the same thing and share one message: an absent or unreadable file (ok=false), a
-// map without the container's key, and an entry carrying no exec socket. The socket IS reachability
-// — a container without a daemon (a service sidecar, or a typo'd name) cannot be an exec target, and
-// the client says so instead of failing opaquely at dial time.
+// An activation channel that cannot be read AT ALL — absent, unreadable, or malformed — says nothing
+// about the name the caller typed, so it is the environment's fault and not a wrong name. A channel
+// that reads but does not carry the name is the other case: this environment does not have that
+// tool. The socket IS reachability, so an entry carrying no socket is the same answer as no entry.
 func resolveActivation(d Deps, container string) (toolActivation, error) {
 	data, ok := d.Activation()
 	if !ok {
-		return toolActivation{}, unreachableTarget(container)
+		return toolActivation{}, environmentCannotAnswer(container)
 	}
 	m, err := parseActivation(data)
 	if err != nil {
-		return toolActivation{}, err
+		return toolActivation{}, environmentCannotAnswer(container)
 	}
 	e := m[container]
 	if e.ExecSocket == "" {
-		return toolActivation{}, unreachableTarget(container)
+		return toolActivation{}, toolNotAvailable(container, toolNames(m))
 	}
 	return toolActivation{
 		Socket:           e.ExecSocket,
@@ -370,10 +370,10 @@ func resolveActivation(d Deps, container string) (toolActivation, error) {
 	}, nil
 }
 
-// Containers lists the exec-reachable container names in this pod — the keys of the same
+// Containers lists the exec-reachable container names in this pod — the usable tools of the same
 // controller-projected activation map resolveActivation resolves against — sorted, with ok=false for
 // every way the read can fail (absent, unreadable or malformed file). It exists for shell completion
-// (slice 091), which needs the map's keys rather than one container's entry.
+// (slice 091), which needs the whole map rather than one container's entry.
 //
 // It is a HINT, not the reachability contract: the map holds only tool sidecars, so a service
 // sidecar is absent from the list yet still rejected by exactly the same resolveActivation it always
@@ -387,17 +387,43 @@ func Containers(d Deps) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	out := make([]string, 0, len(m))
-	for name := range m {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out, true
+	return toolNames(m), true
 }
 
-// unreachableTarget is the one message every "this container is not an exec target" case shares.
-func unreachableTarget(container string) error {
-	return fmt.Errorf("container %q has no exec socket in this pod (only tool containers are reachable)", container)
+// toolNames is the activation map's usable tool names, sorted. It is shared by Containers and by the
+// not-available message, so the names cexec offers to complete are exactly the names it will run —
+// which is why an entry carrying no socket is skipped rather than listed as available beside the
+// refusal that names it.
+func toolNames(m map[string]activationEntry) []string {
+	out := make([]string, 0, len(m))
+	for name, e := range m {
+		if e.ExecSocket != "" {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// environmentCannotAnswer is the message every way the activation channel fails to answer shares —
+// an absent, unreadable or malformed file. The controller writes that channel for every tool it
+// composes, so a channel cexec cannot read tells it nothing about the name it was given: the honest
+// reading is a broken environment holding a tool that ought to be there, not a name that is wrong.
+func environmentCannotAnswer(tool string) error {
+	return fmt.Errorf("this environment cannot report which tools it has, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`", tool)
+}
+
+// toolNotAvailable is R1's second case: the environment answered and this name is not among its
+// tools. It names the tools that ARE available (free — the same map, already read) and carries the
+// restart hint unconditionally, which is what covers the user who added a tool to the manifest and
+// has not applied it yet. It deliberately does NOT explain how to add one (the card): the likely
+// cause is a typo, and a user who needs that knows where to look.
+func toolNotAvailable(tool string, available []string) error {
+	have := "it has no tools at all"
+	if len(available) > 0 {
+		have = "the tools it has are: " + strings.Join(available, ", ")
+	}
+	return fmt.Errorf("tool %q is not available in this environment; %s; if you just added it to .kubecoder/config.yaml, run `kc env restart` to apply it", tool, have)
 }
 
 // parseActivation parses the controller-projected activation JSON into the in-process
@@ -698,7 +724,8 @@ func preflight(ctx context.Context, d Deps, plan ExecPlan, act toolActivation) (
 // command that failed to START — a working directory that does not exist in the target, an
 // unresolvable login shell — keeps the remote-command-failure class it had when the cwd travelled as
 // a `cd '<t>' && …` clause. Anything else is the socket transport, and gets the distinguishing
-// stderr line that separates a 125 from a remote 125.
+// stderr line that separates a 125 from a remote 125 — R1's other environmental arm: the name
+// resolved, so the tool exists and the environment is what failed.
 //
 // The start-failure line names the container and the working directory cexec asked for: the kernel
 // reports a failed chdir as an errno on the EXECUTABLE (`fork/exec /usr/bin/sh: no such file or
@@ -714,7 +741,7 @@ func mapExit(d Deps, plan ExecPlan, st execsock.Status, err error) int {
 			fmt.Fprintf(d.Err, "cexec: could not start the command in %s (working directory %s): %s\n", plan.Container, plan.Dir, refused.Message)
 			return exitStart
 		}
-		fmt.Fprintln(d.Err, "cexec: exec socket transport failed:", err)
+		fmt.Fprintf(d.Err, "cexec: could not reach the %s tool (%v); the tool should be available, so this is a fault in the environment — run `kc env restart`\n", plan.Container, err)
 		return exitTransport
 	}
 	if st.Signaled {

@@ -189,8 +189,8 @@ func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	if code := Run(d, []string{"tool", "true"}); code != exitTransport {
 		t.Fatalf("Run = %d, want %d", code, exitTransport)
 	}
-	if !strings.Contains(errb.String(), "exec socket transport failed") {
-		t.Errorf("stderr = %q, want the transport distinguisher line", errb.String())
+	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env restart") {
+		t.Errorf("stderr = %q, want the transport distinguisher line, framed as an environment fault", errb.String())
 	}
 }
 

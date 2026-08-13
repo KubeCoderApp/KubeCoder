@@ -675,7 +675,7 @@ func TestExitMapping(t *testing.T) {
 		{name: "remote SIGKILL -> 137", status: execsock.Status{Signaled: true, Signal: 9}, wantCode: 137},
 		// TS-05-04: a socket transport failure keeps 125 AND its distinguishing stderr line, so it is
 		// never mistaken for a remote command that happened to exit 125.
-		{name: "transport error -> 125 + distinguisher", ret: fmt.Errorf("EOF"), wantCode: exitTransport, wantErr: "exec socket transport failed"},
+		{name: "transport error -> 125 + distinguisher", ret: fmt.Errorf("EOF"), wantCode: exitTransport, wantErr: "could not reach the esp-idf tool"},
 		// The daemon REFUSING the request is cexec's own setup class…
 		{name: "daemon refusal -> 255", ret: &execsock.Failure{Reason: execsock.FailSetup, Message: "exec request carries no command"}, wantCode: exitSetup, wantErr: "carries no command"},
 		// …while a command that could not START keeps the remote-command-failure class it had when
@@ -696,28 +696,27 @@ func TestExitMapping(t *testing.T) {
 			if c.ret == nil && errb.Len() != 0 {
 				t.Errorf("stderr = %q, want nothing said about a command that simply ran", errb.String())
 			}
-			if c.wantCode != exitTransport && strings.Contains(errb.String(), "transport failed") {
+			if c.wantCode != exitTransport && strings.Contains(errb.String(), "could not reach") {
 				t.Errorf("stderr = %q, must NOT inject the transport line for a non-transport result", errb.String())
 			}
 		})
 	}
 }
 
-// Reachability IS the exec socket: a container with no socket in the activation channel is not an
-// exec target, and cexec says so as a setup error (255) instead of failing opaquely at dial time.
-// Three shapes mean the same thing — an absent file, an unknown container, and an entry that carries
-// every other setting but no socket (a service sidecar, which this slice deliberately stops
-// reaching).
-func TestUnreachableContainerIsASetupError(t *testing.T) {
+// R1 case 1: an activation channel cexec cannot read AT ALL says nothing about the name it was
+// given, so all four shapes of that failure refuse as an environment fault — the tool should be
+// available — rather than as an unknown name. Still 255, still before anything dials; this is the
+// successor to the per-shape setup-error tests (TS-03-04 malformed, Minor-5 0-byte, TS-02-07 the
+// old array form), which asserted the exit class and the same shapes against the retired wording.
+func TestUnreadableActivationChannelIsAnEnvironmentFault(t *testing.T) {
 	cases := []struct {
 		name       string
 		activation func() ([]byte, bool)
 	}{
-		{"absent activation file", absentActivation},
-		{"container not in the map", activation(map[string]activationEntry{"kaniko": {}})},
-		{"entry with no exec socket", func() ([]byte, bool) {
-			return []byte(`{"esp-idf":{"skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
-		}},
+		{"absent or unreadable file", absentActivation},
+		{"malformed JSON", func() ([]byte, bool) { return []byte(`{bad`), true }},
+		{"present but 0-byte file", func() ([]byte, bool) { return []byte(``), true }},
+		{"old array-form value", func() ([]byte, bool) { return []byte(`{"esp-idf":["/opt/esp/entrypoint.sh"]}`), true }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -730,12 +729,99 @@ func TestUnreachableContainerIsASetupError(t *testing.T) {
 				t.Fatalf("Run = %d, want %d", code, exitSetup)
 			}
 			if rec.called || probed {
-				t.Error("an unreachable target must fail before anything dials a socket")
+				t.Error("an unreadable activation channel must fail before anything dials a socket")
 			}
-			if !strings.Contains(errb.String(), "esp-idf") || !strings.Contains(errb.String(), "no exec socket") {
-				t.Errorf("stderr = %q, want it to name the container and say it has no exec socket", errb.String())
+			got := errb.String()
+			if !strings.Contains(got, `"esp-idf"`) || !strings.Contains(got, "should be available") ||
+				!strings.Contains(got, "fault in the environment") || !strings.Contains(got, "kc env restart") {
+				t.Errorf("stderr = %q, want it to name the tool, say it should be available, blame the environment and name the restart", got)
 			}
+			assertNoInternalNouns(t, got)
 		})
+	}
+}
+
+// R1 case 2: the channel answered and this name is not among its tools. cexec says the tool is not
+// available, names the ones that are (from the same map, already read), and carries the restart
+// hint — without explaining how to add a tool. An entry carrying every other setting but no socket
+// is the same answer: the socket IS reachability.
+func TestUnknownToolNamesTheToolsThatAreAvailable(t *testing.T) {
+	cases := []struct {
+		name       string
+		activation func() ([]byte, bool)
+		wantList   string
+	}{
+		{"name not in the map", activation(map[string]activationEntry{"kaniko": {}, "frontend": {}}), "frontend, kaniko"},
+		// A socket-less entry is refused AND withheld from the list — a name cexec will not run is
+		// not a name it offers.
+		{"entry with no exec socket", func() ([]byte, bool) {
+			return []byte(`{"esp-idf":{"skipParityChecks":false},"kaniko":{"execSocket":"/run/kubecoder/exec/kaniko.sock"}}`), true
+		}, "kaniko"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &recordedExec{}
+			d, _, errb := baseDeps(rec)
+			var reads int
+			d.Activation = func() ([]byte, bool) { reads++; return c.activation() }
+			var probed bool
+			d.Probe = func(context.Context, ProbeRequest) (string, error) { probed = true; return "", nil }
+			if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+				t.Fatalf("Run = %d, want %d", code, exitSetup)
+			}
+			if rec.called || probed {
+				t.Error("an unavailable tool must fail before anything dials a socket")
+			}
+			// V06: the whole answer comes off the one activation read — no second lookup of any kind.
+			if reads != 1 {
+				t.Errorf("activation seam read %d times, want exactly 1 — the available list is free off the same read", reads)
+			}
+			got := errb.String()
+			if !strings.Contains(got, `tool "esp-idf" is not available`) {
+				t.Errorf("stderr = %q, want it to say the tool is not available", got)
+			}
+			if !strings.Contains(got, "the tools it has are: "+c.wantList) {
+				t.Errorf("stderr = %q, want it to name the available tools as %q, sorted", got, c.wantList)
+			}
+			if !strings.Contains(got, ".kubecoder/config.yaml") || !strings.Contains(got, "kc env restart") {
+				t.Errorf("stderr = %q, want the unconditional restart hint", got)
+			}
+			assertNoInternalNouns(t, got)
+		})
+	}
+}
+
+// V05: an environment whose activation map is empty is recovery mode, which parseActivation accepts
+// as a valid `{}`. The refusal has to read as a sentence rather than trail an empty list.
+func TestUnknownToolInAnEmptyEnvironmentReadsSensibly(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = func() ([]byte, bool) { return []byte(`{}`), true }
+	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d", code, exitSetup)
+	}
+	got := errb.String()
+	if !strings.Contains(got, "it has no tools at all") {
+		t.Errorf("stderr = %q, want the no-tools wording rather than an empty list", got)
+	}
+	if strings.Contains(got, "are: ;") || strings.Contains(got, "are: \n") {
+		t.Errorf("stderr = %q, want no empty list trailing the message", got)
+	}
+	if !strings.Contains(got, "kc env restart") {
+		t.Errorf("stderr = %q, want the restart hint carried here too", got)
+	}
+	assertNoInternalNouns(t, got)
+}
+
+// V03: neither R1 message may report the internal symptom — the card asks for "no mention of
+// container or whatnot", and the mechanism (an exec socket, a pod, an activation file, a JSON parse)
+// is nothing the person at the prompt can act on.
+func assertNoInternalNouns(t *testing.T, msg string) {
+	t.Helper()
+	for _, noun := range []string{"container", "socket", "pod", "JSON", "sidecar", "activation"} {
+		if strings.Contains(msg, noun) {
+			t.Errorf("stderr = %q, must not name the internal %q", msg, noun)
+		}
 	}
 }
 
@@ -910,21 +996,21 @@ func TestResolveActivation(t *testing.T) {
 		t.Errorf("resolveActivation(socket only) = (%+v, %v), want {…kaniko.sock true nil}", act, err)
 	}
 
-	// TS-02-03: present map without the target container key → unreachable, not defaults.
-	if _, err := resolveActivation(d, "other"); err == nil {
-		t.Error("resolveActivation(missing key) err = nil, want an unreachable-target error")
+	// TS-02-03: present map without the target key → R1 case 2, not defaults.
+	if _, err := resolveActivation(d, "other"); err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Errorf("resolveActivation(missing key) err = %v, want the not-available error", err)
 	}
 
-	// TS-02-04: absent/unreadable file (ok=false) → unreachable: nothing knows any socket.
+	// TS-02-04: absent/unreadable file (ok=false) → R1 case 1: the environment cannot answer at all.
 	d.Activation = absentActivation
-	if _, err := resolveActivation(d, "kaniko"); err == nil {
-		t.Error("resolveActivation(absent) err = nil, want an unreachable-target error")
+	if _, err := resolveActivation(d, "kaniko"); err == nil || !strings.Contains(err.Error(), "cannot report which tools") {
+		t.Errorf("resolveActivation(absent) err = %v, want the environment-fault error", err)
 	}
 
-	// malformed present file → error.
+	// malformed present file → the same case-1 answer: an unreadable channel names no tool.
 	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
-	if _, err := resolveActivation(d, "kaniko"); err == nil {
-		t.Error("resolveActivation(malformed) err = nil, want a parse error")
+	if _, err := resolveActivation(d, "kaniko"); err == nil || !strings.Contains(err.Error(), "cannot report which tools") {
+		t.Errorf("resolveActivation(malformed) err = %v, want the environment-fault error", err)
 	}
 
 	// TS-02-07: an old array-form value → error (clean break, no dual-format tolerance).
@@ -934,52 +1020,29 @@ func TestResolveActivation(t *testing.T) {
 	}
 }
 
-// TS-03-04: a malformed activation file is a setup error (255) surfaced BEFORE any exec.
-func TestRunMalformedActivationIsSetupError(t *testing.T) {
+// Containers (shell completion) and the not-available message read the same list, so a name a user
+// can complete is a name cexec will run: a socket-less entry is offered by neither, and every way
+// the read can fail is ok=false rather than a partial list.
+func TestContainers(t *testing.T) {
 	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
+	d, _, _ := baseDeps(rec)
+
+	d.Activation = func() ([]byte, bool) {
+		return []byte(`{"kaniko":{"execSocket":"/run/kubecoder/exec/kaniko.sock"},"esp-idf":{"skipParityChecks":true}}`), true
+	}
+	got, ok := Containers(d)
+	if !ok || !reflect.DeepEqual(got, []string{"kaniko"}) {
+		t.Errorf("Containers = (%v, %v), want ([kaniko], true) — the socket-less entry is not a target", got, ok)
+	}
+
+	d.Activation = absentActivation
+	if got, ok := Containers(d); ok || got != nil {
+		t.Errorf("Containers(absent) = (%v, %v), want (nil, false)", got, ok)
+	}
+
 	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("Run = %d, want %d", code, exitSetup)
-	}
-	if rec.called {
-		t.Error("exec seam was called despite a malformed activation file")
-	}
-	if !strings.Contains(errb.String(), "tool-activation") {
-		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
-	}
-}
-
-// Minor-5: a present-but-empty (0-byte) activation file is the loud-255 case, not the A4 proceed path.
-func TestRunEmptyActivationFileIsSetupError(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
-	d.Activation = func() ([]byte, bool) { return []byte(``), true }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("Run = %d, want %d for an empty activation file", code, exitSetup)
-	}
-	if rec.called {
-		t.Error("exec seam was called despite an empty (malformed) activation file")
-	}
-	if !strings.Contains(errb.String(), "tool-activation") {
-		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
-	}
-}
-
-// TS-02-07: an OLD array-form per-tool value is a setup error (255) via Run — the clean break has no
-// dual-format tolerance, so a stale controller value fails loud rather than silently mis-parsing.
-func TestRunOldArrayFormActivationIsSetupError(t *testing.T) {
-	rec := &recordedExec{}
-	d, _, errb := baseDeps(rec)
-	d.Activation = func() ([]byte, bool) { return []byte(`{"esp-idf":["/opt/esp/entrypoint.sh"]}`), true }
-	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
-		t.Fatalf("Run = %d, want %d for an old array-form activation value", code, exitSetup)
-	}
-	if rec.called {
-		t.Error("exec seam was called despite an old array-form activation value")
-	}
-	if !strings.Contains(errb.String(), "tool-activation") {
-		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
+	if got, ok := Containers(d); ok || got != nil {
+		t.Errorf("Containers(malformed) = (%v, %v), want (nil, false)", got, ok)
 	}
 }
 
