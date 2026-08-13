@@ -68,6 +68,7 @@ from .errors import (
     ProblemException,
     problem_exception_handler,
     request_validation_exception_handler,
+    unhandled_exception_handler,
 )
 from .podcomposer import CatalogUnavailable, SecretCatalog
 from .repos import GithubUnavailable
@@ -170,6 +171,11 @@ def create_app(context: ControllerContext) -> FastAPI:
     app.add_exception_handler(
         RequestValidationError, request_validation_exception_handler
     )
+    # The backstop: anything the two handlers above do not map would otherwise reach Starlette's
+    # default and leave as plain-text `Internal Server Error`, breaking every client's problem+json
+    # decode. It renders through the same handler as the other two, so an unmapped failure is
+    # byte-shaped like a mapped one.
+    app.add_exception_handler(Exception, unhandled_exception_handler)
     # Surface ① resolves a bearer to a principal and authorizes per route (D102): the operator token
     # is unrestricted; a per-env self-action token is authorized only on its own env's whitelisted
     # self-action. Every guarded route is operator-only except the four the whitelist names; the

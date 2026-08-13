@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ from kubecoder_contracts import (
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
-from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.sessions import open_response_stream
@@ -449,6 +450,72 @@ def test_validation_bogus_enum_query_is_problem_json(client: TestClient) -> None
     # covers query/path validation, not just the body.
     resp = client.get("/environments?status=nonsense", headers=AUTH)
     _assert_validation_problem(resp)
+
+
+# --- an exception no handler maps → 500 `internal` problem+json -------------------------
+
+# Shaped like the leak the fixed detail exists to prevent: an on-disk path in an exception's own
+# text, which a `str(exc)` detail would put on an operator-facing surface.
+LEAKY_FAULT = "catalog read failed: /var/lib/kubecoder/secrets/catalog"
+
+
+def _unmapped_failure_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> TestClient:
+    # The same seam test_capacity_pod_spec_read_failure_fails_the_request drives, raising a plain
+    # exception no handler maps. `raise_server_exceptions=False` is what lets the body be read:
+    # a handler registered for `Exception` sends its response and Starlette re-raises after it.
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(LEAKY_FAULT)
+
+    built.core.list_namespaced_pod = _boom
+    return TestClient(built.app, raise_server_exceptions=False)
+
+
+def test_unmapped_exception_is_internal_problem_json(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The plain-text `Internal Server Error` that broke every client's decode path is gone: the
+    # body is byte-shaped like a mapped problem, down to the media type and the `type` slug.
+    resp = _unmapped_failure_client(config, settings, metadata_store).get("/capacity", headers=AUTH)
+    assert resp.status_code == 500
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    body = resp.json()
+    assert body["type"] == "internal"
+    assert body["status"] == 500
+    assert body["title"] == INTERNAL_TITLE
+    assert body["detail"] == INTERNAL_DETAIL
+
+
+def test_unmapped_exception_never_puts_its_own_text_on_the_wire(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    resp = _unmapped_failure_client(config, settings, metadata_store).get("/capacity", headers=AUTH)
+    assert LEAKY_FAULT not in resp.text
+    assert "RuntimeError" not in resp.text
+
+
+def test_unmapped_exception_logs_the_traceback(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The whole answer to "a polite 500 stops real bugs announcing themselves": the crash the wire
+    # no longer carries is on the log, with its traceback and the request that produced it.
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.errors"):
+        resp = _unmapped_failure_client(config, settings, metadata_store).get(
+            "/capacity", headers=AUTH
+        )
+    assert resp.status_code == 500
+    records = [r for r in caplog.records if r.name == "kubecoder_controller.errors"]
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    assert records[0].exc_info is not None
+    assert str(records[0].exc_info[1]) == LEAKY_FAULT
+    assert "/capacity" in records[0].getMessage()
 
 
 def test_stop_environment_returns_202(

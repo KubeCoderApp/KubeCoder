@@ -8,6 +8,7 @@ members (e.g. the admission gate's three memory quantities) ride along via the
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import Request
@@ -17,7 +18,18 @@ from fastapi.responses import JSONResponse
 
 from kubecoder_contracts import Problem, ProblemType
 
+logger = logging.getLogger(__name__)
+
 PROBLEM_CONTENT_TYPE = "application/problem+json"
+
+# What an unmapped failure says on the wire. Fixed prose, never the exception's own text: an
+# arbitrary ``str(exc)`` can carry on-disk paths or secret-catalog contents onto operator-facing
+# surfaces, and the traceback goes to the log instead.
+INTERNAL_TITLE = "the controller hit an unexpected error"
+INTERNAL_DETAIL = (
+    "the controller failed while handling this request; retry it, and if it keeps failing "
+    "the controller log holds the traceback"
+)
 
 # How much of a failure's own text an operator-facing message carries. The cause is embedded
 # *ahead of* the instruction that follows it ("Start it once the cause is cleared"), so no
@@ -86,6 +98,27 @@ async def problem_exception_handler(_request: Request, exc: Exception) -> JSONRe
         status_code=exc.problem.status,
         content=exc.problem.model_dump(by_alias=True, exclude_none=True),
         media_type=PROBLEM_CONTENT_TYPE,
+    )
+
+
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Render an exception no other handler maps as a ``500 internal`` problem+json.
+
+    Without this, such a failure reaches Starlette's default handler and leaves as *plain text*
+    ``Internal Server Error`` with no ``type`` slug, which every client's problem+json decode path
+    fails on.
+
+    Registering a handler for ``Exception`` puts it on ``ServerErrorMiddleware``, which sends this
+    response and then **re-raises**: a ``TestClient`` therefore needs
+    ``raise_server_exceptions=False`` to read the body. The re-raise is also why the traceback is
+    logged here rather than left to the server — uvicorn's own record does not carry the request
+    that produced it."""
+    logger.exception(
+        "unhandled exception on %s %s", request.method, request.url.path, exc_info=exc
+    )
+    return await problem_exception_handler(
+        request,
+        ProblemException(500, ProblemType.internal, INTERNAL_TITLE, detail=INTERNAL_DETAIL),
     )
 
 

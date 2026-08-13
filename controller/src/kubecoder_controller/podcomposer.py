@@ -851,7 +851,7 @@ class PodComposer:
         # and of the ``config.services[...]`` reads in the ConfigMap + Service builders below (their
         # kwargs evaluate before ``_pod``'s, where the other guards sit). This is the only placement
         # that reaches the RESTART seam AND the only one that is early enough: a check made after
-        # those kwargs have already dereferenced the catalog is a raw KeyError → an unhandled 500.
+        # those kwargs have already dereferenced the catalog is a raw KeyError → a generic 500.
         # Every dereference below therefore indexes a name this has proven present.
         #
         # ``catalog_names`` is the caller's already-resolved key set and is never re-read here: the
