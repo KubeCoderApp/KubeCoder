@@ -69,17 +69,16 @@ Anything that stops KubeCoder building the environment from your file:
   unknown key, a bad `homeOverlays` entry, a tool name colliding with a reserved container, a
   `shared:` repository whose URL will not parse, a `repos:` entry landing on the primary repository's
   own folder;
+- a [name the catalog does not have](../reference/config-yaml.md#a-name-the-catalog-does-not-have) —
+  a `profile`, a `services` entry, a `tools[].use` or a `secrets` value your deployment's catalogs do
+  not hold, or a [key the catalog is missing](../reference/config-yaml.md#a-key-the-catalog-is-missing)
+  that a service you selected needs. Nothing is substituted or dropped to get such a file running;
 - a **secret catalog the deployment cannot read**, which is not your file's fault at all — the error
   entry says so, and it is one to take to whoever runs the deployment.
 
-Two things that look similar are **not** this:
-
-- A [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) — a `profile`,
-  `services` entry, `tools[].use` or `secrets` value the catalog does not hold. The environment comes
-  up on the *rest* of your file with a **warning**, not in recovery mode.
-- A `config.yaml` that went bad **after** the pod was built. That environment is still running what it
-  was built from; it carries a warning saying the file cannot be read, and is reported with no
-  services and no ports until it can.
+One thing that looks similar is **not** this: a `config.yaml` that went bad **after** the pod was
+built. That environment is still running what it was built from; it carries a warning saying the file
+cannot be read, and is reported with no services and no ports until it can.
 
 ## Getting back to normal
 

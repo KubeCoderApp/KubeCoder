@@ -146,8 +146,10 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   collision rule exists because the API server does not catch it: the composer appends the
   `secretKeyRef`s after the authored `env`, and a container carrying one name twice is accepted with
   the last entry winning, silently replacing the authored value. Offenders accumulate per rule. The
-  catalog **key** the name maps to carries no shape rule at all — a key the live catalog lacks is a
-  degrade, not a startup failure ([manifest-guards.md](../lifecycle/manifest-guards.md)).
+  catalog **key** the name maps to carries no shape rule at all, and is deliberately not checked
+  here: the catalog is live where this load is not, so a key the live catalog lacks refuses the
+  environments selecting that service, never the controller's own startup
+  ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 - **`externalBaseUrl` and `internalBaseUrl` are http(s) origins with a host** (D089/D102) — a port
   and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it

@@ -156,16 +156,13 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 - a **warning** is everything else. The environment is *running*, but something about it is not
   right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
-  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), or a name in
-  `.kubecoder/config.yaml` that its catalog did not have, which the environment
-  [started without](../reference/config-yaml.md#a-mistyped-catalog-name) — and a catalog service can
-  be dropped that way with [no name wrong at
-  all](../reference/config-yaml.md#a-service-dropped-by-the-deployment). Warnings show on a running
-  environment, which is the point of having them: the status alone would not.
+  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
+  has gone bad since the pod was built, ownership that could not be applied, an outdated worker.
+  Warnings show on a running environment, which is the point of having them: the status alone would
+  not.
 
-  "Running" is not the same as "doing what you asked for": an environment that came up without a
-  secret, on a substituted profile, or minus a service is running with less than you asked for, and
-  the warning is the only thing that says so.
+  "Running" is not the same as "doing what you asked for", and the warning is the only thing that
+  says so.
 
 Three warnings ask something specific of you:
 
@@ -259,13 +256,12 @@ is dropped as the Retry starts, and the environment converges to `running` if th
 back to `error` — carrying *that* attempt's explanation — if it does not.
 
 A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here, and
-neither is a secret catalog the deployment cannot read. A
-[mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) builds without whatever
-the name was for; a file KubeCoder [refuses
-outright](../reference/config-yaml.md#validation-and-where-the-errors-show-up) builds in [recovery
-mode](recovery-mode.md), and so does an unreadable catalog. Either way the environment comes up
-`running` — so there is nothing to Retry, and a restart is what applies the correction once you have
-made it.
+neither is a secret catalog the deployment cannot read. A file KubeCoder
+[refuses](../reference/config-yaml.md#validation-and-where-the-errors-show-up) — a
+[name the catalog does not have](../reference/config-yaml.md#a-name-the-catalog-does-not-have)
+included — builds in [recovery mode](recovery-mode.md), and so does an unreadable catalog. The
+environment comes up `running` either way — so there is nothing to Retry, and a restart is what
+applies the correction once you have made it.
 
 **Four ways a pod can fail before it ever runs land here too.** An environment whose pod is blocked
 by one of them reads `error` rather than `provisioning`/`starting`, and the card says which it is —

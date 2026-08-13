@@ -156,9 +156,10 @@ belong to the host:
   mid-flight, so the post-restart re-read may never complete in it — the expected outcome is no
   error in the dying window and a fresh surface from the new pod's activation read.
 
-**The check:** start a dev env whose `.kubecoder/config.yaml` names a catalog service that does
-not exist — composition drops the name and records a warning — and open the window: the
-notification and the item must both appear. Press Restart: the pod is recreated and the reconnected
+**The check:** start a dev env whose `.kubecoder/config.yaml` names a catalog service that does not
+exist — the controller refuses that name and brings the env up on the recovery floor, carrying the
+refusal as its one error entry — and open the window: the notification and the item must both
+appear. Press Restart: the pod is recreated and the reconnected
 window shows whatever its own activation read returns. For the refusal leg, first break the config
 *inside the pod* (invalid YAML is enough — the controller re-reads the checkout's copy), then press
 Restart: the refusal must arrive as `title — detail` carrying the composition error, with the pod

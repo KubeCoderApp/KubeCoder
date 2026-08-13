@@ -80,10 +80,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up into
   recovery mode and where they are caught, why an extra repo may not land on the primary checkout
-  (D197), catalog-backed names that degrade rather than refuse, the service dropped whole when the
-  catalog lacks a key its *catalog entry* declares, why a decision sits ahead of the dereference it
-  governs, why an unknown `secrets` value is omitted (and wedges the pod into `error`), the required
-  catalog keys, and the one catalog resolution a bring-up or restart makes.
+  (D197), the one validator over the five catalog-backed names and the transition a dangling one
+  refuses (D208) — the uncarved-out ESO add race included — why a decision sits ahead of the
+  dereference it governs, the required catalog keys, and the one catalog resolution a bring-up or
+  restart makes.
 - [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
   (D205): the two modes, the constant floor and why config- and catalog-independence is the property
   rather than a detail, the durable mode's single writer and the paired refusal that validates with
@@ -123,9 +123,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 - [state/reconcile-from-cluster.md](state/reconcile-from-cluster.md) — no database (D019/D046): the
   four sources an `Environment` is rebuilt from, the samba capability as a deployment-wide mirror
-  (D170), catalog-backed manifest names resolved rather than trusted with the service list filtered
-  against the pod's own containers, where a manifest-less env's `github` grant comes from, and
-  `env-id` as the join key.
+  (D170), how the on-disk file's divergence from the running pod is resolved in the pod's favour —
+  the profile fallback and the service list filtered against the pod's own containers — where a
+  manifest-less env's `github` grant comes from, and `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
   caches ∪ the durably-known env-ids (D132), the crash-only watchdog, and what `stop()` leaves

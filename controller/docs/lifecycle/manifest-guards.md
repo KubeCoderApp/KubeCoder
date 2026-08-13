@@ -22,6 +22,7 @@ environment may run at all is [admission.md](admission.md).
 
 Hence the shape every guard shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method), raising `ManifestInvalid`, callable from both seams.
+`validate_catalog_names` refuses a name the catalog it is drawn from does not hold (below);
 `validate_home_overlays` refuses an overlay entry — manifest or selected-toolchain — whose derived
 volume name is invalid or collides ([home-and-overlays.md](../kubernetes/home-and-overlays.md));
 `validate_shared_repos` refuses a `shared: true` repo whose url won't parse or whose derived clone
@@ -43,13 +44,13 @@ a running environment to fix it *from*, which a dead env denies. What that floor
 mode then means to every reader downstream, is [recovery-mode.md](recovery-mode.md); what belongs
 here is which faults reach it, and from where.
 
-The fault class is **every** `ManifestInvalid` a bring-up can raise — the read, the three validators
+The fault class is **every** `ManifestInvalid` a bring-up can raise — the read, the four validators
 above, and `compose()`'s own refusals — **plus `CatalogUnavailable`**, which shares the outcome
 without sharing the blame: a catalog nobody can read leaves nothing to compose with, and the floor
 needs none of it.
 
 Two regions catch it, because those sites do not all fire at one point. One `try` wraps the catalog
-resolution, the manifest read, the `ref` redirect and the three validators, rebinding the manifest to
+resolution, the manifest read, the `ref` redirect and the four validators, rebinding the manifest to
 the floor and the catalog-name set to empty; `compose()` is caught separately, being reachable only
 with the clones already on disk. Both land on the same composition, so there is no third outcome for
 a refused file to fall to.
@@ -77,7 +78,7 @@ already in place.
 The contract's own `repos[].path` dedup cannot make this call — it compares the extras against each
 other and never sees the env's create reference, which is not part of the manifest. So the guard is
 controller-side, and it is the one that cannot live in `_pod()` with the other two: only `compose()`
-is handed the `repo`. It runs at the head of `compose()`, right after the catalog-name rebind and
+is handed the `repo`. It runs at the head of `compose()`, right after the catalog-name check and
 ahead of every builder, because two builders below would otherwise realize the collision — the
 `repoDirs` the env ConfigMap carries, and the shared-repo overmount itself. The create path calls it
 once more before provisioning, like its neighbours.
@@ -92,102 +93,81 @@ dead-weight detector reads its manifest straight off disk, past no admission sea
 own skip of the primary's directory against the same predicate
 ([shared-repos.md](../state/shared-repos.md)).
 
-## The catalog-backed names degrade, they do not refuse
+## Every catalog-backed name resolves, or the transition refuses (D208)
 
-The four names a manifest declares against a catalog are not guarded at all. An unknown one is
-resolved away, what that cost is written down, and the environment **starts**:
+`validate_catalog_names` is the single validator over the names a configuration draws from a
+catalog, and a name its catalog does not hold **refuses the transition** rather than being composed
+around. Five names, four of them the repo's own:
 
-| manifest name | composition does | records |
-| --- | --- | --- |
-| unknown `secrets` **value** | omits that env var | a warning naming the env var and the catalog key it wanted, and asking whether ESO has synced |
-| unknown `profile` | substitutes the configured default | a warning naming the requested profile and the substitution |
-| unknown `services` entry | drops it — sidecar, Service ports, data volume, instruction blurb and data subfolder alike | a warning naming the dropped service |
-| unknown `tools[].use` | drops the toolchain — sidecar, share-init, volumes, Service ports, home overlays, activation entry, instruction blurb and annotation member alike | a warning naming the dropped selector |
+| name | resolved against |
+| --- | --- |
+| `profile` | `config.profiles` |
+| each `services` entry | `config.services` |
+| each `tools[].use` | `config.toolchains` |
+| each `secrets` **value** | the live catalog key set |
+| each catalog key a **selected service's own** entry declares (D196) | the live catalog key set |
 
-One entry per problem, so four typos yield four independently fixable entries. All are `warning`,
-never `error`: `error` means the environment could not start (D165,
-[issues-channel.md](../state/issues-channel.md)) and none of these stops it starting. The reason for
-the posture is diagnosis ergonomics — one of these names is very hard to correct from *outside* a
-dead environment, and a running one is what makes the problem fixable at all. An **absent or empty**
-`profile` is not a degrade but a legitimate request for the default, so the check is falsy-gated to
-agree with `ControllerConfig.profile`'s `name or default_profile`.
+The last row is the one the operator's file does not spell out: selecting the service is what makes
+that entry's `secrets:` keys the environment's problem. It refuses on the same terms as the rest,
+because a sidecar started minus one of its declared secrets is healthy-looking and broken on every
+request. An **absent or empty** `profile` is not a fault but a legitimate request for the default, so
+that check alone is falsy-gated, agreeing with `ControllerConfig.profile`'s `name or default_profile`.
 
-**A dropped toolchain disappears; it does not linger as a fault.** It contributes no reserved
-container name, no overlay dirname and no Service port, so it cannot trip the reserved-name
-collision, the derived-volume-name collision, the DNS-1123 overlay check or the Service-port
-collision. Those refusals lose their subject rather than being suppressed.
+**One refusal names every miss.** The misses accumulate into one joined `ManifestInvalid`, so a file
+with three dangling names is fixed in one edit rather than one restart per name. That message is read
+twice — as restart's `422` `detail` while the pod is still running, and as the recovery mode's stored
+refusal — so it states the bare fact per name and leaves the remedy to whichever seam wraps it.
 
-**The entries reach the environment by one route.** `compose()` returns them on `ComposedEnv.issues`
-and `_bring_up` appends them to the env's stored issue list. The composer does not file them itself
-because it cannot tell a real bring-up from restart's *candidate* composition, and a candidate
-creates no pod — an entry filed from there would claim a startup outcome that never happened. The
-validation seam therefore records nothing; the operator sees the omission on the env card, from the
-last bring-up.
-The entries also survive a successful bring-up, because `_clear_error_on_success` drops
-`error`-severity entries only — that scoping is what makes a degrade visible at all, a degrade being
-by definition recorded by an attempt that then succeeds.
+Nothing is substituted, nothing is dropped, and no issue entry is filed for an unresolved name: an
+env in `normal` mode is composed from exactly its configuration, with no partially-populated middle
+state between the environment the operator declared and the floor. The composer has nothing to say
+about a name it could not resolve because it no longer resolves around one.
 
-## A catalog service is dropped for a second reason, which is not the manifest's fault
-
-The table above is about names a *repo* declares. A `services` entry the catalog **does** define is
-dropped on the same terms when the catalog **entry itself** declares a `secrets` key
-([catalogs.md](../config/catalogs.md), D196) that the live catalog does not hold: no sidecar, no
-data directory, no exposed ports, no instruction blurb, a `warning`, and the environment starts.
-
-Only the blame differs, and with it the remedy the warning names. An unknown name points the
-operator at `.kubecoder/config.yaml`; this one points at ESO and the catalog Secret, because the
-manifest is correct and the deployment's catalog is what is short a key. Dropping the whole service
-rather than just the env var is the deliberate half: a sidecar started without one of its declared
-secrets is healthy-looking and broken on every request.
-
-`podcomposer.unresolvable_service_secrets(service, catalog_names)` is the predicate, and both sites
-that decide the drop call it rather than re-deriving it — `degrade_catalog_names`, and
-`environment_service._service_subfolders` below.
+**The add race is not carved out**, and that is this posture's one real cost. The catalog Secret is
+materialised by ESO on a refresh interval ([secrets.md](../../../docs/conventions/secrets.md)), so a
+configuration naming a key seeded moments ago refuses until that refresh lands, which is up to the
+whole interval away. The controller reads no ExternalSecret status and so cannot tell
+*not synced yet* from *removed*; buying that distinction would cost RBAC on the `external-secrets.io`
+group and still not separate removed-from-never-existed. The window is bounded by what ESO
+guarantees: a failed reconcile never deletes or blanks already-synced data, so a key a working env
+references cannot vanish through lag or outage — only a deliberate removal takes it away, which is a
+refusal the operator meant to cause.
 
 ## A decision sits ahead of the dereference it governs
 
 The rule not to "tidy" away: **whatever settles a catalog name runs before anything dereferences that
 catalog.** `validate_home_overlays` and `validate_shared_repos` sit at the top of `_pod()` because
-nothing upstream of `_pod` touches overlays or shared repos. The catalog-name degrade cannot sit
+nothing upstream of `_pod` touches overlays or shared repos. The catalog-name check cannot sit
 there — `compose()` resolves the profile on the line after it, and the ConfigMap and Service builders
 read `config.services[…]` as kwargs that evaluate before `_pod`'s — so it runs at the **head of
-`compose()`**, the only placement early enough that both seams reach.
+`compose()`**, which is both early enough and the only seam restart's candidate reaches.
 
-Degrading sharpens that hazard rather than removing it: a "drop the unknown service" filter applied
-after those kwargs have dereferenced the catalog still raises a bare `KeyError` out of `compose` — an
-unhandled 500 on restart, `internal` on create. What holds the placement structurally is that
-`degrade_catalog_names` returns a *degraded manifest* and `compose` **rebinds its parameter to it**:
-every builder below is handed the degraded manifest because there is no other one in scope, so no
-dereference site can be forgotten.
+Refusing sharpens that hazard rather than removing it: a check made *after* those kwargs have
+dereferenced the catalog is a bare `KeyError` out of `compose` — an unhandled 500 on restart,
+`internal` on create. What holds the placement structurally is that every surviving dereference sits
+below it. `config.services[…]`, `config.toolchains[…]` and `ControllerConfig.profile` all index a name
+the validator has just proven present, so none of them carries a tolerant `.get` to be traded away
+later; the one name whose absence the cluster would never report in advance — a `secrets` value,
+composed as a blind `secretKeyRef` the **kubelet** alone discovers is missing — is refused here rather
+than reaching a pod that wedges `Pending` on `CreateContainerConfigError`
+([status-derivation.md](../state/status-derivation.md) owns the wedge rule).
 
-Two dereferences sit outside that rebind. `environment_service._service_subfolders` provisions
-`sidecars/<subfolder>` before `compose` is called, and has to skip exactly what the composer drops:
-an unknown service, by a tolerant `.get`, and a service whose declared catalog key is missing, by
-the shared `unresolvable_service_secrets`. Sharing that predicate is what keeps the second rule from
-diverging; the first is still the same outcome by a different mechanism, pinned to agree by test —
-as is this walk's own re-implementation of the `ServiceSelector` unwrap. Diverge, and the env gets
-either an orphan `sidecars/<subfolder>` for a sidecar that was never composed, or a composed sidecar
-whose data directory the kubelet then creates root-owned, since the hostPath mount is
-`DirectoryOrCreate` and no later bring-up repairs it. The **toolchain drop sits one layer lower** for the
-sharper version of the same reason: `_bring_up` calls `validate_home_overlays` and
-`persistent_overlay_dirs` on the raw manifest *before* composing, and the latter feeds
-`storage.ensure_env`, so a drop carried only by the rebind would mkdir the `home/<dir>` overlay of a
-toolchain the pod never gets. `_catalog_tools` therefore filters the `tools` entries themselves and
-every walk over them is derived from it — the normalizer, the resolved toolchain map, the sidecar
-emission, the parity fold, the annotation, the reserved-name check — which makes that drop's halves
-*incapable* of disagreeing. The recording does not follow it down: `_catalog_tools` runs ten or more
-times per composition, so the warning is filed once, from `degrade_catalog_names`.
+**`compose()` alone would be too late for the create path**, which is why the validator has a second
+call site rather than one. `_bring_up` reaches `compose()` only after `storage.ensure_env` has
+mkdir'd a `sidecars/<subfolder>` per selected service and the extra repos have been cloned, so a
+refusal landing only there would provision storage for an env that then goes to the floor. It is
+therefore also the **first** of the four pre-provision validators — ahead of `validate_home_overlays`,
+so a manifest carrying both faults refuses on the catalog name — and being pure, the create path's
+second call costs nothing.
 
-## An unknown `secrets` value is omitted rather than tolerated
-
-It is the one name whose absence the cluster never reports in advance, so dropping it has to be
-*active*. The composed env var is a `secretKeyRef` into the catalog Secret, emitted blind: the pod is
-applied, and only the **kubelet** discovers the key is missing. The pod then wedges `Pending` on
-`CreateContainerConfigError` and the environment derives `error`
-([status-derivation.md](../state/status-derivation.md) owns the wedge rule) — an environment that
-cannot start, which is exactly what the degrade posture exists to prevent. Omitting the env var stops
-that pod from ever being applied, because the blind reference is never emitted, and leaves the
-operator a running environment to fix the manifest from.
+That placement is what lets `environment_service._service_subfolders` index `config.services`
+directly instead of walking tolerantly: a manifest naming a service the catalog lacks never reaches
+it, because a refused attempt composes the floor, which declares no services — so a refused cold
+attempt mkdirs no service subfolder at all, not even for a resolvable sibling. What is still only
+pinned by test is that walk's own re-implementation of the `ServiceSelector` unwrap. Diverge, and the
+env gets either an orphan `sidecars/<subfolder>` for a sidecar that was never composed, or a composed
+sidecar whose data directory the kubelet then creates root-owned, since the hostPath mount is
+`DirectoryOrCreate` and no later bring-up repairs it.
 
 ## The controller's own catalog keys are a deployment invariant
 
@@ -204,12 +184,13 @@ key is a deployment fault: the kubeconfig volumes are not `optional`, so it is a
 regardless, and checking at composition turns it into a refusal that says what is wrong.
 
 A catalog that **cannot be read at all** — absent, or any non-404 API error — raises the same
-refusal, and it is deliberately not collapsed into an empty admissible set. Since an unknown
-`secrets` value degrades, an empty set would bring every environment in the fleet up on its next
-bring-up with *every* secret silently omitted and a pile of warnings blaming ESO, from one hiccup in
-a single read; refusing keeps the blast radius at "no environment comes up as itself until the
-catalog is back", which is the truth. A Secret that reads fine but carries no keys is not unreadable
-— it is read-OK-with-no-keys, and fails the required-key check above.
+refusal, and it is deliberately not collapsed into an empty admissible set. An empty set is
+indistinguishable from a catalog holding nothing, so one hiccup in a single read would refuse every
+environment naming any secret *as though its file were wrong* — a `422` titled
+`.kubecoder/config.yaml is invalid` over a file that is correct. `CatalogUnavailable` keeps the blame
+where it belongs, and the blast radius honest: no environment comes up as itself until the catalog is
+back. A Secret that reads fine but carries no keys is not unreadable — it is read-OK-with-no-keys,
+and fails the required-key check above.
 
 Neither condition is a fault in the operator's `.kubecoder/config.yaml`, and the two seams say so
 differently because they can afford to. Restart answers a `503` under a title naming the *catalog*,
@@ -225,12 +206,13 @@ create path calls it ahead of `storage.ensure_env`, so the set is settled before
 provisioned from it, and both seams hand the resolved set to `compose()`, which never reads the
 catalog itself.
 
-**One read rather than two is a correctness property, not a saving.** The create path's two
-consumers of the set straddle the slow clone/chown region — `_service_subfolders` provisions the
-data directories at the top, `degrade_catalog_names` drops the services at the bottom — and ESO
-rewrites the Secret asynchronously. Two reads could answer differently across that gap, and the
-disagreement is precisely the orphan-directory split above.
+**One read rather than two is a correctness property, not a saving.** The create path's two consumers
+of the set straddle the slow clone/chown region — the pre-provision `validate_catalog_names` at the
+top, `compose()`'s re-run of it at the bottom — and ESO rewrites the Secret asynchronously. Two reads
+could answer differently across that gap, and then the first call admits a manifest the second
+refuses, after `storage.ensure_env` has already provisioned for it: precisely the orphan-directory
+split above.
 
 The read is per attempt, not per projection: caching the set would put a staleness window between an
-ESO update and what the controller admits, and passing it as a parameter is what keeps
-`degrade_catalog_names` pure.
+ESO update and what the controller admits, and passing it as a parameter is what keeps the validator
+pure.

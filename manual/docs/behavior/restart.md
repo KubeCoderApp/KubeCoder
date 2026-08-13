@@ -11,10 +11,12 @@ Restart only works on a **running** environment. On anything else it is refused.
 The order is the point:
 
 1. KubeCoder re-reads `.kubecoder/config.yaml` and composes the environment it describes.
-2. If that fails — the file does not parse, a key is wrong, the file is not there any more — **the
-   restart is refused and nothing is touched.** Your pod is still up, with your sessions, your tool
-   containers and your working tree exactly as they were, and the refusal quotes what was wrong with
-   the file.
+2. If that fails — the file does not parse, a key is wrong, it names a
+   [catalog name your deployment does not
+   have](../reference/config-yaml.md#a-name-the-catalog-does-not-have), the file is not there any
+   more — **the restart is refused and nothing is touched.** Your pod is still up, with your sessions,
+   your tool containers and your working tree exactly as they were, and the refusal quotes what was
+   wrong with the file.
 3. Only then is the pod replaced: stopped, then built again from the file just read.
 
 So the way back from a configuration that does not work never takes you out of the environment: edit

@@ -88,8 +88,7 @@ selected toolchain rather than only for wrapper-declaring ones:
 - `activationWrapper` appears **only** when the tool declares one — omitted entirely otherwise, never
   `null`, never `[]`.
 
-The key itself is always present, and is `{}` when composition emits no tool sidecar at all: a
-manifest declaring no `tools`, or one whose every entry is a selector dropped for naming no catalog
-toolchain. The dev container finds the file through `KUBECODER_TOOL_ACTIVATION_JSON`, a plain path
+The key itself is always present, and is `{}` when the manifest declares no `tools` at all. The dev
+container finds the file through `KUBECODER_TOOL_ACTIVATION_JSON`, a plain path
 pointer paralleling `KUBECODER_ENV_JSON` ([pod-env.md](pod-env.md)); a tool sidecar does not mount
 `/etc/kubecoder` and gets neither.

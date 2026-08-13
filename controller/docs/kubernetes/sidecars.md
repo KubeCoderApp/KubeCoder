@@ -63,16 +63,15 @@ name still composes where nothing emits that container), and rejects colliding e
 Service port names, which the manifest schema cannot see because it does not know about the `tcp/udp`
 split or the `<service>-<port>` naming.
 
-A selector naming a toolchain **absent from the catalog is dropped**, not refused
-([admission.md](../lifecycle/admission.md)). Dropped means every walk is filtered at one chokepoint:
-it emits no sidecar, contributes no effective name to the annotation or the reserved-name check, and
-yields no ports, volumes, overlays, activation entry or instruction section. The composition it
-reduces to is byte-for-byte the one the same manifest without that entry produces — including the
-`kubecoder.local/tool-sidecars` annotation, whose emit gate reads the *composed* list, so a manifest
-whose only entry is a dropped selector omits the key rather than announcing a container the pod does
-not carry. The annotation is the pod's own record of which of its non-fixed init containers are
-tools rather than catalog services; the composer writes it and nothing in the controller reads it
-back.
+A selector naming a toolchain **absent from the catalog refuses the composition** rather than being
+composed around, ahead of both refusals above and of the overlay and port checks the entry would
+otherwise reach ([manifest-guards.md](../lifecycle/manifest-guards.md)). So every walk over `tools`
+below reads the manifest's own entries and each one resolves.
+
+The `kubecoder.local/tool-sidecars` annotation is the pod's own record of which of its non-fixed init
+containers are tools rather than catalog services, built from the effective names (a selector's
+`use`); a manifest declaring no `tools` omits the key entirely rather than announcing nothing. The
+composer writes it and nothing in the controller reads it back.
 
 ## Tool-container parity (D117)
 

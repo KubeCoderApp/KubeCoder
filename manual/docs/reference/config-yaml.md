@@ -184,9 +184,8 @@ deployment's [catalog](#names-that-come-from-the-catalog).
 - Default: the deployment's default profile.
 - The profile also decides whether Claude auto-starts, and supplies the default for whether the
   VS Code tunnel starts with the pod (see [`codeTunnel`](#codetunnel)).
-- **A name the catalog does not have does not fail the environment** — it comes up on the *default*
-  profile, which means a different image and different limits, with a warning saying so. See
-  [a mistyped catalog name](#a-mistyped-catalog-name).
+- **A name the catalog does not have refuses the file** — there is no fallback to the default
+  profile. See [a name the catalog does not have](#a-name-the-catalog-does-not-have).
 - **Takes effect on the next restart.**
 
 ### `ref`
@@ -327,11 +326,10 @@ address. Inside the pod, a service is on `localhost` whether it is exposed or no
 The names come from the deployment's [catalog](#names-that-come-from-the-catalog). Where the catalog
 gives a service a data folder, that data lives in the environment's own storage and survives a
 restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
-pod). A name the catalog does not have is **dropped**: the environment starts without that sidecar,
-its data directory and its ports, and says so on its card ([a mistyped catalog
-name](#a-mistyped-catalog-name)). A service you named **correctly** can be dropped the same way, for
-a reason that is not in this file at all — see [a service dropped by the
-deployment](#a-service-dropped-by-the-deployment).
+pod). A name the catalog does not have **refuses the file** ([a name the catalog does not
+have](#a-name-the-catalog-does-not-have)). A service you named **correctly** can refuse it too, for a
+reason that is not in this file at all — see [a key the catalog is
+missing](#a-key-the-catalog-is-missing).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
 same service — is rejected when the file is parsed. Each `expose` port number must be between **1
@@ -363,9 +361,8 @@ tools:
 
 The container is named after `use`, so that is what you pass to `kc cexec`. Toolchains are their own
 catalog — a name that exists there is **not** thereby a `profile` or a `services:` name. A `use:` the
-catalog does not have is **dropped**: the environment starts without that sidecar, its ports, its
-home overlays and its instructions, and says so on its card ([a mistyped catalog
-name](#a-mistyped-catalog-name)).
+catalog does not have **refuses the file** ([a name the catalog does not
+have](#a-name-the-catalog-does-not-have)).
 
 **The inline form** — a tool this repository defines itself:
 
@@ -582,10 +579,10 @@ The key on the left is the variable name your code sees; the value on the right 
 deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
 your repository.
 
-A value the catalog does not hold means that one variable is simply **not set** — the environment
-starts without it, with a warning on its card ([a mistyped catalog
-name](#a-mistyped-catalog-name)). Code that needs the variable fails when you run it, not at
-startup.
+A value the catalog does not hold **refuses the file** — the environment does not come up a variable
+short ([a name the catalog does not have](#a-name-the-catalog-does-not-have)). A key you have only
+just added to the catalog is worth reading about there: it can be refused for a while after it
+starts existing.
 
 The **key** on the left must be a valid environment-variable name — a letter or `_`, then letters,
 digits and `_`. A key like `1KEY` or `MY-KEY` is rejected when the file is parsed. (There is no
@@ -735,9 +732,9 @@ than merged. `kube` is rejected for the same reason.
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
 home directories it needs on its own entry, and the controller merges three lists — the built-in
-one, yours, and every toolchain your `tools:` selects *and the catalog actually has* — deduplicating
-across all three. A selector naming a toolchain the catalog does not have is
-[dropped](#a-mistyped-catalog-name), and brings no directories with it. So a
+one, yours, and every toolchain your `tools:` selects — deduplicating across all three. (A selector
+naming a toolchain the catalog does not have never gets that far: it
+[refuses the file](#a-name-the-catalog-does-not-have).) So a
 toolchain that needs a package-manager cache persisted already brings it, and you do not have to
 know which directory that is; see
 [`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
@@ -785,9 +782,9 @@ per-deployment names are declared with, and what each key does.
 [`controller.yaml` (Helm config)](controller-yaml.md) documents it in full.
 
 A name that is not in its catalog is **not** caught when the file is parsed — it is caught when the
-environment is composed, and all four are caught the same way: the environment still starts, without
-whatever the name was for, and says so on its card. See [a mistyped catalog
-name](#a-mistyped-catalog-name).
+environment is composed, and all four are caught the same way: the file is refused, and one message
+names every name that was wrong. See [a name the catalog does not
+have](#a-name-the-catalog-does-not-have).
 
 ## Validation, and where the errors show up
 
@@ -842,13 +839,13 @@ rejected here:
 - A [`repos:`](#repos) entry landing on the **primary repository's own folder** — shared or ordinary,
   `path` written or derived. The environment's own repository is checked out there, this file
   included, so nothing else may claim it.
+- A **[name the catalog does not have](#a-name-the-catalog-does-not-have)** — `profile:`, an entry in
+  `services:`, a `use:` in `tools:`, or a **value** in `secrets:`. The catalogs are not in your
+  repository, so these cannot be checked any earlier. A service you named correctly can be rejected
+  here too, over [a key the catalog is missing](#a-key-the-catalog-is-missing) that the service
+  itself needs. Both have their own sections, below.
 
-A **[mistyped catalog name](#a-mistyped-catalog-name) is deliberately not on either list.** It is
-resolved when the environment is composed, like the rules just above — but it does not reject
-anything. The environment starts without whatever the name was for, and tells you on its card. That
-is its own section, below.
-
-Either way, where a genuine rejection lands depends on what you were doing:
+Where a rejection lands depends on what you were doing:
 
 - **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment
   **comes up anyway**, in [recovery mode](../behavior/recovery-mode.md) rather than on your file, and
@@ -872,72 +869,51 @@ environment is working in, not a leftover copy.
 Fix the file, then [**restart**](../behavior/restart.md) the environment, or Stop and Start it. The
 whole file was set aside when the pod was built, so only a new pod puts it back.
 
-### A mistyped catalog name
+### A name the catalog does not have
 
 The four [catalog names](#names-that-come-from-the-catalog) — `profile:`, an entry in `services:`, a
 `use:` in `tools:`, and a **value** in `secrets:` — are not checked when the file is parsed, because
 the catalogs are not in your repository. They are checked when the environment is **composed**, and
-all four behave the same way: a name that is not in its catalog does **not** stop the environment.
-It is resolved away, the environment comes up, and a **warning** on its card says what that cost.
+all four behave the same way: a name its catalog does not have **refuses the file**, exactly as an
+unknown key or a bad `homeOverlays` entry does.
 
-| The name that was wrong | What the environment gets instead |
-| --- | --- |
-| `profile` | the deployment's **default profile** — a different image, and different CPU/memory limits |
-| an entry in `services:` | the service is **dropped**: no sidecar, no data directory, none of its ports |
-| a `use:` in `tools:` | the toolchain is **dropped**: no sidecar, no ports, none of its home overlays or instructions |
-| a **value** in `secrets:` | that one environment variable is **not set**. Every other one still is |
+Nothing is substituted and nothing is dropped. You do not get an environment running on the default
+profile because you mistyped `profile:`, or one missing a sidecar because you mistyped a service
+name. An environment either runs on the file you wrote, or it does not run on your file at all —
+there is no third state in which it is up and quietly short of what you asked for.
 
-There is no exception among the four: a mistyped secret name is resolved away on the same terms as a
-mistyped profile.
+Where the refusal lands is [where every rejection
+lands](#validation-and-where-the-errors-show-up): restarting a running environment gets the restart
+**refused** with the pod left alone, and creating, starting or resetting brings the environment up in
+[recovery mode](../behavior/recovery-mode.md) with the same message as an **error** on its card.
 
-**The environment is up, but it is not fine.** A program that needed the missing variable
-still fails when you run it — then, not at startup. A substituted profile is a different image with
-different limits, not a cosmetic fallback. Read the warnings on the card before concluding the
-environment is healthy.
+**One refusal names every name that was wrong.** Three mistyped names cost you one message and one
+edit, not three restarts. Fix them — the live list is your deployment's, not this manual's, and
+[`kc catalog`](cli/kc-catalog.md) prints it from inside the environment — then restart.
 
-Two things about those warnings:
+**A `secrets:` key you have only just added is the one case that is not a typo.** Those names are
+checked against the deployment's live secret catalog, which is synced from the operator's own secret
+store on an interval rather than the instant a key is added. A key that genuinely exists can
+therefore still be refused for a while after you add it. Nothing is wrong with your file: wait for
+the sync and restart again, or take it to whoever runs the deployment. A key that was working does
+not go missing this way — only removing it from the store does that.
 
-- **They describe the last startup, not the file as it stands now.** Correcting the name in
-  `config.yaml` does not clear the warning, and neither does the catalog gaining the key: the
-  variable is injected — and the profile chosen, the sidecars composed — when the pod is **built**.
-  **Restart the environment** to apply the correction, and the warning goes with the rebuild.
-- **Nothing announces them but the card.** [`kc env restart`](cli/kc-env-restart.md) answers that
-  the environment is being recreated and nothing more — a dropped name is not part of that reply, and
-  it never will be. The restart files the warnings against the startup it begins, so read them where
-  they land: [errors and warnings](../behavior/lifecycle.md#errors-and-warnings), on the card and in
-  [`kc env describe`](cli/kc-env-describe.md).
+### A key the catalog is missing
 
-Fix the name — the live list is your deployment's, not this manual's — then restart the environment.
-
-**Everything else on this page still refuses the file.** An unknown key, a bad `homeOverlays` entry,
-a tool name colliding with a service, a `shared:` repo whose URL will not parse: those get a restart
-refused outright, and at startup they cost you the **whole** file — the environment comes up in
-[recovery mode](../behavior/recovery-mode.md),
-[as above](#validation-and-where-the-errors-show-up), with an error on its card. Coming up with
-everything else you wrote intact is what is specific to the four catalog names.
-
-### A service dropped by the deployment
-
-One drop is **not** your typo. A catalog service may need credentials of its own — the operator
+One refusal is **not** your typo. A catalog service may need credentials of its own — the operator
 writes them on the catalog entry, as [`secrets`](controller-yaml.md#services), naming keys of the
-deployment's secret catalog. If the catalog does not hold one of those keys, that service is dropped
-just as a mistyped name is: no sidecar, no data directory, none of its ports, the environment
-running, a warning on the card.
+deployment's secret catalog. If the catalog does not hold one of those keys, selecting that service
+refuses your environment on exactly the terms above: a refused restart, or recovery mode on a create,
+start or reset.
 
-Your `services:` entry is correct in that case, and re-typing it changes nothing. The warning is
-what tells you: it names the **missing catalog key** and points at the secret catalog, where a
-mistyped name's warning points back at `.kubecoder/config.yaml`. Nothing you can write in this file
-fixes it — the key has to be added to the deployment's secret catalog, which is the operator's to
-do. Once it is there, **restart the environment** to pick the service up; as with every warning
-here, the card describes the last startup, not how things stand now.
+Your `services:` entry is correct in that case, and re-typing it changes nothing. The message is what
+tells you: it names the service and the **missing catalog key**, where a mistyped name's message
+names what you wrote. Nothing you can write in this file fixes it — the key has to be added to the
+deployment's secret catalog, which is the operator's to do. Dropping the service from your
+`services:` list gets your environment back in the meantime.
 
-**The card's service list follows the pod, not this file.** A service dropped for a missing catalog
-key disappears from the list exactly as a mistyped name does: a running environment lists — and
-links the ports of — only the services its pod is actually running. So the list and the warning
-cannot contradict each other, and a port link on the card is one that reaches something.
-
-Only the service that declares the missing key is affected. Every other service in your list still
-comes up.
+Only a service you actually **select** can do this to you. A catalog entry short a key that nothing
+in your `services:` names costs you nothing.
 
 ## Using both files together
 

@@ -1,9 +1,8 @@
 # Environment warnings, and the restart the operator presses
 
-The controller records an environment's issues on the environment itself — a `.kubecoder/config.yaml`
-naming a catalog service the catalog does not carry has that entry dropped from the composition and
-a warning written down, and the environment starts anyway. A VS Code window attached to such a pod
-showed nothing at all. This is the surface that closes that gap, and the restart behind it is the
+The controller records an environment's issues on the environment itself — the refusal that put a
+`.kubecoder/config.yaml` on the recovery floor, a `state/` chown it could not apply — and the
+environment is running either way. A VS Code window attached to such a pod showed nothing at all. This is the surface that closes that gap, and the restart behind it is the
 extension acting back on its own environment, under the boundary in
 [conventions.md](conventions.md).
 

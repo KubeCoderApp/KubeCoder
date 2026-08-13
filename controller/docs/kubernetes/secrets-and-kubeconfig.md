@@ -27,8 +27,9 @@ pod, and how the catalog behind it is read.
 - **A catalog service entry's own `secrets` map** is projected the same way, by the same
   `_catalog_ref`, onto **that service's sidecar** ([catalogs.md](../config/catalogs.md), D196). It is
   the deployment's declaration rather than the repo's, so it is not gated on the environment's
-  `capabilities` the way `GH_TOKEN` is, and a key the live catalog lacks drops the service instead of
-  omitting the variable.
+  `capabilities` the way `GH_TOKEN` is. A key the live catalog lacks refuses every environment
+  selecting that service rather than starting its sidecar a variable short
+  ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 - **Values by reference; keys read.** `SecretCatalog` reads the catalog Secret's **key set** — and
   only its keys — once per composition, with no cache: the admissible secret names *are* those
   keys, resolved live, which is why a manifest can name a key the moment ESO materialises it with no

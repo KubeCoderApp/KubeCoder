@@ -20,9 +20,8 @@ it is still serving, a leftover clone.
 it: an env in [recovery mode](../lifecycle/recovery-mode.md) is running, but the environment the
 operator declared never started — nothing they wrote is in effect. The entry is derived from durable
 declared state rather than from a symptom, which is what keeps it on the demarcation's right side.
-That is the line against the catalog-name degrades, which lose one declaration and keep the rest, and
-against a running env whose file was broken *after* it was composed, which is still serving exactly
-what it was built from.
+The line runs against a running env whose file was broken *after* it was composed: that one is still
+serving exactly what it was built from, so it carries a `warning`.
 
 Severity is what every gate reads, never the shape of the list. `EnvMetadata.has_error` — an
 `error`-severity entry exists — is **the** predicate for *"has this env recorded a failure"*, and
@@ -42,7 +41,6 @@ untouched.
 | Producer | Severity |
 |---|---|
 | a bring-up or teardown step that failed (`EnvironmentService._record_error`) | `error` |
-| composition dropping or substituting a catalog-backed name it could not resolve | `warning` |
 | a `state/` or `work/` chown that could not be applied, naming the Start/Reset remedy | `warning` |
 | a start that could not reserve a code-tunnel slot at the cap | `warning` |
 | the [stuck-bring-up detector](../lifecycle/recovery.md) | `error` |
@@ -181,7 +179,7 @@ last command about it, and four rules keep it that way — the last two both run
 A superseded bring-up — one a Stop, Kill or Delete overtook — runs none of these clears, and it does
 not record its failure either. The **warnings** it appended since its own rule-2 clear stand until
 the next attempt clears, deliberately: a supersede says the operator changed their mind, not that a
-degrade the attempt recorded was wrong. Its **failure** it drops, whether it aborts at one of the
+warning the attempt recorded was wrong. Its **failure** it drops, whether it aborts at one of the
 three safe points or raises between them, because an entry appended behind rule 4's clear would leave
 the env the operator just stopped carrying an `error` nothing but a `/start` or `/reset` could drop.
 The generation the safe points compare is what tells a superseded attempt from a live one.

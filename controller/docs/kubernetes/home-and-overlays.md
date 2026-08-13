@@ -90,8 +90,9 @@ An exact-dirname repeat across sources — including a verbatim system-list dir 
 different-dotting collision, where two different dirnames derive one volume name (manifest `gradle`
 plus toolchain `.gradle`), named with both sources; a collision with a non-persistent tier, so
 `cache`, `local` and `.kube` are refused while the verbatim `.cache` dedups; and a derived name that
-is not a valid DNS-1123 label of 63 characters or fewer. A dropped selector contributes no entry, so
-none of these can be reached through one.
+is not a valid DNS-1123 label of 63 characters or fewer. A selector naming no catalog toolchain
+reaches none of them: it is refused first, on the name
+([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 The dedup covers the **system persistent list only**, which is what makes `.kube` refusable in its
 own spelling: it is per-pod, not persistent, so the exact-dirname pass never absolves it and it

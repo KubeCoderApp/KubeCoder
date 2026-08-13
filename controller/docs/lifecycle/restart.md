@@ -43,14 +43,16 @@ composition error off a still-running pod → fix → restart*. The refusal carr
 Two refusals are worth telling apart in the prose because they are not distinguishable by status
 code:
 
-- The **absent-file** `422` refuses rather than falling back to D060's default manifest. Degrading
-  here would drop a running env's repos, services and tools on the strength of a missing file;
-  bring-up is the path that degrades ([recovery-mode.md](recovery-mode.md)). Its `detail` is fixed
+- The **absent-file** `422` refuses rather than falling back to D060's default manifest. That default
+  onboards a repo that never had one, and composing a *running* env from it would strip the repos,
+  services and tools it is running with ([recovery-mode.md](recovery-mode.md)). Its `detail` is fixed
   prose rather than the exception's text, because `ManifestNotFound` carries the controller's own
   absolute on-disk path — meaningless to a dev reading it from inside their pod.
-- The **catalog** `503` is an upstream-dependency failure, not unprocessable input: ESO has not
-  materialised the Secret, and that hits every env's next restart alike
-  ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
+- The **catalog** `503` is an upstream-dependency failure, not unprocessable input: the catalog
+  Secret could not be read at all, and that hits every env's next restart alike
+  ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). A key the *manifest* names
+  and the catalog does not hold is not this: the file is at fault there, so it is one of the `422`s
+  ([manifest-guards.md](manifest-guards.md)).
 
 The candidate composed in step 2 is **thrown away** — bring-up composes the pod it actually applies.
 So the seam hands the composer throwaway control and self-action tokens rather than reading the

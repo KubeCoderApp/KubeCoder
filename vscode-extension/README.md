@@ -40,9 +40,8 @@ carries on; a worker that does not know the route costs nothing. The worker's ha
 environment's identity, so two env windows are tellable apart. The operator writes the
 `window.title` template; the extension writes no VS Code settings.
 
-**Environment warnings.** When the controller has recorded issues against the environment — an
-unknown catalog service dropped from the composition, say — the window would otherwise show none of
-them. At startup the extension reads this environment's snapshot from the controller once and, when
+**Environment warnings.** When the controller has recorded issues against the environment — the
+refusal that put it on the recovery floor, say — the window would otherwise show none of them. At startup the extension reads this environment's snapshot from the controller once and, when
 the list is non-empty, stands up a status-bar item whose tooltip lists the issues and a one-shot
 notification carrying the first of them. Both offer **Restart**, which opens one confirmation dialog
 and then applies the environment's on-disk configuration by recreating its pod. The call runs

@@ -89,8 +89,8 @@ start — logging the problem and exiting — when:
   KubeCoder composes every tool sidecar's command itself (see [`toolchains`](#toolchains));
 - any service [`secrets`](#services) entry names an environment variable that is not a well-formed
   name, or one that entry's own `container.env` already declares. The *key* it maps to is not
-  checked here — a key the catalog does not hold is a running-environment degrade, not a startup
-  failure;
+  checked here — the catalog is live where this file is read once at start-up, so a key the catalog
+  does not hold refuses the environments selecting that service, never the controller's own start-up;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
@@ -211,7 +211,7 @@ services:
       - { port: 5432, type: tcp }
     secrets:                          # ENV_VAR -> secret-catalog key, handed to THIS sidecar
       BACKUP_UPLOAD_TOKEN: backup-upload-token   # by reference; a key the catalog lacks
-                                                 # drops the whole service
+                                                 # refuses every env selecting this service
     description: PostgreSQL 18.       # the one-line `kc catalog` blurb
     instructions: >-
       PostgreSQL 18, reachable at localhost:5432. Connect as user `postgres` with
@@ -473,10 +473,12 @@ Four things to know before writing one:
 - **The key must be in the secret catalog** — it is not defined here. Adding a key there is an
   External Secrets Operator action, described under [what this file
   defines](#what-this-file-defines-and-what-selects-it).
-- **A key the catalog does not hold drops the whole service.** Not just the variable: the
-  environment comes up with no sidecar, no data directory and none of that service's ports, and a
-  warning on its card names the missing key and points at the catalog. Every *other* service still
-  runs and the environment still starts.
+- **A key the catalog does not hold refuses every environment that selects the service.** Not just
+  the variable, and not just the sidecar: the repository's next restart is refused, and its next
+  create, start or reset comes up in [recovery mode](../behavior/recovery-mode.md) with a message
+  naming the service and the missing key. A sidecar started a secret short would be healthy-looking
+  and broken on every request, which is the outcome this trades away. Environments that select
+  *other* services are untouched.
 - **It is not filtered by a repository's `capabilities`.** A catalog entry is yours, so an
   environment that selects the service gets whatever keys the entry names — including
   `github-rw`, which a repository's own [`capabilities.github`](config-yaml.md#capabilitiesgithub)
@@ -486,7 +488,8 @@ Four things to know before writing one:
   or `_`, then letters, digits and `_`), and it must not repeat a name the same entry's
   `container.env` already declares — the projected reference would silently replace the value you
   wrote there. Either mistake **refuses controller startup**. The catalog *key* is deliberately not
-  checked: a key that is simply absent is the degrade above, not a deploy failure.
+  checked: the catalog is live where this file is read once, so an absent key is the per-environment
+  refusal above rather than a deploy that will not come up.
 
 **`description` and `instructions` are different surfaces, and it is worth writing both.**
 `description` is the one-line answer to *"what is this thing?"* that an operator sees when they run
@@ -549,10 +552,10 @@ no agent, and keeps its `command`.
 repository selecting it does not have to know. Each entry is a single direct child of the home
 directory (`.corepack`, `.gradle`). The controller **unions** three sources — its own built-in list,
 the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and the list of every
-toolchain that is both selected *and* present in this catalog — and deduplicates them by **exact
-directory name**. So declaring a directory another source already declares, spelled identically, is
-harmless. A selector naming a toolchain this file does not define is
-[dropped](config-yaml.md#a-mistyped-catalog-name) and contributes no directories.
+toolchain it selects — and deduplicates them by **exact directory name**. So declaring a directory
+another source already declares, spelled identically, is harmless. A selector naming a toolchain this
+file does not define contributes no directories, because it
+[refuses the repository's file](config-yaml.md#a-name-the-catalog-does-not-have) first.
 
 **Spelled differently, it is an error — and the error lands on the repository, not on you.** Each
 entry becomes a Kubernetes volume named after the directory minus its leading dot (`.gradle` →
@@ -789,16 +792,20 @@ this file, and each against a **separate** namespace:
 | a `use:` in `tools:` | [`toolchains`](#toolchains) |
 
 The namespaces do not overlap: a name that is a toolchain is not thereby a profile. A repository
-naming something that is not in its catalog does not fail: the name is resolved away when the
-environment is composed — the default profile substituted, the service or toolchain dropped — the
-environment starts, and a warning on its card says so. See
-[a mistyped catalog name](config-yaml.md#a-mistyped-catalog-name).
+naming something that is not in its catalog is **refused** when its environment is composed —
+nothing is substituted and nothing is dropped to get it running. See
+[a name the catalog does not have](config-yaml.md#a-name-the-catalog-does-not-have).
 
 The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. Neither is
 the one name *this* file resolves against something other than itself: a value in a
-[`services` entry's own `secrets:`](#services) map. Both are drawn from the **secret catalog**, and
-they differ only in what a missing key costs — a repository's names one unset variable, a service
-entry's the whole service.
+[`services` entry's own `secrets:`](#services) map. Both are drawn from the **secret catalog**, and a
+missing key refuses the environment either way; they differ only in whose file names it, and so in
+who can fix it.
+
+**Removing a name reaches every repository already using it**, not just the next one to select it.
+Such an environment is refused at its next build — which for a *running* one is the roll the
+delivering deploy itself performs ([when an edit takes effect](#when-an-edit-takes-effect)), so it
+comes back on the recovery floor rather than the shape it had. It stays up and reachable, and the repository's file is what has to change.
 
 The admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
 overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External

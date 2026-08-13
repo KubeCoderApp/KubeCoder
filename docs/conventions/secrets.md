@@ -62,16 +62,15 @@ that list is a demarcation on a single axis — **who declares the key** — and
 important the key is, and not which mechanism projects it.
 
 - **Names a repository's manifest declares** — `profile`, a `services` entry, a `secrets` value, a
-  `tools[].use` — are **best effort**. An unknown one never fails the environment:
-  `podcomposer.degrade_catalog_names` resolves it away (the configured default profile substituted;
-  the service, toolchain or env var dropped), the environment starts, and a `warning` records what
-  that cost. A running environment is what makes the problem diagnosable at all.
+  `tools[].use` — are admitted against their catalogs, and one that does not resolve **refuses that
+  environment's next transition** rather than being composed around: a `422` on a running env's
+  restart, the recovery floor on every cold path (D208,
+  [manifest-guards.md](../../controller/docs/lifecycle/manifest-guards.md)).
 - **Keys a catalog *service entry* declares** — the operator's own `secrets:` map on a
-  `controllerConfig.services` entry (D196) — are best effort too, and drop **the whole service**
-  rather than one variable: a sidecar started minus one of its declared secrets is healthy-looking
-  and broken on every request, and hard-failing composition would let one bad seed take down every
-  environment selecting the service. The manifest is blameless here, so the warning names the
-  catalog and ESO instead of `.kubecoder/config.yaml`.
+  `controllerConfig.services` entry (D196) — refuse on the same terms, and refuse the **whole
+  environment** rather than one variable: a sidecar started minus one of its declared secrets is
+  healthy-looking and broken on every request. The manifest is blameless here; selecting the service
+  is what makes that entry's keys the environment's problem.
 - **Keys the controller declares for itself** are a **hard deployment requirement**.
   `REQUIRED_CATALOG_KEYS` is derived from the composition constants rather than re-listed, and holds
   four: `github-rw` plus the three kubeconfig files `kubeconfig`, `kubeconfig-dev-write` and

@@ -53,12 +53,14 @@ compose — that pod holds its compose-time grant, which nothing records (D045).
 accepted rather than guessed around: projecting a deployment default for a pod possibly composed at
 `github: none` would claim a token it does not carry.
 
-## The manifest's catalog-backed names are resolved, not trusted
+## The projection never claims a name the environment is not running
 
-Source 2 is authored outside the controller, and a `profile` or `services` entry naming no catalog
-entry does not refuse the environment: composition substitutes `config.default_profile` or drops the
-entry and records a `warning` ([admission.md](../lifecycle/admission.md)). So the projection meets
-manifests whose names resolve to nothing, and it resolves them **the same way composition did**:
+Source 2 is read **fresh off disk**, while the pod was composed from whatever that file said earlier.
+The two can disagree — a mid-session edit, a catalog entry withdrawn from the deployment's config
+under an untouched file, or an env on the recovery floor precisely because its file names something
+the catalog does not hold. Composition produces no such state of its own: a dangling catalog-backed
+name refuses the transition ([manifest-guards.md](../lifecycle/manifest-guards.md)). What the
+projection guards is the divergence, and it resolves it in the **pod's** favour:
 
 - `profile` → `_composed_profile_name`: the authored name if `config.profiles` holds it, otherwise
   `default_profile`. Absent and empty land on the default too, matching `ControllerConfig.profile`'s
@@ -66,27 +68,28 @@ manifests whose names resolve to nothing, and it resolves them **the same way co
   **that** profile, so the prospective size `/capacity` reports for a pod-less env is read from the
   profile its pod would actually be composed from. It is the **dev container's** limit alone,
   though, where a live pod's committed figure sums every container
-  ([admission.md](../lifecycle/admission.md)) — the two are not the same number.
-- each `services` entry → `_build_services` skips one `config.services` does not hold.
+  ([admission.md](../lifecycle/admission.md)) — the two are not the same number. Structurally, the
+  fallback is also what makes `EnvironmentBuilder.build`'s deliberate `profiles[…]` subscript safe:
+  without it the card raises `KeyError` for exactly the envs a dangling profile puts on the floor —
+  the population for whom that card is the surface they read to fix it.
+- each `services` entry → `_build_services` skips one `config.services` does not hold, for the same
+  reason, and what survives is then filtered against the **pod**: a service is listed only when
+  `LivePod.container_names` holds the container name composition emits for it — the catalog
+  container's own `name` where its entry declares one, the service name otherwise. Re-deriving what
+  the pod holds is not an option here, since deciding it takes a cluster read the projection
+  deliberately never makes. An env with **no** pod is not filtered, there being no composition to
+  disagree with; such an env claims neither `ready` nor a reachable port link.
 
-That second rule covers unknown **names** only. Composition drops a catalog service for a second
-reason — its catalog entry declares a secret key the live catalog does not hold
-([manifest-guards.md](../lifecycle/manifest-guards.md)) — and *that* decision is not re-derivable
-here, because deciding it takes a cluster read the projection deliberately never makes. It is read
-back off the **pod** instead: a service is listed only when `LivePod.container_names` holds the
-container name composition emits for it — the catalog container's own `name` where its entry
-declares one, the service name otherwise. An env with **no** pod is not filtered, there being no
-composition to disagree with; such an env claims neither `ready` nor a reachable port link.
+**The projection re-derives nothing else.** It produces no issue of its own and never reads the
+catalog Secret. It also diagnoses the divergence no further than answering around it — no cause is
+attributed, an edit since bring-up and a withdrawn catalog entry being indistinguishable from here. A
+`recovery` env is not this case at all: `_load_manifest` answers *absent* off the mode alone without
+opening the file, so no services and no ports follow
+([recovery-mode.md](../lifecycle/recovery-mode.md)).
 
-**The projection re-derives nothing else.** It produces no warning of its own and never reads the
-catalog Secret; the entries naming what was substituted or dropped were written at compose time and
-are projected as recorded. The decision is recorded where it is made, and the read path only has to
-agree with it — a card naming the requested-but-unknown profile, or listing a dropped service as ready
-on its exposed port, would contradict the warning printed beside it.
-
-The ordinary read-model caveat still applies and is not special to a degrade: the manifest is read
-fresh while the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog —
-moves the card before it moves the pod, and only a [restart](../lifecycle/restart.md) closes it.
+The ordinary read-model caveat is the general form of the same rule: the manifest is read fresh while
+the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog — moves the
+card before it moves the pod, and only a [restart](../lifecycle/restart.md) closes it.
 **Services are the exception**, being filtered against the pod:
 one added since the pod was composed is not listed until the pod that runs it exists.
 

@@ -50,16 +50,17 @@ when the manifest's `capabilities.github` is `rw`, while a service entry naming 
 that token whatever the environment declares. The bound is the operator's curation of the catalog,
 not the repo's manifest.
 
-**A declared key the live catalog does not hold drops the whole service** — sidecar, data directory,
-exposed ports and instruction blurb — with a warning, and the environment still starts. The two
-rejected alternatives are why: omitting just the env var leaves a sidecar that starts and then fails
-every request, and failing composition lets one bad catalog seed take down every environment
-selecting the service. The rule and its two enforcement sites are
-[manifest-guards.md](../lifecycle/manifest-guards.md).
+**A declared key the live catalog does not hold refuses the environment**, exactly as an unknown
+service name does: an environment selecting the service is refused its next transition, and the
+alternative is why — omitting just the env var leaves a sidecar that starts and then fails every
+request. The manifest is blameless here, and selecting the service is what makes the entry's keys the
+environment's problem. The rule, and where the refusal lands per path, is
+[manifest-guards.md](../lifecycle/manifest-guards.md) (D208).
 
 The env-var **name** is guarded at startup, the catalog **key** deliberately is not
 ([config-model.md](config-model.md)): a bad name is an operator typo the API server would otherwise
-turn into a per-environment bring-up failure, while a key the catalog lacks is the degrade above.
+turn into a per-environment bring-up failure, while the catalog is live where the config load is not
+— checking the key here would turn an operator's key removal into a controller that will not boot.
 
 Nothing about a service's secret declarations reaches `GET /catalog`: `CatalogServiceView` carries
 `name`/`description`/`ports` only (D182, D183).
@@ -113,8 +114,8 @@ rather than at pod composition:
 
 Two neighbouring rules stay out of these models, and both are
 [manifest-guards.md](../lifecycle/manifest-guards.md)'s: a repo naming a catalog entry the
-deployment does not define is **degraded, not refused**, and the fixed keys the controller itself
-needs from the *secret* catalog are a deployment invariant of their own.
+deployment does not define **refuses that environment's next transition**, and the fixed keys the
+controller itself needs from the *secret* catalog are a deployment invariant of their own.
 
 ## `description` is operator-facing; `instructions` is agent-facing (D183)
 

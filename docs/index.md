@@ -73,8 +73,8 @@ Code and product conventions:
 - [conventions/no-database.md](conventions/no-database.md) — env state is the labelled Kubernetes
   objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
 - [conventions/secrets.md](conventions/secrets.md) — ESO materialises every secret from OpenBao and
-  pods take it **by reference** (D031); the one secret-catalog declaration and its degrade rules
-  (D176).
+  pods take it **by reference** (D031); the one secret-catalog declaration, and who declares a key
+  deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
   single `KUBECODER_` prefix (D106); the seven exempt upstream names and why catalog secrets are not
   among them.
