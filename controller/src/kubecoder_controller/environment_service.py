@@ -1000,20 +1000,46 @@ class EnvironmentService:
         tells the operator to reach for there. Such an attempt raising afterwards would append its
         entry *behind* the clear that Kill just ran (rule 4), leaving a deliberately stopped env
         carrying an ``error`` entry nothing but the next ``/start`` or ``/reset`` can drop (#210).
-        The generation compared is the one the safe points compare."""
-        if self._gate.generation(env_id) != generation:
-            logger.warning(
-                "env %s bring-up failed after a stop/kill/delete superseded it; not recorded (%s)",
-                env_id,
-                title,
-            )
-            return
-        self._record_error(env_id, title, detail)
+        The generation compared is the one the safe points compare.
+
+        **The compare and the append are ONE unit against the record**, under the store's per-env
+        lock (:meth:`MetadataStore.locked`) — the seam that exists for exactly this. Without it the
+        two halves are serialised but not ordered: a recorder descheduled between them, for the
+        whole of a Kill's supersede *and* its clear, still appends behind that clear. Reading the
+        gate's generation under the store lock is the leaf in-memory query the store admits
+        (``metadata.py``; the departure detector's ``job_epoch`` re-check is the same shape), and
+        §6.6's ban on the other direction — a store write under the gate's short lock — is
+        untouched. The reconcile stays outside the hold, so the env lock is still held across the
+        store's own file IO and nothing else.
+
+        A recorder that wins the lock *before* the supersede lands does record, and the Kill's own
+        ``_clear_error_on_stop`` — serialised behind this hold — then drops what it wrote."""
+        with self._meta.locked(env_id):
+            if self._gate.generation(env_id) != generation:
+                logger.warning(
+                    "env %s bring-up failed after a stop/kill/delete superseded it; "
+                    "not recorded (%s)",
+                    env_id,
+                    title,
+                )
+                return
+            if not self._append_error(env_id, title, detail):
+                return
+        self._events.reconcile(env_id)
 
     def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
         """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status
-        ``error``). The attempt is over by the time this runs, so it appends to whatever that
-        attempt already recorded rather than replacing it.
+        ``error``) and reconcile. The attempt is over by the time this runs, so it appends to
+        whatever that attempt already recorded rather than replacing it.
+
+        Ungated: the teardown failure path records whatever it hit, superseded or not."""
+        if self._append_error(env_id, title, detail):
+            self._events.reconcile(env_id)
+
+    def _append_error(self, env_id: str, title: str, detail: str | None) -> bool:
+        """Write one ``error``-severity entry — the store half both recorders share. ``False`` when
+        the metadata is already gone (teardown removed the folder), the one case with nothing to
+        flag and nothing to reconcile.
 
         ``detail`` is **operator-facing prose or nothing**, curated per exception class (#268): the
         card renders it and the store promotes it to the env's ``status_reason``, so whatever is
@@ -1031,9 +1057,9 @@ class EnvironmentService:
                     time=datetime.now(UTC),
                 ),
             )
-        except KeyError:  # metadata already gone (teardown removed the folder) — nothing to flag
-            return
-        self._events.reconcile(env_id)
+        except KeyError:
+            return False
+        return True
 
     def _require_repo_format(self, repo: str) -> None:
         owner, _, name = repo.partition("/")

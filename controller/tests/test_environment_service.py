@@ -3107,6 +3107,91 @@ def test_a_bringup_killed_mid_clone_records_nothing_behind_the_clear(tmp_path: P
     assert stopped.status_reason is None
 
 
+def _lock_free_elsewhere(store: MetadataStore, env_id: str, timeout: float = 2.0) -> bool:
+    """Whether ``env_id``'s metadata lock can be taken right now from a DIFFERENT thread. The
+    store's lock is re-entrant, so a caller probing it on its own thread always succeeds."""
+    taken = threading.Event()
+
+    def probe() -> None:
+        with store.locked(env_id):
+            taken.set()
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    free = taken.wait(timeout=timeout)
+    thread.join(timeout=timeout)
+    return free
+
+
+def test_a_kill_cannot_land_between_the_supersede_check_and_the_append(tmp_path: Path) -> None:
+    # CLEAR RULE 4's async half, ORDERED and not merely serialised (#533). The recorder is parked
+    # where its two halves used to be separable — past the gate compare, before the append — and a
+    # Kill is run against it: the Kill's op write blocks on the env lock the recorder now holds, so
+    # its clear can no longer complete in that window and leave the killed env carrying the
+    # abandoned attempt's error. Red before this phase, where the whole Kill ran in the gap.
+    core = FakeCoreV1()
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(tmp_path, git=WritingGit(fail=True), core=core, executor=executor)
+        at_append = threading.Event()
+        park = threading.Event()
+        original_append = h.meta.append_issue
+
+        def paused_append(env_id: str, issue: EnvIssue) -> Any:
+            if issue.severity is IssueSeverity.error:
+                at_append.set()
+                park.wait(timeout=5)
+            return original_append(env_id, issue)
+
+        h.meta.append_issue = paused_append  # type: ignore[method-assign]
+
+        env_id = h.service.create(REPO).env_id  # the bring-up fails on the pool and goes to record
+        assert at_append.wait(timeout=5)
+
+        killed = threading.Event()
+
+        def kill() -> None:
+            h.service.kill(env_id)
+            killed.set()
+
+        killer = threading.Thread(target=kill)
+        killer.start()
+        try:
+            assert not killed.wait(timeout=0.3)  # blocked: the recorder holds the env lock
+            assert h.meta.read(env_id).op == EnvOp.create  # not even the op write landed
+        finally:
+            park.set()
+            killer.join(timeout=5)
+        executor.shutdown(wait=True)
+
+        assert h.meta.read(env_id).issues == []  # the Kill's clear ran BEHIND the append
+        stopped = h.store.get(env_id)
+        assert stopped.status == EnvStatus.stopped  # the killed env reads clean, entry and rider
+        assert stopped.status_reason is None
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_the_recorded_errors_reconcile_runs_outside_the_env_lock(tmp_path: Path) -> None:
+    # §6.6: the compare moved inside the hold, the reconcile did NOT come with it — the env lock is
+    # held across the store's own file IO and nothing else, or a reconciler-lock → store-lock cycle
+    # opens. Probed from another thread, since the lock is re-entrant.
+    h = _harness(tmp_path, git=WritingGit(fail=True))
+    free_at_reconcile: list[bool] = []
+    original_reconcile = h.reconciler.reconcile
+
+    def reconcile_spy(env_id: str) -> None:
+        free_at_reconcile.append(_lock_free_elsewhere(h.meta, env_id))
+        original_reconcile(env_id)
+
+    h.reconciler.reconcile = reconcile_spy  # type: ignore[method-assign]
+
+    env_id = h.service.create(REPO).env_id  # inline: the bring-up fails, records, reconciles
+
+    assert _recorded(h, env_id).title == "environment bring-up failed"
+    assert free_at_reconcile and all(free_at_reconcile)
+
+
 def test_a_failing_teardown_clears_the_bringups_recorded_error(tmp_path: Path) -> None:
     # The teardown clear's other consequence, asserted rather than left implicit: an env that
     # arrived in `error` from a failed bring-up and is then Deleted holds ONE entry — the teardown
