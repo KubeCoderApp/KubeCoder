@@ -2486,6 +2486,52 @@ def test_first_create_mints_then_redrive_reuses(tmp_path: Path) -> None:
     assert read_self_action_token(h.k8s, env_id) == minted_self_action
 
 
+class _ControlSecretReadFails(FakeCoreV1):
+    """A fake whose reads of ONE named Secret fail with a NON-404 once armed (an outage, a lost
+    RBAC grant, a timeout — a 404 is merely *absent*). Only that Secret: the bring-up's other reads,
+    the secret catalog's above all, stay healthy so the attempt reaches the mint gate the way a real
+    one does rather than diverting into recovery mode first."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.unreadable: str | None = None
+
+    def read_namespaced_secret(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        if name == self.unreadable:
+            from .conftest import _api_exception
+
+            raise _api_exception(503, body=f'Secret "{name}" is unreadable')
+        return super().read_namespaced_secret(name, _ns, **kwargs)
+
+
+def test_an_unreadable_control_secret_fails_the_bring_up_instead_of_minting(
+    tmp_path: Path,
+) -> None:
+    # R1 (#404): a re-drive that cannot READ the env's control Secret must not read that as
+    # "absent" and mint over it. The pod such a pass keeps (create_pod an AlreadyExists no-op) still
+    # holds the token it resolved at container start, so an overwrite 401s every later
+    # controller→worker call until the pod restarts — invisibly. The attempt fails instead: the
+    # stored Secret is byte-identical afterwards, the pod is untouched, and the env carries a
+    # visible error.
+    core = _ControlSecretReadFails()
+    h = _harness(tmp_path, core=core)
+    env_id = h.service.create(REPO).env_id
+    stored = dict(core.secrets[f"{env_id}-control"].data)
+    core.pods_named[env_id] = {"metadata": {"name": env_id}, "marker": "original"}
+    core.unreadable = f"{env_id}-control"
+    h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.start(env_id)  # the re-drive whose token read fails
+
+    assert core.secrets[f"{env_id}-control"].data == stored  # not minted over
+    assert core.pods_named[env_id]["marker"] == "original"  # the pod holding it is untouched
+    recorded = _recorded(h, env_id)
+    assert recorded is not None
+    assert recorded.title == "environment bring-up failed"
+    assert recorded.detail == _BRING_UP_FAILED_DETAIL  # curated prose, never the 503 repr
+    assert h.store.get(env_id).status == EnvStatus.error
+
+
 # --- teardown durability: pod-gone wait + metadata-last (slice 062; CT-A9) --------------
 
 

@@ -408,6 +408,65 @@ def test_read_control_token_read_failure_fails_closed() -> None:
     assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted, then failed closed
 
 
+# --- slice 144 (R1): the mint gate's entry point, which sees a failed read ---------------
+
+
+def test_read_or_raise_returns_none_for_an_absent_secret_or_key() -> None:
+    # Absence is a legible answer (a 404) and stays a None on the raising entry points too — it is
+    # what tells the mint gate this is a first create.
+    from types import SimpleNamespace
+
+    from kubecoder_controller.auth import (
+        read_control_token_or_raise,
+        read_self_action_token_or_raise,
+    )
+
+    core = FakeCoreV1()
+    assert read_control_token_or_raise(_k8s(core), ENV_ID) is None  # no Secret at all
+    core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(data={"other": "x"})
+    assert read_control_token_or_raise(_k8s(core), ENV_ID) is None  # Secret without the key
+    assert read_self_action_token_or_raise(_k8s(core), ENV_ID) is None
+    _seed_control_secret(core, ENV_ID, "the-control-token")
+    assert read_control_token_or_raise(_k8s(core), ENV_ID) == "the-control-token"
+
+
+def test_read_or_raise_propagates_a_failed_read() -> None:
+    # R1: a NON-404 is a FAILED read, not an absence, and the mint gate must see the difference —
+    # it mints on absence, and minting over a Secret it could not read desyncs the kept pod (R-002).
+    from kubecoder_controller.auth import (
+        ControlSecretUnreadable,
+        read_control_token_or_raise,
+        read_self_action_token_or_raise,
+    )
+
+    core = _RaisingSecretCoreV1()
+    with pytest.raises(ControlSecretUnreadable):
+        read_control_token_or_raise(_k8s(core), ENV_ID)
+    with pytest.raises(ControlSecretUnreadable):
+        read_self_action_token_or_raise(_k8s(core), ENV_ID)
+    assert core.secret_reads == [f"{ENV_ID}-control"] * 2  # both reads were attempted
+
+
+def test_read_or_raise_treats_an_undecodable_stored_value_as_a_failed_read() -> None:
+    # A value that is PRESENT but will not decode is on the failure side of the line: minting over
+    # it overwrites a token the controller could not read, which is the defect R1 closes.
+    from types import SimpleNamespace
+
+    from kubecoder_controller.auth import (
+        ControlSecretUnreadable,
+        read_control_token,
+        read_control_token_or_raise,
+    )
+
+    core = FakeCoreV1()
+    core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"\xff\xfe").decode()}  # not UTF-8
+    )
+    with pytest.raises(ControlSecretUnreadable):
+        read_control_token_or_raise(_k8s(core), ENV_ID)
+    assert read_control_token(_k8s(core), ENV_ID) is None  # the six consumers still fail closed
+
+
 # --- CT-10: rename joins the self-action whitelist (own-env allowed, cross-env refused) --
 
 

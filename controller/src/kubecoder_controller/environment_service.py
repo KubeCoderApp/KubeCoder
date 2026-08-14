@@ -55,7 +55,11 @@ from kubecoder_contracts import (
 )
 
 from . import naming
-from .auth import make_self_action_token, read_control_token, read_self_action_token
+from .auth import (
+    make_self_action_token,
+    read_control_token_or_raise,
+    read_self_action_token_or_raise,
+)
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .env_gate import EnvGate, JobKind, SafePoint
@@ -769,13 +773,20 @@ class EnvironmentService:
         Secret, minted fresh only when the Secret is absent (first create, D128/C-1). Reading them
         back before compose means a re-drive re-applies the *same* values (idempotent), so a kept
         (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid — no 401 desync (R-002). Both
-        reads are k8s *reads* outside any gate lock."""
-        control_token = read_control_token(self._k8s, env_id)
-        if control_token is None:  # Secret absent → first create → mint
+        reads are k8s *reads* outside any gate lock.
+
+        **Absence is the only thing that mints.** A read that *failed* — the apiserver refused it,
+        the RBAC grant is gone, the stored value will not decode — raises out of here and fails the
+        attempt, rather than minting over a Secret this pass could not read: the pod that survives
+        such a pass (AlreadyExists no-op) keeps the token it resolved at start, so an overwrite 401s
+        every later controller→worker call until it restarts, silently. A failed bring-up is
+        visible; that desync is not."""
+        control_token = read_control_token_or_raise(self._k8s, env_id)
+        if control_token is None:  # Secret/key absent → first create → mint
             control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
         # A second, distinct per-env credential: the surface-① self-action token, prefixed with the
         # env-id so the guard can resolve which env's Secret to read (slice 039, D102).
-        self_action_token = read_self_action_token(self._k8s, env_id)
+        self_action_token = read_self_action_token_or_raise(self._k8s, env_id)
         if self_action_token is None:
             self_action_token = make_self_action_token(
                 env_id, secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES)

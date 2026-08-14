@@ -44,7 +44,11 @@ if TYPE_CHECKING:
 SELF_ACTION_TOKEN_KEY = "selfActionToken"
 
 # The Secret key holding the per-env control token (locked contract name). Every per-env
-# control-token read in the controller goes through ``read_control_token`` below.
+# control-token read in the controller goes through ``_read_token`` below — one implementation
+# under two entry points that differ only in what a *failed* read does. Every consumer but one
+# collapses it to ``None`` (an unreadable Secret must never surface as a 500); the token mint gate
+# needs it raised, because minting over a Secret it could not read desyncs a kept pod's resolved
+# ``secretKeyRef`` values and 401s every later controller→worker call (R-002).
 CONTROL_TOKEN_KEY = "controlToken"
 
 # The self-actions surface ① ships — the in-pod verb set, ruled once (slice 152). Express the
@@ -105,40 +109,69 @@ def is_env_id_shaped(prefix: str) -> bool:
     return bool(_ENV_ID_SHAPE.fullmatch(prefix))
 
 
+class ControlSecretUnreadable(RuntimeError):
+    """An env's ``{env_id}-control`` Secret could not be read, or a value stored in it would not
+    decode — as distinct from the Secret (or the key) being **absent**, which is a 404 and a legible
+    answer. Only the token mint gate acts on the distinction; every other consumer catches this back
+    to ``None``."""
+
+
+def _read_token(k8s: K8sClient, env_id: str, key: str) -> str | None:
+    """The decoded value stored under ``key`` in the env's ``{env_id}-control`` Secret, ``None``
+    when the Secret or the key is absent, and :class:`ControlSecretUnreadable` on anything else.
+    ``get_secret`` already draws that line at the apiserver — ``None`` on a 404, re-raise otherwise
+    — and a stored value that will not decode belongs on the failure side of it: a caller that
+    overwrote it would be overwriting a value it could not read."""
+    name = naming.control_secret_name(env_id)
+    try:
+        secret = k8s.get_secret(name)
+    except Exception as exc:
+        raise ControlSecretUnreadable(f"could not read Secret {name}") from exc
+    raw = (getattr(secret, "data", None) or {}).get(key) if secret else None
+    if not raw:
+        return None
+    try:
+        return base64.b64decode(raw).decode("utf-8")
+    except Exception as exc:
+        raise ControlSecretUnreadable(f"the {key} stored in Secret {name} does not decode") from exc
+
+
+def read_control_token_or_raise(k8s: K8sClient, env_id: str) -> str | None:
+    """The env's stored control token, ``None`` when the Secret/key is absent, raising
+    :class:`ControlSecretUnreadable` when the read itself failed. The mint gate's entry point, and
+    the only caller that may see the failure: it mints on ``None`` (first create), so collapsing a
+    failed read into ``None`` would mint a fresh token over a stored one the controller could not
+    read (R-002)."""
+    return _read_token(k8s, env_id, CONTROL_TOKEN_KEY)
+
+
+def read_self_action_token_or_raise(k8s: K8sClient, env_id: str) -> str | None:
+    """The env's stored self-action token under the same posture as
+    :func:`read_control_token_or_raise` — the mint gate resolves both tokens and mints either one
+    only on an absence."""
+    return _read_token(k8s, env_id, SELF_ACTION_TOKEN_KEY)
+
+
 def read_self_action_token(k8s: K8sClient, env_id: str) -> str | None:
     """The env's stored self-action token from its ``{env_id}-control`` Secret, or ``None`` when the
     Secret/key is absent **or any read-back fails** (fail-closed: a couldn't-resolve is an
     unrecognized principal → 401, never a surfaced 500)."""
     try:
-        secret = k8s.get_secret(naming.control_secret_name(env_id))
-    except Exception:  # noqa: BLE001 — any read-back failure fails closed (unrecognized → 401)
-        return None
-    raw = (getattr(secret, "data", None) or {}).get(SELF_ACTION_TOKEN_KEY) if secret else None
-    if not raw:
-        return None
-    try:
-        return base64.b64decode(raw).decode("utf-8")
-    except Exception:  # noqa: BLE001 — an undecodable stored value is treated as unresolvable
+        return read_self_action_token_or_raise(k8s, env_id)
+    except ControlSecretUnreadable:
         return None
 
 
 def read_control_token(k8s: K8sClient, env_id: str) -> str | None:
     """The env's stored control token from its ``{env_id}-control`` Secret, or ``None`` when the
     Secret/key is absent **or any read-back fails** (fail-closed, mirroring
-    :func:`read_self_action_token`). The single reader behind every per-env control-token read:
-    bring-up's token-stable re-drive, the tunnel/session/project proxies (where ``None`` is their
-    ``502 worker-unreachable`` — an unreadable token is a worker the controller cannot reach) and
-    the best-effort rename/notification pushes (where ``None`` skips the push)."""
+    :func:`read_self_action_token`). The reader behind every per-env control-token read but the mint
+    gate's: the tunnel/session/project proxies (where ``None`` is their ``502 worker-unreachable`` —
+    an unreadable token is a worker the controller cannot reach) and the best-effort
+    rename/notification pushes (where ``None`` skips the push)."""
     try:
-        secret = k8s.get_secret(naming.control_secret_name(env_id))
-    except Exception:  # noqa: BLE001 — any read-back failure fails closed (unresolvable → None)
-        return None
-    raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
-    if not raw:
-        return None
-    try:
-        return base64.b64decode(raw).decode("utf-8")
-    except Exception:  # noqa: BLE001 — an undecodable stored value is treated as unresolvable
+        return read_control_token_or_raise(k8s, env_id)
+    except ControlSecretUnreadable:
         return None
 
 
