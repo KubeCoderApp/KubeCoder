@@ -112,10 +112,11 @@ sessions. Use `kc session list` — read-only, unfiltered across both session ki
 attaching anything), but for that reason it cannot demonstrate an attach either. The per-flag
 behaviour is [connect-cli.md](../../worker/docs/sessions/connect-cli.md).
 
-`kc` is one of four names for the single worker binary, which dispatches on its `argv[0]` basename
-(D125) — `worker` is the env daemon, `cexecd` the tool sidecar's exec daemon, `cexec` the exec
-short-circuit, anything else the user CLI. They resolve on the dev container's PATH via
-`/opt/kubecoder/bin` ([binary-modes.md](../../worker/docs/binary-modes.md)).
+`kc` is one of six names for the single worker binary, which dispatches on its `argv[0]` basename
+(D125) — `worker` is the env daemon, `cexecd` the tool sidecar's exec daemon, `kanikod` the image
+builder's daemon, `cexec` the exec short-circuit, `kaniko` the image-builder client, anything else
+the user CLI. They resolve on the dev container's PATH via `/opt/kubecoder/bin` and its
+`imagebuilder` subdirectory ([binary-modes.md](../../worker/docs/binary-modes.md)).
 
 ## Never copy Claude credentials between envs
 
