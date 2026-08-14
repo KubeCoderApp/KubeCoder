@@ -104,8 +104,9 @@ key to a controller field is [config-key-rollout.md](config-key-rollout.md).
 
 **Running it by hand is a workstation procedure.** It does not run from a KubeCoder env pod: there
 is no `/work/Ansible` checkout for `bao-login.sh` to source, and no docker for `tf-backend.sh` to
-start its container with. Attempted there it fails safe rather than half-deploying — `sh` is dash,
-where a failed `.` ends a non-interactive shell, so nothing past that line runs.
+start its container with. Attempted there it fails safe rather than half-deploying — with no OpenBao
+session `setup-env.sh` refuses to export a partial environment, and the TF phases fast-fail with
+nothing listening on the state backend.
 
 On the workstation, three things have to be up before the deploy and in the **same** shell as it,
 since the exports do not survive across processes: an authenticated OpenBao session, the Terraform
