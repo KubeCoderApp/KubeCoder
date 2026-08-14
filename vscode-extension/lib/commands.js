@@ -254,8 +254,6 @@ module.exports = {
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
-  PROJECT_TASK_TYPE,
-  PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
   STOP_COMMAND,

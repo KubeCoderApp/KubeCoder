@@ -13,8 +13,6 @@ const {
   describeCommand,
   resolveWorkRoot,
   PROJECT_COMMANDS,
-  PROJECT_TASK_TYPE,
-  PROJECT_TASK_SOURCE,
   START_SESSION_COMMAND,
   START_SESSION_ARGS,
   STOP_COMMAND,
@@ -177,7 +175,6 @@ test('the session entry launches; every project verb is a task', () => {
 
   for (const spec of PROJECT_COMMANDS) {
     const built = projectTask(spec.verb, '/work/Repo');
-    assert.strictEqual(built.type, PROJECT_TASK_TYPE, spec.verb);
     assert.strictEqual(typeof built.command, 'string', spec.verb);
     assert.strictEqual('shellPath' in built, false, spec.verb);
     assert.strictEqual('shellArgs' in built, false, spec.verb);
@@ -235,7 +232,7 @@ test('runs the bare verb in the repo it is handed', () => {
   assert.deepStrictEqual(projectTask('build', '/work/KubeCoder'), {
     label: 'kc project build',
     type: 'shell',
-    source: PROJECT_TASK_SOURCE,
+    source: 'KubeCoder',
     command: 'kc project build',
     cwd: '/work/KubeCoder',
   });

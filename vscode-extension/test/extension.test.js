@@ -638,7 +638,14 @@ test('a Restart press during a running flow joins it and opens no second dialog'
       const first = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
       const second = harness.host.runCommand(WARNINGS_COMMAND);
-      await Promise.all([first, second]);
+
+      // The "joins it" half, asserted on the SECOND press alone: its promise settles
+      // only once the running flow has, which the post-restart re-read marks. A guard
+      // handing back a fresh resolved promise instead of the in-flight one returns
+      // here with the restart still open and that read not yet made.
+      await second;
+      assert.strictEqual(harness.controller.environmentReads, 2);
+      await first;
 
       // The item can never show two overlapping states because there is only ever
       // one flow: the second entry point awaits the running one.
