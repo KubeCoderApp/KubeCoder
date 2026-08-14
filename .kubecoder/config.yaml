@@ -51,9 +51,9 @@ tools:
   # The VS Code session-restore extension: `node --test` and `vsce package`.
   - use: frontend
   # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
-  # image does not ship. docs/operations/live-verification.md, the HelmCharts
-  # render recipe and the hand-deploy path all run through this sidecar, so the
-  # kubePrdWrite grant above is only usable with it declared.
+  # image does not ship. docs/operations/live-verification.md and the HelmCharts
+  # render recipe both run through this sidecar, so the kubePrdWrite grant above
+  # is only usable with it declared.
   - use: iac
 
 # The seven images CI builds. There is no Docker daemon in the pod, and no local
@@ -91,8 +91,7 @@ preamble:
       cexec frontend  the VS Code extension (vscode-extension/).
       cexec iac       kubectl, helm, terraform, bao and step-cli. The dev
                       container ships none of them — every live check against the
-                      cluster, every chart render and every hand deploy goes
-                      through here.
+                      cluster and every chart render goes through here.
 
     Container images build with `kaniko`, which is not a `cexec` target.
 

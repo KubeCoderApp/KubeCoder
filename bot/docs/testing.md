@@ -51,7 +51,9 @@ The controller is exercised three different ways on purpose, and none of them su
   out of the bot's handler tests. Most of what it answers is the value the test itself set; what it
   *invents* is the outcome of a lifecycle mutation — `provisioning` for create, `starting` for start
   and reset, `stopping` for stop and kill, the echoed name for rename — and each of those is pinned
-  against the real handler by the cross-app suite below.
+  against the real handler by the cross-app suite below. Its rename answer carries a canned status
+  too, and that one is not pinned: the real rename re-projects the env, so the status it returns
+  follows the env's own state rather than the fake's `running`.
 - **`test_controller_client.py`** pins request/response *shaping* against `httpx.MockTransport`:
   method, URL, bearer header, request body, `problem+json` → `ControllerError`, the synthesised
   problem for a non-problem body, transport failures → `controller-unreachable`, and the
@@ -61,10 +63,11 @@ The controller is exercised three different ways on purpose, and none of them su
   against the actual handler — an error status fails the call on its own, since the client turns any
   4xx/5xx into a `ControllerError`. This catches the one class the mocked transport structurally
   cannot: a one-sided rename of a route or a status code. Where a handler *picks* between two success
-  codes, the pick is asserted too: stop and kill answer `200` when the env comes back `stopped` and
-  `202` when it does not — a pod still up derives `stopping` — so neither half can be flattened into
-  the other unnoticed. The controller is a **dev-only** dependency of the bot for exactly this test —
-  never a runtime one.
+  codes, both arms are asserted: stop and kill answer `200` when the env comes back `stopped` and
+  `202` when it does not — a pod still up derives `stopping` — and start answers `200` when a ready
+  pod already has it `running` and `202` when it stamps the op and submits the bring-up. Neither half
+  of either pair can be flattened into the other unnoticed. The controller is a **dev-only**
+  dependency of the bot for exactly this test — never a runtime one.
 
 The cross-app test is additive, not a replacement: `MockTransport` still owns the error-mapping and
 body-shaping cases, which the real app cannot be made to produce on demand.
