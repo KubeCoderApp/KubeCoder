@@ -485,12 +485,9 @@ func startInCwd(d Deps, cwd string) int {
 //     unread. Unlike the create arm, this route makes no daemon call at all without the launch id, so
 //     the emit is a round-trip newly acquired here and it can fail (a stale Reconnect row is a 404 →
 //     ErrNotFound; the daemon may not answer). A failed emit is IGNORED and the attach proceeds:
-//     nothing that succeeds today may start failing because the channel was added, and the whole cost
-//     is that the extension does not learn this one session's name — today's behaviour exactly. That
-//     is why the error is dropped here rather than joining the `return 1` arm below it, and why it
-//     rides EmitClient's short bound rather than Client's 10 s: a daemon that accepts the connection
-//     and never answers is abandoned there, because a stalled emit is worth exactly what a failed one
-//     is;
+//     nothing that succeeds today may start failing because the channel was added. That is why the
+//     error is dropped here rather than joining the `return 1` arm below it, and why it rides
+//     EmitClient rather than Client (Deps has the bound and its reasoning);
 //   - auto/--no-attach: hit the open-existing route, then hand the transport decision to
 //     finishSignalPath (the in-place attach it may choose is cwd-agnostic via tmux).
 //

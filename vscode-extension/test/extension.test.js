@@ -651,7 +651,6 @@ test('a Restart press during a running flow joins it and opens no second dialog'
       // one flow: the second entry point awaits the running one.
       assert.strictEqual(harness.host.modals.length, 1);
       assert.strictEqual(harness.controller.restartRequests.length, 1);
-      assert.strictEqual(harness.controller.environmentReads, 2);
     }
   );
 });

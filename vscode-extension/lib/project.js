@@ -78,9 +78,11 @@ function resolveRepoDir(workRoot, entry) {
 // again at write time rather than inherited from the plan, because the answer can change
 // while the operator reads the offer.
 //
-// `throwIfNoEntry: false` suppresses ENOENT alone: a symlink loop (ELOOP) or an unsearchable
-// parent (EACCES) still throws, and that is a third answer to the same question — not a
-// reason for the palette handler to surface VS Code's generic command-failed toast.
+// `throwIfNoEntry: false` suppresses only the not-there errors (ENOENT, and on Node 24 the
+// ENOTDIR of a path under a regular file — both answered by "does not exist"): a symlink loop
+// (ELOOP) or an unsearchable parent (EACCES) still throws, and that is a third answer to the
+// same question — not a reason for the palette handler to surface VS Code's generic
+// command-failed toast.
 function repoDirProblem(dir) {
   let stat;
   try {
