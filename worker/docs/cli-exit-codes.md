@@ -49,16 +49,23 @@ Commands that talk to the controller share a shape: **3** a refusal, **4** an au
 **5** unreachable, **1** anything else including a missing precondition (an unset self-action token,
 controller URL or env id).
 
+They share their **words** too (`internal/cliproblem`), so a controller refusal reads the same
+whichever verb met it: the problem's **`title`, then its `detail` on its own line(s)** — a refused
+restart carries the whole composition error, which is what the dev fixes the file from — falling
+back to the bare status (*the controller answered `<N>`*) only when the answer carried no problem
+document at all. The status code is the last resort, never the first answer. `kc status` places the
+same two pieces differently, its report being a table rather than a lead line: the title goes in
+the `controller:` row and the detail is indented beneath it, as the `issues:` block indents its own.
+
 - **`env restart`** and **`env stop`** — one mapping, shared (`internal/lifecyclecli`): 3 a refusal,
   folding every refusal the two routes can answer (`409` not-running and `admission-blocked`, `422`
   invalid or absent config, `503` unreadable catalog) / 4 a `403` / 5 transport / 1 a missing
   precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray token is a
-  cobra usage 2 before the seam. A refusal prints the controller's problem **`title`, then its
-  `detail` on its own line(s)** — a refused restart carries the whole composition error, which is
-  what the dev fixes the file from — and falls back to the bare status only when the answer carried
-  no problem document at all.
+  cobra usage 2 before the seam.
 - **`env rename`** — 3 a refusal, folding **both** `422` invalid-name and `409` conflict/deleting / 4 a
-  `403` / 5 transport / 2 the wrong positional count / 1 any other status. Exit 0 covers both
+  `403` / 5 transport / 2 the wrong positional count / 1 any other status. Which of the two the
+  refusal was is in the problem it prints, not in the exit code — the controller has already told
+  them apart, so the command quotes it rather than guessing between them. Exit 0 covers both
   "renamed and observed" and "renamed, propagation unobserved" — the wait timing out is not a
   failure.
 - **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. `status` exits 0 iff **both**
@@ -88,8 +95,9 @@ Local commands:
   command reports 128+N the way a shell does; **1** when the daemon could not *start* the command (a
   working directory that does not exist in the target, a container image carrying no `bash`) — a
   remote failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
-  line); 255 a cexec setup or usage error, including a container with no exec socket, a malformed
-  activation file, an unresolvable declared activation wrapper, and a request the daemon refuses;
+  line); 255 a cexec setup or usage error, including a tool this environment does not have, an
+  activation channel it cannot read, an unresolvable declared activation wrapper, and a request the
+  daemon refuses;
   128+N when a terminating signal is caught locally. A leading `-h` prints usage to stdout and exits
   0. The generic cobra usage code
   **2 is unreachable through `cexec`**: it sets `DisableFlagParsing` and carries no `Args` validator,

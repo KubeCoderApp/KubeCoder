@@ -1,10 +1,13 @@
 # The error model
 
-Every non-2xx the controller returns is an RFC 9457 `application/problem+json` body with a stable
+A failure the controller **raises** is an RFC 9457 `application/problem+json` body with a stable
 `type` slug, matching the other KubeCoder surfaces (the cross-surface contract is
-[`api/README.md`](../../../../KubeCoderSpecs/api/README.md)). This doc is the controller's slug
-catalog and the rules for writing a problem; which routes can produce which is implicit in
-[route-inventory.md](route-inventory.md).
+[`api/README.md`](../../../../KubeCoderSpecs/api/README.md)) — and so is an exception no handler
+maps, which the backstop below renders identically. What is outside the model is the answer no
+handler ever sees: Starlette's router refuses a path or a method no route matches before any of
+this runs, and that leaves as `application/json` `{"detail": …}` with no slug. This doc is the
+controller's slug catalog and the rules for writing a problem; which routes can produce which is
+implicit in [route-inventory.md](route-inventory.md).
 
 ## Raising one
 
@@ -19,6 +22,17 @@ body/query/path failure renders as problem+json with a top-level `errors` extens
 framework's `{"detail": [...]}`. That projection carries `loc`, `msg` and `type` only —
 `input`/`ctx`/`url` are dropped so a validation failure never reflects the caller's raw payload back
 onto the wire.
+
+Nothing else needs its own handler. An exception no other handler maps reaches
+`unhandled_exception_handler`, registered on `Exception`, which renders a `500 internal` through the
+same `problem_exception_handler` the other two delegate to — so an unmapped failure is byte-shaped
+like a mapped one, and no client's problem+json decode path has a plain-text case to survive. Its
+`title` and `detail` are **fixed prose** (`errors.INTERNAL_TITLE` / `INTERNAL_DETAIL`), never
+`str(exc)`, which could carry an on-disk path or catalog contents onto an operator-facing surface;
+the traceback goes to the log at exception level, tagged with the request's method and path, so a
+real bug still announces itself where a `500` on the wire no longer does. Registering on `Exception`
+puts the handler on `ServerErrorMiddleware`, which sends the response and then **re-raises** — a
+`TestClient` therefore needs `raise_server_exceptions=False` to read the body.
 
 The slug is never stringly-typed: it comes from `kubecoder_contracts.ProblemType`. Pick an existing
 member; a new one is a contract change ([changing-a-model.md](../../../packages/kubecoder-contracts/docs/changing-a-model.md)).
@@ -39,7 +53,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the env's manifest leaves the capability off, and the worker's own slug is kept |
 | `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a restart whose `.kubecoder/config.yaml` is invalid (a catalog-backed name the catalog does not hold included), or gone from the checkout — one slug, told apart by `title` |
-| `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env that vanished after its own write — or a worker-origin status with no mapping |
+| `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the shared reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
 | `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable, or readable but missing one of the keys the **controller** requires of every deployment. A key the *manifest* names and the catalog does not hold is the operator's file at fault, so it is a `422` instead ([manifest-guards.md](../lifecycle/manifest-guards.md)) |
@@ -71,20 +85,32 @@ the `detail` as its own line, HTML-escaped and otherwise unchanged. So a raw lib
 never be passed into either. A `detail=str(exc)` on an `httpx` error reflects the env pod's IP, the
 internal worker URL and an MDN status link into a Telegram message.
 
-Where there is nothing to tell the operator beyond the title — "worker is unreachable", "worker
-session op failed" — the problem carries **no `detail`** at all, which renders as a clean one-liner.
+The `detail` is where the **next step** goes. A refusal whose cause the controller cannot narrow
+still says what to do about it — wait and retry, stop the environment and start it again — rather
+than nothing, because a title naming the failure leaves the operator with no move. The remedy stays
+**surface-neutral**: one problem is read on Telegram, through the MCP adapter and at the `kc`
+prompt, so it names an action ("stop the environment and start it again"), never a bot button or a
+`kc` verb. One type is read differently on one surface: the bot replaces an `internal` problem's
+detail with a generic retry line ([refusals.md](../../../bot/docs/ux/refusals.md)).
+
+Copy raised from more than one module is **shared, not copied**. The worker-proxy modules
+(`sessions.py`, `projects.py`, `tunnel.py`) refuse through `errors.ENV_NOT_READY_*`,
+`ENV_UNREACHABLE_*` and `ENV_REQUEST_FAILED_DETAIL`, because three byte-identical guards with three
+drifting wordings would tell one person three things about one environment. Only the `500`
+fall-through's **title** stays per module, each naming the request that failed.
 
 The raw text is still the pod log's only diagnostic for a worker-origin failure, so it is **logged,
 not dropped**. Two things make that log line worth reading:
 
-- **The level follows the outcome.** A failure whose operator-facing text was stripped — the `500
-  internal` fall-through and the `502 worker-unreachable` — logs at `warning`, above the production
-  `INFO` threshold. A *mapped* `404`/`409` keeps a curated title that already says what happened and
-  lost nothing, so its raw text logs at `debug`: a busy-session `409` is ordinary traffic, and
-  routing it to `warning` would bury the real failures.
+- **The level follows the outcome.** A failure the operator-facing copy cannot explain — the `500
+  internal` fall-through and the `502 worker-unreachable`, whose curated words say the environment
+  failed but never why — logs at `warning`, above the production `INFO` threshold. A *mapped*
+  `404`/`409` keeps a curated title that already says what happened, so its raw text logs at
+  `debug`: a busy-session `409` is ordinary traffic, and routing it to `warning` would bury the real
+  failures.
 - **The line names the environment.** An `httpx.HTTPStatusError` message embeds the worker URL, but
   a *transport* error stringifies to a bare "All connection attempts failed" — no env, no pod IP.
-  Since the operator-facing half is a generic one-liner, an unattributed log line would identify the
+  Since the operator-facing half names no environment, an unattributed log line would identify the
   failing env less well than the leak it stands in for. So these lines carry `env=<env-id>`, and the
   tunnel proxy — where `start`, `status` and `stop` share one helper — also names the op.
 

@@ -35,26 +35,27 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
   It is distinct from the generic `409 conflict` the controller returns while an env is deleting, and
   every other rename refusal ends the capture — see [typed-input.md](typed-input.md) for what happens
   to the prompt then.
-- **`internal`** is the one type whose `detail` is **never rendered**. Every other detail is copy
-  written for the operator; `internal` is what the controller raises when something broke *inside* it,
-  and the detail describes that failure — an upstream client's error repr, say — not anything the
-  operator can act on. So an `internal` refusal shows the controller's title plus the generic retry
-  line. The suppression is keyed on the **type**, not on the shape of the text, so it holds for
-  whatever an `internal` problem carries next; a type with no case keeps rendering its detail.
+- **`internal`** is the one type whose `detail` is **never rendered**. `internal` is what the
+  controller raises when something broke *inside* it, and the bot does not judge, message by
+  message, whether that particular detail is copy for the operator: an `internal` refusal shows the
+  controller's title plus the generic retry line. The suppression is keyed on the **type**, not on
+  the shape of the text, so it holds for whatever an `internal` problem carries next; a type with no
+  case keeps rendering its detail. What that costs is real and accepted: the controller's `internal`
+  details are curated prose naming a next step, and the operator reads the generic line in their
+  place.
 
 ## The bound of the `internal` guarantee — the other path
 
 The suppression above is a property of **this path only**. The env card prints whatever the
 snapshot's `issues` carry, clamped but otherwise verbatim, so what protects it is the producers'
 own discipline rather than anything the bot does: a recorded `detail` is
-[curated operator prose or nothing](../../../controller/docs/state/issues-channel.md): the bring-up
-and teardown catch-all arms, whose exception is an httpx/Kubernetes repr, record a title alone and
-leave that text to the log, while the arm that does carry a detail passes the message of an exception
-the controller itself raises and words for the operator — the secret-catalog one naming what the
-deployment could not read.
+[curated operator prose or nothing](../../../controller/docs/state/issues-channel.md). The bring-up
+and teardown catch-all arms, whose exception is an httpx/Kubernetes repr, write fixed prose of their
+own and leave that text to the log; the arms that do pass an exception's message pass one the
+controller itself raised and worded for the operator — the secret-catalog one naming what the
+deployment could not read, and the upgrade roll's
+[cause summary](../../../controller/docs/lifecycle/upgrade-roll-failures.md), which reduces a
+Kubernetes `ApiException` to its status and reason and gives anything else no text at all.
 
-That discipline is per producer, not a property of the channel, and one producer still embeds what it
-caught: the [upgrade roll](../../../controller/docs/lifecycle/upgrade-roll-failures.md) reduces a
-Kubernetes `ApiException` to its status and reason but collapses anything else to its own `str()`,
-capped. So this page is not an all-clear for the card — it is the bot's half of a bound the controller
-holds.
+That discipline is per producer, not a property of the channel. So this page is not an all-clear for
+the card — it is the bot's half of a bound the controller holds.

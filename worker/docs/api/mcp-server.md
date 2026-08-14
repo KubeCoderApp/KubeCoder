@@ -49,10 +49,13 @@ A tool call performs **no local action and decides nothing** — it forwards ont
 The tool **result is honest about delivery**. After validating its arguments, each handler forwards
 best-effort onto the hub and answers from **the fan-out's own count**: `Forward` reports how many
 subscribers enqueued the value, and the handler returns **success** when that count is non-zero, a
-**tool error** ("not delivered … retry") when it is zero. Both of the hub's drop routes therefore
-reach the agent as a retryable failure rather than a false success — no subscriber connected at all,
-and a live subscriber whose buffer is full. A mixed fan-out, one subscriber taking it while another
-is full, is a success: the value reached someone.
+**tool error** when it is zero. Each tool words its own — *the notification was not delivered to the
+operator; retry*, *the clear was not carried out; retry* — naming what did not happen rather than
+the subscriber machinery that did not take it, since the reader is a language model with no way to
+act on the bus. Both of the hub's drop routes therefore reach the agent as a retryable failure
+rather than a false success — no subscriber connected at all, and a live subscriber whose buffer is
+full. A mixed fan-out, one subscriber taking it while another is full, is a success: the value
+reached someone.
 
 Answering from the count is also what keeps the report **atomic** with the forward. There is no
 separate subscriber read to go stale in between, so a subscriber that leaves mid-call cannot produce

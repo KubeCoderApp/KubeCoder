@@ -53,11 +53,12 @@ Both prose fields are read off a card by the operator, and a recorded error's `d
 additionally promoted to the env's `status_reason` rider, so whatever a producer passes reaches the
 chat on two surfaces. A `str(exc)` is right only where the exception is one this tree raises and
 words for the operator — a `.kubecoder/config.yaml` whose message names what will not parse, a
-catalog the deployment could not reach. The catch-all arms of bring-up and teardown record the
-**title alone**: what they catch is an httpx/Kubernetes repr, which belongs to the
-`logger.exception` beside them. A title-only entry is a valid entry, and an env whose newest error
-carries no detail rides no `status_reason` — the designed outcome, not a hole to backfill from the
-title.
+catalog the deployment could not reach. The catch-all arms of bring-up and teardown catch an
+httpx/Kubernetes repr instead, so they write **fixed prose of their own** — the state the
+environment is left in, and the control that retries it (Start, Delete) — and leave what they caught
+to the `logger.exception` beside them. A title-only entry stays a valid entry, and an env whose
+newest error carries no detail rides no `status_reason` rather than one backfilled from the title;
+no producer files one today.
 
 ## Live producers
 

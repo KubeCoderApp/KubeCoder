@@ -16,7 +16,8 @@ environment may run at all is [admission.md](admission.md).
   ([restart.md](restart.md)). It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted
   from the checkout under a live env — to `422 validation-error`, told apart by `title` rather than
   by slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
-  anything else the composer raises escapes to Starlette as a plain 500. Restart **refuses** on both
+  anything else the composer raises is a generic `500 internal` like any unmapped failure
+  ([errors.md](../architecture/errors.md)). Restart **refuses** on both
   manifest faults rather than falling back — swapping a running env onto the floor would drop its
   repos, services and tools over a typo; only a bring-up enters recovery mode.
 
@@ -143,9 +144,10 @@ read `config.services[…]` as kwargs that evaluate before `_pod`'s — so it ru
 `compose()`**, which is both early enough and the only seam restart's candidate reaches.
 
 Refusing sharpens that hazard rather than removing it: a check made *after* those kwargs have
-dereferenced the catalog is a bare `KeyError` out of `compose` — an unhandled 500 on restart,
-`internal` on create. What holds the placement structurally is that every surviving dereference sits
-below it. `config.services[…]`, `config.toolchains[…]` and `ControllerConfig.profile` all index a name
+dereferenced the catalog is a bare `KeyError` out of `compose` — the generic `500 internal` on
+restart, `internal` on create, neither of them naming the name that was missing. What holds the
+placement structurally is that every surviving dereference sits below it. `config.services[…]`,
+`config.toolchains[…]` and `ControllerConfig.profile` all index a name
 the validator has just proven present, so none of them carries a tolerant `.get` to be traded away
 later; the one name whose absence the cluster would never report in advance — a `secrets` value,
 composed as a blind `secretKeyRef` the **kubelet** alone discovers is missing — is refused here rather

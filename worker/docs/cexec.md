@@ -15,17 +15,39 @@ activation wrapper and preflight ([cexec-tool-activation.md](cexec-tool-activati
 server. It reads one file to find it: the controller-projected activation channel, whose per-container
 entry carries the socket path along with the run properties.
 
-That path **is** reachability. Three cases mean the same thing and share one message — an absent or
-unreadable activation file, a container the map does not name, and an entry with every other setting
-but no socket:
+That path **is** reachability, and the two ways it can fail to produce a socket are told apart,
+because they put the blame in different places.
+
+An activation channel `cexec` cannot read **at all** — absent, unreadable, or malformed — says
+nothing about the name that was typed, so the environment is at fault and the tool ought to be
+there:
 
 ```
-container "postgres" has no exec socket in this pod (only tool containers are reachable)
+cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
 ```
 
-It is a setup error (255), raised before anything is dialed, so a typo'd name and a deliberately
-unreachable container both fail as usage errors rather than as opaque transport failures. The pod is
-never chosen — it is always this pod.
+A channel that reads but does not carry the name is the other case: this environment does not have
+that tool. It names the tools it **does** have, off the same map and the same read, and carries the
+restart hint unconditionally, which is what answers the caller who added a tool to
+`.kubecoder/config.yaml` and has not applied it yet:
+
+```
+cexec: tool "postgres" is not available in this environment; the tools it has are: esp-idf, go; if you just added it to .kubecoder/config.yaml, run `kc env restart` to apply it
+```
+
+An entry carrying no socket is that case too — a name `cexec` will not run is a name it offers
+nowhere. On an empty map (recovery mode) the middle clause reads *it has no tools at all*. Neither
+message explains how to *add* a tool: the likely cause is a typo.
+
+Both are setup errors (255), raised before anything is dialed, so a wrong name fails as a usage
+error rather than as an opaque transport failure. A socket that resolves but will not connect is the
+first case one step later and says so, as a transport failure (125) rather than a setup error
+([cli-exit-codes.md](cli-exit-codes.md)).
+
+`cexec` reads no `.kubecoder/config.yaml`, makes no controller call and no Kubernetes call, so both
+cases are decided from the activation map alone. A **service** sidecar has no entry in that map, so
+its name lands in the second case like any other name this environment does not have: `cexec` cannot
+tell a service from a typo, and does not try. The pod is never chosen — it is always this pod.
 
 All decision logic — parsing the grammar, building the request, mapping the result — is pure and
 fakeable. The socket round-trip, the pty master copy, local raw mode and the SIGWINCH wiring live

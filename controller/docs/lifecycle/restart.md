@@ -68,10 +68,10 @@ under a bring-up op; an error left under `op=stop` would be invisible and the en
 plain, silent `stopped` — a running env taken down and left down, indistinguishable from an operator
 Stop. The recording deliberately does not go through `start()`, which clears the error.
 
-The recorder **never raises**. It runs inside restart's `except` block on a request path with no
-backstop above it, so an exception escaping it would replace the refusal the caller is owed with a
-`500` and take the log line reporting the wreckage with it. A store that cannot be written cannot be
-worked around; it is reported.
+The recorder **never raises**. It runs inside restart's `except` block, so an exception escaping it
+would replace the refusal the caller is owed with a generic `500 internal` and take the log line
+reporting the wreckage with it. A store that cannot be written cannot be worked around; it is
+reported.
 
 The upgrade roll records a start refusal the same way, through the same `errors.cause_text` /
 `CAUSE_CAP` pair, so the two paths word their cause identically

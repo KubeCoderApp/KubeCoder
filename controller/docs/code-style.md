@@ -63,8 +63,10 @@ which is why the rules below are obligations rather than things the tooling will
 - A problem's `title`/`detail` are **operator-facing copy**: the bot renders them verbatim into the
   chat. Never pass a library exception into them — `detail=str(exc)` on an `httpx` error leaks the
   pod IP, the internal URL and an MDN link to the operator. Log the raw text instead (the
-  `_unreachable` / `_worker_origin` helpers in `sessions.py`, `projects.py`, `tunnel.py`) and omit
-  `detail` entirely when the `title` already says everything.
+  `_unreachable` / `_worker_origin` helpers in `sessions.py`, `projects.py`, `tunnel.py`) and let
+  the `detail` carry what the operator should do next — a refusal whose cause you cannot narrow
+  still says what to try. Copy raised from more than one module is shared, not copied
+  ([architecture/errors.md](architecture/errors.md)).
 - Validate **synchronously** in the request path so the caller gets an immediate 4xx, then do the
   slow work async (`environment_service.create` validates, then submits the bring-up). A failure in
   the async half has no pod to read a phase from, so it is *recorded* on `metadata.json` and derives

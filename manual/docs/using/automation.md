@@ -68,9 +68,9 @@ Twenty-five tools, in three families. Every tool that acts on an environment nam
 explicit `env` argument — the environment id — so nothing depends on a "current environment" or
 any other ambient state (`list_environments`, which targets no single environment, is the one
 tool without it). When
-the controller refuses an operation (the node is at capacity, the environment is in the wrong
-state for the verb), the tool call fails with the refusal as its error text — the calling model
-sees it as the tool's own rejection and can react to it.
+the controller refuses an operation (the node is at its environment limit, the environment is in
+the wrong state for the verb), the tool call fails with the refusal as its error text — the calling
+model sees it as the tool's own rejection and can react to it.
 
 **Environments** — the same vocabulary as the Telegram card:
 

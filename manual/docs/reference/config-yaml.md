@@ -348,6 +348,11 @@ agent that serves `kc cexec` for that container — which is both what keeps the
 what makes it reachable. That is also why the containers `kc cexec` can reach are exactly your
 `tools:` entries: a `services:` sidecar runs its own program and is not a `kc cexec` target.
 
+Name anything else — a `services:` sidecar, or a typo — and `kc cexec` says that tool is not
+available in this environment and lists the ones that are, so the name you meant is usually right
+there. The same refusal reminds you to [restart](../behavior/restart.md) if you have just added the
+tool to this file: a tool sidecar exists only once the environment has been rebuilt with it.
+
 An entry is **either** a catalog selector **or** an inline tool.
 
 **The selector form** — a curated toolchain from the deployment's

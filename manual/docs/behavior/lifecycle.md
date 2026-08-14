@@ -195,10 +195,13 @@ the things that are not.
 
 **How much an entry tells you varies.** Where KubeCoder knows something you can act on, the entry
 says it — the problem with the `.kubecoder/config.yaml` it could not read, the catalog it could not
-reach. Where the failure is internal to KubeCoder, the entry names the step that failed and stops
-there: *environment bring-up failed*, *environment teardown failed*. The particulars of such a
-failure are in KubeCoder's own logs rather than on your card, because they would tell you nothing
-you could do anything about.
+reach. Where the failure is internal to KubeCoder, the entry names the step that failed —
+*environment bring-up failed*, *environment teardown failed* — and then tells you the state that
+leaves the environment in and which control retries it: Start after a bring-up, Delete after a
+teardown. A bring-up that did not finish means the environment is not in the state you asked for; a
+teardown that did not finish means some of what KubeCoder created may still exist. The particulars
+of such a failure are in KubeCoder's own logs rather than on your card, because they would tell you
+nothing you could do anything about.
 
 **A pod that restarted on its own is neither an error nor a warning.** When an environment's pod
 restarts without being asked to — an out-of-memory kill, say — and comes back up, KubeCoder sends

@@ -25,8 +25,12 @@ would be rendered by its handler and do exactly that. So `tunnel/open` catches `
 *specifically* — a genuine bug still surfaces as a 500 — and both routes log their miss at `debug`,
 because a public route collects scanner traffic and an `info` line per hit is noise.
 
+The 500 an escaping bug produces is the backstop's ([errors.md](errors.md)): fixed generic prose
+under the `internal` slug, naming no environment and nothing route-specific, so it publishes no more
+about this env than the status code always did.
+
 That catch is why the tunnel proxy maps **every** worker-origin non-2xx into a problem of its own
-([worker-client.md](../surfaces/worker-client.md)): an unmapped one escapes the catch as a raw 500,
+([worker-client.md](../surfaces/worker-client.md)): an unmapped one escapes the catch as a 500,
 which distinguishes "this env exists and its worker refused" from the 404 an unknown env gets — the
 oracle the collapse exists to deny.
 

@@ -25,9 +25,12 @@ so the call graph stays single-directional and a worker never needs to know wher
 token)` **off the event loop** (`anyio.to_thread` — the read touches k8s and disk), then `await` the
 async `httpx` call. Resolution is the enforcement point: an unknown env is the controller's own
 `404`, an env that is not `running` is `409 conflict`, and a missing pod IP or unreadable token is a
-`502`. The token is read back from the per-env Secret on every call because the controller generates
-it at bring-up and keeps no copy (D019). No proxy holds per-session or per-project state, so a
-controller restart costs a caller nothing but the in-flight request.
+`502`. The last two refuse in **one shared wording**: both fire on an env the store already calls
+`running`, so neither is a cause the caller can act on differently, and which of them fired goes to
+the log at `debug` rather than onto the wire. The token is read back from the per-env Secret on
+every call because the controller generates it at bring-up and keeps no copy (D019). No proxy holds
+per-session or per-project state, so a controller restart costs a caller nothing but the in-flight
+request.
 
 `WorkerClient` itself sends a JSON body **only when one is given** and query params only when
 present, so a bodyless op stays byte-for-byte the wire the worker's no-body paths expect.
@@ -93,14 +96,14 @@ error the worker's three tunnel routes raise) and everything else to `500 intern
 deliberately **not** converged behind one parameterised helper; what they share is the shape —
 resolve, call, map, log the raw text under an `env=` tag. The tunnel's map is also what keeps the
 unauthenticated `tunnel/open` collapse total: that route catches `ProblemException` *specifically*,
-so an unmapped worker error would escape it as a raw `500`
+so an unmapped worker error would escape it as a `500`
 ([redirect-routes.md](../architecture/redirect-routes.md)).
 
 The worker's raw error text is logged, never surfaced: a problem's `title`/`detail` are rendered
 verbatim to the operator, and an `httpx` message leaks the pod IP and the internal URL. A mapped
 404/409 logs at `debug` — its curated title already explains an expected outcome — while the `500`
-fall-through logs at `warning`, because there the operator is left with a bare title and the
-diagnostic has to be findable. The slug catalog and its status mapping are
+fall-through logs at `warning`, because there the operator's copy says only that the environment
+failed and the diagnostic has to be findable. The slug catalog and its status mapping are
 [errors.md](../architecture/errors.md).
 
 This module is the only place controller→worker HTTP lives; routes call typed service methods, never

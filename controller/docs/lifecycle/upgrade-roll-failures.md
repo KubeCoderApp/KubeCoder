@@ -42,10 +42,15 @@ precisely the lie this posture forbids. The failure is recorded straight on the 
 
 The message is honest and actionable: it names the upgrade roll and the cause, and for the
 un-deletable pod it says the escape hatch is **Kill then Start**, because a bare Start cannot
-replace a live same-named pod. **The cause is a summary, never a dump** (`_cause`) — the instruction
-sits *behind* the cause, so a Kubernetes `ApiException`, whose `__str__` is a transport dump of
-headers and body, is reduced to the two parts that identify it (status and reason), collapsed to one
-line and capped (`CAUSE_CAP`). No exception can push the instruction out of view.
+replace a live same-named pod. **The cause is a summary, never a dump** (`errors.cause_text`) — the
+instruction sits *behind* the cause, so nothing may push it out of view. Two exception classes
+contribute words of their own, both collapsed to one line and capped (`CAUSE_CAP`): a Kubernetes
+`ApiException`, whose `__str__` is a transport dump of headers and body, is reduced to the two parts
+that identify it (status and reason); a `ProblemException` contributes its own title, prose the
+controller already wrote for the operator, which is what a refused start exists to embed. **Anything
+else contributes no text at all** — an internal fault's `str` is an implementation repr naming
+nothing the operator can act on, so the card gets one fixed clause pointing at the controller log,
+and the arms that swallow their exception log the traceback there with `exc_info`.
 
 Recovery and the departure detector stay quiet on all of it: a recorded error latches the detector's
 error gate, and recovery's stuck predicate requires that the env hold no `error`-severity entry.

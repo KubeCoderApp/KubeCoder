@@ -143,8 +143,9 @@ Three shapes are each target's own:
   precisely for a session that is coming back ([sessions/attach.md](sessions/attach.md)); it is the
   tree's **only** labelled candidate, carrying `stopped - attach waits up to 10s for it to come back`
   in cobra's `name\tdescription` form so the poll cost is visible before the name is chosen.
-- **`kc cexec`'s list is a hint, not the reachability contract.** It offers the activation map's keys,
-  and that map is where reachability is decided ([cexec.md](cexec.md)) — but completion never becomes
+- **`kc cexec`'s list is a hint, not the reachability contract.** It offers the activation map's
+  socket-carrying entries — a name `cexec` will not run is a name it offers nowhere — and that map
+  is where reachability is decided ([cexec.md](cexec.md)) — but completion never becomes
   validation: `cexec` declares no `ValidArgs`, and a name it did not offer reaches the grammar exactly
   as it did before. The function also counts its own positionals, `DisableFlagParsing` leaving the
   argv unstripped, and offers containers for the first one only.
