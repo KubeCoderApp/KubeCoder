@@ -228,10 +228,10 @@ everything else the node is doing rather than anything unaccounted for.
 environments that have a pod on the node right now, added together. It is what has been promised,
 not what is being used — an environment holding an 8Gi limit and using 2Gi puts 8Gi into it. An
 environment KubeCoder is still setting up has no pod yet and so puts nothing into it, and one on its
-way out drops back out of it. The `×` beside it measures that promise against the node's size, and
-it can sit above `1.0×` — by design, since KubeCoder admits environments by counting them rather
-than by adding up their memory, so the node may be promised more than it has. It is not an alarm,
-and it is not usage.
+way out stays in it until its pod is actually gone. The `×` beside it measures that promise against
+the node's size, and it can sit above `1.0×` — by design, since KubeCoder admits environments by
+counting them rather than by adding up their memory, so the node may be promised more than it has.
+It is not an alarm, and it is not usage.
 
 Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
 environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.

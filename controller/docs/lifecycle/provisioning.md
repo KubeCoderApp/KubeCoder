@@ -87,11 +87,13 @@ port still runs straggler cleanup. All applies are idempotent, so a Retry re-dri
 [imperative-client.md](../kubernetes/imperative-client.md)).
 
 **Token-stable re-drive (D128).** The two per-env credentials are **reused**, not rotated: the
-bring-up reads the current control token (through the one shared reader) and the self-action token
-back from the `{env-id}-control` Secret and reuses them, minting fresh **only** when the Secret is
-absent — a first create. A re-drive therefore re-applies the *same* values, so a kept pod (one an
+bring-up reads the current control token and the self-action token back from the
+`{env-id}-control` Secret and reuses them, minting fresh **only** when the Secret or the key is
+**absent** — a first create. A re-drive therefore re-applies the *same* values, so a kept pod (one an
 `AlreadyExists` no-op left in place) keeps valid `secretKeyRef`s and its controller→worker and
-self-action calls never 401. Both are plain reads, taken outside every gate lock. See
+self-action calls never 401. A read that *failed* is not an absence: it raises out of the resolve and
+fails the attempt, rather than minting over a Secret the pass could not read. Both are plain reads,
+taken outside every gate lock. See
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md).
 
 Teardown runs holding the same job slot and deletes the objects in reverse — pod, Service (releasing

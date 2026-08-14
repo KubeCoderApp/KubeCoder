@@ -57,7 +57,9 @@ member.
 
 Behaviour hangs off an enum when it belongs to the type rather than to a caller:
 `EnvStatus.counts_against_admission` answers "does this status count against the admission gate"
-(D013) once, on the status itself.
+(D013) once, on the status itself. It is one term of the controller's gate, not the whole of it —
+an env holding a pod occupies a slot whatever its status
+([admission.md](../../../controller/docs/lifecycle/admission.md)).
 
 The sets are closed, and some are closed *against each other*:
 

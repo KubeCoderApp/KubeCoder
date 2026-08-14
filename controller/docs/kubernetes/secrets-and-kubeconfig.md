@@ -10,16 +10,26 @@ pod, and how the catalog behind it is read.
   materialises per env (D018). It holds the worker control token (`stringData.controlToken`) and the
   surface-① self-action token (`selfActionToken`) under distinct keys, and the pod picks each up by
   `secretKeyRef` as `KUBECODER_CONTROL_TOKEN` / `KUBECODER_ENV_TOKEN`.
-- **A bring-up reads those tokens back before composing**, through the shared `read_control_token` /
-  `read_self_action_token` readers, and mints only when the Secret is absent, so a re-drive re-applies
-  the same values (D128, [provisioning.md](../lifecycle/provisioning.md)). Both readers fail closed:
-  an unreadable or undecodable value resolves to "no token" rather than raising.
-- **`read_control_token` is the only control-token read there is.** The tunnel, session and project
-  proxies and the best-effort rename and notification pushes all go through it, so the fail-closed
-  posture is uniform: a `None` is the proxies' `502 worker-unreachable` — an unreadable token is a
-  worker the controller cannot reach — and the two pushes simply skip, which is what their
-  best-effort contract already promised. No caller reconstructs a raise around it, so a Kubernetes
-  read failure never surfaces as a `500`.
+- **A bring-up reads those tokens back before composing** and mints only when the Secret or the key
+  is **absent**, so a re-drive re-applies the same values (D128,
+  [provisioning.md](../lifecycle/provisioning.md)).
+- **One read path, two postures.** `_read_token` is the only place a per-env token is read: it
+  answers `None` for an absent Secret/key — `get_secret` draws that line at the apiserver, `None` on
+  a 404 and a re-raise otherwise — and raises `ControlSecretUnreadable` when the read itself failed
+  or the stored value would not decode. The two entry points over it differ only in what they do
+  with that failure.
+  - **The mint gate sees it raised** (`read_control_token_or_raise` /
+    `read_self_action_token_or_raise`). Only an absence mints, so collapsing a failed read into
+    `None` would mint a fresh token over a stored one the controller could not read — and a pod the
+    same pass keeps (an `AlreadyExists` no-op) holds the value it resolved at container start, so
+    every later controller→worker call `401`s until it restarts, silently. The raise fails the
+    bring-up attempt instead: the Secret is left byte-identical, the pod untouched, and the env
+    derives `error` with the curated bring-up prose.
+  - **Every other consumer catches it back to `None`** (`read_control_token` /
+    `read_self_action_token`): the surface-① self-action guard `401`s, the tunnel, session and
+    project proxies answer `502 worker-unreachable` — an unreadable token is a worker the controller
+    cannot reach — and the best-effort rename and notification pushes skip. A Kubernetes read failure
+    never surfaces as a `500` on any of them.
 - **`GH_TOKEN`** (by the manifest's github level, catalog key `github-rw`) and the manifest's **named
   secrets** are projected onto the **dev container** as env vars by `secretKeyRef` from the **ESO
   catalog Secret** named by `catalog_secret_name`. To add a secret, add it to the catalog and name it

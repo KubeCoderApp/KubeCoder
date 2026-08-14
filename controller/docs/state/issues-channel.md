@@ -185,6 +185,14 @@ three safe points or raises between them, because an entry appended behind rule 
 the env the operator just stopped carrying an `error` nothing but a `/start` or `/reset` could drop.
 The generation the safe points compare is what tells a superseded attempt from a live one.
 
+**The compare and the append are one unit against the record**, taken under the store's per-env lock
+([the gate's leaf rule](../lifecycle/gate.md#lock-ordering-the-gates-short-lock-is-a-leaf) admits the
+generation read there). Serialising them is not enough on its own: a recorder descheduled between a
+bare compare and its append — for the whole of a supersede *and* its clear — would append behind that
+clear. Under the hold the two orderings left are both benign: a recorder that wins the lock after the
+supersede reads the bumped generation and writes nothing, and one that wins it first writes an entry
+that rule 4's clear, serialised behind the hold, then drops.
+
 There is **no dedup and no cap**: the no-error gates on the out-of-band producers already
 deliver one-incident-one-message, and rule 2 bounds growth because every async attempt clears first.
 That reasoning is only as good as the clear it rests on — an append on a path with no attempt behind

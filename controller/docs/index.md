@@ -74,7 +74,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
   single job slot, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
-  the successor to summed memory D013), the fail-closed refusal on a node with no cap entry (D140),
+  the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
+  status **or** a pod (D209) — the fail-closed refusal on a node with no cap entry (D140),
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
   (D190), and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
@@ -112,8 +113,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   missing-id fail-soft, and why `Recreate` leaves exactly one controller running the pass.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
   posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
-  write so the env never lands in a silent `stopped`, and the three bounded conditions behind the
-  never-*quietly*-stale invariant.
+  write so the env never lands in a silent `stopped`, why a refusal on an at-cap node takes the rest
+  of the pass with it, and the three bounded conditions behind the never-*quietly*-stale invariant.
 - [lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md) — the persisted
   `code_tunnel.json` files **are** the ledger, capped by `maxTunnels` (D188): the reclaim sidecar as
   actuator, the reaper owning all timing (delayed delete, orphan sweep), the on-start recycle and
@@ -197,8 +198,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
   the `workingDir` pin that survives `--cleanup`.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
-  projected by reference, never minted (D031/D018), and the kubeconfig files with their tri-state
-  per-cluster write grants (D085).
+  projected by reference, never minted (D031/D018), the one per-env token read under its two
+  postures (only an absence mints; an unreadable Secret fails the bring-up), and the kubeconfig
+  files with their tri-state per-cluster write grants (D085).
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
   front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
 

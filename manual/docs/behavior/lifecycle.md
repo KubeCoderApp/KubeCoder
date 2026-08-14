@@ -29,7 +29,8 @@ A graceful pod teardown. The pod is asked to shut down, gets its usual grace per
 Kept: the working tree (**all** of it — checkouts, uncommitted changes, build output), the
 environment's Service and load-balancer IP, its secrets, its identity and display name. A stopped
 environment costs a slot on the disk but not on the node — it holds no CPU and no memory, and it
-does not count against the environment cap.
+does not count against the environment cap. The slot frees when the pod is actually gone rather than
+the moment you press Stop, so a graceful shutdown holds it for as long as the pod takes to go away.
 
 Your Claude sessions die with the pod, because they are processes in it — but the *record* of the
 interactive ones is durable, and they come back on the next Start (see [sessions](sessions.md)).
@@ -311,11 +312,12 @@ them KubeCoder deliberately leaves that environment's pod alone, including durin
 upgrade, where every other running environment is restarted: it will not tear a pod down to rebuild
 an environment from a record that does not describe it.
 
-**An `error`ed environment does not count against the cap.** The environment cap counts only the
-environments that are coming up or running, so an `error` frees the slot — including a stuck pod's,
-whose pod object is still there, so the node can end up carrying more environment pods than the cap
-allows. That is how every `error` behaves, and it is the reason to clear one out rather than leave it
-sitting: fix it and Retry, or Delete it.
+**An `error`ed environment keeps its slot for as long as its pod is there.** The environment cap
+counts every environment that is coming up or running, and every environment that still has a pod on
+the node whatever state it reads — the pod is what holds the node's memory, so that is what the cap
+follows. An environment in `error` with a stuck or dead pod still standing therefore goes on costing
+a slot, while one whose pod is gone costs nothing. Either way it is worth clearing out rather than
+leaving it sitting: fix it and Retry, or Delete it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a clone that failed halfway and left the directory behind, say, which the next build will not clone

@@ -734,6 +734,18 @@ nodes:
   pods book a zero memory request, so the Kubernetes scheduler does not bound them.
 - Creating or starting an environment on a node already at its cap is refused, reporting the node,
   the number running and the limit.
+- **What counts against it**: every environment that is coming up or running, and every environment
+  that still has a pod on the node, whatever state it reads. What holds the node's memory is the
+  pod, so that is what the cap follows — an environment in `error`, or one on its way down, keeps
+  its slot until its pod is gone.
+- **A deploy's restarts are admitted the same way.** The roll a deploy fires
+  ([when an edit takes effect](#when-an-edit-takes-effect)) works through the node's environments one
+  after another, and each restart passes the gate exactly as a Start does. On a node with no room to
+  spare a restart can therefore be refused — because the cap here was lowered below the number of
+  environments on the node, or because an environment nobody is using is still holding a pod there.
+  A refused environment is left down and in `error`, saying so on its card; and because the pod it
+  just gave up takes a moment to go away, the environments behind it in the same pass are normally
+  refused with it. Free up room, then Start them again.
 - A node with **no entry here refuses everything** — creating, starting or resetting an environment
   there is turned away with a message naming the node and the `nodes.<node>.maxEnvironments` entry
   to add. The gate fails closed on purpose: it is the only capacity governor, so admitting on a

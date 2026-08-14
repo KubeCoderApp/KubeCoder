@@ -79,9 +79,9 @@ The reseed is the minimal record that describes *this env, errored, explaining i
 
 `op=create` plus a recorded error derives `error`, and because the reseed is a *real* record every
 reader carries on unmodified: the env is listed, projected, counted for admission exactly as any
-other `error` env is (which is to say, not at all — `error` is outside
-`counts_against_admission`), and shown in the capacity view, with no special case of its own
-anywhere downstream.
+other `error` env is — its status counts zero, and a pod it still has (the roll deliberately leaves
+that one alone) holds its slot regardless ([admission.md](../lifecycle/admission.md)) — and shown in
+the capacity view, with no special case of its own anywhere downstream.
 
 ## The repair is what makes the fault loud
 

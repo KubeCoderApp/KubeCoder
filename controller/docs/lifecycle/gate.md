@@ -57,10 +57,11 @@ the "no slow work under a lock" instinct: it is *meant* to be held across a whol
 teardown, and this rule does not apply to it.
 
 The rule is **directional**. It bans taking the store lock (or any IO) under the gate's short lock.
-The reverse — reading `job_in_flight` / `job_epoch` while holding the store's per-env lock, which the
-departure detector's write half does — is safe **by construction**, because the short lock is a
-**leaf**: it is held across nothing at all, so it can never be the waiting end of a cycle. Keep it
-that way; the moment something slow runs under it, that guarantee is gone.
+The reverse — reading `job_in_flight` / `job_epoch` / `generation` while holding the store's per-env
+lock, which the departure detector's write half and the bring-up error recorder's supersede check
+both do ([issues-channel.md](../state/issues-channel.md)) — is safe **by construction**, because the
+short lock is a **leaf**: it is held across nothing at all, so it can never be the waiting end of a
+cycle. Keep it that way; the moment something slow runs under it, that guarantee is gone.
 
 Because the generation bump (under the short lock) and the op write (after it) are deliberately not
 one atomic step, a genuinely concurrent same-env start and stop have a few-instruction window in

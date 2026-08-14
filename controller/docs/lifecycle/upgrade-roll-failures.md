@@ -19,11 +19,25 @@ neither of those things.
 Both ops record their op before touching the pod, so the escalation is a **commanded** departure
 exactly as the plain stop is ([departure.md](departure.md)).
 
-A cap lowered below the running count therefore produces `running − limit` envs in `error`, chosen
-by iteration order. That is the accepted outcome — down and loud beats stale and silent — and the
-admission 409 names the node and, at the cap, the counts, so the log says exactly why. A deploy that
-*drops* the node's cap entry rather than lowering it refuses the same way (D140) — and, since the
-gate then answers the same for every env, refuses each one the pass tries to restart.
+## At the cap, a refusal takes the rest of the pass with it
+
+The pass answers alike for every env it walks. A torn-down pod is **Terminating for its whole grace
+period** while the pass reaches the next env in milliseconds, and a terminating pod still
+[occupies its slot](admission.md#a-slot-is-held-by-a-counting-status-or-a-pod-d209); each env's own check
+excludes only its own slot (`start(exclude_env_id=…)`). So the count the gate answers for env N+1 is
+the count it answered for env N, and **the first refusal on a node at its cap refuses every env
+behind it** — each torn down and left in `error` under a bring-up op with its own loud event,
+awaiting a manual Start. A cap lowered below the node's env count therefore takes the whole pass,
+not the `running − limit` envs a per-env accounting would suggest. A deploy that *drops* the node's
+cap entry rather than lowering it refuses the same way (D140), for every env the pass tries to
+restart.
+
+A node the pass would otherwise fit through can refuse too: an env the roll never touches — an
+`error` env with a Failed corpse, a `stopping` env whose pod is still terminating — holds a slot the
+status-only count released. That is the fail-closed union working as ruled rather than a regression,
+and no bypass lets the roll bank on a slot the node does not have. Down and loud beats stale and
+silent: the admission 409 names the node and, at the cap, the counts, so the log says exactly why,
+and the refusal lands on the recorded-failure path below rather than on a silent `stopped`.
 
 ## "Record the failure" means a bring-up op *plus* the error
 

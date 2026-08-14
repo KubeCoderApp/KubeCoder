@@ -30,7 +30,9 @@ Two other refusals land in the same place, before anything is stopped:
   the deployment.
 - **The node has no room** — the [admission gate](../reference/controller-yaml.md#nodes), the same
   check a Start makes. The environment's own slot does not count against the cap while it restarts,
-  so a full node does not refuse the environments it is already running.
+  so a node that is full *because of* the environments running on it does not refuse their restarts.
+  It can still refuse one where the node is over its cap — more environments holding pods there than
+  the cap allows.
 
 Past that point the pod is gone, and a build that then fails leaves the environment in `error`
 carrying the reason, like any other failed build — **Retry** on the card starts it again.

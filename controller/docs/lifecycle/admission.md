@@ -10,17 +10,12 @@ consult the gate are [operations.md](operations.md).
 The cap lives in the controller config as a `nodes` map (`{srvk8s4: {maxEnvironments: N}}`). On
 create / start / reset the gate resolves the **target node** — the node whose labels satisfy every
 configured env-placement affinity, read off node metadata rather than named in the request — counts
-the admission-counting environments already on it, and refuses once that count has reached
-`maxEnvironments`.
-
-Admission-counting is a property of the status itself (`EnvStatus.counts_against_admission`:
-`provisioning | starting | running`), so the gate never re-derives it. An env with a pod is
-attributed by that pod's `nodeName`; one still provisioning has no pod yet and is attributed to the
-target node it is heading for.
+the environments occupying a slot there, and refuses once that count has reached `maxEnvironments`.
 
 - **start** excludes the env's own slot, so an env that already counts cannot block its own resume.
-- **reset** applies the gate, because it ends in a running pod. A `stopped` env does not count, so
-  this gates a genuine new slot rather than opening a backdoor around `maxEnvironments`.
+- **reset** applies the gate, because it ends in a running pod. A `stopped` env holds no slot —
+  neither term below is true of it, its pod being gone is what `stopped` derives from — so this
+  gates a genuine new slot rather than opening a backdoor around `maxEnvironments`.
 
 **The count is the only capacity governor there is.** Every composed env container books a memory
 request of `0` (D124, [pod-composition.md](../kubernetes/pod-composition.md)), so the
@@ -30,6 +25,31 @@ node could satisfy if all of them ran flat out, so a node-level OOM tail exists.
 each container; the count is what bounds the node. srvk8s4 is a plain fixed-size node whose reported
 allocatable is entirely reliable — the count cap is a policy choice, not a workaround for a node that
 lies about its memory.
+
+## A slot is held by a counting status *or* a pod (D209)
+
+`_occupies_a_slot` is the one predicate, and the gate's per-node count and the `/capacity` header
+total both go through it. An env occupies a slot when its **status** counts
+(`EnvStatus.counts_against_admission`: `provisioning | starting | running`) **or** it holds a **pod
+object** — either term, not both. The pod term takes any pod whatever its phase: Running, Pending,
+Terminating and a Failed corpse alike, since `Environment.pod` is non-null exactly when the watch
+cache holds a pod for the env, and no phase of it is free of the node.
+
+The union is D140's fail-closed posture applied to the accounting itself. A pod is what holds memory
+on the taint-dedicated node, and its lifecycle is independent of the derived status, so an
+`error` / `stopping` / `deleting` env whose pod is still scheduled keeps its slot until that pod is
+gone. Keying the count off the status alone would release the slot the moment the status moved while
+the pod went on occupying the node — admitting a new env against capacity that is physically taken.
+The status term is what keeps a **pod-less** `provisioning` env counted against the node it is
+heading for, so two concurrent creates still serialise. The union never counts fewer envs than
+either term would alone.
+
+An env with a pod is attributed by that pod's `nodeName`; one without is attributed to the target
+node it is heading for.
+
+The stricter count bites one automated caller, and that is accepted rather than bypassed: the boot
+[upgrade roll](upgrade-roll-failures.md#at-the-cap-a-refusal-takes-the-rest-of-the-pass-with-it)
+re-checks admission per env, so envs it never touches can refuse the restarts of envs it rolls.
 
 ## The gate fails closed on an uncapped node (D140)
 
@@ -79,10 +99,11 @@ kinds of figure, three sources:
   — nothing clamps, floors or warns.
 - **`allocatableMemory`** still comes off the node object, unchanged.
 
-Committed is read per env row and totalled separately, and the two do not select the same set. A
-**row** reports its pod's spec whenever a pod exists, whatever the status; the **header total**
-counts only admission-counting envs, so an env winding down keeps a truthful row while dropping out
-of the total. An env with **no** pod has no spec to read: its row falls back to the profile's memory
+Committed is read per env row and totalled separately, and the **header total** applies the same
+`_occupies_a_slot` predicate the gate does — one predicate for the slot and for the memory. A
+**row** reports its pod's spec whenever a pod exists, whatever the status, and holding that pod is
+itself a slot, so an env winding down contributes its committed memory for as long as its pod
+stands. An env with **no** pod has no spec to read: its row falls back to the profile's memory
 limit as a prospective size, and it never reaches the total — committed reports what the cluster
 holds, not what a start would ask for. That fallback is the dev container's limit alone
 ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)), so a row's committed figure grows

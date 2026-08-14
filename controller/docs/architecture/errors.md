@@ -54,7 +54,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the env's manifest leaves the capability off, and the worker's own slug is kept |
 | `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a restart whose `.kubecoder/config.yaml` is invalid (a catalog-backed name the catalog does not hold included), or gone from the checkout — one slug, told apart by `title` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
-| `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the shared reader fails closed — or the worker call failed at the transport level |
+| `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
 | `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable, or readable but missing one of the keys the **controller** requires of every deployment. A key the *manifest* names and the catalog does not hold is the operator's file at fault, so it is a `422` instead ([manifest-guards.md](../lifecycle/manifest-guards.md)) |
 
