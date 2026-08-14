@@ -29,6 +29,20 @@ const windowIdEnvVar = "KUBECODER_VSCODE_WINDOW_ID"
 // carries none and emits nothing, exactly as before.
 const launchIdEnvVar = "KUBECODER_VSCODE_LAUNCH_ID"
 
+// reconnectEmitTimeout bounds the reconnect arm's advisory open-session emit (openExisting under
+// --attach, cli.go). The daemon is same-pod and that emit is worth only the session name the panel
+// learns from it, so one that accepts the connection and then never answers must cost the tmux attach
+// this much and no more: the shared client's 10 s would be a visible stall on a path that made no
+// daemon call at all before the emit was added. Shell completion's own 300 ms is the precedent for
+// what a fail-fast loopback caller picks.
+const reconnectEmitTimeout = 300 * time.Millisecond
+
+// newEmitClient builds that bounded client. It takes the base URL — completion.go's loopbackSessions
+// precedent — so a test drives the production bound against a hung httptest server, with no daemon.
+func newEmitClient(baseURL string) localclient.Client {
+	return localclient.NewShortDeadline(baseURL, reconnectEmitTimeout)
+}
+
 // NewDeps wires the production seams: the real localhost client, the Bubble Tea program runner
 // over os.Stdin/os.Stdout, the stdout/stderr writers, the tmux-attach exec (replacing the process
 // image), and the TTY detector. The transport (auto/attach/no-attach) is threaded from the cobra
@@ -51,6 +65,7 @@ func NewDeps(transport Transport) Deps {
 		// modes read it off Deps and never the process environment.
 		VSCodeLaunchId: os.Getenv(launchIdEnvVar),
 		Client:         localclient.New(),
+		EmitClient:     newEmitClient(localclient.BaseURL),
 		Transport:      transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {
 			// The seam wires the terminal and nothing else: the alternate screen D163 asks for is a

@@ -179,12 +179,15 @@ func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
 }
 
 // baseDeps builds Deps with the given client + a scripted picker runner, recording attaches and
-// capturing stdout/stderr, scoped to testPwd.
+// capturing stdout/stderr, scoped to testPwd. Both clients are the one fake — production points them
+// at the same daemon under two deadlines, so a test that cares WHICH one a call took overrides
+// EmitClient with a second fake.
 func baseDeps(client *fakeClient, attached *[]string, tty bool, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
 		Pwd:           testPwd,
 		Client:        client,
+		EmitClient:    client,
 		RunPicker:     scriptedRunner(keys...),
 		Out:           &out,
 		Err:           &errb,

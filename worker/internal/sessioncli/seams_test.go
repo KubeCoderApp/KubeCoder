@@ -1,15 +1,46 @@
 package sessioncli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
 )
+
+// V07: the client the advisory emit rides abandons a daemon that accepts the connection and never
+// answers at its own bound. The handler never replies, so only reconnectEmitTimeout can end the call
+// — the 10 s default would show up as a multi-second wait here. No daemon: an httptest server hangs
+// in its place.
+func TestEmitClientAbandonsAHungOpen(t *testing.T) {
+	hang := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		<-hang
+	}))
+	defer func() { close(hang); srv.Close() }()
+
+	start := time.Now()
+	if _, err := newEmitClient(srv.URL).OpenExisting("claude", "win-a", "launch-1"); err == nil {
+		t.Fatal("OpenExisting against a hung daemon returned nil error, want the timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("OpenExisting returned after %v; the emit bound was not applied (the 10 s default was)", elapsed)
+	}
+}
+
+// The production seams route the emit through that client rather than the 10 s one.
+func TestNewDepsWiresASeparateEmitClient(t *testing.T) {
+	d := NewDeps(TransportAttach)
+	if d.EmitClient == nil || d.EmitClient == d.Client {
+		t.Errorf("EmitClient = %v, want a client of its own (the emit must not ride Client's 10 s bound)", d.EmitClient)
+	}
+}
 
 // TS-03-01 (WK-03): an opened /dev/null classifies non-interactive (false). Before the
 // term.IsTerminal fix the os.ModeCharDevice idiom mis-read /dev/null (a char device) as a TTY, so

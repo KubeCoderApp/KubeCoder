@@ -101,6 +101,60 @@ func TestAttachEmitsOnlyWithALaunchId(t *testing.T) {
 	})
 }
 
+// V07: the reconnect arm's advisory emit rides the SHORT-deadline client, so a daemon that answers
+// List and then hangs on /open cannot hold the attach for the 10 s bound. The two fakes stand in for
+// the two clients over one daemon: the emit lands on EmitClient, and Client — which still serves the
+// picker's List — sees no OpenExisting at all.
+func TestReconnectEmitRidesTheShortDeadlineClient(t *testing.T) {
+	client := &fakeClient{
+		listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", "/work/elsewhere", fixedNow)}},
+		cwds:     []string{"KubeCoder"},
+	}
+	emit := &fakeClient{openDeliverable: true}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "right", "enter")
+	d.EmitClient = emit
+	d.Transport = TransportAttach
+	d.VSCodeWindowId, d.VSCodeLaunchId = "win-a", "launch-1"
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(emit.openCalls) != 1 || emit.openCalls[0] != "claude" || emit.openLaunchIds[0] != "launch-1" {
+		t.Errorf("emit client OpenExisting = %v (launch ids %v), want [claude] carrying launch-1", emit.openCalls, emit.openLaunchIds)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("10 s client OpenExisting = %v, want none — the advisory emit must not ride it", client.openCalls)
+	}
+	if len(attached) != 1 || attached[0] != "claude" {
+		t.Errorf("attached = %v, want [claude]", attached)
+	}
+}
+
+// V08, the converse: the auto/--no-attach open-existing is NOT advisory — its deliverability picks
+// the transport and its error is a loud exit — so it keeps the 10 s client and never takes the
+// fail-fast one.
+func TestAutoOpenExistingKeepsTheDefaultClient(t *testing.T) {
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", "/work/elsewhere", fixedNow)}},
+		cwds:            []string{"KubeCoder"},
+		openDeliverable: true,
+	}
+	emit := &fakeClient{}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "right", "enter")
+	d.EmitClient = emit
+	d.VSCodeWindowId, d.VSCodeLaunchId = "win-a", "launch-1"
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+		t.Errorf("10 s client OpenExisting = %v, want [claude]", client.openCalls)
+	}
+	if len(emit.openCalls) != 0 {
+		t.Errorf("emit client OpenExisting = %v, want none — this route's answer is load-bearing", emit.openCalls)
+	}
+}
+
 // V15a: the reconnect arm's emit is BEST-EFFORT. Its round trip is newly acquired here and can fail
 // — a stale Reconnect row is ErrNotFound, an unresponsive daemon a transport error — and neither may
 // turn an attach that succeeds today into a failure. The cost of a failed emit is that the extension

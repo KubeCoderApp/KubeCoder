@@ -103,6 +103,14 @@ type Deps struct {
 	VSCodeLaunchId string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
+	// EmitClient carries the reconnect arm's ADVISORY open-session emit (openExisting under --attach)
+	// and nothing else. It is the same surface under a SHORT deadline (reconnectEmitTimeout, seams.go):
+	// that emit's error is dropped and its deliverability unread, so a daemon that accepts the
+	// connection and then never answers must not hold the tmux attach for Client's 10 s. Every other
+	// call keeps Client — List and Cwds decide whether the picker runs at all, Start creates the very
+	// session being attached, and the auto/--no-attach open-existing's deliverability picks the
+	// transport; failing any of those fast would turn a merely busy daemon into a failed command.
+	EmitClient localclient.Client
 	// Transport is where a selected session opens (auto/attach/no-attach), resolved from the cobra
 	// --attach/--no-attach flags. The zero value is TransportAuto (the default behaviour).
 	Transport Transport
@@ -479,7 +487,10 @@ func startInCwd(d Deps, cwd string) int {
 //     ErrNotFound; the daemon may not answer). A failed emit is IGNORED and the attach proceeds:
 //     nothing that succeeds today may start failing because the channel was added, and the whole cost
 //     is that the extension does not learn this one session's name — today's behaviour exactly. That
-//     is why the error is dropped here rather than joining the `return 1` arm below it;
+//     is why the error is dropped here rather than joining the `return 1` arm below it, and why it
+//     rides EmitClient's short bound rather than Client's 10 s: a daemon that accepts the connection
+//     and never answers is abandoned there, because a stalled emit is worth exactly what a failed one
+//     is;
 //   - auto/--no-attach: hit the open-existing route, then hand the transport decision to
 //     finishSignalPath (the in-place attach it may choose is cwd-agnostic via tmux).
 //
@@ -488,7 +499,7 @@ func startInCwd(d Deps, cwd string) int {
 func openExisting(d Deps, name string) int {
 	if d.Transport == TransportAttach {
 		if d.VSCodeLaunchId != "" {
-			_, _ = d.Client.OpenExisting(name, d.VSCodeWindowId, d.VSCodeLaunchId)
+			_, _ = d.EmitClient.OpenExisting(name, d.VSCodeWindowId, d.VSCodeLaunchId)
 		}
 		return attachInPlace(d, name)
 	}
