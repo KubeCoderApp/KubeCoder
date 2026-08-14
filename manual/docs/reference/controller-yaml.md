@@ -541,6 +541,11 @@ no per-toolchain override — a near-scratch image without it cannot be a toolch
 `skipParityChecks` does not help here: it mutes the advisory passwd/HOME warnings for an image whose
 passwd database you do not control, and grants nothing else.
 
+**Toolchain images are outside KubeCoder's scope.** KubeCoder runs whatever image an entry names and
+enforces only the requirements on this page; the contents of an image, the tool versions it carries
+and the fallout of upgrading them are the operator's to manage. No per-image support level is
+tracked, and nothing inside an image is held steady across a rebuild.
+
 **You do not give a toolchain a command.** KubeCoder replaces the image's own command with the
 small agent that serves `kc cexec` for that container — which is both what keeps the sidecar running
 and what makes it reachable — so a declared `command` or `args` would fight it and **refuses

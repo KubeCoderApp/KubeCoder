@@ -81,6 +81,10 @@ appears nowhere in the render.
 
 ## DockerImages: build it, then read what a build cannot show
 
+This section governs the *procedure* for a toolchain-image change the operator has asked for. It does
+not make image contents KubeCoder's to maintain — those are the operator's, per
+[the manual's `toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains).
+
 An environment that sets `imageBuilder: true` in its `.kubecoder/config.yaml` has the `kaniko`
 client and a builder sidecar ([image-builder.md](../platform/image-builder.md)), so an image change
 is verified by **building** it:
