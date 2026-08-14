@@ -12,8 +12,13 @@ CACHE CAVEAT: no watch events fire in these tests, so the ``LiveCache`` keeps th
 snapshot of a rolled env's pod. Status assertions are therefore made where they are unambiguous (a
 recorded error wins over the pod, so an ``error`` verdict is exact); "the roll completed" is
 asserted on the **cluster** (the recreated pod and its stamp) rather than on a cache-derived
-``running``. A test whose later envs must see a torn-down env's admission slot released opts into
-:func:`_watch_delivers_deletes`, which mirrors the delete into the cache."""
+``running``. That the cache still holds a torn-down env's pod through the pass is **production's
+behaviour too**, not a fake's artifact: a graceful delete leaves the pod Terminating for its whole
+grace period and the ``DELETED`` lands seconds later, while a pass takes milliseconds — so under
+slice 144's admission union a torn-down env goes on holding its slot for the rest of the pass. A
+test that needs the ``DELETED`` delivered does it **after** ``roll()``
+(``cache.set_pod(env, None)``); one whose subject is that lingering pod opts into
+:func:`_watch_delivers_terminating`."""
 
 from __future__ import annotations
 
@@ -88,19 +93,19 @@ def _seed_running(
     return obj
 
 
-def _watch_delivers_deletes(core: FakeCoreV1, cache: Any) -> None:
-    """Mirror the fake cluster's pod deletes into the ``LiveCache``, as the watch's ``DELETED``
-    does in a real cluster — the pod name IS the env-id (``naming.pod_name``).
-
-    Needed by any test whose LATER envs must see the slot a torn-down env released: admission counts
-    an env that holds a pod object whatever its status (slice 144), so a cache still holding the pod
-    the pass just deleted would refuse every env behind the first failure. Only a delete that landed
-    is mirrored — a wedged one raises out of the wrapped call first."""
+def _watch_delivers_terminating(core: FakeCoreV1, cache: Any) -> None:
+    """Mirror the fake cluster's pod deletes into the ``LiveCache`` the way the watch really does:
+    a deleted pod is not gone, it is **Terminating** (``deletionTimestamp`` set → ``deleting``,
+    ``PodLiveness.terminating``) until its grace expires. The pod name IS the env-id
+    (``naming.pod_name``); only a delete that landed is mirrored — a wedged one raises out of the
+    wrapped call first."""
     delete = core.delete_namespaced_pod
 
     def deleting(name: str, namespace: str, **kwargs: Any) -> Any:
         result = delete(name, namespace, **kwargs)
-        cache.set_pod(name, None)
+        cached = cache.get_pod(name)
+        if cached is not None:
+            cache.set_pod(name, replace(cached, deleting=True))
         return result
 
     core.delete_namespaced_pod = deleting
@@ -586,7 +591,6 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     # CT-20: the deploy that lowers maxEnvironments is exactly the deploy that fires the roll. The
     # pod is already gone when admission refuses the start, so the env would otherwise derive a
     # silent `stopped` — indistinguishable from an operator /stop, with no notification at all.
-    # `running − limit` envs land in `error`, chosen by iteration order; the rest still roll.
     capped = _capped_config(1)  # one slot, two running envs
     core = FakeCoreV1()
     emitter = CaptureEmitter()
@@ -594,7 +598,7 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    _watch_delivers_deletes(core, context.cache)  # env-a's slot frees when its pod goes
+    _watch_delivers_terminating(core, context.cache)
 
     context.upgrade_roll.roll()
 
@@ -605,12 +609,46 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert meta.op is EnvOp.start  # under a BRING-UP op, or the recorded error is invisible
     assert "limit" in meta.latest_error.detail  # the admission cause rides the message
     assert "KubeCoder was deployed" in meta.latest_error.detail
-    assert _types(emitter).count(EventType.error) == 1
     assert _cluster_pod(core, "env-a") is None  # down…
-    # …and the remaining env still rolled: env-a's failure left it pod-less AND `error`, so it holds
-    # its slot under neither term of the admission union (slice 144).
-    assert _stamp(core, "env-b") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-b").issues == []
+    # …and env-b behind it is refused too, on env-a's own Terminating pod: the pod is what holds the
+    # slot (slice 144's union), and it holds it until the grace expires — long after this pass ends.
+    # Every env behind the first refusal lands the same way; the test below pins that over a pass
+    # long enough to show it, and each one is loud, never a silent `stopped`.
+    assert context.store.get("env-b").status is EnvStatus.error
+    assert "limit" in metadata_store.read("env-b").latest_error.detail
+    assert _cluster_pod(core, "env-b") is None
+    assert _types(emitter).count(EventType.error) == 2  # one per env — the operator hears both
+
+
+def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The largest bite of slice 144/R2's accepted exposure, and the one an operator meets first: on
+    # a node AT its cap, the first refusal in a boot roll refuses every env behind it. The refused
+    # env's pod is deleted but Terminating for its whole grace period, so it goes on costing a slot
+    # (`capacity._occupies_a_slot`) while the pass — milliseconds per env — walks the rest. Before
+    # the union rule its `error` released the slot the instant it derived, and the envs behind it
+    # rolled; now the whole pass lands in `error` awaiting a manual Start. That is D140's posture
+    # working as ruled rather than a regression — every one of them is loud, under a bring-up op,
+    # in the roll's own words — but it is the pass-wide shape, so it is pinned rather than implied.
+    capped = _capped_config(2)  # two slots, three running envs → env-a's start is the first refused
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context = make_context(capped, settings, metadata_store, core_v1=core, emitter=emitter)
+    envs = ("env-a", "env-b", "env-c")
+    for env_id in envs:
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    _watch_delivers_terminating(core, context.cache)
+
+    context.upgrade_roll.roll()
+
+    for env_id in envs:
+        assert context.store.get(env_id).status is EnvStatus.error, env_id
+        assert "limit" in metadata_store.read(env_id).latest_error.detail, env_id
+        assert metadata_store.read(env_id).op is EnvOp.start, env_id  # or the error is invisible
+        assert _cluster_pod(core, env_id) is None, env_id  # torn down, and not re-podded
+    assert _types(emitter).count(EventType.error) == 3  # every one of them reaches the operator
 
 
 def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
@@ -632,7 +670,6 @@ def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
     _seed_running(core, context.cache, "env-corpse", phase="Failed", ready=False, deployment_id=OLD)
     write_env(metadata_store, "env-live", REPO, op=EnvOp.start)
     _seed_running(core, context.cache, "env-live", deployment_id=OLD)
-    _watch_delivers_deletes(core, context.cache)
     assert context.store.get("env-corpse").status is EnvStatus.error
     assert not context.store.get("env-corpse").status.counts_against_admission
 
@@ -685,16 +722,18 @@ def test_no_env_is_left_running_a_stale_pod(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-21, the invariant the pass must leave behind, over a mixed fixture (rollable +
-    # un-deletable + admission-refused): every env is EITHER re-podded under the current id OR in
-    # `error`. There is no third outcome — never a stale pod under a quiet status.
-    capped = _capped_config(2)
+    # un-deletable): every env is EITHER re-podded under the current id OR in `error`. There is no
+    # third outcome — never a stale pod under a quiet status. The refused leg of the invariant has
+    # its own fixture (a refusal is pass-wide, not per-env: every rolled env sees the same count,
+    # so a cap that refuses one refuses all), pinned by the two refusal tests above.
+    capped = _capped_config(3)  # a node exactly AT its cap rolls cleanly — each env costs one slot
     core = WedgedCore(wedged={"env-wedge"}, force_wedged={"env-wedge"})
     context = make_context(capped, settings, metadata_store, core_v1=core)
     envs = ("env-good", "env-third", "env-wedge")
     for env_id in envs:
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    _watch_delivers_deletes(core, context.cache)  # so env-third meets the slot env-good released
+    _watch_delivers_terminating(core, context.cache)
 
     context.upgrade_roll.roll()
 
@@ -706,10 +745,12 @@ def test_no_env_is_left_running_a_stale_pod(
         # perfectly ordinary running / stopping / stopped env.
         assert env.status is EnvStatus.error, env_id
         assert metadata_store.read(env_id).has_error, env_id
-    # …and the fixture really did exercise all three shapes.
+    # …and the fixture really did exercise both shapes — including the deleted-but-Terminating pods
+    # the rolled envs keep in the cache, which cost their slot right through the pass and still left
+    # the node room for all three.
+    assert _stamp(core, "env-good") == SAMPLE_DEPLOYMENT_ID  # rolled
     assert _stamp(core, "env-third") == SAMPLE_DEPLOYMENT_ID  # rolled
     assert _stamp(core, "env-wedge") == OLD  # un-deletable: still alive, still stale — and errored
-    assert _cluster_pod(core, "env-good") is None  # admission-refused: down — and errored
 
 
 def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
@@ -724,13 +765,13 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     # no notification, a silent `stopped`. That window is irreducible (a store that cannot be
     # written can hold no posture at all); being QUIET about it is not. The env counts `failed`, the
     # pass says exactly what is wrong with it, and it still finishes the remaining envs.
-    capped = _capped_config(2)  # two slots, three running envs → env-a's start is the one refused
+    capped = _capped_config(2)  # two slots, three running envs → env-a's start is the first refused
     core = FakeCoreV1()
     context = make_context(capped, settings, metadata_store, core_v1=core)
     for env_id in ("env-a", "env-b", "env-c"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    _watch_delivers_deletes(core, context.cache)  # the DELETED for each pod the roll takes
+    _watch_delivers_terminating(core, context.cache)
     writable = metadata_store.append_issue
 
     def unwritable(env_id: str, error: EnvIssue) -> Any:
@@ -751,6 +792,7 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     # has said so, and the env derives `starting` — NOT `stopped`, and not `error` — and keeps
     # counting against admission until the recovery pass flags it past GRACE.
     assert metadata_store.read("env-a").op is EnvOp.start
+    context.cache.set_pod("env-a", None)
     assert context.store.get("env-a").status is EnvStatus.starting
     loud = [
         r
@@ -764,15 +806,14 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     assert "UNRECORDED" in message  # …and the env carries no error and fires no notification now
     assert "`starting`" in message  # …reading `starting`, which is what it will really read
     assert loud[0].exc_info is not None  # the store's own traceback rides along
-    # The pass carried on and finished the remaining envs — env-b's start is refused too (the
-    # unrecorded env still derives `starting`, so it keeps eating an admission slot), and its
-    # failure IS recorded, the store being writable for it; env-c then rolls normally.
-    assert metadata_store.read("env-b").has_error
-    assert context.store.get("env-b").status is EnvStatus.error
-    assert _stamp(core, "env-c") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-c").issues == []
+    # The pass carried on and finished the remaining envs — refused behind env-a's Terminating pod,
+    # both of them, and their failures ARE recorded, the store being writable for them. That the
+    # unrecordable env heads the cascade changes nothing about the two behind it.
+    for env_id in ("env-b", "env-c"):
+        assert metadata_store.read(env_id).has_error, env_id
+        assert context.store.get(env_id).status is EnvStatus.error, env_id
     summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
-    assert "1 rolled, 2 failed" in summary[0].getMessage()
+    assert "0 rolled, 3 failed" in summary[0].getMessage()
 
 
 def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_no_rescue(
