@@ -127,6 +127,8 @@ Two things behave differently from a terminal you opened yourself:
   component selection either, so they run the whole project, exactly as bare `kc project build` does
   from that repository's root. A repository with no `.kubecoder/project.yaml` gets a message saying
   so, with a button that [creates a starter one](../reference/project-yaml.md#starting-one-from-vs-code).
+  If the repository is missing, is not a directory, or cannot be read at all, you get a notification
+  naming the path and what is wrong with it, and nothing runs.
 
 *Start Claude Session* runs the picker from `/work` with the *Current folder* row left off, so the
 tab offers the environment's project folders and nothing else — there is no reason to start a session

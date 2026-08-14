@@ -169,10 +169,11 @@ still running and the item back out of its restarting state.
 
 The reporter's own behaviour is unit-covered, but the loop it closes with the worker is not: only a
 live pod has a real `ptyHost` parenting real panels, and only a real tunnel can drop the way the
-whole mechanism is built around ([viewer-presence.md](viewer-presence.md)). Two host facts sit
+whole mechanism is built around ([viewer-presence.md](viewer-presence.md)). Three host facts sit
 underneath it — that `Terminal.processId` resolves to the panel process's **own** pid (the tmux
-client's, since `kc session attach` execs into tmux), and that a `ptyHost` is what parents that
-process — and no fake host establishes either.
+client's, since `kc session attach` execs into tmux), that it is **one answer that never changes**
+under a live panel (the reporter reads each panel once and reuses what came back), and that a
+`ptyHost` is what parents that process — and no fake host establishes any of them.
 
 **The check:** with a session panel open, disconnect the window (close the local VS Code, or drop the
 network) and leave it disconnected for a minute. From a pod shell, `kc session status <name>` must

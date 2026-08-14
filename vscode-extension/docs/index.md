@@ -32,11 +32,12 @@ one line per doc — read the entry for the area you are changing.
 - [viewer-presence.md](viewer-presence.md) — the heartbeat that claims this window's session panels
   so the worker can detach the ones nobody is watching (D202): which terminals count, why the
   heartbeat rather than the open event adopts a panel, the per-panel pid read that keeps one bad
-  panel from silencing the window, and the once-per-cause warning.
+  panel from silencing the window, why that read happens once per panel rather than once per report,
+  and the once-per-cause warning.
 
 ## The command palette
 
-- [palette-commands.md](palette-commands.md) — the eight contributed entries and the two execution
+- [palette-commands.md](palette-commands.md) — the nine contributed entries and the two execution
   models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
   verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the
   session-start argv, and the `kc project` verbs' primary-repo cwd, guard set and absent-manifest

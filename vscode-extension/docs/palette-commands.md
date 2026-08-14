@@ -133,11 +133,15 @@ working directory with no upward tree-walk
 the palette has no way to ask for a narrower one.
 
 **When there is no primary repo to run in** — an unreadable or malformed `env.json`, a `repoDirs` that
-is absent or empty (both legal), or a first entry that is not a directory on disk — the command
-reports that in one notification and runs nothing. The on-disk question is asked as a stat, not an
-existence check, so the two ways it can fail are told apart in the report: the path *does not exist*,
-or it exists and *is not a directory* (a regular file at `/work/<Repo>` is not a repository, and an
-existence check would have passed it). It invents no fallback directory: with no primary repo there is
+is absent or empty (both legal), or a first entry that is not a readable directory on disk — the
+command reports that in one notification and runs nothing. The on-disk question is asked as a stat,
+not an existence check, and it has **three** answers, told apart in the report: the path *does not
+exist*, it exists and *is not a directory* (a regular file at `/work/<Repo>` is not a repository, and
+an existence check would have passed it), or it *could not be read*, named with the cause. That third
+one is why the stat sits in a `try`: `throwIfNoEntry: false` suppresses only the not-there errors, so
+a symlink loop (ELOOP) or an unsearchable parent (EACCES) still throws, and a throw escaping here
+would reach the operator as VS Code's generic command-failed toast instead of the report this guard
+exists to produce. It invents no fallback directory: with no primary repo there is
 no directory these commands could honestly run in.
 
 That check is load-bearing rather than defensive. A `/work/<Repo>` created by anything but the
@@ -165,6 +169,9 @@ manifest that appeared between the check and the press is *opened, not overwritt
 
 Both of the offer's inputs can change while the notification stands, and neither answer is inherited
 from the plan: the repo directory is re-stated at the press for the same reason the manifest is. The
-`mkdir` behind the write is recursive, so a repo directory that went away — or that is no longer a
-directory — would be **created** by the press rather than written inside. The press reports the fault
-instead, through the same failure notification a write error takes.
+`mkdir` behind the write is recursive, so a repo directory that went away would be **created** by the
+press rather than written inside. The re-check is the same `repoDirProblem` the read path asks, so
+all three of its phrases stop the press ahead of the `mkdir` and are reported through the failure
+notification a write error takes. Only the `wx` write's own EEXIST becomes *opened, not written* —
+neither an unreadable repo directory nor a `.kubecoder` that is a regular file is ever absorbed into
+it.

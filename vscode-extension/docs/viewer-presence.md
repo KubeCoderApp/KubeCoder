@@ -19,7 +19,7 @@ than one interval late.
 
 ## What is claimed
 
-`collectViewerPids` in `extension.js` takes `vscode.window.terminals` and keeps the ones carrying
+`collectViewerPanels` in `extension.js` takes `vscode.window.terminals` and keeps the ones carrying
 **either injected identity** — the session name or the launch id
 ([panel-lifecycle.md](panel-lifecycle.md), [launch-id-channel.md](launch-id-channel.md)). Both kinds
 of panel this extension opens become tmux clients, and a client no window ever claims is one the
@@ -41,12 +41,37 @@ Two consequences worth holding on to:
 ## One panel cannot silence the window
 
 `Terminal.processId` is host-owned and may reject, or never settle at all, for a panel whose process
-failed to launch. So `collect()` hands each panel's read over **unjoined** and `lib/viewers.js`
-settles each on its own under the same `timeoutMs` as the HTTP leg. A panel that will not answer
-drops out of the snapshot and is counted in the warning; the pids that did answer are still reported.
+failed to launch. So `collect()` hands each panel's read over **unjoined** and every report waits on
+each of them separately, under the same `timeoutMs` as the HTTP leg. A panel that will not answer
+drops out of that snapshot and is counted in the warning; the pids that did answer are still reported.
 Joining them would turn one bad panel into total silence — which is exactly what the reaper reads as
 "this window is gone", and would cost every other panel in it. Anything that is not a positive
 integer is dropped the same way, and duplicates collapse.
+
+Giving up is **per report, not per panel**: the read is left running, and a pid that arrives after
+one report's bound is claimed by the next. A panel no report ever claims is a phantom the reaper
+detaches, which is the worse of the two faults.
+
+## Each panel is read once
+
+`collect()` yields one entry per open panel — a **key** identifying that panel across reports (the
+`Terminal` object itself) and a `read()` handing over its pid thenable. `lib/viewers.js` holds one
+memoized record per key, rebuilt from every `collect()`, so a panel that closed drops out of it with
+its read. `read()` runs on the first report that names the panel and never again; later reports take
+the answer off the record, and a record that has settled hands it back with no promise at all.
+
+A reaction attached to a thenable that never settles is held by that thenable for as long as it
+lives, and the host owns this one — nothing on this side can detach it. Subscribing per report would
+grow what the host retains with the window's **uptime**, at the heartbeat's rate; reading once bounds
+it by the panels the window has open, which is what an editor left running for weeks needs. So the
+per-report bound sits on the record rather than on the host's thenable: an unsettled record hands
+each report a promise backed by a timer plus a waiter it drops on either exit, so a panel that will
+not answer costs one subscription per report *in flight* rather than one per report ever made.
+
+The key has to be stable across reports, or every report reads afresh and nothing is bounded. And
+reading once is faithful to the API only because a session panel is transient and **is** its own
+process ([panel-lifecycle.md](panel-lifecycle.md)): its `Terminal.processId` is one thenable settling
+once, so a second read could tell this window nothing new.
 
 ## Failure is one warning per cause
 

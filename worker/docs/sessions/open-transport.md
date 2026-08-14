@@ -49,6 +49,16 @@ There are **two** ways a signal is not deliverable:
   picker's Reconnect tab is a 404). A failed emit is ignored and the attach proceeds, so an attach
   never fails for carrying a launch id; the whole cost of a failure is that the extension does not
   learn that session's name.
+
+  Because that is the whole cost, the open-existing emit is the one call on this surface that
+  **declines the shared client's 10 s total**: it rides a second `localclient` of its own,
+  `Deps.EmitClient`, bound at **300 ms** — the same figure and the same reasoning as shell
+  completion's ([../cli-tree.md](../cli-tree.md)). A daemon that accepts the connection and then
+  never answers therefore costs the attach 300 ms, on a route whose only daemon call this is: the
+  shared client would stall the tmux attach for 10 s. Every other call keeps the 10 s client, and
+  deliberately: `List` and `Cwds` decide whether the picker runs at all, `Start` creates the very
+  session being attached, and the auto/`--no-attach` open-existing's deliverability picks the
+  transport — failing any of those fast would turn a merely busy daemon into a failed command.
 - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
   confirmation; not deliverable → a **distinct honest line** (never the false "Opening…" line, never
   silent). That line **branches on the window id `kc` itself sent**, because that is the only

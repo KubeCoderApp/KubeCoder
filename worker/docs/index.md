@@ -122,8 +122,8 @@ the root [`docs/`](../../docs/index.md).
   question it asks the terminal (its background colour) and the default when nothing answers, and
   the frame budget that decides how many rows a short terminal shows.
 - [sessions/open-transport.md](sessions/open-transport.md) — `--attach` / `--no-attach` / auto: where
-  a session opens, routing-aware deliverability, the two not-deliverable causes, and the launch id
-  that turns `--attach`'s emit back on (D103/D201).
+  a session opens, routing-aware deliverability, the two not-deliverable causes, the launch id that
+  turns `--attach`'s emit back on, and the short bound that emit alone runs under (D103/D201).
 - [sessions/session-list-cli.md](sessions/session-list-cli.md) — the read-only cross-kind
   `kc session list` and why it filters nothing.
 - [sessions/cwd-flag.md](sessions/cwd-flag.md) — `kc session --cwd`: local not persistent, resolved

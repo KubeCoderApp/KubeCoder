@@ -73,7 +73,7 @@ the response and the server closed in a `finally` so the process exits cleanly. 
 covered and every one resolves without throwing — to its empty value in the two quiet layers, to a
 named failure outcome in `lib/controller.js`.
 
-Six assertions carry more than they appear to:
+Eight assertions carry more than they appear to:
 
 - **The session read's empty cases assert the *silence*, not just the value.** `console.warn` is
   captured around each read, so the bare `{}` the surface actually sends is pinned at **zero**
@@ -109,6 +109,14 @@ Six assertions carry more than they appear to:
   clean report. The per-panel pid reads carry the same shape of teeth: one that never settles and one
   that rejects are both asserted to leave the other panels' pids in the payload, because a joined
   read would have silenced the whole window — the exact state the worker reads as a departed viewer.
+- **The once-per-panel read is counted, not inferred.** A payload cannot show how many times a panel
+  was read, so the counting is explicit on both sides: a thenable that tallies its own subscriptions
+  pins one across many heartbeats, a closing panel pins that its read is dropped with it, and a pid
+  arriving after a report gave up pins that the next report still claims it. The fake host counts the
+  same thing one level up — `Terminal.processId` is a counting getter, so the wiring test asserts a
+  panel is read **once** however many reports name it, which is what catches a key that is not stable
+  across collects. A panel wanting the "never answers" case scripts its `processId` before the panel
+  exists rather than reassigning it after a read.
 
 Around those, each teardown entry point (clean `end`, non-200, abrupt mid-stream drop) is asserted
 to schedule **exactly one** reconnect, plus `stop()` racing a teardown in flight. Backoff overrides
