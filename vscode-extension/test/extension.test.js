@@ -1164,6 +1164,27 @@ test('a panel this window opens is claimed as soon as the host announces it', as
   });
 });
 
+// The wiring half of the reaction bound (slice 145): a panel is handed to the reporter as
+// an identity plus a read, and the read is taken once — a window left open for weeks
+// holds one reaction per open panel rather than one per panel per heartbeat.
+test('a panel is read for its pid once, however many reports name it', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(panel.pid)));
+
+    const seen = harness.worker.viewerReports.length;
+    harness.host.openTerminal(panel);
+    harness.host.openTerminal(panel);
+    await waitFor(() => harness.worker.viewerReports.length >= seen + 2);
+    assert.strictEqual(panel.processIdReads, 1);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [panel.pid] });
+  });
+});
+
 // A panel whose process never reported a pid leaves its read hanging forever, and the
 // window's report must go out without it: a report naming nothing claims nothing, and
 // six of those detach every panel the window has open.
@@ -1177,14 +1198,11 @@ test('a panel whose pid never answers does not silence the window', async () => 
     await harness.activate();
     await waitFor(() => harness.host.liveTerminals.length === 1);
     const live = harness.host.liveTerminals[0];
-
-    await harness.host.runCommand('kubecoder.startSession');
-    const stuck = harness.host.liveTerminals[1];
-    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(stuck.pid)));
-    stuck.processId = new Promise(() => {});
+    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(live.pid)));
 
     const seen = harness.worker.viewerReports.length;
-    harness.host.openTerminal(stuck);
+    harness.host.nextProcessId = new Promise(() => {});
+    await harness.host.runCommand('kubecoder.startSession');
     // Bounded by the reporter's own 1500ms read timeout, which is the wiring under test.
     await waitFor(() => harness.worker.viewerReports.length > seen, 5000);
     assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [live.pid] });
@@ -1234,15 +1252,12 @@ test('a panel whose process has not started yet is left out of the report', asyn
     await harness.activate();
     await harness.settle();
 
-    await harness.host.runCommand('kubecoder.startSession');
-    const panel = harness.host.liveTerminals[0];
-    await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(panel.pid)));
-    // Terminal.processId resolves to undefined until the panel has a process; there is
-    // no pid to claim yet, and the heartbeat is what adopts the panel once there is.
-    panel.processId = Promise.resolve(undefined);
-
     const seen = harness.worker.viewerReports.length;
-    harness.host.openTerminal(panel);
+    // Terminal.processId resolves to undefined for a panel with no process of its own:
+    // there is no pid to claim, and the report goes out naming nothing rather than not
+    // going out.
+    harness.host.nextProcessId = Promise.resolve(undefined);
+    await harness.host.runCommand('kubecoder.startSession');
     await waitFor(() => harness.worker.viewerReports.length > seen);
     assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [] });
   });

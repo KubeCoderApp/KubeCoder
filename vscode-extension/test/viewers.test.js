@@ -65,6 +65,31 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// One collect() entry, the shape extension.js hands over per open panel: the panel's
+// identity — compared across reports, the terminal object in production — and a call of
+// its `Terminal.processId`.
+function panel(key, read) {
+  return { key, read };
+}
+
+// The common case: a panel whose pid is already known. A fresh entry object per report,
+// as extension.js builds one, so the reporter's reuse can only come off the key.
+function pidPanel(pid) {
+  return panel('panel-' + pid, () => Promise.resolve(pid));
+}
+
+// A thenable that never settles and counts the reactions attached to it. The leak this
+// counter pins is the count growing with the window's uptime rather than with its panels.
+function neverSettles() {
+  const thenable = {
+    reactions: 0,
+    then() {
+      thenable.reactions++;
+    },
+  };
+  return thenable;
+}
+
 // Capture console.warn so a deliberate failure path does not pollute the test output, and
 // so the "did it name the cause" half of quiet-failure logging is assertable.
 function captureWarn() {
@@ -105,7 +130,7 @@ test('posts the collected pids as {pids:[…]} carrying no bearer token', async 
     port: srv.port,
     path: '/local/viewers',
     intervalMs: 60000,
-    collect: () => Promise.resolve([4102, 4103]),
+    collect: () => Promise.resolve([pidPanel(4102), pidPanel(4103)]),
   });
   try {
     await waitFor(() => reports.length >= 1);
@@ -151,7 +176,8 @@ test('the heartbeat re-collects and re-posts on every tick', async () => {
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 20,
-    collect: () => Promise.resolve(sets[Math.min(call++, sets.length - 1)]),
+    collect: () =>
+      Promise.resolve(sets[Math.min(call++, sets.length - 1)].map((pid) => pidPanel(pid))),
   });
   try {
     await waitFor(() => reports.length >= 3);
@@ -175,7 +201,7 @@ test('report() posts immediately, off the heartbeat', async () => {
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
-    collect: () => Promise.resolve(pids),
+    collect: () => Promise.resolve(pids.map((pid) => pidPanel(pid))),
   });
   try {
     await waitFor(() => reports.length >= 1);
@@ -198,7 +224,7 @@ test('stop() halts the heartbeat and makes a later report a no-op', async () => 
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 20,
-    collect: () => Promise.resolve([4102]),
+    collect: () => Promise.resolve([pidPanel(4102)]),
   });
   try {
     await waitFor(() => reports.length >= 2);
@@ -230,7 +256,7 @@ test('a refused connection names its cause once and does not stop the heartbeat'
     intervalMs: 20,
     collect: () => {
       collects++;
-      return Promise.resolve([4102]);
+      return Promise.resolve([pidPanel(4102)]);
     },
   });
   try {
@@ -258,7 +284,7 @@ test('a non-204 answer names the status', async () => {
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
-    collect: () => Promise.resolve([4102]),
+    collect: () => Promise.resolve([pidPanel(4102)]),
   });
   try {
     await waitFor(() => warn.lines.length >= 1);
@@ -282,7 +308,7 @@ test('a stalled worker times out and names the timeout', async () => {
     port: srv.port,
     timeoutMs: 30,
     intervalMs: 60000,
-    collect: () => Promise.resolve([4102]),
+    collect: () => Promise.resolve([pidPanel(4102)]),
   });
   try {
     await waitFor(() => warn.lines.length >= 1);
@@ -310,7 +336,8 @@ test('a failing collect posts nothing, names the cause and survives', async () =
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 20,
-    collect: () => (fail ? Promise.reject(new Error('host went away')) : Promise.resolve([4102])),
+    collect: () =>
+      fail ? Promise.reject(new Error('host went away')) : Promise.resolve([pidPanel(4102)]),
   });
   try {
     await waitFor(() => warn.lines.length >= 1);
@@ -342,7 +369,7 @@ test('a panel whose pid never answers drops out; the rest of the window still re
     port: srv.port,
     timeoutMs: 30,
     intervalMs: 60000,
-    collect: () => [Promise.resolve(4102), new Promise(() => {})],
+    collect: () => [pidPanel(4102), panel('stuck', () => new Promise(() => {}))],
   });
   try {
     await waitFor(() => reports.length >= 1);
@@ -351,6 +378,102 @@ test('a panel whose pid never answers drops out; the rest of the window still re
     // pid read is what went missing.
     await waitFor(() => warn.lines.length >= 1);
     assert.match(warn.lines[0], /left 1 of 2 panels unclaimed: pid read did not answer/);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// The reactions an unsettled read costs are a function of the panels this window has
+// open, not of how long it has been open (slice 145). A pid read is host-owned: once a
+// reaction is attached to a thenable that never settles, nothing on this side can detach
+// it, so subscribing per heartbeat piled them up for the window's lifetime — ~10.8 MiB a
+// day in a window left open for weeks.
+test('a panel whose pid never settles is subscribed once, whatever the report count', async () => {
+  const reports = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  // The same thenable on every read, as `Terminal.processId` is for a given panel.
+  const stuck = neverSettles();
+  const reporter = startViewerReporter({
+    host: '127.0.0.1',
+    port: srv.port,
+    timeoutMs: 20,
+    intervalMs: 20,
+    collect: () => [pidPanel(4102), panel('stuck', () => stuck)],
+  });
+  try {
+    await waitFor(() => reports.length >= 5);
+    assert.strictEqual(stuck.reactions, 1);
+    // And the isolation the bound must not cost: the pids that answered still go out.
+    assert.deepStrictEqual(reports.at(-1), { pids: [4102] });
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// The other half of that bound: what the reporter holds is exactly the panels the latest
+// collect() named, so a closed panel's read is released with it.
+test('a panel that closes takes its read with it', async () => {
+  const reports = [];
+  const srv = await startViewerServer(reports, []);
+  let reads = 0;
+  let open = true;
+  const openPanel = panel('a', () => {
+    reads++;
+    return Promise.resolve(4102);
+  });
+  const reporter = startViewerReporter({
+    host: '127.0.0.1',
+    port: srv.port,
+    intervalMs: 60000,
+    collect: () => (open ? [openPanel] : []),
+  });
+  try {
+    await waitFor(() => reports.length >= 1);
+    await reporter.report();
+    assert.strictEqual(reads, 1);
+
+    open = false;
+    await reporter.report();
+    assert.deepStrictEqual(reports.at(-1), { pids: [] });
+
+    open = true;
+    await reporter.report();
+    assert.strictEqual(reads, 2);
+    assert.deepStrictEqual(reports.at(-1), { pids: [4102] });
+  } finally {
+    reporter.stop();
+    await srv.close();
+  }
+});
+
+// The bound is bought on the report, not on the read: giving up on a slow panel must not
+// give up on the panel. A panel left permanently unclaimed is a phantom the worker's
+// reaper detaches — a worse fault than the wait it saves.
+test('a pid that arrives after a report gave up is claimed by the next report', async () => {
+  const reports = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  let announce;
+  const late = new Promise((resolve) => {
+    announce = resolve;
+  });
+  const reporter = startViewerReporter({
+    host: '127.0.0.1',
+    port: srv.port,
+    timeoutMs: 20,
+    intervalMs: 20,
+    collect: () => [panel('late', () => late)],
+  });
+  try {
+    await waitFor(() => reports.length >= 1);
+    assert.deepStrictEqual(reports[0], { pids: [] });
+    announce(4102);
+    await waitFor(() => reports.some((report) => report.pids.includes(4102)));
   } finally {
     reporter.stop();
     warn.restore();
@@ -367,7 +490,10 @@ test('a panel whose pid read rejects drops out of the report', async () => {
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
-    collect: () => [Promise.reject(new Error('no process')), Promise.resolve(4103)],
+    collect: () => [
+      panel('broken', () => Promise.reject(new Error('no process'))),
+      pidPanel(4103),
+    ],
   });
   try {
     await waitFor(() => reports.length >= 1);

@@ -94,15 +94,20 @@ function createOutputChannel(name) {
   return channel;
 }
 
-function createTerminal(options, pid) {
+function createTerminal(options, pid, processId) {
+  // `Terminal.processId` is a Thenable in the real API, and for a session panel it is the
+  // pid of the panel's own process — its tmux client. The host hands out ONE per panel,
+  // settling once, so a test that wants the "no process yet" or "never answers" case
+  // scripts it through host.nextProcessId before the panel exists rather than reassigning
+  // it afterwards.
+  const answer = processId === undefined ? Promise.resolve(pid) : processId;
   const terminal = {
     creationOptions: options,
-    // `Terminal.processId` is a Thenable in the real API, and for a session panel it is
-    // the pid of the panel's own process — its tmux client. Scripted per terminal so the
-    // viewer report's pid set is assertable; a test that wants the "no process yet" case
-    // reassigns it to a thenable of undefined.
     pid,
-    processId: Promise.resolve(pid),
+    // How many times the extension has read it. A reaction attached to a thenable that
+    // never settles cannot be detached, so "once per panel" and not "once per heartbeat"
+    // is what keeps the host's retained reactions bounded by the open panels.
+    processIdReads: 0,
     // The `preserveFocus` argument of each show() call, in order. extension.js calls
     // show(!takeFocus), so `false` here is a panel that took focus.
     shown: [],
@@ -118,6 +123,13 @@ function createTerminal(options, pid) {
       terminal.disposed = true;
     },
   };
+  Object.defineProperty(terminal, 'processId', {
+    enumerable: true,
+    get() {
+      terminal.processIdReads++;
+      return answer;
+    },
+  });
   return terminal;
 }
 
@@ -179,6 +191,9 @@ function createFakeVscode() {
     terminalCloseHandlers: [],
     // Every terminal the fake hands out gets a distinct pid off this counter.
     nextTerminalPid: 4100,
+    // The `Terminal.processId` the NEXT created terminal is born with, consumed by that
+    // create. Unset means the resolved pid above.
+    nextProcessId: undefined,
     // Scripted answers, consumed in order.
     notificationResponses: [],
     modalResponses: [],
@@ -284,7 +299,9 @@ function createFakeVscode() {
         return channel;
       },
       createTerminal(options) {
-        const terminal = createTerminal(options, host.nextTerminalPid++);
+        const scripted = host.nextProcessId;
+        host.nextProcessId = undefined;
+        const terminal = createTerminal(options, host.nextTerminalPid++, scripted);
         host.terminals.push(terminal);
         // The host announces every terminal, "either through the createTerminal API or
         // commands" (@types/vscode onDidOpenTerminal), so a panel this extension opens

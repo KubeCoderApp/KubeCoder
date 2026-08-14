@@ -55,28 +55,60 @@ function describe(err) {
 
 // The marker for a panel that would not give its pid up. `Terminal.processId` is
 // host-owned and may reject or never settle at all — a panel whose process failed to
-// launch — so each panel is read on its own and under the same bound as the HTTP leg.
-// One panel that cannot answer must never discard the pids that did: a report naming
-// nothing claims nothing, and six such heartbeats are what the worker detaches every
-// claimed client in this window on.
+// launch — so each panel is read on its own and each report waits under the same bound
+// as the HTTP leg. One panel that cannot answer must never discard the pids that did: a
+// report naming nothing claims nothing, and six such heartbeats are what the worker
+// detaches every claimed client in this window on.
 const UNREADABLE = Symbol('unreadable panel pid');
 
-function readPid(read, timeoutMs) {
-  return new Promise((resolve) => {
-    let settled = false;
+// One panel's pid read, held for as long as the panel is open. A reaction attached to a
+// thenable that never settles is held by that thenable for as long as it lives, and the
+// host owns this one — nothing on this side can detach it. So a panel is read ONCE and
+// every later report takes its answer off this record rather than subscribing again:
+// what the host holds is then bounded by the panels this window has open, where
+// subscribing per report made it grow with the window's uptime at the heartbeat's rate.
+//
+// A report that gives up on a slow panel leaves the read running, and the pid that
+// arrives late is claimed by the next report — a panel that stays unclaimed is a phantom
+// the worker's reaper detaches, which is a worse fault than the wait.
+function panelPid(read) {
+  const waiters = new Set();
+  let answer = UNREADABLE;
+  let settled = false;
 
-    function finish(value) {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
+  function settle(value) {
+    if (settled) {
+      return;
     }
+    settled = true;
+    answer = value;
+    const pending = Array.from(waiters);
+    waiters.clear();
+    for (const waiter of pending) {
+      waiter(value);
+    }
+  }
 
-    const timer = setTimeout(() => finish(UNREADABLE), timeoutMs);
-    Promise.resolve(read).then(finish, () => finish(UNREADABLE));
-  });
+  Promise.resolve(read()).then(settle, () => settle(UNREADABLE));
+
+  return function pid(timeoutMs) {
+    if (settled) {
+      return answer;
+    }
+    // The waiter is dropped on both ways out, so a panel that will not answer costs one
+    // subscription per report IN FLIGHT rather than one per report ever made.
+    return new Promise((resolve) => {
+      function waiter(value) {
+        clearTimeout(timer);
+        resolve(value);
+      }
+      const timer = setTimeout(() => {
+        waiters.delete(waiter);
+        resolve(UNREADABLE);
+      }, timeoutMs);
+      waiters.add(waiter);
+    });
+  };
 }
 
 // One report. Resolves with the failure cause, or null on the worker's 204 — the caller
@@ -148,9 +180,10 @@ function postViewers(options, pids) {
 }
 
 // startViewerReporter begins the heartbeat and returns { report, stop }. `collect()`
-// yields the caller's panels as ONE PID READ EACH — thenables, because
-// `Terminal.processId` is one — and it is re-run per report, so nothing here caches a
-// panel set that a close event has already retired.
+// yields one entry per open panel — `{ key, read }`, where `key` identifies the panel
+// across reports and `read()` hands over its pid thenable — and it is re-run per report,
+// so nothing here caches a panel set that a close event has already retired. Each
+// panel's `read()` is invoked on the first report that names it and never again.
 //
 // Reports are idempotent full snapshots, so two in flight at once need no coalescing:
 // the later claim simply re-stamps pids the earlier one named, and a pid neither names
@@ -166,6 +199,19 @@ function startViewerReporter(options) {
   // again; one that simply persists is not repeated every five seconds for the life of
   // the window.
   let warned = null;
+
+  // One read per open panel, keyed by the identity collect() gave it. Rebuilt from every
+  // collect(), so a panel that closed drops out of it with its read.
+  let reads = new Map();
+
+  function readPanels(panels) {
+    const open = new Map();
+    for (const panel of panels || []) {
+      open.set(panel.key, reads.get(panel.key) || panelPid(panel.read));
+    }
+    reads = open;
+    return Array.from(open.values());
+  }
 
   function note(reason) {
     if (reason === warned) {
@@ -183,7 +229,7 @@ function startViewerReporter(options) {
     }
     return Promise.resolve()
       .then(() => collect())
-      .then((reads) => Promise.all(Array.from(reads || [], (read) => readPid(read, timeoutMs))))
+      .then((panels) => Promise.all(readPanels(panels).map((pid) => pid(timeoutMs))))
       .then((values) => {
         if (stopped) {
           return null;

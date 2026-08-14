@@ -319,12 +319,17 @@ function launchedPanelIds() {
 // Each panel's read is handed over on its own, unjoined: the host owns that thenable and
 // a panel whose process never reported may never settle it, which lib/viewers.js bounds
 // and isolates so one such panel drops out instead of silencing the whole window.
-function collectViewerPids() {
+//
+// The terminal object is the panel's identity across reports, and `read` is called at
+// most once per panel: a session panel is transient (EX-09) and has exactly one process,
+// so its `Terminal.processId` is one thenable that settles once — reading it again per
+// heartbeat only piles reactions onto a panel that never answers.
+function collectViewerPanels() {
   return vscode.window.terminals
     .filter(
       (terminal) => sessionNameOfTerminal(terminal) !== '' || launchIdOfTerminal(terminal) !== ''
     )
-    .map((terminal) => terminal.processId);
+    .map((terminal) => ({ key: terminal, read: () => terminal.processId }));
 }
 
 // Report now rather than at the next heartbeat, on the two events that change the set.
@@ -822,7 +827,7 @@ function activate(context) {
     port: SESSIONS_PORT,
     path: VIEWERS_PATH,
     timeoutMs: SESSIONS_TIMEOUT_MS,
-    collect: collectViewerPids,
+    collect: collectViewerPanels,
   });
   context.subscriptions.push({
     dispose() {
