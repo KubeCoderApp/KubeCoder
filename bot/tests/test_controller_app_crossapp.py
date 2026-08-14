@@ -159,8 +159,23 @@ def test_start_environment_round_trip(tmp_path: Path) -> None:
     # A stopped env → 202 starting, the pod recreated inline.
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    env = _drive(built, lambda c: c.start_environment(ENV_ID))
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.start_environment(ENV_ID), statuses=codes)
     assert env.status == EnvStatus.starting
+    assert codes == [202]
+
+
+def test_start_environment_running_pod_round_trip(tmp_path: Path) -> None:
+    # Start's already-there half: a ready pod cached → running, so the service returns the env
+    # unchanged and the route answers 200. Stop and kill reach their 200 arm through the
+    # *absence* of a pod; start's needs one present and ready.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    _live_pod(built)
+    codes: list[int] = []
+    env = _drive(built, lambda c: c.start_environment(ENV_ID), statuses=codes)
+    assert env.status == EnvStatus.running
+    assert codes == [200]
 
 
 def test_reset_environment_round_trip(tmp_path: Path) -> None:
@@ -176,6 +191,10 @@ def test_rename_environment_round_trip(tmp_path: Path) -> None:
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
     env = _drive(built, lambda c: c.rename_environment(ENV_ID, "My Env"))
     assert env.name == "My Env"
+    # Rename re-projects through derive_status on every call and the bot renders the returned
+    # status as the card's header word (render.py), so status is part of this round trip: op=create
+    # with no pod derives provisioning, not the running FakeController.rename_environment cans.
+    assert env.status == EnvStatus.provisioning
 
 
 def test_delete_environment_round_trip(tmp_path: Path) -> None:
