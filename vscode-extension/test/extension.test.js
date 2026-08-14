@@ -952,6 +952,40 @@ test('a project verb with no resolvable primary repository reports and runs noth
   });
 });
 
+// The palette handler wraps no catch around the repo-dir guard, so a repo path that cannot
+// be stat-ed at all (here a symlink loop) has to come back as the repo-dir report rather
+// than a rejected command — VS Code answers that with its own generic failed toast.
+test('a project verb reports an unreadable primary repository rather than failing the command', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-ext-'));
+  try {
+    const repo = path.join(root, 'KubeCoderTestRepo');
+    fs.symlinkSync(repo, repo);
+    const envJson = path.join(root, 'env.json');
+    fs.writeFileSync(envJson, JSON.stringify({ repoDirs: ['KubeCoderTestRepo'] }));
+
+    await withHarness(
+      { env: { KUBECODER_ENV_JSON: envJson, KUBECODER_WORK_ROOT: root } },
+      async (harness) => {
+        await harness.activate();
+        await harness.settle();
+
+        await harness.host.runCommand('kubecoder.projectBuild');
+
+        assert.strictEqual(harness.host.errorMessages.length, 1);
+        assert.match(
+          harness.host.errorMessages[0].message,
+          /^KubeCoder: cannot locate this environment's primary repository — /
+        );
+        assert.match(harness.host.errorMessages[0].message, /could not be read/);
+        assert.deepStrictEqual(harness.host.executedTasks, []);
+        assert.strictEqual(harness.host.liveTerminals.length, 0);
+      }
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a project verb runs as the ruled task in the resolved primary repository', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-ext-'));
   try {

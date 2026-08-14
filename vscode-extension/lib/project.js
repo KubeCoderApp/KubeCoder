@@ -77,8 +77,17 @@ function resolveRepoDir(workRoot, entry) {
 // a regular FILE at `/work/<Repo>` passes an existence check and is not a repository. Asked
 // again at write time rather than inherited from the plan, because the answer can change
 // while the operator reads the offer.
+//
+// `throwIfNoEntry: false` suppresses ENOENT alone: a symlink loop (ELOOP) or an unsearchable
+// parent (EACCES) still throws, and that is a third answer to the same question — not a
+// reason for the palette handler to surface VS Code's generic command-failed toast.
 function repoDirProblem(dir) {
-  const stat = fs.statSync(dir, { throwIfNoEntry: false });
+  let stat;
+  try {
+    stat = fs.statSync(dir, { throwIfNoEntry: false });
+  } catch (err) {
+    return dir + ' could not be read (' + causeOf(err) + ')';
+  }
   if (stat === undefined) {
     return dir + ' does not exist';
   }

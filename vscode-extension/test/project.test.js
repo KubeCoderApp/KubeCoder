@@ -95,6 +95,22 @@ test('reports a regular file at the primary repo path rather than resolving to i
   assert.match(read.reason, /is not a directory/);
 });
 
+// The third answer to the same question: a path `statSync` cannot resolve at all. A symlink
+// loop raises ELOOP, an unsearchable parent EACCES, and `throwIfNoEntry: false` suppresses
+// neither — so without a catch the palette handler surfaces VS Code's generic
+// command-failed toast instead of the repo-dir report the guard exists to produce.
+test('reports a primary repo path that cannot be stat-ed rather than throwing', () => {
+  const workRoot = tempDir();
+  const repo = path.join(workRoot, 'KubeCoder');
+  fs.symlinkSync(repo, repo);
+
+  const read = resolvePrimaryRepoDir(envPointingAt({ repoDirs: ['KubeCoder'] }), workRoot);
+  assert.strictEqual(read.outcome, 'unresolved');
+  assert.match(read.reason, /"KubeCoder"/);
+  assert.match(read.reason, /could not be read/);
+  assert.match(read.reason, /ELOOP/);
+});
+
 // C1: repoDirs is absent from the minimal legal env.json. No fallback directory is
 // invented — there is no directory these commands could honestly run in.
 test('reports an unresolved primary repo rather than inventing one', () => {
@@ -248,6 +264,21 @@ test('reports a repo path that is a regular file instead of writing into it', as
   assert.strictEqual(written.outcome, 'failed');
   assert.match(written.reason, /is not a directory/);
   assert.strictEqual(fs.readFileSync(repo, 'utf8'), 'not a repository');
+});
+
+// The same unreadable path on the write arm, and the boundary the outcomes keep: it is a
+// `failed` to report, never the `exists` that stands for the wx write's EEXIST alone.
+test('reports a repo path it cannot stat instead of writing into it', () => {
+  const workRoot = tempDir();
+  const repo = path.join(workRoot, 'KubeCoder');
+  fs.symlinkSync(repo, repo);
+
+  const written = writeExampleManifest(repo);
+  assert.strictEqual(written.outcome, 'failed');
+  assert.strictEqual(written.path, path.join(repo, '.kubecoder', 'project.yaml'));
+  assert.match(written.reason, /could not be read/);
+  assert.match(writeFailureMessage(written), /could not create/);
+  assert.deepStrictEqual(fs.readdirSync(workRoot), ['KubeCoder']);
 });
 
 test('reports a failed create by its cause rather than throwing', () => {
