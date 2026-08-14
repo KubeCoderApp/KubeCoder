@@ -368,6 +368,19 @@ func TestAttachHelpStatesTheTerminalItNeeds(t *testing.T) {
 	}
 }
 
+// The Long is the whole body of the generated CLI reference page, and
+// manual/docs/using/shell-completion.md links to that page while advertising attach's wait — a Long
+// that states only refused-vs-created leaves the two pages contradicting each other.
+func TestAttachHelpStatesTheWaitItPerforms(t *testing.T) {
+	code, stdout, _ := runCLI(t, []string{"session", "attach", "--help"})
+	if code != 0 {
+		t.Fatalf("session attach --help exit = %d, want 0", code)
+	}
+	if !strings.Contains(stdout, "ten seconds") {
+		t.Errorf("session attach --help does not state the wait attach performs; got:\n%s", stdout)
+	}
+}
+
 // TS-02-08: `session bogus` trips the session parent's Args: cobra.NoArgs → usage error to stderr,
 // exit 2 (consistent with `kc bogus`); the smart default must NOT run for a stray token.
 func TestSessionBogusExitsTwo(t *testing.T) {

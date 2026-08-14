@@ -355,9 +355,11 @@ func newSessionCmd() *cobra.Command {
 		&cobra.Command{
 			Use:   "attach <name>",
 			Short: "Non-interactively attach to a named live session (never creates one); requires a terminal",
-			Long: "attach attaches this process to the one live session called <name> and never creates: a " +
-				"name no live interactive session carries is refused, not started. It requires a terminal — " +
-				"without one it refuses before attaching anything and the session is left untouched.",
+			Long: "attach attaches this process to the one live session called <name> and never creates: it " +
+				"waits up to ten seconds for a session that is coming back and attaches the moment it " +
+				"appears, and a name no live interactive session carries by then is refused, not started. " +
+				"It requires a terminal — without one it refuses before attaching anything and the session " +
+				"is left untouched.",
 			// No Args validator: Attach owns the positional-count check (exit 2 with its own message),
 			// so its codes/messages stay unchanged across the migration — and, because RunE still returns
 			// nil, cobra appends no usage block to it. A bad FLAG is still cobra's own usage error.
