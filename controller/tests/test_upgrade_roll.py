@@ -12,7 +12,8 @@ CACHE CAVEAT: no watch events fire in these tests, so the ``LiveCache`` keeps th
 snapshot of a rolled env's pod. Status assertions are therefore made where they are unambiguous (a
 recorded error wins over the pod, so an ``error`` verdict is exact); "the roll completed" is
 asserted on the **cluster** (the recreated pod and its stamp) rather than on a cache-derived
-``running``."""
+``running``. A test whose later envs must see a torn-down env's admission slot released opts into
+:func:`_watch_delivers_deletes`, which mirrors the delete into the cache."""
 
 from __future__ import annotations
 
@@ -85,6 +86,24 @@ def _seed_running(
     obj = seed_pod(core, env_id, deployment_id=deployment_id, **kwargs)
     cache.set_pod(env_id, live_pod_from_obj(obj))
     return obj
+
+
+def _watch_delivers_deletes(core: FakeCoreV1, cache: Any) -> None:
+    """Mirror the fake cluster's pod deletes into the ``LiveCache``, as the watch's ``DELETED``
+    does in a real cluster — the pod name IS the env-id (``naming.pod_name``).
+
+    Needed by any test whose LATER envs must see the slot a torn-down env released: admission counts
+    an env that holds a pod object whatever its status (slice 144), so a cache still holding the pod
+    the pass just deleted would refuse every env behind the first failure. Only a delete that landed
+    is mirrored — a wedged one raises out of the wrapped call first."""
+    delete = core.delete_namespaced_pod
+
+    def deleting(name: str, namespace: str, **kwargs: Any) -> Any:
+        result = delete(name, namespace, **kwargs)
+        cache.set_pod(name, None)
+        return result
+
+    core.delete_namespaced_pod = deleting
 
 
 def _pod_deletes(core: FakeCoreV1) -> list[str]:
@@ -575,6 +594,7 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    _watch_delivers_deletes(core, context.cache)  # env-a's slot frees when its pod goes
 
     context.upgrade_roll.roll()
 
@@ -587,9 +607,46 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert "KubeCoder was deployed" in meta.latest_error.detail
     assert _types(emitter).count(EventType.error) == 1
     assert _cluster_pod(core, "env-a") is None  # down…
-    # …and the remaining env still rolled (its slot was freed by env-a's failure).
+    # …and the remaining env still rolled: env-a's failure left it pod-less AND `error`, so it holds
+    # its slot under neither term of the admission union (slice 144).
     assert _stamp(core, "env-b") == SAMPLE_DEPLOYMENT_ID
     assert metadata_store.read("env-b").issues == []
+
+
+def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 144/R2's accepted exposure, named in the plan and pinned here: an env the roll never
+    # touches can now refuse the start of one it does. `env-corpse` is `error` with a Failed pod —
+    # gate 1 skips it (not running) and its status counts zero, so before the union rule the node
+    # read as having a free slot and this roll went through. Its corpse is still scheduled and still
+    # holding node memory, so it now costs a slot and the rolled env's start is refused. That is
+    # D140's posture working as ruled, not a regression: the refusal lands on the existing
+    # first-class path — `error` under a bring-up op, in the roll's own words, with the loud event —
+    # never a silent `stopped`. No bypass lets the roll bank on a slot the node does not have.
+    capped = _capped_config(1)  # one slot, and the corpse is sitting in it
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context = make_context(capped, settings, metadata_store, core_v1=core, emitter=emitter)
+    write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-corpse", phase="Failed", ready=False, deployment_id=OLD)
+    write_env(metadata_store, "env-live", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-live", deployment_id=OLD)
+    _watch_delivers_deletes(core, context.cache)
+    assert context.store.get("env-corpse").status is EnvStatus.error
+    assert not context.store.get("env-corpse").status.counts_against_admission
+
+    context.upgrade_roll.roll()
+
+    refused = context.store.get("env-live")
+    assert refused.status is EnvStatus.error
+    meta = metadata_store.read("env-live")
+    assert meta.op is EnvOp.start  # the bring-up op — or the recorded error would be invisible
+    assert "limit" in meta.latest_error.detail  # the admission refusal is what it names…
+    assert "KubeCoder was deployed" in meta.latest_error.detail  # …in the roll's prose
+    assert _types(emitter).count(EventType.error) == 1  # the operator hears about it
+    assert _cluster_pod(core, "env-live") is None  # down, and loud about it
+    assert _cluster_pod(core, "env-corpse") is not None  # the corpse is untouched — gate 1 skipped
 
 
 def test_a_start_refused_by_an_internal_fault_leaves_its_traceback_in_the_log(
@@ -637,6 +694,7 @@ def test_no_env_is_left_running_a_stale_pod(
     for env_id in envs:
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    _watch_delivers_deletes(core, context.cache)  # so env-third meets the slot env-good released
 
     context.upgrade_roll.roll()
 
@@ -672,6 +730,7 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     for env_id in ("env-a", "env-b", "env-c"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    _watch_delivers_deletes(core, context.cache)  # the DELETED for each pod the roll takes
     writable = metadata_store.append_issue
 
     def unwritable(env_id: str, error: EnvIssue) -> Any:
@@ -688,11 +747,10 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     assert metadata_store.read("env-a").issues == []  # …and nothing could be recorded on it
     # What that ACTUALLY leaves behind — the claim the docstring makes, asserted rather than
     # asserted-about. `set_op` landed and `append_issue` did not (the lock serialises the pair, it
-    # not make it atomic), so the env sits at op=start with no error. The watch now delivers the
-    # DELETED for the pod the roll removed; the env derives `starting` — NOT `stopped`, and not
-    # `error` — and keeps counting against admission until the recovery pass flags it past GRACE.
+    # not make it atomic), so the env sits at op=start with no error. Its pod is gone and the watch
+    # has said so, and the env derives `starting` — NOT `stopped`, and not `error` — and keeps
+    # counting against admission until the recovery pass flags it past GRACE.
     assert metadata_store.read("env-a").op is EnvOp.start
-    context.cache.set_pod("env-a", None)
     assert context.store.get("env-a").status is EnvStatus.starting
     loud = [
         r

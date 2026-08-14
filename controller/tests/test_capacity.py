@@ -13,6 +13,7 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.quantity import parse_quantity
+from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
     SAMPLE_MANIFEST,
@@ -32,7 +33,7 @@ def _service(config, settings, metadata_store, *, running: int) -> CapacityServi
     for i in range(running):
         write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
         cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    # a stopped env never counts against the gate
+    # a stopped env with no pod never counts against the gate
     write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     # default node srvk8s4 + placement labels
     k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeMetricsV1())
@@ -110,6 +111,85 @@ def test_admission_refuses_an_uncapped_node_even_when_excluding_own_slot(
     with pytest.raises(ProblemException) as exc:
         service.check_admission(exclude_env_id="e-run0")
     assert exc.value.problem.status == 409
+
+
+def _gate_service(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[CapacityService, EnvironmentStore, LiveCache]:
+    """The gate over an empty fixture, with the cache and the projection the test seeds through —
+    the union rule is read off ``Environment.pod``, so a test has to be able to give an env a pod
+    the status does not imply."""
+    cache = LiveCache()
+    store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeMetricsV1())
+    return CapacityService(config, settings, store, k8s), store, cache
+
+
+@pytest.mark.parametrize(
+    ("op", "phase", "ready", "deleting", "expected_status"),
+    [
+        (EnvOp.create, "Failed", False, False, "error"),  # #410's own case: an evicted corpse
+        (EnvOp.stop, "Running", True, False, "stopping"),  # a pod still being torn down
+        (EnvOp.stop, "Running", True, True, "stopping"),  # …and one already Terminating
+    ],
+)
+def test_an_env_holding_a_pod_keeps_its_slot_whatever_its_status(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    op: EnvOp,
+    phase: str,
+    ready: bool,
+    deleting: bool,
+    expected_status: str,
+) -> None:
+    # R2/#410: a pod's lifecycle is independent of the derived status, so an env whose status counts
+    # zero can still be holding memory on the taint-dedicated node. Admitting against the slot it
+    # released would overcommit the node the cap exists to protect, so the gate counts any env with
+    # a pod object — Running, Pending, Terminating or a Failed corpse alike (D140's fail-closed
+    # posture).
+    service, store, cache = _gate_service(config, settings, metadata_store)
+    write_env(metadata_store, "e-run", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    cache.set_pod("e-run", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    write_env(metadata_store, "e-idle", "pvginkel/B", op=op, manifest=SAMPLE_MANIFEST)
+    cache.set_pod(
+        "e-idle",
+        LivePod(phase=phase, ready=ready, deleting=deleting, node_name="srvk8s4"),
+    )
+    idle = store.get("e-idle")
+    assert idle.status.value == expected_status
+    assert not idle.status.counts_against_admission  # the status releases the slot…
+
+    with pytest.raises(ProblemException) as exc:  # …and the pod holds it anyway (cap is 2)
+        service.check_admission()
+    extra = exc.value.problem.model_dump(by_alias=True)
+    assert extra["runningEnvironments"] == 2
+
+
+def test_a_pod_less_env_whose_status_counts_still_holds_its_slot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The union's other term, and why the pod is not the whole predicate: two concurrent
+    # `POST /environments` must still serialise. Neither has a pod yet, so a pod-only gate would
+    # admit both against the same free slot — fail-open in the opposite direction from #410.
+    service, _store, _cache = _gate_service(config, settings, metadata_store)
+    for env_id in ("e-new1", "e-new2"):  # provisioning, no pod on either
+        write_env(metadata_store, env_id, "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    with pytest.raises(ProblemException) as exc:  # cap is 2
+        service.check_admission()
+    assert exc.value.problem.model_dump(by_alias=True)["runningEnvironments"] == 2
+
+
+def test_a_pod_on_another_node_does_not_count_against_the_target_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Node attribution is unchanged by the union: an env with a pod is attributed by that pod's
+    # nodeName, so a slot-holding pod parked on another node is not this node's problem.
+    service, _store, cache = _gate_service(config, settings, metadata_store)
+    for env_id in ("e-elsewhere1", "e-elsewhere2"):
+        write_env(metadata_store, env_id, "pvginkel/A", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+        cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s9"))
+    service.check_admission()  # nothing on srvk8s4 → admitted
 
 
 def test_target_node_unmatched_raises(
@@ -280,7 +360,7 @@ def test_an_env_without_a_pod_falls_back_to_the_profile_limit(
         (EnvOp.stop, "Running", True, "stopping"),
     ],
 )
-def test_a_non_counting_env_with_a_live_pod_stays_out_of_the_header_total(
+def test_a_non_counting_env_with_a_live_pod_counts_toward_the_header_total(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
@@ -289,11 +369,11 @@ def test_a_non_counting_env_with_a_live_pod_stays_out_of_the_header_total(
     ready: bool,
     expected_status: str,
 ) -> None:
-    # R5, the other half of the fallback above: a non-counting env can still HOLD a pod — a failed
-    # env's corpse is still scheduled, and a stopping env's pod is still being torn down — so it is
-    # the header total's `counts_against_admission` guard, not the absence of a pod, that keeps
-    # those limits out of `committedMemory`. The row itself is per-env and unfiltered: it reports
-    # the pod the env has, whatever its status.
+    # R2/#410, the other half of the fallback above: a non-counting env can still HOLD a pod — a
+    # failed env's corpse is still scheduled, and a stopping env's pod is still being torn down —
+    # and that pod holds real memory on the node whatever the status says. One predicate
+    # (`_occupies_a_slot`) gates the header total and the admission slot alike, which is what closes
+    # the mismatch #410 names: accounting keyed off status, memory keyed off pods.
     service, core, cache = _capacity_service(config, settings, metadata_store)
     _env_with_pod(metadata_store, cache, core, "e-run", containers=[_container("dev", "8Gi")])
     _env_with_pod(
@@ -308,10 +388,10 @@ def test_a_non_counting_env_with_a_live_pod_stays_out_of_the_header_total(
         ready=ready,
     )
     view = service.capacity()
-    assert view.committed_memory == "8Gi"  # only e-run's pod counts
+    assert view.committed_memory == "17Gi"  # e-run's 8Gi + e-idle's pod, which is still scheduled
     rows = {row.env_id: row for row in view.environments}
     assert rows["e-idle"].status.value == expected_status
-    assert not rows["e-idle"].status.counts_against_admission
+    assert not rows["e-idle"].status.counts_against_admission  # …and it contributes anyway
     assert rows["e-idle"].committed_memory == "9Gi"  # its own pod, summed and unfiltered
 
 
@@ -408,8 +488,8 @@ def test_admission_survives_a_corrupt_record(
 ) -> None:
     # Admission counts through the same `store.list()` the baseline walks, so one poison record on
     # the share used to take the gate — and with it every create/start — down with it. The repaired
-    # env carries no special admission weight: `error` is not in counts_against_admission, so it
-    # releases its slot exactly as any other error env does (D013 unchanged).
+    # env carries no special admission weight: it is `error` AND pod-less, so it holds no slot under
+    # either term of the union — a repaired record that still had a pod would.
     service = _service(config, settings, metadata_store, running=1)  # cap is 2
     write_corrupt_env(metadata_store, "e-poison")
 

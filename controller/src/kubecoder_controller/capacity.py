@@ -6,8 +6,7 @@ and this count is the only capacity governor — a deliberate overcommit. The ca
 controller config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the controller resolves
 which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
 satisfy the configured env placement). On create/start the gate blocks when the target node already
-runs ``maxEnvironments`` (counting ``provisioning|starting|running`` —
-``EnvStatus.counts_against_admission``), returning ``409 admission-blocked``.
+runs ``maxEnvironments`` (counted by :func:`_occupies_a_slot`), returning ``409 admission-blocked``.
 
 The gate **fails closed** (D140): a target node carrying no ``maxEnvironments`` entry at all — a
 node-key typo, a node rename, a second labelled node — is refused with that same
@@ -28,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kubecoder_contracts import CapacityEnvironment, CapacityView, ProblemType
+from kubecoder_contracts import CapacityEnvironment, CapacityView, Environment, ProblemType
 
 from .config import ControllerConfig, Settings
 from .errors import ProblemException
@@ -37,6 +36,20 @@ from .live import _get
 from .naming import pod_name
 from .quantity import format_quantity, parse_quantity
 from .store import EnvironmentStore
+
+
+def _occupies_a_slot(env: Environment) -> bool:
+    """Whether ``env`` costs an admission slot — its status counts (D066) **or** it holds a pod
+    object, whatever that pod's phase.
+
+    The union is fail-closed (D140): a pod is what holds memory on the taint-dedicated node, and its
+    lifecycle is independent of the derived status, so an ``error``/``stopping``/``deleting`` env
+    whose pod is still scheduled — Running, Pending, Terminating or a Failed corpse — keeps its slot
+    until that pod is gone. The status term is what keeps a pod-less ``provisioning`` env counted
+    against its target node, so two concurrent creates still serialise. ``Environment.pod`` is
+    non-null exactly when the live cache holds a pod object (``store.py``).
+    """
+    return env.status.counts_against_admission or env.pod is not None
 
 
 def _pod_committed_bytes(pod: Any) -> int:
@@ -96,12 +109,12 @@ class CapacityService:
         return names[0]
 
     def _running_count_on(self, node_name: str, *, exclude_env_id: str | None = None) -> int:
-        """How many admission-counting envs are on ``node_name``. A running/started env is
-        attributed by its pod's nodeName; one still provisioning (no pod yet) is attributed
+        """How many slot-occupying envs (:func:`_occupies_a_slot`) are on ``node_name``. An env with
+        a pod is attributed by that pod's nodeName; one without (still provisioning) is attributed
         to the placement target node it is heading for."""
         count = 0
         for env in self._store.list():
-            if env.env_id == exclude_env_id or not env.status.counts_against_admission:
+            if env.env_id == exclude_env_id or not _occupies_a_slot(env):
                 continue
             effective = env.pod.node_name if env.pod and env.pod.node_name else node_name
             if effective == node_name:
@@ -190,7 +203,7 @@ class CapacityService:
                 committed_bytes = _pod_committed_bytes(pod)
                 committed = format_quantity(committed_bytes)
                 used = (pod_used or {}).get(pod_name(env.env_id))
-                if env.status.counts_against_admission:
+                if _occupies_a_slot(env):
                     committed_total += committed_bytes
             environments.append(
                 CapacityEnvironment(
