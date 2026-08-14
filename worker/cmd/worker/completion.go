@@ -105,8 +105,9 @@ func attachPollLabel(v contracts.SessionView) string {
 	return "stopped - attach waits up to 10s for it to come back"
 }
 
-// cexecContainerCompletion offers `kc cexec`'s container positional: the keys of the
-// controller-projected tool-activation map, which are the tool sidecars this pod actually runs. The
+// cexecContainerCompletion offers `kc cexec`'s container positional: the controller-projected
+// tool-activation map's entries that carry an exec socket, which are the tool sidecars this pod
+// actually runs — a name cexec will not run is a name it offers nowhere. The
 // list is a HINT, never a contract — a service sidecar has no entry in that map and is therefore not
 // offered, yet typing its name in full still reaches exactly the same resolveActivation it always
 // did. Nothing about what cexec ACCEPTS is derived from this function.
