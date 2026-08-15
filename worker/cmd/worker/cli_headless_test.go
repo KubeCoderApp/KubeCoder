@@ -130,10 +130,19 @@ func TestCreateHeadlessEnvThreads(t *testing.T) {
 	}
 }
 
+// envTokenError's two refusal reasons, verbatim. Each -e test asserts its own rule's reason and the
+// absence of the other, so a build that swaps them — a reserved NAME refused as malformed, or the
+// reverse — fails here instead of passing on the echoed token alone.
+const (
+	malformedEnvReason = "want NAME=VALUE with a non-empty NAME"
+	reservedEnvReason  = "NAME must not begin with KUBECODER_ (reserved for the environment's own variables)"
+)
+
 // TestCreateHeadlessMalformedEnvExitsTwo: a token with no `=` or an empty NAME is a usage error → exit
-// 2 raised in the CLI layer, and the create seam is NEVER invoked (rejected before any request). It is
-// the COMMAND's own message: RunE exits through the seam and returns nil, so cobra appends no usage
-// block to it (slice 081 — this must stay true now that SilenceUsage is gone).
+// 2 raised in the CLI layer carrying the malformed reason (not the reserved-NAME one), and the create
+// seam is NEVER invoked (rejected before any request). It is the COMMAND's own message: RunE exits
+// through the seam and returns nil, so cobra appends no usage block to it (slice 081 — this must stay
+// true now that SilenceUsage is gone).
 func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 	orig := createHeadlessSession
 	t.Cleanup(func() { createHeadlessSession = orig })
@@ -145,8 +154,11 @@ func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 		if code != 2 {
 			t.Errorf("-e %q exit = %d, want 2 (usage error)", bad, code)
 		}
-		if !strings.Contains(stderr, "invalid --env") {
-			t.Errorf("-e %q stderr = %q, want an 'invalid --env' usage line", bad, stderr)
+		if !strings.Contains(stderr, "invalid --env") || !strings.Contains(stderr, malformedEnvReason) {
+			t.Errorf("-e %q stderr = %q, want an 'invalid --env' usage line reading %q", bad, stderr, malformedEnvReason)
+		}
+		if strings.Contains(stderr, reservedEnvReason) {
+			t.Errorf("-e %q stderr = %q, but a malformed token must not be refused as a reserved NAME", bad, stderr)
 		}
 		if strings.Contains(stdout, "Usage:") {
 			t.Errorf("-e %q gained a usage block — the command reports itself and returns nil; got:\n%s", bad, stdout)
@@ -158,9 +170,10 @@ func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 }
 
 // TestCreateHeadlessReservedEnvExitsTwo: a -e/--env NAME beginning with KUBECODER_ is a usage error →
-// exit 2 raised in the CLI layer naming the offending token, with the create seam NEVER invoked (no
-// request, no network). The whole prefix is refused, not just KUBECODER_SESSION_NAME; a NAME that
-// merely contains or extends the word still passes through to the request.
+// exit 2 raised in the CLI layer naming the offending token and the reserved-NAME reason (not the
+// malformed one), with the create seam NEVER invoked (no request, no network). The whole prefix is
+// refused, not just KUBECODER_SESSION_NAME; a NAME that merely contains or extends the word still
+// passes through to the request.
 func TestCreateHeadlessReservedEnvExitsTwo(t *testing.T) {
 	orig := createHeadlessSession
 	t.Cleanup(func() { createHeadlessSession = orig })
@@ -184,8 +197,11 @@ func TestCreateHeadlessReservedEnvExitsTwo(t *testing.T) {
 		if code != 2 {
 			t.Errorf("-e %q exit = %d, want 2 (usage error)", bad, code)
 		}
-		if !strings.Contains(stderr, bad) || !strings.Contains(stderr, "KUBECODER_") {
-			t.Errorf("-e %q stderr = %q, want the offending token and the refused prefix", bad, stderr)
+		if !strings.Contains(stderr, bad) || !strings.Contains(stderr, reservedEnvReason) {
+			t.Errorf("-e %q stderr = %q, want the offending token and the reason %q", bad, stderr, reservedEnvReason)
+		}
+		if strings.Contains(stderr, malformedEnvReason) {
+			t.Errorf("-e %q stderr = %q, but a well-formed reserved NAME must not be refused as malformed", bad, stderr)
 		}
 		if strings.Contains(stdout, "Usage:") {
 			t.Errorf("-e %q gained a usage block — the command reports itself and returns nil; got:\n%s", bad, stdout)
