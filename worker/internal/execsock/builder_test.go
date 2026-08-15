@@ -199,8 +199,8 @@ func TestBuildResetsTheRootBeforeItSweeps(t *testing.T) {
 	}
 }
 
-// A reset that fails leaves the root as it found it, which is a root most builds still build on: the
-// failure goes to the daemon's log and the build it precedes runs anyway.
+// A failed reset says nothing about how far it got, and a root with residue in it is a root most
+// builds still build on: the failure goes to the daemon's log and the build it precedes runs anyway.
 func TestBuildRunsAfterAResetThatFailed(t *testing.T) {
 	t.Setenv("RESET_EXIT", "9")
 	root := newFakeKaniko(t)

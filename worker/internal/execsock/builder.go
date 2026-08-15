@@ -120,8 +120,9 @@ func (b *Builder) prepare(req *Request) *failure {
 		return fail
 	}
 	if err := b.reset(); err != nil {
-		// A reset that fails leaves the root as it found it, and a root with residue in it is a root
-		// most builds still build on: the failure is the daemon's to report, not the build's to pay.
+		// What a failed reset left behind is not knowable from here — an executor that exits non-zero
+		// says nothing about how far --cleanup got — but a root with residue in it is a root most
+		// builds still build on: the failure is the daemon's to report, not the build's to pay.
 		slog.Warn("resetting the container root failed; running the build anyway", "error", err)
 	}
 	if err := b.sweep(); err != nil {
