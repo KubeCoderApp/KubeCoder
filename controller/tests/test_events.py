@@ -23,7 +23,7 @@ from kubecoder_contracts import (
     TunnelState,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.events import EventEmitter, EventReconciler
+from kubecoder_controller.events import EventEmitter, EventReconciler, _detail_for
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 
@@ -956,6 +956,27 @@ def test_cleanup_pending_change_alone_emits_one_updated(
 
     rec.reconcile("t-5")  # unchanged dead weight → quiet
     assert emitter.events[baseline:] == new
+
+
+def test_cleanup_pending_is_a_tracked_member_in_its_own_right(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # What the test above cannot pin. `cleanup_pending` and the dead-weight warning are co-derived
+    # from ONE detection (store.py, deliberately — the flag and the prose can never disagree), so
+    # every reconcile that moves the flag moves `issues` with it and the gate above stays green
+    # with `cleanup_pending` dropped from the tracked tuple altogether. Flipping the field ALONE is
+    # only possible on a projected env, and that is what makes the membership a test's claim
+    # rather than a reader's.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "t-5b", "netide/Repo", manifest=_manifest_sharing_thing())
+    cache.set_pod("t-5b", _ready_pod())
+    rec.reconcile("t-5b")
+
+    env = emitter.events[-1].data
+    assert env.cleanup_pending is False
+    flipped = env.model_copy(update={"cleanup_pending": True})
+    assert flipped.issues == env.issues  # the co-derived member did NOT move with it
+    assert _detail_for(flipped) != _detail_for(env)
 
 
 def test_entering_recovery_mode_emits_one_updated_carrying_the_mode(
