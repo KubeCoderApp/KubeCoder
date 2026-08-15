@@ -83,9 +83,7 @@ string (`cexec c 'cd web && npm run build'`) is one argv word and fails loudly w
 found*, instead of silently becoming a different valid command.
 
 This retires the original ssh-style flattening (space-join and remote re-parse), whose failure
-mode was silent re-interpretation — `sh -c 'exit 7'` collapsed to `sh -c exit 7`, exit 0. The
-field report that motivated the change is preserved in slice 126
-(`../KubeCoderSpecs/slices/completed/126_cexec_argv_exact/`).
+mode was silent re-interpretation — `sh -c 'exit 7'` collapsed to `sh -c exit 7`, exit 0.
 
 The body carries the command and **nothing else**. The working directory and the mirrored environment
 are request fields the daemon applies before the shell starts, so neither is ever rendered into shell

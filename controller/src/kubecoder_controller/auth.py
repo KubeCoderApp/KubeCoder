@@ -6,10 +6,11 @@ Surface ① resolves a presented bearer to a **principal** and authorizes per ro
   ESO-materialised ``KUBECODER_API_TOKEN`` the bot presents). Constant-time compared; a controller
   with **no** token configured rejects everything (no "open when unset" fallback). Unrestricted: it
   authorizes every route exactly as the old single-token check did.
-- **Env-scoped principal** — a per-env **self-action token** ``"<env-id>.<secret>"`` minted at
-  bring-up and stored under the ``{env_id}-control`` Secret's ``selfActionToken`` key (distinct from
-  the control token — the per-hop-token invariant). The guard parses the env-id prefix (split once
-  on ``.``), reads **that** env's Secret, and constant-time-compares the **full** presented token
+- **Env-scoped principal** — a per-env **self-action token** ``"<env-id>.<secret>"`` minted on first
+  create, reused across later bring-ups rather than rotated (D128), and stored under the
+  ``{env_id}-control`` Secret's ``selfActionToken`` key (distinct from the control token — the
+  per-hop-token invariant). The guard parses the env-id prefix (split once on ``.``), reads
+  **that** env's Secret, and constant-time-compares the **full** presented token
   against the stored value. The prefix is only a lookup key (the env-id is already in the URL/pod);
   authorization rests on the full-token match.
 
