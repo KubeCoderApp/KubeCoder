@@ -113,6 +113,12 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 - **the tunnel** — the parse and state core is exercised by feeding raw CLI stdout lines to the
   unexported line handler and asserting the resulting state. The process is never spawned; the
   re-entry guard and the poll loop go through an injectable spawner and clock.
+- **the headless turn's `claude`** — the engine drives a fake process through its spawn seam, and
+  that fake **honours the turn context exactly as the real spawn does**: it installs the
+  cancel-kills-the-process watcher before the process is published, so a cancel landing at any point
+  — including while the engine is still inside spawn — kills it and closes its line stream. A fake
+  that dropped the context would prove only that the engine works when the interrupt happens to land
+  late, and the losing interleave is pinned by a test that parks the spawn and interrupts inside it.
 - **the TUI** — the picker is driven through `teatest/v2`, which runs the real Bubble Tea event
   loop headlessly, so even the alternate-screen escape pair the program emits is assertable without
   a terminal.

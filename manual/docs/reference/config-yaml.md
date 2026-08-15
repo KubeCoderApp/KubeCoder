@@ -475,6 +475,11 @@ locally:
 telling you that is what happened; `--timeout <seconds>` waits longer and `--timeout 0` waits
 indefinitely.
 
+**Each build starts on a clean builder.** The image layers and files a build unpacks inside the
+builder are cleared before the next build starts — including those of a build that failed part-way
+through, which is the case that would otherwise leave half an image in the way. So a failed build is
+not a reason to restart the environment: run the next one.
+
 Two things have to be true for the builder to exist: this key, **and** your deployment carrying an
 image builder at all ([`kaniko`](controller-yaml.md#kaniko)). If the deployment has none, the key
 still parses and the command tells you the environment has no image builder. Turning the key on or

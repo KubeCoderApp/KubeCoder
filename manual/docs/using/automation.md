@@ -171,8 +171,11 @@ kc session end "$name"
 **name** — capture it; every later verb takes it. Its flags pick the launch folder (`--cwd`),
 resume an earlier conversation (`--resume <session id>`), select an agent, a model or a
 reasoning-effort level (`--agent`, `--model`, `--reasoning-effort`), and pass environment variables
-through to the spawned Claude (`-e NAME=VALUE`, repeatable — a malformed pair is rejected before
-anything is created).
+through to the spawned Claude (`-e NAME=VALUE`, repeatable). Two kinds of pair are refused, before
+anything is created and with the pair and the reason on stderr: a malformed one, and any NAME
+starting with `KUBECODER_` — the environment's own namespace, which is where the session's identity
+and its credentials live. The test is on the name, so `MY_KUBECODER_VAR=x` is yours to pass and
+`KUBECODER_ANYTHING=x` is not.
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
@@ -217,7 +220,7 @@ A script's branches hang off these, so they are pinned:
 | --- | --- |
 | `0` | success |
 | `1` | a runtime failure — daemon unreachable, a transport error, a prompt-read failure, a persistent response-stream failure, or a `send` whose turn resolved as error/interrupted |
-| `2` | a usage error — a wrong argument count, a bad flag, or a bad flag *value*: a malformed `-e NAME=VALUE`, an `--output` that is neither `human` nor `json` |
+| `2` | a usage error — a wrong argument count, a bad flag, or a bad flag *value*: a `-e NAME=VALUE` that is malformed or names a reserved `KUBECODER_` variable, an `--output` that is neither `human` nor `json` |
 | `3` | (`send` only) the session is **busy** with an in-flight turn — retry later |
 | `4` | the named session cannot serve this operation: unknown (for `send` / `interrupt` / `status`), or interactive where headless is required (`send` / `interrupt`) |
 | `130` | (`send` only) killed by SIGINT/SIGTERM — the interrupt was fired before exiting |

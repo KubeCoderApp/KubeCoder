@@ -32,11 +32,56 @@ timeout at all** — a client that goes away has its build killed by the transpo
 disconnect path, and the client's own lifetime is the only bound a build has. Do not add a
 server-side timer.
 
-## The pre-exec sweep
+## Clearing what the last build left
 
-`/kaniko` is kaniko's own directory and its blanket self-exclusion, so the executor's `--cleanup`
-never deletes anything under it. Three kinds of residue survive there and each one silently corrupts
-the *next* build in the same container:
+Every build runs in the same container as the one before it, and kaniko clears neither kind of
+leftover that produces. What lands under `/kaniko` survives `--cleanup`, because that directory is
+kaniko's blanket self-exclusion; what lands *outside* it survives a build that failed part-way,
+because kaniko reclaims the root on its success path only. So the daemon does both itself, inside the
+build slot, before every exec: **reset the root, then sweep `/kaniko`** — that order, because the
+reset stages its own files under `/kaniko` and the sweep is what takes them out again.
+
+### The root reset (D210)
+
+The daemon runs a throwaway `FROM scratch` build through kaniko's own `--cleanup`, which reclaims the
+container root. That is the residue nothing else reaches: a build that fails after extracting some of
+its layers leaves them lying in `/`, and the next build meets them — which is how a `kube-coder-dev`
+build came to fail on `ln: /usr/local/bin/code: Already exists`.
+
+It runs before **every** build, whatever the build ahead of it did, so there is no last-outcome state
+to get wrong and one code path to reason about. Each one opens with `reclaiming the container root
+before this build` in the daemon's log, which is where to look to see that a build was preceded by
+one.
+
+The reset carries **its own flags**, not the chart-supplied executor flags: `--cleanup` rides that
+list today, but an empty list is legal there, and this guarantee must not rest on chart
+configuration. `FROM scratch` is the smallest build kaniko accepts — a zero-byte Dockerfile is
+refused with `no build stages` — and it reaches no registry: no base image to pull, no step to run,
+nothing pushed. It is also the one build this daemon runs from a `dir://` context rather than from
+stdin, because the stdin it holds belongs to the build that follows. What the reset has to say goes
+to the daemon's log, never to the client's streams, which carry the build the client asked for and
+nothing else.
+
+A reset that itself fails is a **warning, not a refusal** — `resetting the container root failed;
+running the build anyway`, and the build runs. What a failed reset left behind is not knowable from
+there (an executor that exits non-zero says nothing about how far `--cleanup` got), and a root with
+residue in it is a root most builds still build on: the failure is the daemon's to report, not the
+build's to pay.
+
+Pointing `--cleanup` at the root of a running daemon is safe because of three facts that hold
+together, and it stops being safe if any one of them changes:
+
+- kaniko deletes no mount point — it ignore-lists every path it reads out of `/proc/self/mountinfo`;
+- nothing of ours is outside a mount: the daemon binary comes from the `/kubecoderenvtools`
+  ImageVolume and its socket from the `emptyDir` mounted beside it;
+- the daemon's own working directory is one of those mounts, pinned there by the composer — which is
+  also why the request's own working directory is blanked (below).
+
+### The `/kaniko` sweep
+
+`/kaniko` is kaniko's own directory and its blanket self-exclusion, so the executor's `--cleanup` —
+the reset's included — never deletes anything under it. Three kinds of residue survive there and each
+one silently corrupts the *next* build in the same container:
 
 - **The unpacked context.** Tar extraction is additive, so build N+1 unpacks over build N's leftovers
   and a file deleted from the repo between two builds reappears in the new image via `COPY .`.
@@ -52,8 +97,10 @@ So the daemon **sweeps before every exec**, inside the build slot: it lists `/ka
 and deletes every entry that was not in that listing. A container restart always gives a fresh
 writable layer, so the boot listing is exactly what the stock kaniko image shipped — the keep-set
 cannot be got wrong by hand and cannot drift when the upstream image changes, which a hand-written
-name list against a binary we do not control could do both of. `--cleanup` is kept because it bounds
-idle disk, but nothing relies on it.
+name list against a binary we do not control could do both of. The reset's own staged directory — its
+`dir://` context and the Dockerfile in it — sits under that root and was not there at boot, so the
+sweep collects it along with everything else. `--cleanup` in the chart's flag list is kept because it
+bounds idle disk, but nothing relies on it: the reset passes its own.
 
 Nothing of ours lives under `/kaniko` — the daemon runs off the ImageVolume and its socket is in the
 `emptyDir` — which is what lets the sweep be a plain "delete what was not there at boot" with no

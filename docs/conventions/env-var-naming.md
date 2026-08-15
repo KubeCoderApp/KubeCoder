@@ -4,7 +4,7 @@ Every environment variable KubeCoder defines for its own purposes carries one pr
 **`KUBECODER_`** — no underscore between `KUBE` and `CODER` (D106). It is a naming **rule**, not a
 registry: a variable minted tomorrow is KubeCoder-owned the moment it takes the prefix, with no list
 to update. `PLATFORM_ENV_PREFIX` in `packages/kubecoder-contracts/src/kubecoder_contracts/manifest.py`
-is its single definition.
+is its definition for everything that can import contracts.
 
 The rule holds at every level the platform sets a variable: the controller's own process settings
 (`KUBECODER_CONFIG`, `KUBECODER_CATALOG_SECRET`, `KUBECODER_NAMESPACE`, `KUBECODER_NODE_NAME`,
@@ -37,6 +37,14 @@ environment-variable names are: `home` is not `HOME` and is accepted.
 
 A repo manifest's own `secrets` keys are author-chosen names, not platform-owned, and are deliberately
 absent from the set.
+
+The worker enforces the prefix at a third point, on the far side of the wire: `kc session
+create-headless -e NAME=VALUE` refuses a NAME under it, so `kc` cannot be used to hand the spawned
+Claude its own `KUBECODER_SESSION_NAME` or a forged token
+([headless-cli.md](../../worker/docs/sessions/headless-cli.md)). That check is the **prefix alone** —
+the seven exempt names are not consulted, and `-e HOME=…` passes — and it holds the prefix as its own
+Go constant, because the generated `internal/contracts` projection carries the wire models, not the
+authoring rules. It is a `kc`-side guard, not a property of the route the CLI posts to.
 
 Which names land on which container is
 [pod-env.md](../../controller/docs/kubernetes/pod-env.md); the controller's own process settings are

@@ -64,8 +64,8 @@ Code and product conventions:
   pods take it **by reference** (D031); the one secret-catalog declaration, and who declares a key
   deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
-  single `KUBECODER_` prefix (D106); the seven exempt upstream names and why catalog secrets are not
-  among them.
+  single `KUBECODER_` prefix (D106); the seven exempt upstream names, why catalog secrets are not
+  among them, and the three points that refuse a reserved name.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake only
   what we don't control: real tmux, real git, real services, with scripted setup/teardown, and the
   availability rule that follows.

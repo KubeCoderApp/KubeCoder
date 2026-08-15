@@ -44,6 +44,16 @@ session) inherits `settings.json` and with it the hook, but has no session name 
 report; without the guard `set -u` would kill it and Claude would print a `SessionStart:startup hook
 error`.
 
+**A `claude` started by hand *inside* a session reports under that session's name.** The launch
+command `export`s `$KUBECODER_SESSION_NAME` before it `exec`s Claude, so every descendant of that
+session — the shell behind a Bash tool call included — inherits it, and the hook a hand-started
+nested `claude` fires is indistinguishable from the real one's. Its report carries the nested
+conversation's own id and cwd under the outer session's name, and the fold overwrites the row with
+them, so a pod restart resumes the wrong conversation. Start such a `claude` as
+`env -u KUBECODER_SESSION_NAME claude …` and the hook no-ops on the guard above, leaving the registry
+alone. A row already taken over is corrected by the next report under that name — the outer session's
+own hook firing again on a `Clear` relaunch or a resume after a restart.
+
 The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
 exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`

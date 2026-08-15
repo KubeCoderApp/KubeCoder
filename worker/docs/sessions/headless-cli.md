@@ -19,11 +19,21 @@ synchronous path.
   `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it. `--agent`/`--model` are
   load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is here for parity.
   `-e`/`--env` is a **repeatable** `StringArray` (never comma-split — a VALUE may contain `,` or `=`)
-  passing env vars through to the spawned `claude`. It is **unrestricted** (no NAME allow/denylist); a
-  malformed token (no `=`, or an empty NAME) is a **usage error → exit 2** raised in the CLI layer
-  **before any request** — the command's **own** `invalid --env …` message on stderr, with **no** usage
-  block (unlike a wrong positional count or a bad flag, which cobra rejects and prints *with* the usage
-  block; see [../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
+  passing env vars through to the spawned `claude`. Two rules refuse a token, both a **usage error →
+  exit 2** raised in the CLI layer **before any request**: a **malformed** token (no `=`, or an empty
+  NAME), and a NAME under the platform's own **`KUBECODER_`** prefix
+  ([env-var-naming.md](../../../docs/conventions/env-var-naming.md)). The prefix rule is the whole
+  prefix rather than a list of names, so `KUBECODER_SESSION_NAME` — which the worker injects at launch
+  and the `SessionStart` hook keys its report by — is covered along with `KUBECODER_ENV_TOKEN`,
+  `KUBECODER_CONTROL_TOKEN` and `KUBECODER_CONTROLLER_URL`. It tests the NAME, not the token, so
+  `MY_KUBECODER_VAR=…` passes and a bare `KUBECODER_=x` does not. Either refusal prints the command's
+  **own** `invalid --env "<token>": <reason>` line on stderr — the offending token, and the wording of
+  the rule that refused it — with **no** usage block (unlike a wrong positional count or a bad flag,
+  which cobra rejects and prints *with* the usage block; see
+  [../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
+  **The prefix refusal is the CLI's alone.** The worker-side merge applies no NAME filter and the
+  headless-create route decodes `Env` off the request body without one, so the guard binds a caller
+  that shells out to `kc` and not one that posts to the drive route itself.
   The vars persist on the session and are merged onto the worker's own process
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so

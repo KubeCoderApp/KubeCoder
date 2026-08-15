@@ -28,8 +28,10 @@ keep going to stdout.
 
 A handful of exit-2 rejections are raised by the command itself rather than cobra: an unrecognised
 `--output` **value** at any of its five carriers
-([cli-output.md](cli-output.md)), `create-headless`'s malformed `-e/--env` token, `kc project`'s
-unknown `--project` component, and `session attach`'s wrong positional count. A bad flag *value* is
+([cli-output.md](cli-output.md)), `create-headless`'s two `-e/--env` refusals — a malformed token and
+a NAME under the reserved `KUBECODER_` prefix, each with its own reason on the one message line
+([sessions/headless-cli.md](sessions/headless-cli.md)) — `kc project`'s unknown `--project`
+component, and `session attach`'s wrong positional count. A bad flag *value* is
 a rejection exactly as a bad flag *name* is; only who raises it differs. Those print their own
 one-line message and
 **no** usage block, because their `RunE` exits through the seam and returns nil. `session attach`

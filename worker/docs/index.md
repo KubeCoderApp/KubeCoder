@@ -40,8 +40,9 @@ the root [`docs/`](../../docs/index.md).
   request environment layered over the container's, `0666` + mount reachability as the whole
   boundary, and the disconnect-kills-the-process-group rule.
 - [image-builder-daemon.md](image-builder-daemon.md) — `kanikod` (D199): why every request runs the
-  kaniko executor and nothing else, the two flags the daemon appends last, the boot-snapshot sweep
-  that keeps one build from corrupting the next, and what it refuses outright.
+  kaniko executor and nothing else, the two flags the daemon appends last, the pre-build root reset
+  (D210) and boot-snapshot sweep that together keep one build from corrupting the next, and what it
+  refuses outright.
 - [image-builder-client.md](image-builder-client.md) — `kaniko`: the flags it owns and the ones it
   refuses, kaniko's dockerfile resolution applied while the tree still exists,
   queue-wait-then-stream with its pipe and EPIPE rules, the three designed failure messages, and how
@@ -130,7 +131,7 @@ the root [`docs/`](../../docs/index.md).
   against the caller's pwd, and the deliberate `--cwd ""` asymmetry.
 - [sessions/headless-cli.md](sessions/headless-cli.md) — the headless-drive verbs
   (create-headless / send / interrupt / status / end): the synchronous `send` contract, the dedicated
-  streaming client, and the reconnect ceiling.
+  streaming client, the reconnect ceiling, and the two `-e/--env` refusals.
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` the
   extension runs (poll-then-attach, never creates, needs a terminal).
 - [sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md) — detaching the tmux clients
