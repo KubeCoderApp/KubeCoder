@@ -32,12 +32,15 @@ func testConfig() *config.Config {
 type fakeProcess struct {
 	lines     chan string
 	closeOnce sync.Once
+	killed    chan struct{}
+	killOnce  sync.Once
 	mu        sync.Mutex
 	stdin     bool
-	killed    bool
 }
 
-func newFakeProcess() *fakeProcess          { return &fakeProcess{lines: make(chan string, 64)} }
+func newFakeProcess() *fakeProcess {
+	return &fakeProcess{lines: make(chan string, 64), killed: make(chan struct{})}
+}
 func (f *fakeProcess) emit(line string)     { f.lines <- line }
 func (f *fakeProcess) closeLines()          { f.closeOnce.Do(func() { close(f.lines) }) }
 func (f *fakeProcess) Lines() <-chan string { return f.lines }
@@ -50,15 +53,19 @@ func (f *fakeProcess) CloseStdin() error {
 }
 func (f *fakeProcess) Wait() error { return nil }
 func (f *fakeProcess) Kill() {
-	f.mu.Lock()
-	f.killed = true
-	f.mu.Unlock()
+	f.killOnce.Do(func() { close(f.killed) })
 	f.closeLines()
 }
-func (f *fakeProcess) Killed() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.killed
+
+// waitKilled blocks until the process has been killed, failing the test if that never happens: the
+// turn ctx delivers the kill asynchronously, so an immediate read would be a race.
+func (f *fakeProcess) waitKilled(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.killed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the in-flight process was not killed within 2s")
+	}
 }
 
 type spawnCall struct {
@@ -69,25 +76,38 @@ type spawnCall struct {
 }
 
 // fakeSpawner records each spawn and hands out a fresh fakeProcess (fetched by the test via next).
+// A non-nil hold parks fn after the process is published, so a test can drive the interleave where
+// the turn ctx is cancelled before runTurn's s.proc assignment lands.
 type fakeSpawner struct {
 	mu    sync.Mutex
 	calls []spawnCall
 	procs chan *fakeProcess
 	err   error
+	hold  chan struct{}
 }
 
 func newFakeSpawner() *fakeSpawner { return &fakeSpawner{procs: make(chan *fakeProcess, 8)} }
 
-func (s *fakeSpawner) fn(_ context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+func (s *fakeSpawner) fn(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, spawnCall{argv: argv, cwd: cwd, env: env, prompt: prompt})
 	err := s.err
+	hold := s.hold
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
 	p := newFakeProcess()
+	// Mirror osSpawn: the turn ctx owns the kill from the moment the process exists, independent of
+	// whatever the engine does with the returned process (process.go:193-197).
+	go func() {
+		<-ctx.Done()
+		p.Kill()
+	}()
 	s.procs <- p
+	if hold != nil {
+		<-hold
+	}
 	return p, nil
 }
 
@@ -271,9 +291,7 @@ func TestInterruptMarksInterrupted(t *testing.T) {
 	if err := e.Interrupt(snap.Name); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
-	if !p.Killed() {
-		t.Error("interrupt did not kill the in-flight process")
-	}
+	p.waitKilled(t)
 
 	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
 	_, res, _ := collect(t, ch)
@@ -282,6 +300,36 @@ func TestInterruptMarksInterrupted(t *testing.T) {
 	}
 	if res.Turn != 1 {
 		t.Errorf("interrupted turn = %d, want 1", res.Turn)
+	}
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
+		t.Errorf("status after interrupt = %v, want idle", s.Status)
+	}
+}
+
+// TestInterruptBeforeProcAssignmentInterrupts pins the interleave the fake used to lose: the turn ctx
+// is cancelled while runTurn is still inside spawn, so Interrupt finds s.proc nil and the cancelled
+// ctx is the only thing that can end the turn. The spawn hold makes that ordering deterministic
+// rather than the scheduling luck that flaked in CI.
+func TestInterruptBeforeProcAssignmentInterrupts(t *testing.T) {
+	e, sp := newTestEngine(t)
+	sp.hold = make(chan struct{})
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "long task"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t) // published, but runTurn is parked in spawn: s.proc is still nil
+
+	if err := e.Interrupt(snap.Name); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	p.waitKilled(t)
+	close(sp.hold) // the turn is already doomed; let the spawn return
+
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	_, res, _ := collect(t, ch)
+	if res == nil || res.Interrupted == nil || !*res.Interrupted {
+		t.Fatalf("result = %+v, want interrupted=true", res)
 	}
 	s, _ := e.GetSession(context.Background(), snap.Name, nil)
 	if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
