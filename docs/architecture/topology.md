@@ -65,9 +65,10 @@ when the operator asks. Between them they reach `POST /environments/{envId}/rest
 `POST /environments/{envId}/stop`, `POST /environments/{envId}/rename`,
 `GET /environments/{envId}` and `GET /catalog`.
 
-They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, minted per bring-up as
-`"<env-id>.<secret>"` and delivered alongside the controller's base URL — **never** the surface-③
-control token the daemon validates, which is a separate credential travelling the other way.
+They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, shaped `"<env-id>.<secret>"`,
+minted on first create and **reused** across later bring-ups rather than rotated (D128), and
+delivered alongside the controller's base URL — **never** the surface-③ control token the daemon
+validates, which is a separate credential travelling the other way.
 `kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
 resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
 self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read` — and default-denied

@@ -102,7 +102,7 @@ a re-verify-on-upgrade note. The load-bearing facts (all corroborated against th
 - `stale:0` recursion returns `ELOCKED` without looping → the one-shot takeover.
 - atomic write: temp `.tmp.<pid>.<rand>`, `fsync` before close, `mode:384` (0600), rename, write
   through a one-level symlink.
-- Managed-memory dir `/etc/claude-code` (Task 1; see
+- Managed-memory dir `/etc/claude-code` (see
   [claude-md-template.md](claude-md-template.md)).
 
 A Claude upgrade that changes the lock convention silently breaks the interlock; the constant doc notes

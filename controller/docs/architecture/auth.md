@@ -18,9 +18,10 @@ is no "open when unset" fallback, because a config-delivery failure would otherw
 the whole orchestration surface. The operator principal is **unrestricted**: it authorizes every
 guarded route.
 
-**The env-scoped principal.** A per-env **self-action token** `"<env-id>.<secret>"` is minted at
-every bring-up and stored under the `{env_id}-control` Secret's `selfActionToken` key. Resolution
-is: split once on `.` to recover the env-id prefix; **validate that prefix against the env-id
+**The env-scoped principal.** A per-env **self-action token** `"<env-id>.<secret>"` is minted on
+first create, **reused** across later bring-ups rather than rotated (D128), and stored under the
+`{env_id}-control` Secret's `selfActionToken` key. Resolution is: split once on `.` to recover the
+env-id prefix; **validate that prefix against the env-id
 charset `[a-z0-9-]+` before any cluster read**; read *that* env's Secret with one `get_secret` (no
 O(envs) scan); constant-time-compare the **full** presented token against the stored value. The
 prefix is only a non-secret lookup key — the env-id is already in the URL, the pod and the labels —

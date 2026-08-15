@@ -34,9 +34,8 @@ function timeoutOf(options) {
 // itself connected within half a minute of a real disconnect.
 const DEFAULT_INTERVAL_MS = 5000;
 
-// The pids a report may carry. `Terminal.processId` resolves to a number, or to
-// `undefined` for a panel whose process has not started — so anything that is not a
-// positive integer is dropped rather than reported. A snapshot that names nothing is
+// The pids a report may carry. `Terminal.processId` resolves to a number; anything that
+// is not a positive integer is dropped rather than reported. A snapshot that names nothing is
 // still a valid report: claims union in the worker, so an empty set clears nothing and
 // the claims it does not name simply age out.
 function viewerPids(processIds) {

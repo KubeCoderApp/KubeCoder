@@ -49,6 +49,16 @@ in-process against the controller's REST surface, scoped to this environment by 
 The controller validates the configuration **before** it stops anything, so a faulty one is reported
 with its error while the environment keeps running.
 
+**Palette commands.** The environment's own verbs are `kc` subcommands a window attached to the pod
+could otherwise reach only by opening a terminal and typing them; the extension puts them on F1
+instead. **"KubeCoder: Start Claude Session"** starts a Claude session and opens its panel, and six
+entries run the `kc project` verbs in the environment's primary repo as a `vscode.Task` in a terminal
+the operator can read: **"KubeCoder: Setup Project"**, **"KubeCoder: Build Project"**,
+**"KubeCoder: Test Project"**, **"KubeCoder: Lint Project"**,
+**"KubeCoder: List Project Components"** and **"KubeCoder: Project Info"**. Every one runs on an
+explicit invocation, and the only one that writes — a starter `.kubecoder/project.yaml` when the
+manifest is absent — writes on a second, explicit press.
+
 **KubeCoder: Stop Environment** joins the palette with a modal confirmation of its own — the one
 command that ends the pod this window is attached to.
 

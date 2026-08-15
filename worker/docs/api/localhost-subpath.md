@@ -126,8 +126,8 @@ no second registry/tmux implementation.
   cross-kind Drive coordinator returns (interactive `attached` from the daemon-side tmux-attach
   detection; headless status/turn/sessionId/agent/model; the required `title` on both kinds), with
   the same optional wake-on-idle `waitMs`
-  (10 s ceiling) as ③. An unknown name is 404 `not-found`. `kc session status` (Task 04) is its first
-  real in-repo consumer — `localclient.Client` exposed no single-session read before.
+  (10 s ceiling) as ③. An unknown name is 404 `not-found`. `kc session status` is its first real
+  in-repo consumer — `localclient.Client` exposed no single-session read before.
 - `DELETE /local/sessions/{name}` — the **unified end**, kind-aware (headless teardown or
   tmux stop) and idempotent (an unknown name is a 204 no-op), the same Drive coordinator as ③.
 - `POST /local/viewers` — one VS Code window's **snapshot of the tmux client PIDs of the session
