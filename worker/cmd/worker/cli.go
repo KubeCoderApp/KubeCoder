@@ -414,9 +414,10 @@ func newSessionListCmd() *cobra.Command {
 // newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
 // and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
 // into the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable
-// -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token is a
-// usage error (exit 2) raised in the CLI layer BEFORE any request/network. It owns its exit code
-// via the `exit` seam (0 success / 1 failure), like the connect subcommands.
+// -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token or a
+// KUBECODER_-prefixed NAME is a usage error (exit 2) raised in the CLI layer BEFORE any
+// request/network. It owns its exit code via the `exit` seam (0 success / 1 failure), like the
+// connect subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create-headless",
@@ -425,8 +426,8 @@ func newCreateHeadlessCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			envs, _ := cmd.Flags().GetStringArray("env")
 			for _, kv := range envs {
-				if !validEnvToken(kv) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "invalid --env %q: want NAME=VALUE with a non-empty NAME\n", kv)
+				if reason := envTokenError(kv); reason != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "invalid --env %q: %s\n", kv, reason)
 					exit(2)
 					return nil
 				}
@@ -441,17 +442,31 @@ func newCreateHeadlessCmd() *cobra.Command {
 	cmd.Flags().String("model", "", "the model to drive")
 	cmd.Flags().String("reasoning-effort", "", "the reasoning-effort level")
 	// StringArray (NOT StringSlice): a VALUE may legitimately contain `,` or `=`, so the value must
-	// never comma-split. Repeatable and unrestricted (no NAME allowlist/denylist); the worker merges
-	// each token onto the spawned env with the pass-through winning (CLAUDECODE stays stripped).
-	cmd.Flags().StringArrayP("env", "e", nil, "pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins)")
+	// never comma-split. Repeatable; a NAME under the reserved KUBECODER_ prefix is refused here in
+	// the CLI (envTokenError) and every other NAME passes through — the worker merges each token onto
+	// the spawned env with the pass-through winning (CLAUDECODE stays stripped).
+	cmd.Flags().StringArrayP("env", "e", nil, "pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)")
 	return cmd
 }
 
-// validEnvToken reports whether a -e/--env token is a well-formed NAME=VALUE: it must contain an `=`
-// with a non-empty NAME before it. The VALUE may be empty (`NAME=`) and may itself contain `=` or
-// `,`; only a missing `=` or an empty NAME is malformed.
-func validEnvToken(kv string) bool {
-	return strings.IndexByte(kv, '=') > 0
+// reservedEnvPrefix is the environment's own env-var namespace: the worker injects
+// KUBECODER_SESSION_NAME at launch, and the pod carries KUBECODER_ENV_TOKEN, KUBECODER_CONTROL_TOKEN
+// and KUBECODER_CONTROLLER_URL. The whole prefix is refused, not the four names.
+const reservedEnvPrefix = "KUBECODER_"
+
+// envTokenError reports why a -e/--env token is refused, or "" when it passes. Two rules: the token
+// is a well-formed NAME=VALUE — an `=` with a non-empty NAME before it, where the VALUE may be empty
+// (`NAME=`) and may itself contain `=` or `,` — and NAME does not begin with reservedEnvPrefix. The
+// refusal is the CLI's alone: the worker-side merge in headless.buildEnv stays unrestricted.
+func envTokenError(kv string) string {
+	name, _, ok := strings.Cut(kv, "=")
+	if !ok || name == "" {
+		return "want NAME=VALUE with a non-empty NAME"
+	}
+	if strings.HasPrefix(name, reservedEnvPrefix) {
+		return "NAME must not begin with " + reservedEnvPrefix + " (reserved for the environment's own variables)"
+	}
+	return ""
 }
 
 // headlessCreateRequest builds the create request from the flags, setting each field ONLY when the

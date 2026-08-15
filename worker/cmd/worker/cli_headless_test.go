@@ -157,6 +157,59 @@ func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 	}
 }
 
+// TestCreateHeadlessReservedEnvExitsTwo: a -e/--env NAME beginning with KUBECODER_ is a usage error →
+// exit 2 raised in the CLI layer naming the offending token, with the create seam NEVER invoked (no
+// request, no network). The whole prefix is refused, not just KUBECODER_SESSION_NAME; a NAME that
+// merely contains or extends the word still passes through to the request.
+func TestCreateHeadlessReservedEnvExitsTwo(t *testing.T) {
+	orig := createHeadlessSession
+	t.Cleanup(func() { createHeadlessSession = orig })
+	var gotReq contracts.HeadlessCreateRequest
+	calls := 0
+	createHeadlessSession = func(_ sessioncli.DriveDeps, req contracts.HeadlessCreateRequest) int {
+		calls++
+		gotReq = req
+		return 0
+	}
+
+	reserved := []string{
+		"KUBECODER_SESSION_NAME=other",
+		"KUBECODER_ENV_TOKEN=stolen",
+		"KUBECODER_CONTROL_TOKEN=stolen",
+		"KUBECODER_CONTROLLER_URL=http://elsewhere",
+		"KUBECODER_=x",
+	}
+	for _, bad := range reserved {
+		code, stdout, stderr := runCLI(t, []string{"session", "create-headless", "-e", "FOO=bar", "-e", bad})
+		if code != 2 {
+			t.Errorf("-e %q exit = %d, want 2 (usage error)", bad, code)
+		}
+		if !strings.Contains(stderr, bad) || !strings.Contains(stderr, "KUBECODER_") {
+			t.Errorf("-e %q stderr = %q, want the offending token and the refused prefix", bad, stderr)
+		}
+		if strings.Contains(stdout, "Usage:") {
+			t.Errorf("-e %q gained a usage block — the command reports itself and returns nil; got:\n%s", bad, stdout)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("create seam invoked %d times on a KUBECODER_-prefixed token, want 0", calls)
+	}
+
+	code, _, _ := runCLI(t, []string{"session", "create-headless", "-e", "KUBECODERISH=fine", "-e", "MY_KUBECODER_VAR=fine"})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (neither NAME begins with KUBECODER_)", code)
+	}
+	want := []string{"KUBECODERISH=fine", "MY_KUBECODER_VAR=fine"}
+	if len(gotReq.Env) != len(want) {
+		t.Fatalf("req.Env = %v, want %v (ordinary NAMEs pass through untouched)", gotReq.Env, want)
+	}
+	for i := range want {
+		if gotReq.Env[i] != want[i] {
+			t.Errorf("req.Env[%d] = %q, want %q", i, gotReq.Env[i], want[i])
+		}
+	}
+}
+
 // TestSendRoutesSeam: `session send claude` passes the name + flags to the seam and surfaces its code.
 func TestSendRoutesSeam(t *testing.T) {
 	orig := sendSession

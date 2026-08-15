@@ -12,7 +12,7 @@ Usage:
 Flags:
       --agent string              the agent to drive
       --cwd string                launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)
-  -e, --env stringArray           pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins)
+  -e, --env stringArray           pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)
   -h, --help                      help for create-headless
       --model string              the model to drive
       --reasoning-effort string   the reasoning-effort level
