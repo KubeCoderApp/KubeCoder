@@ -306,7 +306,12 @@ func TestOutputFlagHelpNamesTheAcceptedValues(t *testing.T) {
 		for _, name := range strings.Split(c.path, " ") {
 			cmd = findCmd(t, cmd, name)
 		}
-		flag := cmd.Flags().Lookup("output")
+		// Resolved the way carriesOutput does — LocalFlags/InheritedFlags, not cmd.Flags(), which
+		// is not the effective set on an unexecuted tree.
+		flag := cmd.LocalFlags().Lookup("output")
+		if flag == nil {
+			flag = cmd.InheritedFlags().Lookup("output")
+		}
 		if flag == nil {
 			t.Fatalf("kc %s must carry --output", c.path)
 		}
