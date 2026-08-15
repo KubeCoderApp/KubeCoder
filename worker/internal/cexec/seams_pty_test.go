@@ -380,6 +380,51 @@ func TestAttachTerminalReturnsWhileADescendantStillHoldsTheTerminal(t *testing.T
 	}
 }
 
+// The other side of the same bound, and the direction it exists to serve: output not yet on the local
+// terminal when the command exits is WAITED for rather than truncated. Returning early is what loses
+// it — Run returning is cexec's own last act, and a process that has exited copies nothing more — so
+// what this pins is an ORDERING: the line is on the terminal BEFORE Run returns, not merely at some
+// point afterwards. The `after-run` sentinel is what makes that ordering observable rather than a
+// race against the transcript reader: written on the local terminal's own slave, the file os.Stdout
+// was during the session, it travels the identical path, so anything the drain delivered is ahead of
+// it in the terminal's buffer and anything it truncated can only land behind.
+//
+// The tail is a descendant's, because a tail the command wrote itself is normally already copied by
+// the time its exit status crosses the socket — which is exactly how a bound of 1ns survived the rest
+// of this file. The fifo puts the descendant at its wait BEFORE the command exits, so the line lands
+// while attachTerminal is draining and cannot pass by having been copied before the session ended.
+func TestAttachTerminalDrainsOutputArrivingAfterTheCommandExits(t *testing.T) {
+	local := redirectTerminal(t)
+	d, errb := terminalDeps(t)
+
+	dir := t.TempDir()
+	pidFile, armed := filepath.Join(dir, "late.pid"), filepath.Join(dir, "armed")
+	if err := unix.Mkfifo(armed, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", armed, err)
+	}
+
+	// `trap "" HUP` precedes the wait so the ignored disposition is inherited by it: the hangup the
+	// kernel sends the foreground group when the session leader exits must not cut the wait short. The
+	// delay is what both directions turn on — long enough to outlast the socket round trip that carries
+	// the exit status back, a small fraction of the drain bound it must fit inside.
+	run := runOnTerminal(t, local, d, `sh -c 'trap "" HUP; echo $$ >`+pidFile+`; echo up >`+armed+`; sleep 0.25; echo tail-after-the-command' & read up <`+armed+`; echo command-done`)
+	// Registered after the run, so it runs BEFORE the cleanup that waits for Run.
+	t.Cleanup(func() { killSurvivor(t, pidFile) })
+
+	if code := run.wait(t); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if _, err := local.slave.WriteString("after-run\n"); err != nil {
+		t.Fatalf("marking the local terminal after Run returned: %v", err)
+	}
+
+	out := local.waitFor(t, "after-run")
+	tail := strings.Index(out, "tail-after-the-command")
+	if tail < 0 || tail > strings.Index(out, "after-run") {
+		t.Errorf("the local terminal carried %q, want the command's last line drained onto it BEFORE Run returned", out)
+	}
+}
+
 // survivorPID reads the pid the deliberately-surviving descendant wrote before it took over the
 // terminal.
 func survivorPID(t *testing.T, pidFile string) int {
