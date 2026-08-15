@@ -179,23 +179,23 @@ RUN_USER_VOLUME = "run-user"
 # by a container that starts too late to be of use.
 EXEC_SOCKET_PREFIX = "cexec-"
 
-# A build container's two ``/kubecoderenvtools`` mounts, the operator-chosen nonstandard prefix
-# that keeps such a container's paths from colliding with anything a build might want to write.
+# The image builder's two ``/kubecoderenvtools`` mounts, the operator-chosen nonstandard prefix
+# that keeps its paths from colliding with anything a build might want to write.
 # Both are SIBLINGS under it: a mount nests inside an ImageVolume only where the mountpoint already
 # exists in the image root, and this cluster silently ignores ``subPath`` on an ImageVolume (root
 # ``docs/platform/cluster-quirks.md``). The ship image's root IS its ``bin`` directory, so mounting
-# that root whole at BUILD_TOOL_WORKER_MOUNT_PATH puts the worker's binaries directly under it —
+# that root whole at IMAGE_BUILDER_WORKER_MOUNT_PATH puts the worker's binaries directly under it —
 # the same shape the dev container gets one level up.
-BUILD_TOOL_ENV_ROOT = "/kubecoderenvtools"
-BUILD_TOOL_WORKER_MOUNT_PATH = f"{BUILD_TOOL_ENV_ROOT}/bin"
-BUILD_TOOL_SOCKET_DIR = f"{BUILD_TOOL_ENV_ROOT}/var"
-# The socket file inside a build container's own dedicated emptyDir. The dev container mounts that
+IMAGE_BUILDER_ENV_ROOT = "/kubecoderenvtools"
+IMAGE_BUILDER_WORKER_MOUNT_PATH = f"{IMAGE_BUILDER_ENV_ROOT}/bin"
+IMAGE_BUILDER_SOCKET_DIR = f"{IMAGE_BUILDER_ENV_ROOT}/var"
+# The socket file inside the image builder's own dedicated emptyDir. The dev container mounts that
 # same volume — it must, or the client cannot reach the socket — but at an ordinary fixed literal
 # of its own (the ``/run/kubecoder`` shape), which is what keeps the ``/kubecoderenvtools`` prefix
-# gated to the build container. Per-container: the volume reaches that sidecar and the dev
-# container and nothing else, so a build container sees its own socket and no other container's.
-BUILD_TOOL_SOCKET_FILE = "exec.sock"
-BUILD_TOOL_SOCKET_DEV_ROOT = "/run/kubecoder-exec"
+# gated to the builder. Per-container: the volume reaches that sidecar and the dev container and
+# nothing else, so the builder sees its own socket and no other container's.
+IMAGE_BUILDER_SOCKET_FILE = "exec.sock"
+IMAGE_BUILDER_SOCKET_DEV_ROOT = "/run/kubecoder-exec"
 
 # The env-config ConfigMap's SECOND data key (D117): the per-tool activation map the worker's
 # ``cexec`` reads. Its per-tool value is an OBJECT ``{"execSocket":…, "skipParityChecks":…,
@@ -333,7 +333,7 @@ SAMBA_CONFIG_MODE = 0o755
 # ``/kubecoderenvtools`` mounts below — no ``/work`` at any path, which is what makes a ``RUN`` step
 # reaching the environment's work dataset structurally impossible rather than merely unlikely.
 IMAGE_BUILDER_CONTAINER_NAME = "kaniko"
-BUILD_TOOL_BUILD_DAEMON_BINARY = f"{BUILD_TOOL_WORKER_MOUNT_PATH}/kanikod"
+IMAGE_BUILDER_DAEMON_BINARY = f"{IMAGE_BUILDER_WORKER_MOUNT_PATH}/kanikod"
 # Where the client finds the socket, projected onto the dev container. Its ABSENCE is the signal
 # the client reads for "this environment has no image builder" (worker ``internal/kaniko``), so it
 # is composed on exactly the envs that get a builder and never stat-inferred in the pod.
@@ -1025,7 +1025,7 @@ class PodComposer:
         for entry in _tool_parity_entries(manifest, self._config):
             value: dict[str, Any] = {
                 "execSocket": _exec_socket_paths(
-                    entry.name, self._config.storage.home_uid, isolated=False
+                    entry.name, self._config.storage.home_uid, image_builder=False
                 )[1],
                 "skipParityChecks": entry.skip_parity_checks,
             }
@@ -1381,7 +1381,9 @@ class PodComposer:
                 {
                     "name": IMAGE_BUILDER_SOCKET_ENV_VAR,
                     "value": _exec_socket_paths(
-                        IMAGE_BUILDER_CONTAINER_NAME, self._config.storage.home_uid, isolated=True
+                        IMAGE_BUILDER_CONTAINER_NAME,
+                        self._config.storage.home_uid,
+                        image_builder=True,
                     )[1],
                 }
             )
@@ -1469,7 +1471,7 @@ class PodComposer:
         return [
             {
                 "name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME),
-                "mountPath": _build_tool_socket_dev_dir(IMAGE_BUILDER_CONTAINER_NAME),
+                "mountPath": _image_builder_socket_dev_dir(IMAGE_BUILDER_CONTAINER_NAME),
             }
         ]
 
@@ -1864,25 +1866,25 @@ class PodComposer:
             "securityContext": {"runAsUser": 0},
             "command": [
                 *_exec_daemon_command(
-                    BUILD_TOOL_BUILD_DAEMON_BINARY,
+                    IMAGE_BUILDER_DAEMON_BINARY,
                     _exec_socket_paths(
                         IMAGE_BUILDER_CONTAINER_NAME,
                         self._config.storage.home_uid,
-                        isolated=True,
+                        image_builder=True,
                     )[0],
                 ),
                 *builder.executor_flags,
             ],
-            "workingDir": BUILD_TOOL_SOCKET_DIR,
+            "workingDir": IMAGE_BUILDER_SOCKET_DIR,
             "volumeMounts": [
                 {
                     "name": WORKER_VOLUME_NAME,
-                    "mountPath": BUILD_TOOL_WORKER_MOUNT_PATH,
+                    "mountPath": IMAGE_BUILDER_WORKER_MOUNT_PATH,
                     "readOnly": True,
                 },
                 {
                     "name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME),
-                    "mountPath": BUILD_TOOL_SOCKET_DIR,
+                    "mountPath": IMAGE_BUILDER_SOCKET_DIR,
                 },
             ],
             "resources": builder.resources,
@@ -1995,7 +1997,9 @@ class PodComposer:
             "image": tool.image,
             "command": _exec_daemon_command(
                 EXEC_DAEMON_BINARY,
-                _exec_socket_paths(tool.name, self._config.storage.home_uid, isolated=False)[0],
+                _exec_socket_paths(
+                    tool.name, self._config.storage.home_uid, image_builder=False
+                )[0],
             ),
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
@@ -2033,7 +2037,7 @@ class PodComposer:
         container["restartPolicy"] = "Always"  # native sidecar
         container["command"] = _exec_daemon_command(
             EXEC_DAEMON_BINARY,
-            _exec_socket_paths(name, self._config.storage.home_uid, isolated=False)[0],
+            _exec_socket_paths(name, self._config.storage.home_uid, image_builder=False)[0],
         )
         # Keep today's ordering: the raw dict's declared volumeMounts stay PREPENDED to the parity
         # stack (the parity tests compare a name→path map, so order is not load-bearing).
@@ -2318,26 +2322,26 @@ def _exec_socket_volume(name: str) -> str:
     return f"execsock-{name}"
 
 
-def _exec_socket_paths(name: str, home_uid: int, isolated: bool) -> tuple[str, str]:
+def _exec_socket_paths(name: str, home_uid: int, image_builder: bool) -> tuple[str, str]:
     """The ONE derivation of a container's exec socket, as ``(bind path, client path)`` — what the
     daemon is told to bind by the container command the composer authors, and what the client reads
     (off the tool-activation channel for a tool sidecar). Deriving both here is what keeps the two
     sides from drifting; they are the same string for a parity sidecar and differ for a container
     holding a dedicated socket volume, mounted at ``/kubecoderenvtools/var`` there and at an
     ordinary ``/run`` literal in the dev container."""
-    if isolated:
+    if image_builder:
         return (
-            f"{BUILD_TOOL_SOCKET_DIR}/{BUILD_TOOL_SOCKET_FILE}",
-            f"{_build_tool_socket_dev_dir(name)}/{BUILD_TOOL_SOCKET_FILE}",
+            f"{IMAGE_BUILDER_SOCKET_DIR}/{IMAGE_BUILDER_SOCKET_FILE}",
+            f"{_image_builder_socket_dev_dir(name)}/{IMAGE_BUILDER_SOCKET_FILE}",
         )
     path = f"/run/user/{home_uid}/{EXEC_SOCKET_PREFIX}{name}.sock"
     return path, path
 
 
-def _build_tool_socket_dev_dir(name: str) -> str:
+def _image_builder_socket_dev_dir(name: str) -> str:
     """Where the DEV container mounts a dedicated socket volume (``/run/kubecoder-exec/<name>``) —
     per-container, so two such containers cannot collide."""
-    return f"{BUILD_TOOL_SOCKET_DEV_ROOT}/{name}"
+    return f"{IMAGE_BUILDER_SOCKET_DEV_ROOT}/{name}"
 
 
 def _exec_daemon_command(binary: str, socket: str) -> list[str]:

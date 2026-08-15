@@ -617,6 +617,28 @@ func TestStartDeadlineBoundsTheWaitForStarted(t *testing.T) {
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("Start error = %v, want it to wrap os.ErrDeadlineExceeded", err)
 	}
+
+	// The other half of the guarantee: expiry CLOSES the connection, which is what the daemon reads
+	// as the client having gone away — a caller that gave up on the queue must not leave a request
+	// standing on the far side. The daemon side sees the request frame and then end-of-file.
+	select {
+	case c := <-accepted:
+		defer func() { _ = c.Close() }()
+		if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatalf("setting a read deadline on the daemon side: %v", err)
+		}
+		buf := make([]byte, 4096)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Errorf("the daemon side of the connection ended with %v, want io.EOF — expiry must close it", err)
+				}
+				return
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon side never saw the connection at all")
+	}
 }
 
 // The deadline covers the queue wait and nothing else: once the command is running it is cleared, so
