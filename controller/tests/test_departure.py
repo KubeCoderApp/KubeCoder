@@ -525,7 +525,7 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
     assert context.store.get(ENV).status_reason != "Starting pod"
 
 
-def test_the_node_reboot_corpse_names_the_terminal_cause_it_now_carries(
+def test_the_two_token_corpse_names_the_terminal_cause_it_now_carries(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-01, the headline behaviour change: a corpse carrying BOTH tokens. The pod goes `Failed`
@@ -1696,7 +1696,7 @@ def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_d
     assert "evict" not in message.lower()  # and no guess at an eviction (it would carry `Evicted`)
 
 
-def test_the_node_reboot_corpse_log_names_the_terminal_cause_and_dumps_it(
+def test_the_two_token_corpse_log_names_the_terminal_cause_and_dumps_it(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,

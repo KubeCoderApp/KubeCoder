@@ -118,7 +118,7 @@ func TestRetainServerIdempotentKeepsExistingServer(t *testing.T) {
 
 // WK-04: the retention step touches ONLY the server location — no per-tunnel file (the tunnel id,
 // the lock) is placed on the retention target.
-func TestRetainServerLeavesNoPerTunnelStateOnSharedHome(t *testing.T) {
+func TestRetainServerLeavesNoPerTunnelStateOnRetentionTarget(t *testing.T) {
 	tunnel, _, serverTarget := newTunnelWithDirs(t)
 
 	if err := tunnel.RetainServer(); err != nil {
