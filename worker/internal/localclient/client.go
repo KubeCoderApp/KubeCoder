@@ -142,6 +142,12 @@ func NewShortDeadline(baseURL string, timeout time.Duration) *HTTPClient {
 	return c
 }
 
+// Timeout is the TOTAL bound the buffered ops carry — the 10 s default, or whatever
+// NewShortDeadline was handed. It exists for the wiring's own tests: which bound a composed client
+// ended up with is otherwise observable only by timing out against a hung daemon, which is a test
+// of the constructor rather than of the wiring that chose it.
+func (c *HTTPClient) Timeout() time.Duration { return c.http.Timeout }
+
 func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	var out contracts.SessionListResponse
 	resp, err := c.http.Get(c.baseURL + "/local/sessions")

@@ -7,7 +7,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
-const { startViewerReporter, viewerPids, DEFAULT_INTERVAL_MS } = require('../lib/viewers');
+const {
+  startViewerReporter,
+  viewerPids,
+  panelPid,
+  DEFAULT_INTERVAL_MS,
+} = require('../lib/viewers');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler. Mirrors
 // test/sessions.test.js's startServer.
@@ -505,4 +510,24 @@ test('a panel whose pid read rejects drops out of the report', async () => {
     warn.restore();
     await srv.close();
   }
+});
+
+// The growth guard on the pid record itself. A report that gives up on a slow panel drops
+// its waiter, so a panel that never answers costs one subscription per report IN FLIGHT
+// rather than one per report ever made — the whole point of reading a panel once. Nothing
+// a caller of startViewerReporter can observe changes if that removal goes, which is why
+// panelPid carries an inspection property and this test reads it directly.
+test('a report that gives up on a slow panel drops its waiter', async () => {
+  const pid = panelPid(() => new Promise(() => {})); // a read that never settles
+  assert.strictEqual(pid.waiterCount(), 0);
+
+  const first = pid(20);
+  const second = pid(20);
+  assert.strictEqual(pid.waiterCount(), 2); // both reports are waiting on the one read
+
+  await Promise.all([first, second]);
+  assert.strictEqual(pid.waiterCount(), 0); // …and neither is still held once it gave up
+
+  await pid(20);
+  assert.strictEqual(pid.waiterCount(), 0); // a later report leaves nothing behind either
 });

@@ -90,7 +90,7 @@ function panelPid(read) {
 
   Promise.resolve(read()).then(settle, () => settle(UNREADABLE));
 
-  return function pid(timeoutMs) {
+  function pid(timeoutMs) {
     if (settled) {
       return answer;
     }
@@ -107,7 +107,14 @@ function panelPid(read) {
       }, timeoutMs);
       waiters.add(waiter);
     });
-  };
+  }
+
+  // The waiter set is private to this closure and its shrinking has no effect a caller of
+  // startViewerReporter can observe, so dropping the removal above would cost nothing that
+  // any test could see. This is what a test reads instead: an inspection property, not a
+  // control — reading it moves nothing.
+  pid.waiterCount = () => waiters.size;
+  return pid;
 }
 
 // One report. Resolves with the failure cause, or null on the worker's 204 — the caller
@@ -265,4 +272,4 @@ function startViewerReporter(options) {
   };
 }
 
-module.exports = { startViewerReporter, viewerPids, DEFAULT_INTERVAL_MS };
+module.exports = { startViewerReporter, viewerPids, panelPid, DEFAULT_INTERVAL_MS };

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
 )
@@ -38,7 +39,17 @@ func TestEmitClientAbandonsAHungOpen(t *testing.T) {
 func TestNewDepsWiresASeparateEmitClient(t *testing.T) {
 	d := NewDeps(TransportAttach)
 	if d.EmitClient == nil || d.EmitClient == d.Client {
-		t.Errorf("EmitClient = %v, want a client of its own (the emit must not ride Client's 10 s bound)", d.EmitClient)
+		t.Fatalf("EmitClient = %v, want a client of its own (the emit must not ride Client's 10 s bound)", d.EmitClient)
+	}
+	// Distinct is not enough — any second client satisfies that, including one carrying the 10 s
+	// default. The SHORT bound is what the emit is for, and the test above pins it on newEmitClient,
+	// which this wiring is free to stop calling. So read it off the client the wiring actually built.
+	emit, ok := d.EmitClient.(*localclient.HTTPClient)
+	if !ok {
+		t.Fatalf("EmitClient is %T, want the production *localclient.HTTPClient", d.EmitClient)
+	}
+	if emit.Timeout() != reconnectEmitTimeout {
+		t.Errorf("EmitClient bound = %v, want the emit's own %v", emit.Timeout(), reconnectEmitTimeout)
 	}
 }
 
