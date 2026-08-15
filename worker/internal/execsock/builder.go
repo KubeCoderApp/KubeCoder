@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -34,6 +35,17 @@ const (
 	// the other would leave the sweep's guarantee resting on client goodwill.
 	kanikoDirEnv  = "KANIKO_DIR"
 	kanikoDirFlag = "--kaniko-dir"
+	// resetDirName is where the pre-build reset stages the throwaway build it runs, under kanikoRoot:
+	// the sweep takes it out again, since the boot snapshot is the keep-set.
+	resetDirName = "reset"
+	// resetDockerfileBody is the smallest build kaniko accepts — a zero-byte Dockerfile is refused with
+	// "no build stages" — and one that reaches no registry: `FROM scratch` has no base image to pull
+	// and no step to run.
+	resetDockerfileBody = "FROM scratch\n"
+	// dirContext is kaniko's local-directory context scheme. The reset is the only build this daemon
+	// runs that does not read its context off stdin, because the stdin it was handed belongs to the
+	// build that follows.
+	dirContext = "dir://"
 )
 
 // Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
@@ -87,7 +99,8 @@ func (b *Builder) acquire() { b.gate <- struct{}{} }
 func (b *Builder) release() { <-b.gate }
 
 // prepare validates one request and rewrites it into the build it is allowed to be. It runs inside
-// the build slot, because the sweep it performs would otherwise delete a running build's context.
+// the build slot, because the reset and the sweep it performs would otherwise reclaim a running
+// build's root and delete its context.
 func (b *Builder) prepare(req *Request) *failure {
 	if req.TTY {
 		return failf(FailSetup, "a build request passes stdin, stdout and stderr; it cannot ask for a terminal")
@@ -106,6 +119,11 @@ func (b *Builder) prepare(req *Request) *failure {
 	if fail != nil {
 		return fail
 	}
+	if err := b.reset(); err != nil {
+		// A reset that fails leaves the root as it found it, and a root with residue in it is a root
+		// most builds still build on: the failure is the daemon's to report, not the build's to pay.
+		slog.Warn("resetting the container root failed; running the build anyway", "error", err)
+	}
 	if err := b.sweep(); err != nil {
 		return failf(FailSetup, "%s", err)
 	}
@@ -116,6 +134,60 @@ func (b *Builder) prepare(req *Request) *failure {
 	// client could choose is a cwd a stale file could be shadowed from.
 	req.Dir = ""
 	return nil
+}
+
+// reset reclaims the container ROOT before a build, by running a throwaway `FROM scratch` build
+// through kaniko's own `--cleanup`. That is the residue neither of the other two mechanisms reaches:
+// the sweep below is scoped to kanikoRoot, and kaniko's own DeleteFilesystem is on its success path,
+// so a build that failed part-way leaves the layers it had already extracted lying in `/` — which is
+// how a `kube-coder-dev` build came to fail on `ln: /usr/local/bin/code: Already exists`. It runs
+// before EVERY build, whatever the build ahead of it did, so there is no last-outcome state to get
+// wrong; it runs BEFORE the sweep because it stages its own Dockerfile and context under kanikoRoot,
+// which kaniko's blanket self-exclusion spares and the sweep then takes out.
+//
+// Three facts make pointing `--cleanup` at the root of a running daemon safe, and all three have to
+// hold together:
+//
+//   - kaniko deletes no mount point: it ignore-lists every path it reads out of
+//     /proc/self/mountinfo.
+//   - Nothing of ours is outside a mount — the daemon binary comes from the /kubecoderenvtools
+//     ImageVolume and its socket from the emptyDir mounted beside it.
+//   - The daemon's own working directory is one of those mounts, pinned there by the composer, which
+//     is also why prepare blanks req.Dir rather than honouring the client's. The reset inherits that
+//     cwd for the same reason.
+//
+// The flags are the reset's own, not b.flags: `--cleanup` rides the chart's executor flags today, but
+// an empty list is legal there, so borrowing it would rest this guarantee on chart configuration.
+func (b *Builder) reset() error {
+	slog.Info("reclaiming the container root before this build")
+	dir := filepath.Join(b.root, resetDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("stage the reset build: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, defaultDockerfile), []byte(resetDockerfileBody), 0o644); err != nil {
+		return fmt.Errorf("write the reset Dockerfile: %w", err)
+	}
+	argv := resetArgv(b.root)
+	// What the reset has to say goes to the daemon's log; the client's streams carry the build it
+	// asked for and nothing else.
+	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// resetArgv is the reset's own executor invocation: the smallest build there is, read from a context
+// on disk, pushed nowhere, and reclaiming the root on its way out.
+func resetArgv(root string) []string {
+	dir := filepath.Join(root, resetDirName)
+	return []string{
+		filepath.Join(root, executorName),
+		"--cleanup",
+		"--no-push",
+		"--context=" + dirContext + dir,
+		"--dockerfile=" + filepath.Join(dir, defaultDockerfile),
+	}
 }
 
 // sweep deletes every entry under the builder's kaniko root that was not there at boot. It runs

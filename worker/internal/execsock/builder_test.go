@@ -14,20 +14,39 @@ import (
 // reports what it was handed at startup and then leaves behind exactly what kaniko leaves behind and
 // `--cleanup` cannot reach — the unpacked context, a numeric stage directory, and the Dockerfile /
 // Dockerfile.dockerignore pair the executor copies in on every build.
+//
+// It runs twice per request, once for the pre-build reset and once for the build itself, and tells
+// them apart the way the daemon builds them: the reset reads a context off disk, every real build
+// reads one off stdin. Each run traces its phase, and the reset copies the Dockerfile it was pointed
+// at out to the parent, where the sweep cannot reach it.
 const fakeExecutor = `#!/bin/sh
 root=$(dirname "$0")
+phase=build
+for arg in "$@"; do
+	case "$arg" in
+	--context=dir://*) phase=reset ;;
+	--dockerfile=*) dockerfile=${arg#--dockerfile=} ;;
+	esac
+done
 echo "entries $(ls -A "$root" | tr '\n' ' ')"
 echo "argv $*"
 echo "cwd $(pwd -P)"
-echo start >> "$root/../trace"
+echo "$phase start" >> "$root/../trace"
 sleep "${EXECUTOR_SLEEP:-0}"
-echo end >> "$root/../trace"
+echo "$phase end" >> "$root/../trace"
 mkdir -p "$root/buildcontext/sub" "$root/1"
 : > "$root/buildcontext/deleted-from-the-repo"
 : > "$root/Dockerfile"
 : > "$root/Dockerfile.dockerignore"
+if [ "$phase" = reset ]; then
+	cp "$dockerfile" "$root/../reset.Dockerfile"
+	exit "${RESET_EXIT:-0}"
+fi
 exit "${EXECUTOR_EXIT:-0}"
 `
+
+// oneBuild is what the trace holds after one served request: the reset, then the build it precedes.
+const oneBuild = "reset start\nreset end\nbuild start\nbuild end\n"
 
 // bootEntries is what the fixture's kaniko root holds when the daemon starts — a stand-in for the
 // stock image's own contents, siblings included, since the boot snapshot is whatever is there.
@@ -101,6 +120,17 @@ func rootEntries(t *testing.T, out string) []string {
 	return got
 }
 
+// readTrace returns what the stand-in executor recorded, from the file in the PARENT of the swept
+// root.
+func readTrace(t *testing.T, root string) string {
+	t.Helper()
+	trace, err := os.ReadFile(filepath.Join(filepath.Dir(root), "trace"))
+	if err != nil {
+		t.Fatalf("read the build trace: %v", err)
+	}
+	return string(trace)
+}
+
 // The sweep is what keeps one build's residue out of the next one. Without it the second build finds
 // the first one's unpacked context (tar extraction is additive, so a file deleted from the repo
 // resurrects into the image), its numeric stage directory, and its Dockerfile.dockerignore — which
@@ -137,6 +167,72 @@ func TestBuildSweepsAfterABuildThatFailed(t *testing.T) {
 	}
 	if entries := rootEntries(t, runBuild(t, sock, "--no-push").stdout); !slices.Equal(entries, bootEntries) {
 		t.Errorf("the build after a failed one started with %v, want the boot snapshot %v", entries, bootEntries)
+	}
+}
+
+// The sweep is scoped to the kaniko root, and kaniko's own `--cleanup` runs on its success path
+// only, so a build that failed part-way leaves extracted layers in the container ROOT that break the
+// next build. Every build is therefore preceded by a throwaway build carrying `--cleanup`, and that
+// reset runs BEFORE the sweep, because it stages its own Dockerfile and context under the swept root.
+func TestBuildResetsTheRootBeforeItSweeps(t *testing.T) {
+	root := newFakeKaniko(t)
+	sock := newBuildDaemon(t, root, nil)
+
+	got := runBuild(t, sock, "--no-push")
+
+	if trace := readTrace(t, root); trace != oneBuild {
+		t.Errorf("the request ran as %q, want %q", trace, oneBuild)
+	}
+	// The reset leaves residue of its own — the staged reset directory, plus everything the stand-in
+	// executor writes — so a build that starts on the boot snapshot is a build whose sweep ran after it.
+	if entries := rootEntries(t, got.stdout); !slices.Equal(entries, bootEntries) {
+		t.Errorf("the build started with %v under the kaniko root, want the boot snapshot %v", entries, bootEntries)
+	}
+	// A zero-byte Dockerfile is refused by kaniko with "no build stages", so the reset is only a build
+	// at all if the daemon staged a real one at the path it passed as --dockerfile.
+	staged, err := os.ReadFile(filepath.Join(filepath.Dir(root), "reset.Dockerfile"))
+	if err != nil {
+		t.Fatalf("the reset ran with no Dockerfile where it said: %v", err)
+	}
+	if string(staged) != resetDockerfileBody {
+		t.Errorf("the reset built %q, want %q", staged, resetDockerfileBody)
+	}
+}
+
+// A reset that fails leaves the root as it found it, which is a root most builds still build on: the
+// failure goes to the daemon's log and the build it precedes runs anyway.
+func TestBuildRunsAfterAResetThatFailed(t *testing.T) {
+	t.Setenv("RESET_EXIT", "9")
+	root := newFakeKaniko(t)
+	sock := newBuildDaemon(t, root, nil)
+
+	got := runBuild(t, sock, "--no-push")
+
+	if got.status != (Status{}) {
+		t.Errorf("the build reported %+v after a failed reset, want a clean exit; stderr %q", got.status, got.stderr)
+	}
+	if trace := readTrace(t, root); trace != oneBuild {
+		t.Errorf("the request ran as %q, want %q", trace, oneBuild)
+	}
+	if entries := rootEntries(t, got.stdout); !slices.Equal(entries, bootEntries) {
+		t.Errorf("the build after a failed reset started with %v, want the boot snapshot %v", entries, bootEntries)
+	}
+}
+
+// The reset carries every flag it depends on itself. `--cleanup` rides the chart's executor flags
+// today, but an empty list is legal there, so a reset that borrowed them would rest its guarantee on
+// chart configuration; and it reads its context off disk, because the stdin the client passed belongs
+// to the build that follows.
+func TestResetArgvCarriesItsOwnFlags(t *testing.T) {
+	want := []string{
+		"/kaniko/executor",
+		"--cleanup",
+		"--no-push",
+		"--context=dir:///kaniko/reset",
+		"--dockerfile=/kaniko/reset/Dockerfile",
+	}
+	if argv := resetArgv(kanikoRoot); !slices.Equal(argv, want) {
+		t.Errorf("resetArgv(%s) =\n  %v\nwant\n  %v", kanikoRoot, argv, want)
 	}
 }
 
@@ -255,11 +351,7 @@ func TestBuildRunsOneBuildAtATime(t *testing.T) {
 	}
 	wg.Wait()
 
-	trace, err := os.ReadFile(filepath.Join(filepath.Dir(root), "trace"))
-	if err != nil {
-		t.Fatalf("read the build trace: %v", err)
-	}
-	if got := string(trace); got != "start\nend\nstart\nend\n" {
+	if got := readTrace(t, root); got != oneBuild+oneBuild {
 		t.Errorf("the two builds interleaved: %q", got)
 	}
 }
