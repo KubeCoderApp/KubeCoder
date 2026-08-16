@@ -6,12 +6,14 @@ worker-closure model never runs that, so the drift survives until the push bounc
 re-emits into a tmpdir and compares against the committed `worker/internal/contracts/`, in the
 root pytest run that agent already does.
 
-It deliberately does NOT reproduce the CI gate. `contracts_gen.go` comes from the pinned
-`go-jsonschema@v0.22.0`, which this suite cannot run, so that file is checked for FIELD
-CORRESPONDENCE only: everything past the field names (types, pointer-ness, `omitempty`, enum
-value sets) and the `gofmt` / `go vet` / `go test` passes stay CI's alone. That residual is why
-the failure hint names BOTH regeneration commands — a reader who runs only the Python one takes
-this suite back to green and pushes a still-stale projection.
+This suite does not reproduce the CI gate on its own. `contracts_gen.go` comes from the pinned
+`go-jsonschema@v0.22.0`, which this suite cannot run, so that file is checked HERE for FIELD
+CORRESPONDENCE only. Everything past the field names — types, pointer-ness, `omitempty`, enum
+value sets, doc comments — plus the `gofmt` / `go vet` / `go test` passes is the worker
+component's half of the same gate (#421): `kc project test --project worker` re-runs the pinned
+generator to a temp path and diffs it against the committed file. The two halves together match
+CI, which is why the failure hint still names BOTH regeneration commands — a reader who runs only
+the Python one takes this suite back to green over a still-stale projection.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ from tools.contracts_codegen.__main__ import build_schema, default_output_dir, w
 _REGEN_HINT = (
     "Regenerate the Go contracts and commit them — BOTH commands, per\n"
     "packages/kubecoder-contracts/docs/go-codegen.md. The Python step alone takes this test\n"
-    "green while leaving contracts_gen.go stale, which still bounces off CI:\n"
+    "green while leaving contracts_gen.go stale, which still bounces off\n"
+    "`kc project test --project worker` and CI:\n"
     "  uv run --no-sync python -m tools.contracts_codegen        # from the repo root\n"
     "  cd worker && go install github.com/atombender/go-jsonschema@v0.22.0\n"
     "  go-jsonschema --only-models --tags json -p contracts \\\n"

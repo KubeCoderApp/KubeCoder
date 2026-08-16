@@ -25,13 +25,22 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         // Contracts drift gate (slice 001, D067): the committed worker Go contracts package
         // (schema + golden fixtures + generated .go) is a derived projection of the Python
-        // kubecoder_contracts. Re-emit it, re-run the pinned generator, then vet + test the
-        // contracts package only (the Go round-trip wire-fidelity test lives there; the dedicated
-        // worker Go stage runs the full-module vet/test, so the suite runs once per build), then
-        // STAGE and diff the artifacts. Staging (`git add -A` +
-        // `git diff --cached`) is load-bearing: a plain `git diff` ignores untracked files, so a
-        // contracts change that adds a NEW model (→ a new fixture the author forgot to commit)
-        // would slip a bare diff. Any drift fails the build before the images are built.
+        // kubecoder_contracts. Re-emit the Python artifacts in place, then re-run the pinned Go
+        // generator TO A TEMP PATH and diff it against the committed contracts_gen.go — the
+        // committed file is never overwritten, so nothing needs staging and `diff`'s exit code is
+        // the whole signal (#421). Composing the two steps is what makes this transitive: the Go
+        // generator reads the freshly emitted schema, so a Python model change whose
+        // contracts_gen.go was not regenerated fails here.
+        //
+        // The Python half's own drift (schema + golden fixtures) is caught in the Validate stage
+        // above by tools/contracts_codegen/tests/test_contracts_drift_mirror.py, which emits into a
+        // tmpdir and reports changed/missing/SURPLUS — strictly more than the `git add -A` +
+        // `git diff --cached` pair this stage used to end with, which could never see a
+        // committed-but-no-longer-emitted fixture. That local mirror is also what makes this gate
+        // reproducible outside CI: the same temp-path diff runs as the worker's second `test:` step
+        // in .kubecoder/project.yaml.
+        //
+        // Any drift fails the build before the images are built.
         stage('Contracts drift gate') {
             container('modern-app-dev') {
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
@@ -39,10 +48,17 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             container('golang') {
                 dir('worker') {
                     sh 'go install github.com/atombender/go-jsonschema@v0.22.0'
-                    sh '$(go env GOPATH)/bin/go-jsonschema --only-models --tags json -p contracts -o internal/contracts/contracts_gen.go internal/contracts/contracts.schema.json'
-                    // Belt-and-braces ahead of the staged diff: a future generator producing
-                    // non-gofmt or vet-dirty output fails here with a clear message, not just
-                    // as an opaque staged diff. (gofmt -l lists offending files → must be empty.)
+                    sh '''
+                        tmp=$(mktemp -d)
+                        $(go env GOPATH)/bin/go-jsonschema --only-models --tags json -p contracts \
+                            -o "$tmp/contracts_gen.go" internal/contracts/contracts.schema.json
+                        diff -u internal/contracts/contracts_gen.go "$tmp/contracts_gen.go"
+                    '''
+                    // Belt-and-braces alongside the diff: a future generator producing non-gofmt or
+                    // vet-dirty output fails here with a clear message. These run against the
+                    // committed (now untouched) tree, which the diff above just proved is
+                    // byte-identical to what the generator emits. (gofmt -l lists offending files →
+                    // must be empty.)
                     sh 'test -z "$(gofmt -l internal/contracts)"'
                     // Scoped to the contracts package only: the dedicated worker Go stage runs the
                     // full-module vet/test, so scoping here keeps the suite running once per build.
@@ -52,8 +68,6 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                     sh 'go test ./internal/contracts/...'
                 }
             }
-            sh 'git add -A -- worker/internal/contracts'
-            sh 'git diff --cached --exit-code -- worker/internal/contracts'
         }
 
         // Package the VS Code session-restore extension (slice 034 / D121, BLD-01) BEFORE the kaniko

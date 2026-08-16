@@ -51,7 +51,19 @@ projects:
       - cexec go go vet ./...
     # -race is the module's real gate, not a hardening extra: packages across the
     # worker carry assertions that are compiled but never checked without it.
-    test: cexec go go test -race ./...
+    #
+    # The second step is the contracts drift gate's Go half (#421) — the same check the
+    # Jenkinsfile's `Contracts drift gate` stage runs: re-run the pinned generator to a
+    # temp path and diff against the committed contracts_gen.go, so nothing in the tree
+    # is mutated and the exit code is the whole signal. The Python-side mirror
+    # (tools/contracts_codegen/tests/test_contracts_drift_mirror.py) cannot run that
+    # third-party binary, so it checks contracts_gen.go for field correspondence only;
+    # everything past the field names — types, pointer-ness, `omitempty`, enum value sets,
+    # doc comments — was CI's alone until this step. The binary is module-cached, so the
+    # `go install` is a no-op after the first run.
+    test:
+      - cexec go go test -race ./...
+      - cexec go sh -c 'go install github.com/atombender/go-jsonschema@v0.22.0 && tmp=$(mktemp -d) && $(go env GOPATH)/bin/go-jsonschema --only-models --tags json -p contracts -o "$tmp/contracts_gen.go" internal/contracts/contracts.schema.json && diff -u internal/contracts/contracts_gen.go "$tmp/contracts_gen.go"'
 
   vscode-extension:
     description: >-
