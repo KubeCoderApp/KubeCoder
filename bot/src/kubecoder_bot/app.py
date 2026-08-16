@@ -4,12 +4,13 @@ The bot's only inbound HTTP surface is the surface-② callback sink (``POST /ca
 Telegram is reached *outbound* via PTB long-polling, driven from this lifespan. Health
 probes are unauthenticated. On startup, when a bot token is configured, the lifespan
 initialises the PTB Application, clears any stale native "/" command menu (``deleteMyCommands``)
-and sets the bot's profile description + short description (identity chrome), reconciles from the
-controller (D024), and starts polling; on shutdown it stops the updater, the application, and the
-clients in order. The native slash-command menu is deliberately not registered — the persistent
-reply-keyboard action bar is the entry surface, and ``deleteMyCommands`` keeps any menu left by an
-earlier build cleared. A token-less boot skips all of that so tests and a no-token deploy start
-fully offline.
+and sets the bot's profile description + short description (identity chrome), and starts polling;
+on shutdown it stops the updater, the application, and the clients in order. Startup pulls no state
+from the controller: the bot is an adapter that reconciles on demand (``Envs`` / ``/ls``) and from
+each surface-② event's snapshot (D024). The native slash-command menu is deliberately not
+registered — the persistent reply-keyboard action bar is the entry surface, and
+``deleteMyCommands`` keeps any menu left by an earlier build cleared. A token-less boot skips all
+of that so tests and a no-token deploy start fully offline.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import EventEnvelope
 
-from .context import BotContext, reconcile
+from .context import BotContext
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,6 @@ def create_app(context: BotContext) -> FastAPI:
             except Exception:  # noqa: BLE001 — cosmetic startup chrome; don't block startup on it
                 logger.warning("setting bot startup chrome failed", exc_info=True)
             if context.enable_polling:
-                await reconcile(context.controller)
                 await application.start()
                 await application.updater.start_polling()
                 logger.info("bot started; long-polling Telegram for updates")

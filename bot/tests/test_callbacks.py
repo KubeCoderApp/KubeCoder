@@ -9,6 +9,7 @@ returns.
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+from telegram.ext import Application, Updater
 
 from kubecoder_bot import render
 from kubecoder_bot.app import create_app
@@ -152,6 +153,25 @@ def test_startup_delete_commands_failure_is_non_fatal(controller) -> None:  # R8
     assert "deleteMyCommands" in rec.endpoints  # the clear was attempted
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
+
+
+def test_polling_startup_pulls_nothing_from_the_controller(controller, monkeypatch) -> None:  # #521
+    # D024: the bot is an adapter — it reconciles on demand (`Envs` / `/ls`) and from each event's
+    # snapshot, so the polling branch of the lifespan issues no controller call of its own. The two
+    # calls that would reach Telegram's long-poll are stubbed; everything else runs for real.
+    async def noop(self, *args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(Application, "start", noop)
+    monkeypatch.setattr(Updater, "start_polling", noop)
+    context, rec = make_sink_context(controller)
+    context.enable_polling = True
+    with TestClient(create_app(context)) as client:
+        resp = client.post("/callbacks", json=_event_json(), headers=_HEADERS)
+    assert controller.calls == []  # nothing pulled at startup, nothing pulled to render the event
+    assert "deleteMyCommands" in rec.endpoints  # the startup chrome still ran
+    assert resp.status_code == 200  # and the sink still serves
+    assert len(rec.of("sendMessage")) == 1  # the event rendered from its own snapshot
 
 
 def test_startup_chrome_failure_is_non_fatal(controller) -> None:  # TS-03-02

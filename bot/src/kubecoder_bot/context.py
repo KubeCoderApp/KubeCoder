@@ -14,7 +14,6 @@ built-in handling for Telegram's 429s, and opting in later would touch every sen
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 import httpx
@@ -26,8 +25,6 @@ from .controller_client import CONTROLLER_TIMEOUT_SECONDS, ControllerClient
 from .events import EventRenderer
 from .handlers import register_handlers
 from .state import BotState
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -90,14 +87,3 @@ def build_context(settings: Settings) -> BotContext:
         enable_polling=bool(settings.bot_token),
         http_clients=[controller_http],
     )
-
-
-async def reconcile(controller: ControllerClient) -> None:
-    """Startup reconcile (R7/D024): pull current state so we're consistent after any
-    downtime. We don't broadcast it (that would be noise) — on-demand ``/ls`` + subsequent
-    events render the live picture."""
-    try:
-        envs = await controller.list_environments()
-        logger.info("reconciled %d environment(s) from the controller", len(envs))
-    except Exception:  # noqa: BLE001 — controller may not be up yet; events/`/ls` recover
-        logger.warning("startup reconcile failed (controller unreachable?)", exc_info=True)

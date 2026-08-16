@@ -191,9 +191,9 @@ worth a special case is the rollout skew window — a newer bot answering `400 m
 surviving older controller replica ([deploy-hazards.md](../../../docs/operations/deploy-hazards.md))
 — where the whole burst would otherwise spend the full ladder per envelope on an answer fixed in
 advance. A `3xx` is not special-cased and redirects are not followed, so a redirect answer takes the
-ladder like any other non-`2xx`. The cost is deliberate and is paid per drop: while a bot rollout has
-two pods behind the Service, an envelope one of them rejects and the other would have accepted used
-to get up to five draws across the two endpoints and now gets one — and per D024 each loss leaves a
+ladder like any other non-`2xx`. The cost is deliberate and is paid per drop: the bot rolls under
+`Recreate` (D141), so there is one bot version live at a time and a `4xx` is the verdict of the only
+endpoint there is — the envelope is dropped on that first response, and per D024 the loss leaves a
 stale card until that env's next event.
 
 There is **no server-side event store and no replay** (D024): the bot reconciles from

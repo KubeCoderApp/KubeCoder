@@ -54,9 +54,9 @@ timelines, so for the length of a handover the two halves of a contract are not 
 ([change-discipline.md](../conventions/change-discipline.md)). **Adding a required field to the
 controller↔bot event contract — or removing one — is therefore a sequencing hazard in both
 directions**: the payload one side sends is a shape the other rejects. It is an observed failure
-shape, not a theoretical one — a required-field add has produced a bot-startup reconcile that could
-not validate the controller payload it was handed, followed by a burst of
-`POST /callbacks → 400 malformed event` for as long as the two halves were out of step.
+shape, not a theoretical one — a required-field add has produced a bot that could not validate the
+controller payload it was handed, followed by a burst of `POST /callbacks → 400 malformed event`
+for as long as the two halves were out of step.
 
 The contract is **not** relaxed to close it: no optional-with-default on a wire field, D170 stands.
 Two things make the window survivable instead.
@@ -73,8 +73,8 @@ Two things make the window survivable instead.
 - **Delivery stops paying the retry ladder for it.** A `4xx` other than `408`/`429` drops the
   envelope on the first response instead of burning five attempts and ~7.5 s of backoff per envelope
   ([events.md](../../controller/docs/surfaces/events.md)). The drop is loud, and per D024 the bot
-  reconciles only at startup, so an envelope lost in the window leaves a stale card until that env's
-  next event.
+  reconciles on demand — when the operator taps `Envs` or types `/ls` — so an envelope lost in the
+  window leaves a stale card until that env's next event.
 
 ## The two repos deploy independently — a half-deploy takes the stage down
 
