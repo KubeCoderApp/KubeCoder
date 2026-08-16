@@ -18,7 +18,7 @@ decides what belongs on the wire at all. The base classes themselves are
   inline at the field.
 - A **scalar**'s null carries meaning on the same terms, and saying so matters more than it does for
   a nested model, because a scalar usually has a zero its absence could be mistaken for.
-  `CapacityView.used_memory` and `CapacityEnvironment.used_memory` (D190) are the package's first:
+  `CapacityView.used_memory` and `CapacityEnvironment.used_memory` (D190) are the worked example:
   null is **no reading** — the metrics API did not answer, the env has no pod, the pod carries no
   sample — while `"0"` is a reading of zero. Three layers hold the two apart, each in its own idiom:
   the field declares it here, the controller's capacity projection leaves `None` where a metrics tier

@@ -1061,9 +1061,10 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
 
-    # The word the line does NOT say: `derive_status` ignores `deleting`, so this env still projects
-    # `running` off a pod that is on its way out — accurate for the seconds it takes to go, stale by
-    # the time the operator reads the card, and pulling against every other clause in the sentence.
+    # The word the line does NOT say: a terminating pod is still a present pod to `derive_status`,
+    # so this env still projects `running` off a pod on its way out — accurate for the seconds it
+    # takes to go, stale by the time the operator reads the card, and pulling against every other
+    # clause in the sentence.
     assert context.store.get("env-wedged").status is EnvStatus.running
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
     assert len(loud) == 1

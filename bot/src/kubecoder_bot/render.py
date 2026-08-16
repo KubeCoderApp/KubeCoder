@@ -198,7 +198,8 @@ _STATUS_EMOJI = {
 # event edit it is overridden only for event types that have an _EVENT_HEADER_WORD entry
 # (e.g. the ready-vs-resumed distinction, which shares the `running` status); event types
 # without one — including the transient stopping/starting/deleting — fall through to this
-# synthesized word. The icon always comes from _STATUS_EMOJI either way.
+# synthesized word. The icon comes from _env_icon either way — _STATUS_EMOJI, except that a
+# running env carrying a warning heads ⚠️.
 _STATUS_WORD = {
     EnvStatus.provisioning: "Provisioning",
     EnvStatus.running: "Running",
@@ -378,11 +379,10 @@ def _visible_name_key(env: Environment) -> tuple[tuple[str | int, ...], str]:
     """Order the env list by each row's **visible name** — :func:`display_label`, i.e. the rename
     display name when one is set, else the env id — read the way an operator reads it:
     case-insensitively, with runs of digits compared as numbers, so ``aRepo`` sorts before ``Zed``
-    and ``env2`` before ``env10``. The same comparison the worker's launch-cwd picker makes:
-    a prefix sorts before its extensions (``env`` < ``env2``), a digit run beside a non-digit
-    falls back to the folded text (``env2`` < ``envx``), and labels equal after folding tie-break
-    on the raw label, which makes the order total — no row's position depends on the order the
-    controller listed the envs in.
+    and ``env2`` before ``env10``. A prefix sorts before its extensions (``env`` < ``env2``), a
+    digit run beside a non-digit falls back to the folded text (``env2`` < ``envx``), and labels
+    equal after folding tie-break on the raw label, which makes the order total — no row's position
+    depends on the order the controller listed the envs in.
 
     Digit runs land on the odd positions of the chunk tuple and text on the even ones, so two keys
     only ever compare a number against a number."""
@@ -508,8 +508,8 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # (every error precedes every warning), so what a full card drops is always the least severe.
 #
 # _ISSUES_BUDGET is 800 = exactly the 600 + 200 the retired _ERROR_BUDGET and _RESTART_REASON_BUDGET
-# contributed. One entry costs at most `⚠️ <b>Warning:</b> ` (20) + title (120) + " — " (3) + detail
-# (400) + a " (YYYY-MM-DD HH:MM UTC)" stamp (24) = 567 < 800, so the first entry — which is shown
+# contributed. One entry costs at most `⚠️ <b>Warning:</b> ` (19) + title (120) + " — " (3) + detail
+# (400) + a " (YYYY-MM-DD HH:MM UTC)" stamp (24) = 566 < 800, so the first entry — which is shown
 # unconditionally, like the setup section's first step — can never alone exceed the ceiling.
 #
 # THE SECTION'S COST IS CHARGED OFF _SETUP_BUDGET, and that is load-bearing, not tidiness. The old
@@ -580,7 +580,9 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 # scroll. The 60 counts RAW characters, not escaped ones: the session-detail body line clamps the
 # identical raw prefix (_clamp_raw_escaped) and escapes what survives, rather than bounding the
 # escaped form the way _clamp_escaped does for every other body field — so the row and its detail
-# cut at the same point, byte-identical, instead of merely sharing a number. Escaping after the cut
+# cut at the same point, byte-identical, instead of merely sharing a number. The one exception is a
+# row _session_row_labels disambiguates: it cuts its title shorter to pay for the ` (claude-2)`
+# suffix, so it keeps a shorter prefix than its detail does. Escaping after the cut
 # only grows the kept text (esc() never shrinks): the worst case is a title of exactly 60 raw chars,
 # which fits the budget and is escaped whole, each char expanding 6× (`'` → `&#x27;`, `"` →
 # `&quot;`, the widest substitutions html.escape makes) — 360 rendered chars, an order of magnitude

@@ -268,8 +268,8 @@ usage however healthy metrics-server is.
 
 The two grants are read separately, so the whole-node figure at the top and the per-environment
 figures below can go missing independently of each other. Which of the two things is wrong is in the
-controller's log: a failed read leaves one warning naming the status it got back, where **403** is
-the permission and anything else — a 404, a 503, a timeout — is the metrics API itself not
+controller's log: a failed read leaves one warning naming what came back, where **403** is the
+permission and anything else — a 404, a 503, a timeout — is the metrics API itself not
 answering.
 
 ## When the controller says no

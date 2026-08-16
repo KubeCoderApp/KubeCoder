@@ -200,8 +200,9 @@ func (d *Discoverer) discovered() []string {
 
 // compareNames orders two directory names the way an operator reads them: case-insensitively
 // (`aRepo` before `Zed`) and reading runs of ASCII digits as numbers rather than as text (`env2`
-// before `env10`). Names that differ only in case fall back to a byte comparison, so the ordering is
-// a total order and the listing is deterministic.
+// before `env10`). Names that compare equal without being identical — a case-only difference, or
+// digit runs equal through different zero-padding — fall back to a byte comparison, so the ordering
+// is a total order and the listing is deterministic.
 func compareNames(a, b string) int {
 	ar, br := []rune(a), []rune(b)
 	i, j := 0, 0
@@ -226,8 +227,9 @@ func compareNames(a, b string) int {
 		i++
 		j++
 	}
-	// Case-folded, one name is a prefix of the other (or they are the same name in different case):
-	// the shorter one sorts first, and equal-length ties break on bytes.
+	// One of them ran out: the shorter remainder sorts first (a name is a prefix of the other), and
+	// two that ran out together break on bytes — a case-only difference, or digit runs that
+	// compared equal through different zero-padding (`img007` before `img7`).
 	if c := cmp.Compare(len(ar)-i, len(br)-j); c != 0 {
 		return c
 	}

@@ -177,7 +177,8 @@ def _undeletable_pod_error(cause: str, time: datetime) -> EnvIssue:
 def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     """What an env whose failure could **not** be recorded is actually left reading — the half of
     the loud line the operator acts on, so every state it names must be one that still holds when
-    they get to it.
+    they get to it, or one the same sentence says is about to change (the pod-less bring-up cell
+    names ``starting`` and promises recovery's own error in the next clause).
 
     **Nothing here is inferred from what the roll tried to do.** ``meta`` is the env's record *read
     back off the share after the failed write*, and the status is then derived from it through the
@@ -259,10 +260,10 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
             "settles POD-LESS, under a bring-up op AND carrying no error. Nothing but you will "
             "bring it back."
         )
-    # No status word in the TERMINATING cell: ``derive_status`` ignores ``deleting``
-    # (``status.py``), so it names what the dying pod still projects — true for the seconds it takes
-    # to go, in a sentence whose every other clause is about where the env settles. The statuses the
-    # other cells name are the ones their envs keep.
+    # No status word in the TERMINATING cell: a terminating pod is still a PRESENT pod to
+    # ``derive_status`` (``status.py``), so it names what the dying pod still projects — true for
+    # the seconds it takes to go, in a sentence whose every other clause is about where the env
+    # settles. The statuses the other cells name are the ones their envs keep.
     if liveness is PodLiveness.terminating:
         reads = "It is left"
     else:
@@ -551,9 +552,8 @@ class UpgradeRollService:
                 "be running the old worker — recording the error",
                 env_id,
             )
-            # The pod BOTH deletes failed to remove, as the watch last saw it — so an unrecorded
-            # failure names the status this env really derives (a live stale pod that is Ready reads
-            # `running`; one that is not reads `starting`; under a surviving `op=stop`, `stopping`).
+            # The pod BOTH deletes failed to remove, as the watch last saw it — the loud line words
+            # itself off this pod, cell by cell (`_unrecorded_state`).
             # Re-read rather than reused from gate 1: if the delete in fact landed and only the
             # response failed, the cache says so and the message must not claim a pod that is gone.
             self._record_failure(
