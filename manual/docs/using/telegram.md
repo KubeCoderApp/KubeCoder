@@ -22,8 +22,8 @@ the primary way in. The bar appears with the bot's intro message and then stays 
 
 - **Create** — make a new environment (the flow below);
 - **Envs** — the environment list;
-- **Capacity** — how full the node is: its memory usage against what it has, what the environments
-  have committed, and a line per environment ([the view below](#the-capacity-view)).
+- **Capacity** — how full the node is: its memory usage against what it has, and a line per
+  environment ([the view below](#the-capacity-view)).
 
 The typed commands do the same jobs, and this is all of them:
 
@@ -78,6 +78,10 @@ deployment change rather than anything you can do from the chat.
 environment is in [recovery mode](../behavior/recovery-mode.md) — plus a **Create** button at the
 bottom. Tap one to open its **card**.
 
+The list is ordered by the **name on the button** — the one you gave the environment where you have
+[renamed](#rename) it, its id otherwise — ignoring case, and reading digits as numbers so `env2`
+comes before `env10` rather than after it. Renaming an environment therefore moves it in the list.
+
 The card is the environment's home screen:
 
 - a status header — normally the environment's own status (**Provisioning**, **Running**,
@@ -88,7 +92,10 @@ The card is the environment's home screen:
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
 - anything the environment is reporting — **errors** when it cannot run what you asked for,
-  **warnings** for everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings));
+  **warnings** for everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings)).
+  Each line is led by its own mark — ❌ for an error, ⚠️ for a warning — and a **running** environment
+  carrying a warning swaps the green tick at the top of the card for that same ⚠️, so the header
+  cannot read healthy while the body says otherwise;
 - on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
   serves the file share at all — a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
   [mounting its `/work` from your desktop](files.md);
@@ -161,7 +168,10 @@ from inside the pod.
 row per session, labelled with the session's title** — plus **Start new** and **Refresh**. The title
 is what tells two sessions apart from the list alone, which `claude` and `claude-2` do not
 ([what a title is](../behavior/sessions.md#titles)); a long one is cut to 60 characters with a
-trailing `…`.
+trailing `…`. Where two rows would come out reading the same — two sessions sharing a title, or
+sharing enough of a long one to be cut to the same text — each of those rows gains its session's
+name in brackets, ` (claude-2)`, with the title trimmed to make room. Rows that read differently
+already are left alone.
 
 Tapping a row opens that **session's own screen** — the list → detail shape the environment list and
 its card already have, one level down. It shows the session's name and state, its title, its working
@@ -224,14 +234,10 @@ That usage is the **whole node's**: everything running on it, not only your envi
 therefore sits above what the environment lines further down add up to, and the difference is
 everything else the node is doing rather than anything unaccounted for.
 
-**Committed**, on the line below, is the other half of the picture: the memory limits of the
-environments that have a pod on the node right now, added together. It is what has been promised,
-not what is being used — an environment holding an 8Gi limit and using 2Gi puts 8Gi into it. An
-environment KubeCoder is still setting up has no pod yet and so puts nothing into it, and one on its
-way out stays in it until its pod is actually gone. The `×` beside it measures that promise against
-the node's size, and it can sit above `1.0×` — by design, since KubeCoder admits environments by
-counting them rather than by adding up their memory, so the node may be promised more than it has.
-It is not an alarm, and it is not usage.
+Nothing on this screen is a limit. What decides whether the node will take another environment is the
+**number** of environments it already runs, against the limit set for that node — the count a
+[refused create](#creating-an-environment) quotes as *running/cap*. Memory does not enter into that
+decision, so a full node and a busy one are different things.
 
 Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
 environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.
@@ -242,13 +248,12 @@ The limit on that line is read from the environment's pod, so it counts the dev 
 the sidecars beside it. An environment with no pod — a stopped one, or one still being set up — has
 no pod to read, so its line falls back to the size its profile would give the dev container alone,
 without whatever sidecars would sit beside it — so an environment that runs any reads larger once it
-is up. Having nothing holding that memory yet, it is no part of Committed either.
+is up.
 
 Those readings come from the cluster's own metrics API, and the view carries on without them. When
 that API is unreachable, or KubeCoder is not permitted to read it, the usage line reads
 **unavailable** and names the node's total instead, and there is no percentage. Everything that
-needs no reading — the node and its size, Committed with its factor, each environment's limit — is
-there as usual.
+needs no reading — the node and its size, each environment's limit — is there as usual.
 
 ### Making the usage figures appear
 

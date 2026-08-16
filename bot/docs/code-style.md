@@ -35,7 +35,7 @@ second of either.
   handlers catch it and render the refusal inline through `_refuse` rather than letting it escape.
 - A blanket `except Exception` is used **only** at the edges where one failure must not sink the whole
   operation: the per-chat broadcast loops in `events.py`, the cosmetic startup chrome calls, the
-  startup reconcile, the best-effort callback-query ack, the typing chat action, and the last-resort
+  best-effort callback-query ack, the typing chat action, and the last-resort
   error handler's own send. Each such site carries a `# noqa: BLE001` with a one-line reason. Do not
   add one anywhere else.
 - `send_or_edit` swallows Telegram's benign "message is not modified" `BadRequest` and re-raises

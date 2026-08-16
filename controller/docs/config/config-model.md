@@ -145,7 +145,13 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). The
   collision rule exists because the API server does not catch it: the composer appends the
   `secretKeyRef`s after the authored `env`, and a container carrying one name twice is accepted with
-  the last entry winning, silently replacing the authored value. Offenders accumulate per rule. The
+  the last entry winning, silently replacing the authored value. The same guard is where a service's
+  `container.env` gets its **only** shape check: a service `container` is a raw unvalidated dict
+  (D029), unlike a toolchain's, whose model validates the list itself ([catalogs.md](catalogs.md)),
+  so an entry that is not a mapping — a bare scalar where the chart meant a name/value pair — carries
+  no name for the collision rule to read. It is refused and quoted in the message rather than
+  surfacing as an `AttributeError` traceback. That walk covers **every** service, not only the ones
+  declaring `secrets`, because the `container.env` read always did. Offenders accumulate per rule. The
   catalog **key** the name maps to carries no shape rule at all, and is deliberately not checked
   here: the catalog is live where this load is not, so a key the live catalog lacks refuses the
   environments selecting that service, never the controller's own startup

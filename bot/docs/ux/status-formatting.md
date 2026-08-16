@@ -22,13 +22,18 @@ is no separate status line, so the icon and the word each appear exactly once.
 Transient words carry a trailing `…`. An unknown status falls back to `•` and to the raw status value
 — both maps are read with `.get(..., fallback)`, so a future status renders rather than raising.
 
-**The icon always comes from `_STATUS_EMOJI`** for the env's current status. The **word** comes from
+**The icon comes from `_env_icon`**, a function of the env's status **and** its issues channel: a
+`running` env carrying a warning-severity entry heads ⚠️ instead of ✅, so the icon cannot read
+healthy while the body reports a problem. That substitution is the *only* one — every other status
+keeps its own icon, and a `running` env whose channel holds errors alone still heads ✅, the error
+having its own ❌ on the line that explains it ([env-card.md](env-card.md)). The **env-list row**'s
+icon is the plain status one either way. The **word** comes from
 the caller when one is passed, else from `_STATUS_WORD`. Two things pass one: a surface-② event
 supplies a more specific word than the status alone via `_EVENT_HEADER_WORD`
 ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — `provisioning` → `Creating…`,
 `ready` → `Ready`, `started` → `Resumed`, `stopped` → `Stopped`, `error` → `Failed`, `restarted` →
-`Restarted` — and the create handler passes `Creating…` for a fresh direct create. Because the icon is
-never overridden, a `restarted` event shows the running ✅ beside the word `Restarted`.
+`Restarted` — and the create handler passes `Creating…` for a fresh direct create. A caller-passed
+word never moves the icon, so a `restarted` event shows the running icon beside the word `Restarted`.
 
 `environment.updated` — the controller's detail re-render — is deliberately **absent** from that map,
 so such an event heads the card with the env's own `_STATUS_WORD`. A caller-passed word is therefore
@@ -101,7 +106,9 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   its own. It is free text lifted out of a Claude transcript, so it is escaped in the body like
   every other producer string and bounded at both of its render sites
   ([length-budgets.md](length-budgets.md)). It labels every row of the Sessions list, which is what
-  tells two sessions apart from the list alone.
+  tells two sessions apart from the list alone — and where two titles clamp to the *same* label each
+  of those rows also carries its session's name, which the worker allocates one per live session
+  ([button-rows.md](button-rows.md)).
 - **Relative age.** A session's last activity renders on that session's detail as a coarse
   **single-unit** age — `just now` under a minute, then minutes / hours / days with correct singular
   and plural, and no "ago" suffix — never an ISO timestamp. `now` is caller-supplied so the renderer
@@ -116,17 +123,20 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   worker's own `displayCwd`, degenerate-case guard included. The launch-folder picker's candidates
   arrive already `/work`-relative and are **not** put through it.
 - **Capacity memory.** Every memory figure in the capacity view — the header's usage and allocatable
-  total, the committed total, and each env's usage and limit — is normalised to a uniform `Gi` to one
+  total, and each env's usage and limit — is normalised to a uniform `Gi` to one
   decimal by `_to_gi`. The controller's figures are free-form k8s quantity strings in mixed units
   (`Ki` / `Mi` / `Gi` / a bare byte count, binary or decimal suffix), and the bot normalises them in
   the render layer rather than showing the operator mixed units. Multi-char binary suffixes are
   matched before the single-char decimal ones so `Mi` wins over `M`. An unparseable quantity is
   returned **verbatim** rather than raising — the same degrade posture as the two status maps.
-- **Capacity ratios.** The header's usage percentage and the committed line's overcommit factor are
-  not wire fields: `_ratio_tail` computes each from the two parsed quantities, at one decimal. It
-  returns an empty tail — leaving the line its figures alone — when either quantity is unparseable or
-  the allocatable total is zero, so no ratio is guessed and nothing divides by zero. The factor is
-  not clamped: committed above the total renders above `1.0×`, which is the point of showing it.
+- **The capacity percentage.** The usage line's share of the node is not a wire field:
+  `_percent_tail` computes it from the two parsed quantities, at one decimal. It returns an empty
+  tail — leaving the line its figures alone — when either quantity is unparseable or the allocatable
+  total is zero, so no ratio is guessed and nothing divides by zero. It is the view's **only**
+  computed ratio: the node-level `committedMemory` the wire also carries is not rendered, and neither
+  is the overcommit factor over it — admission counts environments rather than summing memory (D066),
+  so that figure gates nothing and the screen leaves it out. The per-env `committedMemory` still
+  renders, as the limits half of an env row.
 - **A pod's restart reason is not formatted at all.** `PodInfo.restart_reason` is a raw Kubernetes
   token (`OOMKilled`, `Error`), and the involuntary-restart broadcast escapes it and prints it
   verbatim under its own clamp. The bot keeps no token→label map: inventing one would put the bot's

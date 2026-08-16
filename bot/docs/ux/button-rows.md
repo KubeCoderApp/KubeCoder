@@ -77,10 +77,20 @@ what a confirmed Stop or Clear already does on its own.
 
 - **Env list** (`env_list`): one button per env labelled `{icon} {display label} · {status}`, then a
   trailing `[Create]` row. With no envs at all, the text says so over a single `[Create]` button.
+  The rows are ordered by the **visible name** — the display label the row itself shows, so a rename
+  moves the env — compared case-insensitively and with runs of digits read as numbers (`env2` before
+  `env10`, `aRepo` before `Zed`), ties broken on the raw label so the order is total. The sort is in
+  `render.py` and therefore covers `/ls` and the `Envs` tap alike; the controller's own list order is
+  what it replaces, and `/capacity`'s per-env rows still follow that.
 - **Repo picker** (`repo_picker`): one single-button row per candidate repo, then `[« Back]` to the
   intro. An empty result set drops the rows and says "No matches — type a repo name to search."
 - **Sessions list** (`sessions_view`): one single-button row per session — labelled with that
-  session's **title**, opening its detail — then `[Start new, Refresh]`, then `[« Back]`. The rows
+  session's **title**, opening its detail — then `[Start new, Refresh]`, then `[« Back]`. Two titles
+  that clamp to the same label would render identical rows, so `_session_row_labels` appends the
+  session's **name** — ` (claude-2)` — to each colliding row, trimming the title to pay for it. The
+  name is the discriminator because the worker allocates the lowest free `claude`, `claude-2`, … per
+  env, so no two live sessions there share one — which is what makes a collided group's rows read
+  apart. A row that collides with nothing keeps its bare title. The rows
   are token-addressed against the list's stash; Start new / Refresh / « Back carry the env id
   inline. With no sessions the rows drop and the text says so over `[Start new, Refresh]` / `[« Back]`.
 - **Session detail** (`session_detail`): `[Stop, Clear]`, then `[« Back]` to the Sessions list. Both

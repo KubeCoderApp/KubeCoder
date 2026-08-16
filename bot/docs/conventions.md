@@ -31,7 +31,7 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 | ---------------------- | ----------------------------------------------------------------------- |
 | `main.py`              | The entrypoint: load settings, wire the runtime, serve on `:8080`.       |
 | `config.py`            | `Settings` and `load_settings` — the pod environment, nothing else.      |
-| `context.py`           | `BotContext`, `build_application`, `build_context`, `reconcile`.         |
+| `context.py`           | `BotContext`, `build_application`, `build_context`.                      |
 | `app.py`               | The FastAPI app: lifespan, health probes, the surface-② sink.            |
 | `handlers.py`          | The PTB handler layer ([runtime/handler-topology.md](runtime/handler-topology.md)). |
 | `controller_client.py` | Surface ① ([runtime/controller-client.md](runtime/controller-client.md)). |

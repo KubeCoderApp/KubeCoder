@@ -31,12 +31,15 @@ defeat the point of the channel. The only branches are on `severity` (the enum) 
 the two optional fields. Each entry is one line:
 
 ```
-<b>{Error|Warning}:</b> {title} — {detail} (YYYY-MM-DD HH:MM UTC)
+{❌|⚠️} <b>{Error|Warning}:</b> {title} — {detail} (YYYY-MM-DD HH:MM UTC)
 ```
 
-The severity is a **bold word, not a glyph** — the body carries no decorative emoji, the status header
-being the one place an icon appears, and a warning still has to be scannable on a card whose header
-reads ✅ Running. `detail` is dropped when absent (a title-only entry is normal), and `time` is set
+The severity leads with **its own glyph and the bold word** — ❌ for an error, ⚠️ for a warning — so
+an entry is scannable at a glance rather than only at a read. The ⚠️ is the same glyph the header
+takes when a running env carries a warning ([status-formatting.md](status-formatting.md)), which is
+what ties the triangle at the top of the card to the line explaining it. Those two are the only
+glyphs the body carries: everything else in it is words. `detail` is dropped when absent (a
+title-only entry is normal), and `time` is set
 only for an entry *recorded* when it happened — a warning re-derived on every read has none, where a
 detection stamp of "now" would be noise. A present `time` is converted to UTC before formatting, so
 the `UTC` in the stamp is true whatever offset arrived on the wire.

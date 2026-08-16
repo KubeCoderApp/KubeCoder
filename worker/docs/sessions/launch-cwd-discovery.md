@@ -13,7 +13,14 @@ touches the cluster.
 - the env's **configured repo dirs**, taken from `cfg.Env.RepoDirs` (the controller populates this —
   the worker only reads it), in the configured order (primary repo first, then the extra repos);
 - then every **other immediate subdirectory of the work root** (`cfg.WorkRoot`, not a literal
-  `/work`), sorted by directory name.
+  `/work`), sorted by directory name the way an operator reads one (`compareNames`):
+  **case-insensitively**, and with runs of ASCII digits compared as **numbers** rather than as text
+  — so `aRepo` precedes `Zed`, and `env2` precedes `env10`. Leading zeros carry no value, a name
+  sorts before its own extensions (`env` before `env2`), and a digit run beside a non-digit falls
+  back to the folded character comparison (`env2` before `envx`). Names that compare equal without
+  being identical — a case-only difference, or digit runs equal through different zero-padding —
+  break on bytes, which makes the order **total**: the listing never depends on the order the work
+  root was read in.
 
 Only directories are listed, and a symlink to one is not a directory here (`os.ReadDir` reports the
 entry's own type), so the scan never follows a link out of the work root. A work-root child that is
@@ -49,7 +56,7 @@ The candidate is the **containing folder** (`path.Dir(f)`; a root-level `CLAUDE.
 itself), rendered **`/work`-relative** via [`internal/workpath`](../cwd-resolution.md) (the shared
 D087 display rule, e.g. `/work/DesignAssistant/docs/CLAUDE.md` → `DesignAssistant/docs`). The result
 is ordered: each root's candidates in turn (the configured repo dirs in configured order, then the
-discovered repos by name), and within a root in `git ls-files` order.
+discovered repos in the name order above), and within a root in `git ls-files` order.
 
 A root that is **missing, not a git checkout, has no `HEAD`, or has no tracked `CLAUDE.md`**
 contributes nothing and MUST NOT error the whole scan — an env where nothing matches yields an empty

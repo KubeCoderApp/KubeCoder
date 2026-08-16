@@ -55,7 +55,9 @@ own and leave that text to the log; the arms that do pass an exception's message
 controller itself raised and worded for the operator — the secret-catalog one naming what the
 deployment could not read, and the upgrade roll's
 [cause summary](../../../controller/docs/lifecycle/upgrade-roll-failures.md), which reduces a
-Kubernetes `ApiException` to its status and reason and gives anything else no text at all.
+Kubernetes `ApiException` to its status, its reason and the `Status` body's own `message` — the API
+server's words for the operator, never the transport dump around them — and gives anything else no
+text at all.
 
 That discipline is per producer, not a property of the channel. So this page is not an all-clear for
 the card — it is the bot's half of a bound the controller holds.

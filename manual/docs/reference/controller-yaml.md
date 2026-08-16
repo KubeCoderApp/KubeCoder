@@ -91,6 +91,9 @@ start — logging the problem and exiting — when:
   name, or one that entry's own `container.env` already declares. The *key* it maps to is not
   checked here — the catalog is live where this file is read once at start-up, so a key the catalog
   does not hold refuses the environments selecting that service, never the controller's own start-up;
+- any service `container.env` entry is not a mapping — a bare value written where a `name`/`value`
+  pair belongs. The message quotes the offending entry back at you, and every malformed entry across
+  every service is listed at once;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`

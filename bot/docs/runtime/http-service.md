@@ -20,22 +20,21 @@ With no bot token the lifespan logs a warning and does nothing else — the offl
    idempotent and safe on every boot. `set_my_description()` and `set_my_short_description()` set the
    empty-chat "What can this bot do?" blurb and the profile About line. All three sit in one
    `except Exception` block: they are cosmetic, and a failure is logged and never blocks boot.
-3. **Calls `reconcile(controller)`** (see below).
-4. `application.start()` then `updater.start_polling()`.
+3. `application.start()` then `updater.start_polling()`.
 
 Shutdown reverses it: stop the updater if running, stop the application if running, `shutdown()`, then
 close the HTTP clients held on the context.
 
-## What the startup call actually does — and what it does not
+## Startup pulls no state
 
-`reconcile(controller)` (`context.py`) issues one `GET /environments`, logs how many environments came
-back, and **discards the list**. Nothing is stored, no messages are tracked, no state is rebuilt. Its
-observable effects are the log line and, on failure, a warning — the exception is swallowed so a
-controller that is not up yet cannot stop the bot from starting.
+Nothing in that sequence touches the controller. The bot is an adapter, and it reconciles the only
+way a stateless one can: **on demand**, when the operator taps `Envs` or types `/ls`, and from the
+`Environment` snapshot each subsequent surface-② event carries (D024). There is no periodic
+reconcile either — PTB's `JobQueue` is disabled on the application the context builds.
 
-So the bot does **not** restore anything at startup. It reconciles from the controller the only way a
-stateless adapter can: **on demand**, when the operator taps `Envs` or types `/ls`, and from the
-`Environment` snapshot each subsequent surface-② event carries.
+A startup pull would have nothing to pull *into* — the bot stores no env state, so a list fetched at
+boot could only be logged and dropped — and the reachability signal it would double as is what the
+operator's first `/ls` gives them anyway.
 
 A restart therefore loses three things, each with a defined recovery:
 

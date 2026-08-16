@@ -139,7 +139,8 @@ the root [`docs/`](../../docs/index.md).
   the three-part reap rule, the ptyHost jurisdiction fence, and the two accepted costs.
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
   launch-cwd candidates across the configured repos *and* every other git repo under the work root,
-  the HEAD-keyed per-folder cache, and the two endpoints (D104).
+  the case-insensitive natural-numeric order the discovered half takes, the HEAD-keyed per-folder
+  cache, and the two endpoints (D104).
 
 ## Capabilities (`capabilities/`)
 

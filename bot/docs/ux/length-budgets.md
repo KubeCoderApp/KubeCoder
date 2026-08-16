@@ -11,7 +11,8 @@ Most free strings go through `_clamp_escaped(raw, budget, keep_end=…)`. It HTM
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
 One **button label** is clamped: the Sessions-list row, labelled with the session title, takes the
-sibling `_clamp_plain(raw, budget)` — that helper's only call site. Telegram button text is plain,
+sibling `_clamp_plain(raw, budget)` — whose only call sites are the two inside `_session_row_labels`,
+the base clamp and the shorter re-clamp a disambiguated row takes. Telegram button text is plain,
 never `parse_mode=HTML`, so it clamps without escaping — an escaped label would put a literal
 `&amp;` on the button. Same visible contract otherwise: keep the start, mark the cut with one
 trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}` row (with
@@ -30,7 +31,10 @@ and, one tap later, is also the session detail's own body line (`_clamp_raw_esca
 60-char budget counts **raw** characters, not escaped ones — the detail clamps the identical raw
 prefix `_clamp_plain` would and escapes what survives, rather than bounding the escaped form the way
 every other body field does — so the row and its detail cut at the same point, byte-identical,
-instead of merely sharing a number.
+instead of merely sharing a number. A row whose label collided is the one exception: it spends part
+of the 60 on its ` (claude-2)` suffix ([button-rows.md](button-rows.md)), so it keeps a shorter
+prefix of the title than its detail does. The **cap** is the same 60 either way — the suffix comes
+out of the budget, never past it — which is what keeps this table's entry the whole story.
 
 ## Per-field caps
 
@@ -94,7 +98,7 @@ renderer can produce: a link sized exactly at `_HEADLAMP_LINK_BUDGET` (the longe
 emitted, since anything past it is dropped whole), the realistic ~85-character link the controller
 mints, and no link at all.
 
-The branch maxima are **3110** (error) and **3636** (running), reachable with a link and without one
+The branch maxima are **3110** (error) and **3637** (running), reachable with a link and without one
 alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
 one is passed. The worst-case env is a **recovery** one, which is what makes those the maxima: the
 mode rider is 23 rendered characters of fixed chrome on the header that a normal env does not pay.

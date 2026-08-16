@@ -59,8 +59,13 @@ un-deletable pod it says the escape hatch is **Kill then Start**, because a bare
 replace a live same-named pod. **The cause is a summary, never a dump** (`errors.cause_text`) — the
 instruction sits *behind* the cause, so nothing may push it out of view. Two exception classes
 contribute words of their own, both collapsed to one line and capped (`CAUSE_CAP`): a Kubernetes
-`ApiException`, whose `__str__` is a transport dump of headers and body, is reduced to the two parts
-that identify it (status and reason); a `ProblemException` contributes its own title, prose the
+`ApiException`, whose `__str__` is a transport dump of headers and body, is reduced to the parts that
+identify it — **status, reason, and the `Status` response body's `message`** where the body is one.
+That message is usually the only text telling one `500` from another (*"etcd is unavailable: context
+deadline exceeded"*), and it rides *behind* the status and reason, so it is what the cap cuts and
+they always survive whole. A body that is not a `Status` — a proxy's HTML page, a failure carrying
+no body at all, a `Status` with no `message` — adds nothing and leaves the line as it was.
+A `ProblemException` contributes its own title, prose the
 controller already wrote for the operator, which is what a refused start exists to embed. **Anything
 else contributes no text at all** — an internal fault's `str` is an implementation repr naming
 nothing the operator can act on, so the card gets one fixed clause pointing at the controller log,
@@ -104,13 +109,19 @@ The op is written first precisely so the common pod-gone leg stays rescuable at 
 
 There is no posture that repairs a broken store, so what the roll owes here is **one loud line**, and
 it emits it — naming the env, that the failure is unrecorded (on no card, firing no notification),
-what the env actually reads, and that Kill + Start is the recovery once the store is healthy.
+what the env is left in, and that Kill + Start is the recovery once the store is healthy.
 
 **That line reads the record back; it never reconstructs it.** `_unrecorded_state` fetches the env's
-`metadata.json` *after* the failed write and runs the same `derive_status(op, pod, errored=…)` every
-other reader answers from, classifying the pod through the one `pod_liveness` predicate — so a pod
-the delete *marked* before the call failed is reported as terminating, not as a worker still serving
-traffic. *Who* will revisit the env is answered the same way, against recovery's actual predicate
+`metadata.json` *after* the failed write and classifies the pod through the one `pod_liveness`
+predicate — so a pod the delete *marked* before the call failed is reported as terminating, not as a
+worker still serving traffic. Where the line names a status it is the same
+`derive_status(op, pod, errored=…)` every other reader answers from — and it names one **only where
+the env keeps it**. A live un-deletable pod, a corpse and a pod-less env each hold the reading the
+line quotes for as long as the operator takes to get to the card. A *terminating* pod does not: it
+is still a present pod to `derive_status`, so a status word there would name what the dying pod
+projects for the time it takes to go, inside a sentence whose every other clause is about where the
+env settles. That cell names the pod and the settling instead, and no status at all. *Who* will
+revisit the env is answered against recovery's actual predicate
 and on where the env **settles** rather than what it holds this instant: a terminating pod settles
 pod-less and that env self-heals; a corpse does not, and neither does an env holding an older error.
 Both directions are lies worth avoiding — promising a rescue that never comes, and telling an
