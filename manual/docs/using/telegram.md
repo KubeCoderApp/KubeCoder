@@ -250,6 +250,28 @@ that API is unreachable, or KubeCoder is not permitted to read it, the usage lin
 needs no reading — the node and its size, Committed with its factor, each environment's limit — is
 there as usual.
 
+### Making the usage figures appear
+
+Two things have to hold, and neither of them is a KubeCoder setting you can turn on.
+
+**The cluster has to be serving metrics.** The figures come from the cluster's aggregated metrics
+API, `metrics.k8s.io`, which the **metrics-server** add-on provides. That add-on belongs to the
+cluster, not to KubeCoder, and KubeCoder does not install it: where it is missing, or registered but
+not answering, there is no reading to be had. `kubectl top nodes` reads that same API, so it is the
+quickest check — figures there mean metrics are being served.
+
+**KubeCoder has to be allowed to read it.** That permission ships in KubeCoder's own Helm chart, as
+two grants on the controller: a cluster-wide one for the node's usage, and one in the environments'
+namespace for each environment's own usage. They are not optional and there is no values key for
+them — deploying the chart is what puts them in place, so a deployment older than they are shows no
+usage however healthy metrics-server is.
+
+The two grants are read separately, so the whole-node figure at the top and the per-environment
+figures below can go missing independently of each other. Which of the two things is wrong is in the
+controller's log: a failed read leaves one warning naming the status it got back, where **403** is
+the permission and anything else — a 404, a 503, a timeout — is the metrics API itself not
+answering.
+
 ## When the controller says no
 
 A refused action — the node is full, the environment is in the wrong state for the verb, a name
