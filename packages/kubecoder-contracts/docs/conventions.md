@@ -16,6 +16,15 @@ decides what belongs on the wire at all. The base classes themselves are
   with no tunnel at all, which the worker answers `409 capability-unavailable` — a shape the
   contract still permits though the controller composes a block on every env (D161). Say which,
   inline at the field.
+- A **scalar**'s null carries meaning on the same terms, and saying so matters more than it does for
+  a nested model, because a scalar usually has a zero its absence could be mistaken for.
+  `CapacityView.used_memory` and `CapacityEnvironment.used_memory` (D190) are the package's first:
+  null is **no reading** — the metrics API did not answer, the env has no pod, the pod carries no
+  sample — while `"0"` is a reading of zero. Three layers hold the two apart, each in its own idiom:
+  the field declares it here, the controller's capacity projection leaves `None` where a metrics tier
+  did not answer instead of formatting a zero quantity, and the bot's `/capacity` view branches on
+  the null to report usage unavailable instead of rendering a figure. A producer that defaults such a
+  field to zero, or a consumer that reads zero as absent, breaks the field at that layer.
 - `bool | None` is a deliberate **tri-state**, used where the third state is load-bearing. The
   manifest's per-cluster write grants (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset
   key resolves to the controller's global default instead of to `False`.
