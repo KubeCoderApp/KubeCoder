@@ -34,7 +34,10 @@ Walk the diff and collect every affected doc surface, then update them all in a 
    design as if it had always been true — no supersession notices, no change narration.
 3. **Decisions.** A decision the slice established (a new invariant, a changed convention) lands
    in the owning topic doc with a `DNNN` anchor and one line in the spec repo's `decisions.md`
-   index, per the documentation model.
+   index, per the documentation model. **Allocate the id here, by reading `decisions.md` at
+   append time** — never carry in a number the plan or the slice folder names. The spec repo is
+   one working tree shared by parallel sessions, so an id read at planning time may already be
+   taken; a duplicate `DNNN` is not self-correcting, because the ids are permanent anchors.
 4. **Component READMEs** (`<component>/README.md` and README-shaped entry pages inside a
    component). A claim the slice's diff falsified is this pass's work, same as the dev docs —
    don't card what the diff in front of you disproves.
