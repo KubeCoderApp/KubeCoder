@@ -206,6 +206,17 @@ def test_service_secret_shadowing_the_containers_own_env_refuses_start(tmp_path:
     assert "'GIT_USERNAME'" in str(exc.value)
 
 
+def test_non_mapping_container_env_entry_refuses_start(tmp_path: Path) -> None:
+    # `container` is raw and unvalidated, so a chart entry authored as a bare scalar reaches this
+    # guard: it refuses startup with a ConfigError naming the offender, not an AttributeError
+    # traceback out of load_config.
+    data = _config_with_secret_service({"GITHUB_TOKEN": "github-rw"})
+    data["services"]["gitproxy"]["container"]["env"] = ["GIT_USERNAME=x-access-token"]
+    with pytest.raises(ConfigError, match="env entries must be name/value mappings") as exc:
+        load_config(_write(tmp_path, data))
+    assert "service 'gitproxy' container env entry 'GIT_USERNAME=x-access-token'" in str(exc.value)
+
+
 def test_unknown_service_secret_catalog_key_still_loads(tmp_path: Path) -> None:
     # Deliberately NO shape rule on the catalog KEY, and no existence check either: whether the live
     # catalog holds it is a runtime degrade (podcomposer), not a startup failure.

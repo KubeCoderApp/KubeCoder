@@ -22,8 +22,8 @@ memory figure is sourced from that field (R7/D030), so a missing limit is a fata
 error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
-name or one its own container ``env`` already carries (see
-:func:`assert_service_secret_env_names`).
+name or one its own container ``env`` already carries — or whose container ``env`` holds a
+non-mapping entry (see :func:`assert_service_secret_env_names`).
 """
 
 from __future__ import annotations
@@ -726,12 +726,22 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
     catalog is live and this load is not: checking it here would turn an operator's key removal into
     a controller that will not boot.
 
+    The container's ``env`` is raw and unvalidated (D029): a non-mapping entry — a bare scalar where
+    the chart meant a name/value pair — carries no name for the collision rule to read, so it is
+    refused here and named.
+
     Offenders accumulate, like :func:`assert_profile_env_names`'s do — one message per redeploy, not
     one more per fix."""
     invalid: list[str] = []
     shadowed: list[str] = []
+    malformed_env: list[str] = []
     for name, service in config.services.items():
-        container_env = {entry.get("name") for entry in service.container.get("env") or []}
+        container_env: set[str | None] = set()
+        for entry in service.container.get("env") or []:
+            if isinstance(entry, dict):
+                container_env.add(entry.get("name"))
+            else:
+                malformed_env.append(f"service {name!r} container env entry {entry!r}")
         for env_var in service.secrets:
             label = f"service {name!r} secret {env_var!r}"
             if not is_valid_env_var_name(env_var):
@@ -739,6 +749,11 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
             if env_var in container_env:
                 shadowed.append(label)
     problems: list[str] = []
+    if malformed_env:
+        problems.append(
+            "a service container's env entries must be name/value mappings; malformed: "
+            + ", ".join(malformed_env)
+        )
     if invalid:
         problems.append(
             "service secret names must be valid POSIX environment-variable names (a letter or '_', "
