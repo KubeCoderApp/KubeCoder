@@ -176,7 +176,8 @@ def _undeletable_pod_error(cause: str, time: datetime) -> EnvIssue:
 
 def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     """What an env whose failure could **not** be recorded is actually left reading — the half of
-    the loud line the operator acts on, so it must name the status they will really see.
+    the loud line the operator acts on, so every state it names must be one that still holds when
+    they get to it.
 
     **Nothing here is inferred from what the roll tried to do.** ``meta`` is the env's record *read
     back off the share after the failed write*, and the status is then derived from it through the
@@ -201,16 +202,15 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     leaves a **terminating** pod, which is on its way out and must not be reported as a stale worker
     still serving traffic.
 
-    Who, if anyone, will clean this up is read off the same record and the same predicate: recovery
-    flags an env only when it is **pod-less, under a bring-up op, and carries no error**
-    (``recovery._is_stuck``). Two consequences the line must get right, because they pull in
-    opposite directions: an env still holding an **older** error is one *nothing* in the system will
-    ever revisit (saying "recovery will flag it" of it is the false promise this function exists to
-    stop making) — while an env whose pod is merely **terminating** *does* self-heal, because that
-    pod finishes going and the env then satisfies recovery's predicate exactly like a pod-less one.
-    So the question is not "is there a pod right now" but **"where is this env settling"**; a corpse
-    settles nowhere (it stays in the cluster, and recovery never looks at an env that has a pod)."""
-    status = derive_status(meta.op, pod, errored=meta.has_error)
+    Who, if anyone, will clean this up is read off the same record and against recovery's own
+    predicate, ``recovery._is_stuck``. Two consequences the line must get right, because they pull
+    in opposite directions: an env still holding an **older** error is one *nothing* in the system
+    will ever revisit (saying "recovery will flag it" of it is the false promise this function
+    exists to stop making) — while an env whose pod is merely **terminating** *does* self-heal,
+    because that pod finishes going and the env then satisfies recovery's predicate exactly like a
+    pod-less one. So the question is not "is there a pod right now" but **"where is this env
+    settling"**; a corpse settles nowhere (it stays in the cluster, and recovery never looks at an
+    env that has a pod)."""
     liveness = pod_liveness(pod)
     if liveness is PodLiveness.alive:
         where = (
@@ -240,13 +240,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
         if meta.has_error
         else ""
     )
-    # Recovery's own predicate, and the whole of it (``recovery._is_stuck``): **no live pod, a
-    # bring-up op, no recorded error**, past the grace window. A pod that is TERMINATING satisfies
-    # the first clause as soon as it finishes going — which is the state the sentence above just
-    # promised — so it is rescued exactly like a pod-less env, only later. A corpse is not: it stays
-    # in the cluster, so the cache keeps showing a pod and recovery never looks. Gating this on
-    # ``pod is None`` (rather than on where the pod is HEADED) is what let the line promise
-    # self-healing in one breath and deny it in the next.
+    # Mirrors ``recovery._is_stuck`` (``recovery.py``), which is the predicate that decides.
     settles_pod_less = liveness in {PodLiveness.absent, PodLiveness.terminating}
     if settles_pod_less and meta.op in BRINGUP_OPS and not meta.has_error:
         when = (
@@ -265,7 +259,15 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
             "settles POD-LESS, under a bring-up op AND carrying no error. Nothing but you will "
             "bring it back."
         )
-    return f"It reads `{status}` {where}.{stale_error} {rescue}"
+    # No status word in the TERMINATING cell: ``derive_status`` ignores ``deleting``
+    # (``status.py``), so it names what the dying pod still projects — true for the seconds it takes
+    # to go, in a sentence whose every other clause is about where the env settles. The statuses the
+    # other cells name are the ones their envs keep.
+    if liveness is PodLiveness.terminating:
+        reads = "It is left"
+    else:
+        reads = f"It reads `{derive_status(meta.op, pod, errored=meta.has_error)}`"
+    return f"{reads} {where}.{stale_error} {rescue}"
 
 
 class UpgradeRollService:
@@ -622,10 +624,10 @@ class UpgradeRollService:
         invent a retry or a rollback for a failing store). So the one thing this leg must never be
         is **quiet** — and the loud line does not *narrate* the table above, it **reads the record
         back** and derives the state from it (:meth:`_left_reading` → :func:`_unrecorded_state`).
-        The table says what each failed write leaves; the line says what this env, right now,
-        actually reads. Telling an operator "it reads ``starting``, recovery will flag it" about an
-        env that really reads ``stopped`` — or ``error`` — and that nothing will ever revisit is
-        worse than saying nothing.
+        The table says what each failed write leaves; the line says what this env is really left in.
+        Telling an operator "it reads ``starting``, recovery will flag it" about an env that really
+        reads ``stopped`` — or ``error`` — and that nothing will ever revisit is worse than saying
+        nothing.
 
         (The ``reconcile`` below is outside that guard: by then the failure IS recorded and the env
         already derives ``error``, so a raise from it is a missing *event*, not a missing *record* —

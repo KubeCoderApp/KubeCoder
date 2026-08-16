@@ -1061,6 +1061,10 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
 
+    # The word the line does NOT say: `derive_status` ignores `deleting`, so this env still projects
+    # `running` off a pod that is on its way out — accurate for the seconds it takes to go, stale by
+    # the time the operator reads the card, and pulling against every other clause in the sentence.
+    assert context.store.get("env-wedged").status is EnvStatus.running
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
     assert len(loud) == 1
     message = loud[0].getMessage()
@@ -1069,6 +1073,8 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     assert "STILL UP" not in message  # …not the live-stale-worker story
     assert "recovery pass will flag it" in message  # …and it DOES get rescued…
     assert "NOTHING in the system will revisit it" not in message  # …so never "only you can"
+    assert "It reads" not in message  # …and this cell names no status at all
+    assert "`running`" not in message
 
     # And the promise is kept: the pod finishes going (the watch delivers the DELETED) and the REAL
     # recovery pass flags the env — its own generic error, and the loud event the roll could not
