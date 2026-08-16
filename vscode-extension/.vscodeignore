@@ -1,5 +1,6 @@
 test/**
 docs/**
+tools/run_tests.py
 .gitignore
 .vscodeignore
 package-lock.json
