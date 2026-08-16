@@ -583,10 +583,15 @@ _MAX_RENDERED_LOGS_URL = _LOGS_URL_PREFIX + "q" * (
 # always renders at its ceiling with a summarizing tail.
 _MAXED_ISSUE_COUNT = 40
 
+# What leads an issue line since card #477 — the severity glyph before the bold word. The glyphs
+# themselves are pinned literally in test_env_detail_severity_leads_carry_the_glyph_and_the_word.
+_ERROR_LEAD = f"{render._ISSUE_SEVERITY_ICON[IssueSeverity.error]} <b>Error:</b>"
+_WARNING_LEAD = f"{render._ISSUE_SEVERITY_ICON[IssueSeverity.warning]} <b>Warning:</b>"
+
 
 def _issue_lines(text: str) -> list[str]:
     """The rendered issue lines of a card — every line the generic issues renderer emitted."""
-    return [ln for ln in text.splitlines() if ln.startswith(("<b>Error:</b>", "<b>Warning:</b>"))]
+    return [ln for ln in text.splitlines() if ln.startswith((_ERROR_LEAD, _WARNING_LEAD))]
 
 
 def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice 085 (§6)
@@ -649,10 +654,10 @@ def test_env_detail_worst_case_without_logs_link() -> None:  # R5 / slice 085 (�
     #
     # Note this shape is NO LONGER the branch maximum, as it was before the channel was charged
     # here: the two displacements round against each other, so the max-link card measures one char
-    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3110 / 3636,
+    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3110 / 3637,
     # swept across setup shapes, link lengths and issue-list shapes) — reachable with or without a
     # link, so a link still never RAISES the bound.
-    for status, rendered in ((EnvStatus.error, 3109), (EnvStatus.running, 3635)):
+    for status, rendered in ((EnvStatus.error, 3095), (EnvStatus.running, 3622)):
         text = render.env_detail(_maxed_env(status, nports=40)).text
         assert "Open in Headlamp" not in text  # the no-link shape really is the one under test
         assert "more failed" in text  # setup IS still packed to its cap (non-vacuous)
@@ -1057,15 +1062,15 @@ def test_env_detail_renders_error_and_warning_entries() -> None:  # CT-08
     )
     lines = _issue_lines(render.env_detail(env).text)
     assert lines == [
-        "<b>Error:</b> Bring-up failed — image pull backoff",
-        "<b>Warning:</b> Leftover repository copies — Lib, Shared",
+        f"{_ERROR_LEAD} Bring-up failed — image pull backoff",
+        f"{_WARNING_LEAD} Leftover repository copies — Lib, Shared",
     ]
 
 
 def test_env_detail_issue_without_detail_renders_title_only() -> None:  # CT-08
     # `detail` omitted is normal — a title-only entry renders cleanly, with no dangling separator.
     env = make_env("e-1", status=EnvStatus.running, issues=[env_issue(title="Pod restarted")])
-    assert _issue_lines(render.env_detail(env).text) == ["<b>Warning:</b> Pod restarted"]
+    assert _issue_lines(render.env_detail(env).text) == [f"{_WARNING_LEAD} Pod restarted"]
 
 
 def test_env_detail_issue_time_rendered_only_when_present() -> None:  # CT-20
@@ -1076,8 +1081,8 @@ def test_env_detail_issue_time_rendered_only_when_present() -> None:  # CT-20
     )
     env = make_env("e-1", status=EnvStatus.error, issues=[recorded, env_issue()])
     lines = _issue_lines(render.env_detail(env).text)
-    assert lines[0] == "<b>Error:</b> Bring-up failed — boom (2026-07-18 10:05 UTC)"
-    assert lines[1] == "<b>Warning:</b> Pod restarted"  # no stamp, no empty parens
+    assert lines[0] == f"{_ERROR_LEAD} Bring-up failed — boom (2026-07-18 10:05 UTC)"
+    assert lines[1] == f"{_WARNING_LEAD} Pod restarted"  # no stamp, no empty parens
 
 
 def test_env_detail_issue_time_is_normalised_to_utc() -> None:
@@ -1101,8 +1106,56 @@ def test_env_detail_warning_shows_on_a_running_env() -> None:  # CT-08 — the d
     # warning must show it.
     env = make_env("e-1", status=EnvStatus.running, issues=[dead_weight_issue("Lib")])
     text = render.env_detail(env).text
-    assert text.startswith(f"{render._STATUS_EMOJI[EnvStatus.running]} <b>Running</b>")
-    assert "<b>Warning:</b> Leftover repository copies" in text
+    assert text.startswith(f"{render._ISSUE_SEVERITY_ICON[IssueSeverity.warning]} <b>Running</b>")
+    assert f"{_WARNING_LEAD} Leftover repository copies" in text
+
+
+def test_env_detail_severity_leads_carry_the_glyph_and_the_word() -> None:  # #477
+    # The operator's ruling (2026-08-07) overrules BT-06's word-only lead: each issue line leads
+    # with its severity glyph AND the bold word. Pinned as code points, because the warning
+    # triangle's emoji variation selector is invisible in the source.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.error, "Bring-up failed"),
+            env_issue(IssueSeverity.warning, "Pod restarted"),
+        ],
+    )
+    assert _issue_lines(render.env_detail(env).text) == [
+        "❌ <b>Error:</b> Bring-up failed",
+        "⚠️ <b>Warning:</b> Pod restarted",
+    ]
+
+
+def test_env_detail_warning_heads_the_card_with_the_triangle() -> None:  # #477
+    # The header icon is a function of the status AND the issues channel: a running env carrying a
+    # warning must not head its card with the healthy ✅ while the body reports a problem. The
+    # header's glyph is the same one the Warning line leads with.
+    env = make_env("e-1", status=EnvStatus.running, issues=[dead_weight_issue("Lib")])
+    text = render.env_detail(env).text
+    assert text.splitlines()[0] == "⚠️ <b>Running</b>"
+    assert render._STATUS_EMOJI[EnvStatus.running] not in text
+    assert _issue_lines(text)[0].startswith("⚠️ ")
+
+
+def test_env_detail_header_icon_keeps_the_status_where_no_warning_rides_it() -> None:  # #477
+    # The triangle replaces the healthy ✅ and nothing else: the paused and the errored icons each
+    # say something it would displace, and an error-only channel carries no warning to raise.
+    def icon(env: Environment) -> str:
+        return render.env_detail(env).text.split(" ", 1)[0]
+
+    warned = [dead_weight_issue("Lib")]
+    assert icon(make_env("e-1", status=EnvStatus.stopped, issues=warned)) == (
+        render._STATUS_EMOJI[EnvStatus.stopped]
+    )
+    assert icon(make_env("e-2", status=EnvStatus.error, issues=warned)) == (
+        render._STATUS_EMOJI[EnvStatus.error]
+    )
+    error_only = [env_issue(IssueSeverity.error, "Bring-up failed")]
+    assert icon(make_env("e-3", status=EnvStatus.running, issues=error_only)) == (
+        render._STATUS_EMOJI[EnvStatus.running]
+    )
 
 
 def test_env_detail_issues_render_through_one_path_regardless_of_prose() -> None:  # CT-20
@@ -1115,7 +1168,7 @@ def test_env_detail_issues_render_through_one_path_regardless_of_prose() -> None
         return _issue_lines(render.env_detail(env).text)[0]
 
     for title in ("Leftover repository copies", "Pod restarted", "Anything at all"):
-        assert line(title) == f"<b>Warning:</b> {title} — Lib"
+        assert line(title) == f"{_WARNING_LEAD} {title} — Lib"
 
 
 def test_env_detail_issue_strings_are_escaped_and_clamped() -> None:
@@ -1126,7 +1179,7 @@ def test_env_detail_issue_strings_are_escaped_and_clamped() -> None:
         status=EnvStatus.error,
         issues=[env_issue(IssueSeverity.error, "a<b>&", "p<a>th")],
     )
-    assert "<b>Error:</b> a&lt;b&gt;&amp; — p&lt;a&gt;th" in render.env_detail(env).text
+    assert f"{_ERROR_LEAD} a&lt;b&gt;&amp; — p&lt;a&gt;th" in render.env_detail(env).text
 
     long = make_env(
         "e-1",
@@ -1189,7 +1242,7 @@ def test_issues_notification_renders_issues_with_one_cleanup_button() -> None:  
     # the body heads with the display label and carries the SAME generic issue lines as the card
     assert msg.text.splitlines()[0] == "<b>My Env</b>"
     assert _issue_lines(msg.text) == [
-        "<b>Warning:</b> Leftover repository copies — Left over and no longer used: "
+        f"{_WARNING_LEAD} Leftover repository copies — Left over and no longer used: "
         "pvginkel/A, pvginkel/B. Cleaning up this environment removes them."
     ]
 
@@ -1206,7 +1259,7 @@ def test_issues_notification_without_cleanup_pending_is_terminal_no_button() -> 
     msg = render.issues_notification(env)
     assert msg.buttons == []
     assert "My Env" in msg.text
-    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
+    assert f"{_WARNING_LEAD} Pod restarted — OOMKilled (exit 137)" in msg.text
 
 
 def test_issues_notification_with_nothing_left_says_so() -> None:
@@ -1332,7 +1385,7 @@ def test_issues_notification_says_recovery_mode_under_the_label() -> None:  # V1
     assert text.splitlines()[:2] == ["<b>My Env</b>", "<b>Recovery mode</b>"]
     # and the refusal still arrives through the ONE generic channel below it, not a bespoke block
     assert _issue_lines(text) == [
-        "<b>Error:</b> The environment is in recovery mode — refused: x"
+        f"{_ERROR_LEAD} The environment is in recovery mode — refused: x"
     ]
 
 
@@ -1473,10 +1526,11 @@ def test_env_detail_keeps_essential_lines() -> None:  # BT-06
     assert "e-1.home:5000" in msg.text  # port links on ready
 
 
-def test_env_detail_error_keeps_detail_without_decorative_glyph() -> None:  # BT-06
-    # The body carries NO decorative glyph — the status header is the one place an icon appears.
-    # That survives D165: an issue's severity is carried by a bold WORD ("Error:" / "Warning:"),
-    # not by an emoji, so a card full of issues still has exactly one glyph on it.
+def test_env_detail_body_glyphs_are_the_severity_leads_only() -> None:  # BT-06, overruled by #477
+    # BT-06 kept the body glyph-free, the status header being the one place an icon appeared. The
+    # operator's ruling (2026-08-07) overrules that for the SEVERITY LEADS and only those: each
+    # issue line leads with its severity's glyph — the same ❌ the errored header carries — and
+    # nothing else on the card is decorated.
     env = make_env(
         "e-1",
         status=EnvStatus.error,
@@ -1489,8 +1543,8 @@ def test_env_detail_error_keeps_detail_without_decorative_glyph() -> None:  # BT
     icon = render._STATUS_EMOJI[EnvStatus.error]
     assert msg.text.startswith(f"{icon} <b>Error</b>")
     assert "clone failed" in msg.text  # error detail preserved
-    assert "⚠️" not in msg.text  # no decorative warning glyph, not even on the warning entry
-    assert msg.text.count(icon) == 1  # the status icon is not re-used to mark the error entry
+    assert msg.text.count(icon) == 2  # the header and the Error line's lead, nowhere else
+    assert msg.text.count("⚠️") == 1  # the Warning line's lead, nowhere else
 
 
 def test_env_detail_reason_rides_on_header() -> None:  # BT-06
@@ -1537,8 +1591,8 @@ def test_env_detail_normal_length_fields_unchanged() -> None:  # BT-03 (no over-
     msg = render.env_detail(env)
     assert "node drained" in msg.text
     assert "pvginkel/DesignAssistant · develop · claude-dev" in msg.text
-    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
-    assert "<b>Error:</b> Bring-up failed — clone failed" in msg.text
+    assert f"{_WARNING_LEAD} Pod restarted — OOMKilled (exit 137)" in msg.text
+    assert f"{_ERROR_LEAD} Bring-up failed — clone failed" in msg.text
     assert "…" not in msg.text  # nothing was clamped
 
 

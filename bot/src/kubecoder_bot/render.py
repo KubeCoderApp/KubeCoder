@@ -479,8 +479,8 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # (every error precedes every warning), so what a full card drops is always the least severe.
 #
 # _ISSUES_BUDGET is 800 = exactly the 600 + 200 the retired _ERROR_BUDGET and _RESTART_REASON_BUDGET
-# contributed. One entry costs at most `<b>Warning:</b> ` (17) + title (120) + " — " (3) + detail
-# (400) + a " (YYYY-MM-DD HH:MM UTC)" stamp (24) = 564 < 800, so the first entry — which is shown
+# contributed. One entry costs at most `⚠️ <b>Warning:</b> ` (20) + title (120) + " — " (3) + detail
+# (400) + a " (YYYY-MM-DD HH:MM UTC)" stamp (24) = 567 < 800, so the first entry — which is shown
 # unconditionally, like the setup section's first step — can never alone exceed the ceiling.
 #
 # THE SECTION'S COST IS CHARGED OFF _SETUP_BUDGET, and that is load-bearing, not tidiness. The old
@@ -533,10 +533,10 @@ _NOTIFICATION_BUDGET = 3900
 # link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 — the bot holds no template of
 # its own), and no link at all. Neither the link nor the issues raise the maximum, since the steps
 # give way by at least what each costs — each branch's maximum is reachable with a link and without
-# one alike (the two displacements round against each other, so the no-link card now lands one char
-# BELOW the maximum rather than ON it, as it did before the channel was charged here):
+# one alike (the two displacements round against each other, so a given card lands a little BELOW
+# the maximum rather than ON it):
 #     error branch   (issues, no ports / no samba)                               max 3110  < 4096
-#     running branch (issues + ports ≈425 + samba ≈95)                           max 3636  < 4096
+#     running branch (issues + ports ≈425 + samba ≈95)                           max 3637  < 4096
 # Both are measured on a RECOVERY env — the widest header the card can carry, since the mode rider
 # (_RECOVERY_WORD) is 23 rendered chars of fixed chrome a normal env does not pay.
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
@@ -611,10 +611,16 @@ def _tail_pre(tail: str, budget: int) -> str:
     return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
 
 
-# The two severity levels D165 fixes (there is deliberately no `info`), as the word that leads an
-# issue line. A WORD, not a glyph: the env-detail body carries no decorative emoji (BT-06, slice
-# 013 — the status header is the one place an icon appears), and a bold "Error:" / "Warning:" is
-# what makes a warning scannable on a card whose header reads ✅ Running.
+# The two severity levels D165 fixes (there is deliberately no `info`), as the icon + word that
+# lead an issue line. The glyph is the operator's ruling of 2026-08-07 (card #477), which OVERRULES
+# BT-06's "a WORD, not a glyph" (slice 013 — the env-detail body carried no emoji, the status header
+# being the one place an icon appeared): the lead is now `{icon} <b>{Word}:</b>`. The warning
+# triangle is the same glyph :func:`_env_icon` puts on the header of a running env that carries a
+# warning, which is what ties the header to the line explaining it.
+_ISSUE_SEVERITY_ICON = {
+    IssueSeverity.error: "❌",
+    IssueSeverity.warning: "⚠️",
+}
 _ISSUE_SEVERITY_WORD = {
     IssueSeverity.error: "Error",
     IssueSeverity.warning: "Warning",
@@ -622,7 +628,7 @@ _ISSUE_SEVERITY_WORD = {
 
 
 def _issue_line(issue: EnvIssue) -> str:
-    """One issue rendered as one line: ``<b>{Severity}:</b> {title} — {detail} ({time})``.
+    """One issue rendered as one line: ``{icon} <b>{Severity}:</b> {title} — {detail} ({time})``.
 
     The renderer is GENERIC and stays that way (CT-20). An entry is pure prose — a severity, a
     title, an optional detail, an optional time — with no ``kind``, no id and no machine-readable
@@ -635,7 +641,7 @@ def _issue_line(issue: EnvIssue) -> str:
     where a detection timestamp of "now" would be noise. Both strings are producer-authored prose
     off the wire, so both go through :func:`_clamp_escaped` like every other untrusted body string.
     """
-    line = f"<b>{_ISSUE_SEVERITY_WORD[issue.severity]}:</b> "
+    line = f"{_ISSUE_SEVERITY_ICON[issue.severity]} <b>{_ISSUE_SEVERITY_WORD[issue.severity]}:</b> "
     line += _clamp_escaped(issue.title, _ISSUE_TITLE_BUDGET, keep_end=False)
     if issue.detail:
         line += f" — {_clamp_escaped(issue.detail, _ISSUE_DETAIL_BUDGET, keep_end=False)}"
@@ -840,10 +846,23 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     ]
 
 
+def _env_icon(env: Environment) -> str:
+    """The env card's header icon — a function of the status AND the issues channel (card #477),
+    not the status alone: a running env carrying a warning heads its card with the same ⚠️ its
+    ``Warning:`` line leads with, instead of ✅, so the icon cannot read healthy while the body
+    reports a problem. Every other status keeps its own icon — ❌ and the transient/paused icons
+    each say something the triangle would displace."""
+    if env.status == EnvStatus.running and any(
+        issue.severity is IssueSeverity.warning for issue in env.issues
+    ):
+        return _ISSUE_SEVERITY_ICON[IssueSeverity.warning]
+    return _status_emoji(env.status)
+
+
 def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
-    (the icon always from :data:`_STATUS_EMOJI`, the word from ``header_word`` when an event
-    drives the edit, else synthesized from the env's status), the de-iconed bold env id, the
+    (the icon from :func:`_env_icon`, the word from ``header_word`` when an event drives the
+    edit, else synthesized from the env's status), the de-iconed bold env id, the
     ``repo · ref · profile`` meta line, the env's error/warning channel, and the port links (on
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
@@ -861,7 +880,7 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     controller derives that link and surfaces it on the snapshot (D171), so this function needs no
     URL argument and every call site is identical. The bot configures nothing here."""
     word = header_word if header_word is not None else _status_word(env.status)
-    header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
+    header = f"{_env_icon(env)} <b>{esc(word)}</b>"
     if env.mode is EnvMode.recovery:
         header += f" · <b>{_RECOVERY_WORD}</b>"
     if env.status_reason:
