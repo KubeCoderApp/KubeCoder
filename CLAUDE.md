@@ -77,6 +77,12 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   under `worker/`, and the **vscode-extension** is its own Node project — both outside the
   workspace. Layout and build:
   [`docs/conventions/uv-workspace.md`](docs/conventions/uv-workspace.md).
+- **Route toolchain commands through `cexec`.** The dev container has no `uv`, `go`, `ruff`,
+  `pytest` or `mkdocs` on its PATH — those live in sibling toolchain containers, so Python and Go
+  commands run as `cexec python uv run …` and `cexec go go test …` (`npm` and `node` are the
+  exception, both at `/usr/bin`). A bare `uv run …` or `go …` in `docs/` or in a subproject
+  `CLAUDE.md` is correct for CI, which runs in containers that have them, and fails as written
+  here — prefix it.
 - **No database.** Env state lives in Kubernetes objects labelled `homelab.local/env-id` (plus
   `app.kubernetes.io/managed-by=kubecoder`); the controller reconciles from the cluster, the bot
   and the MCP adapter from the controller.
