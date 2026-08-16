@@ -318,6 +318,29 @@ def test_env_list_one_button_per_env() -> None:
     assert cb(render.CB_ENV, "e-2") in data
 
 
+def test_env_list_sorts_by_visible_name_case_insensitively_and_naturally() -> None:  # V18/V19
+    scrambled = ["Zed", "envx", "env10", "repo", "env", "Repo", "env2", "aRepo"]
+    msg = render.env_list([make_env(env_id) for env_id in scrambled])
+    # `aRepo` before `Zed` (case-insensitive), `env2` before `env10` (digit runs read as numbers),
+    # `env` before both (a prefix before its extensions), `envx` after them (a digit run beside a
+    # non-digit falls back to the folded text) and `Repo` before `repo` (the raw tie-break).
+    assert _flat_data(msg) == [
+        cb(render.CB_ENV, env_id)
+        for env_id in ["aRepo", "env", "env2", "env10", "envx", "Repo", "repo", "Zed"]
+    ] + [cb(render.CB_MENU, "create")]
+
+
+def test_env_list_sorts_by_the_display_name_not_the_env_id() -> None:  # V18
+    envs = [
+        make_env("a-env", name="Zulu"),
+        make_env("z-env", name="Alpha"),
+        make_env("m-env", name=None),
+    ]
+    msg = render.env_list(envs)
+    # The key is what the row renders: the display name where one is set, the env id where none is.
+    assert _flat_data(msg)[:3] == [cb(render.CB_ENV, e) for e in ("z-env", "m-env", "a-env")]
+
+
 def test_running_detail_has_tunnel_start_stop_delete() -> None:
     env = ready_env()
     msg = render.env_detail(env)

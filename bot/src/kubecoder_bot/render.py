@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -353,14 +354,41 @@ def repo_create_confirm(repo: str, token: str, index: str) -> RenderedMessage:
 
 
 def env_list(envs: list[Environment]) -> RenderedMessage:
+    """The env list: one row per env, ordered by the name the row shows
+    (:func:`_visible_name_key`) rather than by the order the controller answered in."""
     if not envs:
         return RenderedMessage(
             "No environments yet.",
             [[button("Create", cb(CB_MENU, "create"))]],
         )
-    rows = [[button(_env_row_label(e), cb(CB_ENV, e.env_id))] for e in envs]
+    rows = [
+        [button(_env_row_label(e), cb(CB_ENV, e.env_id))]
+        for e in sorted(envs, key=_visible_name_key)
+    ]
     rows.append([button("Create", cb(CB_MENU, "create"))])
     return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
+
+
+# A run of ASCII digits, captured so `re.split` keeps it: the split alternates text, digits, text,
+# … starting and ending with a (possibly empty) text chunk.
+_DIGIT_RUN = re.compile(r"([0-9]+)")
+
+
+def _visible_name_key(env: Environment) -> tuple[tuple[str | int, ...], str]:
+    """Order the env list by each row's **visible name** — :func:`display_label`, i.e. the rename
+    display name when one is set, else the env id — read the way an operator reads it:
+    case-insensitively, with runs of digits compared as numbers, so ``aRepo`` sorts before ``Zed``
+    and ``env2`` before ``env10``. The same comparison the worker's launch-cwd picker makes:
+    a prefix sorts before its extensions (``env`` < ``env2``), a digit run beside a non-digit
+    falls back to the folded text (``env2`` < ``envx``), and labels equal after folding tie-break
+    on the raw label, which makes the order total — no row's position depends on the order the
+    controller listed the envs in.
+
+    Digit runs land on the odd positions of the chunk tuple and text on the even ones, so two keys
+    only ever compare a number against a number."""
+    label = display_label(env)
+    chunks = _DIGIT_RUN.split(label)
+    return tuple(int(c) if i % 2 else c.casefold() for i, c in enumerate(chunks)), label
 
 
 def _env_row_label(env: Environment) -> str:
