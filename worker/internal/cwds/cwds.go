@@ -13,12 +13,14 @@
 package cwds
 
 import (
+	"cmp"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -140,8 +142,9 @@ func (d *Discoverer) Cwds() contracts.SessionCwdsResponse {
 
 // Discover returns the env's launch-cwd candidates, each repo's tracked-CLAUDE.md folders rendered
 // /work-relative: the configured repo dirs first, in configured order (the primary repo, then the
-// config.yaml extras), then the repos discovered under the work root sorted by directory name, and
-// within any repo in `git ls-files` order. The work root is re-listed on every call, so a repo
+// config.yaml extras), then the repos discovered under the work root sorted by directory name —
+// case-insensitively, with digit runs read as numbers (compareNames) — and within any repo in
+// `git ls-files` order. The work root is re-listed on every call, so a repo
 // created inside a running pod becomes a candidate on the next discovery. A missing / non-git /
 // HEAD-less / tracked-CLAUDE.md-less root contributes nothing and never errors the whole scan —
 // which is also what makes arbitrary junk directories under the work root harmless. The whole scan
@@ -180,21 +183,79 @@ func (d *Discoverer) Discover() []string {
 	return out
 }
 
-// discovered lists the work root's immediate subdirectory names, sorted by name — the ruled order of
-// the discovered half of the candidate list. An unreadable work root contributes no extras and never
-// errors the scan. The sort runs on a COPY: dirSeam promises the names "in any order", which leaves
-// an implementation free to hand back a slice it still owns, and re-ordering that in place would
-// mutate the caller's state.
+// discovered lists the work root's immediate subdirectory names, sorted by compareNames — the ruled
+// order of the discovered half of the candidate list. An unreadable work root contributes no extras
+// and never errors the scan. The sort runs on a COPY: dirSeam promises the names "in any order",
+// which leaves an implementation free to hand back a slice it still owns, and re-ordering that in
+// place would mutate the caller's state.
 func (d *Discoverer) discovered() []string {
 	names, err := d.dirs.ListDirs(d.workRoot)
 	if err != nil {
 		return nil
 	}
-	sorted := make([]string, len(names))
-	copy(sorted, names)
-	sort.Strings(sorted)
+	sorted := slices.Clone(names)
+	slices.SortFunc(sorted, compareNames)
 	return sorted
 }
+
+// compareNames orders two directory names the way an operator reads them: case-insensitively
+// (`aRepo` before `Zed`) and reading runs of ASCII digits as numbers rather than as text (`env2`
+// before `env10`). Names that differ only in case fall back to a byte comparison, so the ordering is
+// a total order and the listing is deterministic.
+func compareNames(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	i, j := 0, 0
+	for i < len(ar) && j < len(br) {
+		if isASCIIDigit(ar[i]) && isASCIIDigit(br[j]) {
+			ai, bj := i, j
+			for i < len(ar) && isASCIIDigit(ar[i]) {
+				i++
+			}
+			for j < len(br) && isASCIIDigit(br[j]) {
+				j++
+			}
+			if c := compareDigitRuns(ar[ai:i], br[bj:j]); c != 0 {
+				return c
+			}
+			continue
+		}
+		x, y := unicode.ToLower(ar[i]), unicode.ToLower(br[j])
+		if x != y {
+			return cmp.Compare(x, y)
+		}
+		i++
+		j++
+	}
+	// Case-folded, one name is a prefix of the other (or they are the same name in different case):
+	// the shorter one sorts first, and equal-length ties break on bytes.
+	if c := cmp.Compare(len(ar)-i, len(br)-j); c != 0 {
+		return c
+	}
+	return cmp.Compare(a, b)
+}
+
+// compareDigitRuns compares two runs of ASCII digits as numbers: leading zeros carry no value, so
+// after trimming them the shorter run is the smaller number and equal-length runs compare digit by
+// digit.
+func compareDigitRuns(a, b []rune) int {
+	a, b = trimLeadingZeros(a), trimLeadingZeros(b)
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return slices.Compare(a, b)
+}
+
+// trimLeadingZeros drops a digit run's leading zeros, keeping the last digit so an all-zero run
+// stays "0".
+func trimLeadingZeros(r []rune) []rune {
+	i := 0
+	for i < len(r)-1 && r[i] == '0' {
+		i++
+	}
+	return r[i:]
+}
+
+func isASCIIDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 // scan returns one root's rendered candidates, serving and refreshing the HEAD-keyed cache. Callers
 // hold d.mu.

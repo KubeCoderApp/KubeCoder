@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -264,6 +265,39 @@ func TestDiscover_DiscoveredReposFollowManifest_SortedByName(t *testing.T) {
 	}
 	if c := g.lsFilesCount("/work/junk"); c != 0 {
 		t.Errorf("junk ListTracked count = %d, want 0 (a non-git dir is never scanned)", c)
+	}
+}
+
+// The discovered half is ordered case-insensitively, with digit runs read as numbers: `aRepo` sorts
+// before `Zed` and `env2` before `env10`, which byte order (the old sort.Strings) gets wrong both
+// ways.
+func TestDiscover_DiscoveredReposSortCaseInsensitivelyAndNaturally(t *testing.T) {
+	g := newFakeGit()
+	for i, name := range []string{"Zed", "env10", "aRepo", "env2"} {
+		g.heads["/work/"+name] = []string{fmt.Sprintf("head-%d", i)}
+		g.files["/work/"+name] = []string{"CLAUDE.md"}
+	}
+
+	d := newWith("/work", nil, g, fakeDirs{"/work": {"Zed", "env10", "aRepo", "env2"}})
+	got := d.Discover()
+	want := []string{"aRepo", "env2", "env10", "Zed"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Discover() = %v, want %v", got, want)
+	}
+}
+
+// The comparison itself: case folding, numeric digit runs, prefixes before their extensions, and a
+// total order on names that differ only in case (so the listing never depends on the seam's order).
+func TestCompareNames_SortsCaseInsensitivelyAndNaturally(t *testing.T) {
+	names := []string{"Zed", "repo", "img7", "env10", "Env3", "aRepo", "img007", "env", "Repo", "env2"}
+	want := []string{"aRepo", "env", "env2", "Env3", "env10", "img007", "img7", "Repo", "repo", "Zed"}
+
+	for _, listing := range [][]string{names, slices.Clone(want)} {
+		got := slices.Clone(listing)
+		slices.SortFunc(got, compareNames)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("sorted %v = %v, want %v", listing, got, want)
+		}
 	}
 }
 
