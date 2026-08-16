@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -1218,6 +1219,31 @@ def _display_cwd(cwd: str) -> str:
     return cwd
 
 
+def _session_row_labels(sessions: list[SessionView]) -> list[str]:
+    """The Sessions-list row labels: each session's title clamped to
+    :data:`_SESSION_TITLE_BUDGET`, plus a ``" (claude-2)"`` name suffix on every row whose clamped
+    label is not unique within this render.
+
+    Two titles agreeing on their first 59 characters clamp to the same string and rendered
+    byte-identical rows, against slice 126 R6 — the title is what tells two sessions apart from the
+    list alone. The session **name** is the discriminator that always works: the worker allocates
+    the lowest free ``claude``, ``claude-2``, … per env, so it is unique across the list by
+    construction and the suffixed labels differ even where the titles do not. The suffix comes out
+    of the budget rather than past it — the label's cap is unchanged and the title gives way — and
+    only a colliding row pays it, so a list of distinct titles renders exactly as before.
+    """
+    clamped = [_clamp_plain(s.title, _SESSION_TITLE_BUDGET) for s in sessions]
+    counts = Counter(clamped)
+    labels = []
+    for session, label in zip(sessions, clamped, strict=True):
+        if counts[label] == 1:
+            labels.append(label)
+            continue
+        suffix = f" ({session.name})"
+        labels.append(_clamp_plain(session.title, _SESSION_TITLE_BUDGET - len(suffix)) + suffix)
+    return labels
+
+
 def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     """The Sessions list for a running env: one tappable row per session opening its detail, plus
     Start-new / Refresh / Back. The env list → env detail shape, one level down (#346) — the row
@@ -1226,9 +1252,10 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     **The row's label is the session's title**, which is what tells two sessions apart from the
     list alone (slice 126 R6). It is the wire value itself, bounded by
     :data:`_SESSION_TITLE_BUDGET` through :func:`_clamp_plain` (button text is plain, not
-    parse_mode=HTML, so it is clamped without escaping); the wire field is required and never empty
-    — an untitled session carries its own name — so there is no fallback here. Keeping the
-    per-session detail off the body is also what keeps this view's length independent of the
+    parse_mode=HTML, so it is clamped without escaping) and carrying its session's name where two
+    titles clamp to the same label (:func:`_session_row_labels`); the wire field is required and
+    never empty — an untitled session carries its own name — so there is no fallback here. Keeping
+    the per-session detail off the body is also what keeps this view's length independent of the
     session count: button labels do not count against Telegram's ~4096-char message limit.
 
     Each row addresses its session by INDEX into this exact list under the env's token — the
@@ -1244,13 +1271,8 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
         )
     token = envtok(env_id)
     rows: list[list[InlineKeyboardButton]] = [
-        [
-            button(
-                _clamp_plain(s.title, _SESSION_TITLE_BUDGET),
-                cb2(CB_SESSION, token, str(i)),
-            )
-        ]
-        for i, s in enumerate(sessions)
+        [button(label, cb2(CB_SESSION, token, str(i)))]
+        for i, label in enumerate(_session_row_labels(sessions))
     ]
     rows.append([start_new, refresh])
     rows.append([back])

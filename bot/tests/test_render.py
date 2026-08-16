@@ -2406,6 +2406,43 @@ def test_sessions_view_untitled_session_rows_read_as_the_name() -> None:  # CT-0
     assert _flat_text(msg)[0] == "claude-3"
 
 
+def test_sessions_view_colliding_labels_carry_the_session_name() -> None:  # card #484 / R6
+    # Two titles agreeing on their first 59 chars used to clamp to the SAME label, rendering
+    # byte-identical rows. Each colliding row now carries its session name in parentheses, paid for
+    # out of the same budget (the title gives way), and the row that collides with nothing is
+    # untouched.
+    shared = "x" * 59
+    sessions = [
+        make_session("claude", title=shared + "AAAA"),
+        make_session("claude-2", title=shared + "BBBB"),
+        make_session("claude-3", title="Rework the Sessions UX"),
+    ]
+    msg = render.sessions_view("e-1", sessions)
+    labels = _flat_text(msg)[:3]
+    assert len(set(labels)) == 3
+    assert labels[0].endswith(" (claude)") and labels[1].endswith(" (claude-2)")
+    assert labels[2] == "Rework the Sessions UX"  # no collision, no suffix
+    assert all(len(label) <= render._SESSION_TITLE_BUDGET for label in labels)
+    assert labels[0].startswith("x" * 40)  # the kept title prefix, trimmed to make room
+    tok = render.envtok("e-1")
+    assert _flat_data(msg)[:3] == [  # rows stay addressed by index into this list
+        cb2(render.CB_SESSION, tok, str(i)) for i in range(3)
+    ]
+
+
+def test_sessions_view_identical_short_titles_read_as_title_and_name() -> None:  # card #484
+    # The same rule where nothing is clamped at all: two sessions sharing one short title read as
+    # that title plus the name, with no "…" — the suffix is what distinguishes them, not a cut.
+    sessions = [
+        make_session("claude", title="Fix the roll"),
+        make_session("claude-2", title="Fix the roll"),
+    ]
+    assert _flat_text(render.sessions_view("e-1", sessions))[:2] == [
+        "Fix the roll (claude)",
+        "Fix the roll (claude-2)",
+    ]
+
+
 def test_session_detail_shows_name_title_cwd_and_age() -> None:  # CT-13
     # The three things card #346 names — the session name, the title, and Stop / Clear / « Back —
     # plus the cwd and relative age the list gave up. The title differs from the name, so a screen
