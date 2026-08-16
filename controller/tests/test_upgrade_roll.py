@@ -1282,12 +1282,16 @@ def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
     detail = metadata_store.read("env-wedged").latest_error.detail
     assert "Kill the environment and then Start it" in detail  # the actionable half survives…
     assert "500" in detail and "Internal Server Error" in detail  # …beside what identifies the k8s
+    assert "etcd is unavailable" in detail  # …and the Status body's message, which tells 500s apart
     assert AUDIT_ID not in detail  # …and nothing of the transport: no headers…
     assert "HTTP response" not in detail
-    assert "etcd is unavailable" not in detail  # …no response body…
+    assert '"kind"' not in detail and '"apiVersion"' not in detail  # …no raw response body…
     assert "\n" not in detail  # …one line…
-    # …and bounded: the message's own text plus at most one capped cause, never a wall of HTTP.
-    assert len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP
+    # …and bounded: the message's own text plus at most one capped cause (plus the ellipsis that
+    # says the cause was cut), never a wall of HTTP.
+    assert (
+        len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP + 1
+    )
 
 
 def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -> None:
@@ -1297,8 +1301,10 @@ def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -
     # text of its own, because its `str` is an implementation sentence the operator cannot act on.
     exc = _dumping_api_exception()
     assert "HTTP response headers" in str(exc)  # what the k8s client really raises…
-    # …and what shows
-    assert cause_text(exc) == "the Kubernetes API answered 500 Internal Server Error"
+    # …and what shows: the identifying parts, and the Status body's message behind them
+    assert cause_text(exc).startswith(
+        "the Kubernetes API answered 500 Internal Server Error: etcd is unavailable: "
+    )
 
     problem = ProblemException(
         409, ProblemType.admission_blocked, "node srvk8s4 is at its environment limit"
@@ -1312,6 +1318,38 @@ def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -
     internal = cause_text(RuntimeError("read of /var/lib/kubecoder/envs/e-1 failed: EIO"))
     assert internal == CAUSE_UNKNOWN
     assert "/var/lib" not in internal and len(internal) <= CAUSE_CAP
+
+
+def _api_exception_with_body(body: Any) -> Exception:
+    from kubernetes.client.rest import ApiException
+
+    exc = ApiException(status=500, reason="Internal Server Error")
+    exc.body = body
+    return exc
+
+
+def test_a_k8s_status_message_rides_the_cause_and_a_bodyless_failure_still_words_one() -> None:
+    # Card #480. Status and reason are identical for every 500; the `Status` body's `message` is
+    # usually the only text telling one apart, and the cap has room for it behind that prefix.
+    prefix = "the Kubernetes API answered 500 Internal Server Error"
+
+    stated = _api_exception_with_body(
+        json.dumps({"kind": "Status", "message": "etcd is unavailable: context deadline exceeded"})
+    )
+    assert cause_text(stated) == f"{prefix}: etcd is unavailable: context deadline exceeded"
+
+    # Past the cap: the prefix survives whole, the message is what gets cut, and a message spread
+    # over several lines still lands as one.
+    wordy = _api_exception_with_body(json.dumps({"message": "etcd is unavailable.\n" * 40}))
+    capped = cause_text(wordy)
+    assert capped.startswith(f"{prefix}: etcd is unavailable. etcd")
+    assert len(capped) <= CAUSE_CAP + 1 and capped.endswith("…")
+    assert "\n" not in capped
+
+    # A body that is not a `Status` contributes nothing and breaks nothing: a proxy's HTML page, a
+    # failure raised with no body at all, a `Status` carrying no message.
+    for body in (b"<html><body>502 Bad Gateway</body></html>", None, json.dumps({"code": 500})):
+        assert cause_text(_api_exception_with_body(body)) == prefix
 
 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------

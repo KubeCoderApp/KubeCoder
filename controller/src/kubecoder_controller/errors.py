@@ -8,6 +8,7 @@ members (e.g. the admission gate's three memory quantities) ride along via the
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -60,6 +61,18 @@ CAUSE_CAP = 160
 CAUSE_UNKNOWN = "the controller hit an unexpected error, and its log holds the traceback"
 
 
+def _status_message(body: Any) -> str:
+    """The ``message`` of a Kubernetes ``Status`` response body, or ``""`` when the body carries
+    none. A failure raised below the API server — a proxy's HTML page, a dropped connection with no
+    body at all — is not a ``Status``, and neither is one whose ``message`` is absent."""
+    try:
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
+        return ""
+    message = parsed.get("message") if isinstance(parsed, dict) else None
+    return " ".join(message.split()) if isinstance(message, str) else ""
+
+
 def cause_text(exc: BaseException) -> str:
     """The failure as **one short, readable line** for an operator-facing message.
 
@@ -70,14 +83,17 @@ def cause_text(exc: BaseException) -> str:
     Three classes, and only two contribute the exception's own words. A :class:`ProblemException`
     stringifies to its title (*"node srvk8s4 is at its environment limit"*) — prose this controller
     wrote for the operator, and exactly what a start-refused message exists to embed. A
-    ``kubernetes`` ``ApiException`` — what a failed pod delete raises — is reduced to the two parts
-    that identify the failure, **status and reason**: its ``__str__`` is a transport dump (``(500)``
-    / ``Reason: …`` / ``HTTP response headers: HTTPHeaderDict({…})`` / ``HTTP response body: {…}``
-    — ``kubernetes/client/rest.py``), and merely collapsing its newlines would put a wall of HTTP
-    headers in front of the actionable half of the error card. **Anything else is an internal
-    fault**, whose ``str`` is an implementation repr naming nothing the operator can act on — a
-    git/httpx sentence, an on-disk path — so it contributes no text of its own and yields
-    :data:`CAUSE_UNKNOWN`. The two worded classes are capped at :data:`CAUSE_CAP`."""
+    ``kubernetes`` ``ApiException`` — what a failed pod delete raises — is reduced to the parts that
+    identify the failure, **status, reason and the ``Status`` body's ``message``**: its ``__str__``
+    is a transport dump (``(500)`` / ``Reason: …`` / ``HTTP response headers:
+    HTTPHeaderDict({…})`` / ``HTTP response body: {…}`` — ``kubernetes/client/rest.py``), and merely
+    collapsing its newlines would put a wall of HTTP headers in front of the actionable half of the
+    error card. The ``message`` is the only text telling one 500 apart from another (*"etcd is
+    unavailable: context deadline exceeded"*), so it rides behind the status and reason and is cut
+    by the cap before they are. **Anything else is an internal fault**, whose ``str`` is an
+    implementation repr naming nothing the operator can act on — a git/httpx sentence, an on-disk
+    path — so it contributes no text of its own and yields :data:`CAUSE_UNKNOWN`. The two worded
+    classes are capped at :data:`CAUSE_CAP`."""
     # The kubernetes client is otherwise confined to ``k8s.py``, which imports this exception type
     # at its use sites the same way.
     from kubernetes.client.rest import ApiException
@@ -85,6 +101,9 @@ def cause_text(exc: BaseException) -> str:
     if isinstance(exc, ApiException):
         reason = " ".join(str(exc.reason).split()) if exc.reason else ""
         text = f"the Kubernetes API answered {exc.status} {reason}".strip()
+        message = _status_message(exc.body)
+        if message:
+            text = f"{text}: {message}"
     elif isinstance(exc, ProblemException):
         text = " ".join(str(exc).split())
     else:
