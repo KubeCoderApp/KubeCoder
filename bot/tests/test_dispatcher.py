@@ -2849,8 +2849,7 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
         await d.message("Capacity")
         text = d.rec.last_text()
         assert "Memory usage: unavailable · total <b>60.0Gi</b>" in text
-        assert "Committed: <b>56.0Gi</b> · 0.9×" in text  # limits still render
-        assert "• My Env — running — 8.0Gi" in text
+        assert "• My Env — running — 8.0Gi" in text  # per-env limits still render
 
     drive(controller, body)
 

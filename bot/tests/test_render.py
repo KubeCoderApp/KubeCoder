@@ -2753,9 +2753,10 @@ def test_restart_confirm_escapes_the_label() -> None:  # M-1
     assert "&lt;b&gt;My Env&lt;/b&gt;" in msg.text
 
 
-def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03
-    # The whole operator-provided layout, end to end: the usage header with its percentage, the
-    # committed line with its factor, a row carrying usage / limits and one carrying limits alone.
+def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03 / card #508
+    # The whole operator-provided layout, end to end: the usage header with its percentage, a row
+    # carrying usage / limits and one carrying limits alone. The wire's node-level committed
+    # figure is present and renders nowhere.
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
@@ -2772,7 +2773,6 @@ def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03
     assert msg.text.splitlines() == [
         "<b>Capacity</b> · srvk8s4",
         "Memory usage: <b>21.0Gi</b> / <b>60.0Gi</b> · 35.0%",
-        "Committed: <b>56.0Gi</b> · 0.9×",
         "",
         "Environments:",
         "• KubeCoderTestRepo-1 — running — 2.0Gi / 8.0Gi",
@@ -2780,9 +2780,9 @@ def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03
     ]
 
 
-def test_capacity_usage_unavailable_keeps_committed_and_limits() -> None:  # R7 / CT-07
+def test_capacity_usage_unavailable_keeps_the_total_and_the_limits() -> None:  # R7 / CT-07
     # The day-one state: the controller could not read metrics, so every usage field is null. The
-    # view says so and still carries the node, the total, the committed line and each env's limit.
+    # view says so and still carries the node, the total and each env's limit.
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
@@ -2795,7 +2795,6 @@ def test_capacity_usage_unavailable_keeps_committed_and_limits() -> None:  # R7 
     assert msg.text.splitlines() == [
         "<b>Capacity</b> · srvk8s4",
         "Memory usage: unavailable · total <b>60.0Gi</b>",
-        "Committed: <b>56.0Gi</b> · 0.9×",
         "",
         "Environments:",
         # a running env with no sample takes the limits-only form — the row keys off the null
@@ -2804,28 +2803,27 @@ def test_capacity_usage_unavailable_keeps_committed_and_limits() -> None:  # R7 
     ]
 
 
-def test_capacity_factor_shows_overcommit() -> None:  # R3 / CT-14
-    # Committed above the allocatable total is the deliberate overcommit, and renders as a factor
-    # above 1.0× rather than being clamped.
+def test_capacity_never_states_the_node_wide_commitment() -> None:  # card #508
+    # Admission counts environments (D066), so the summed limits and the overcommit factor over
+    # them gate nothing and are not shown — not even here, where they sit above the node's total.
     cap = CapacityView(
         node="srvk8s4", allocatable_memory="60Gi", used_memory="30Gi", committed_memory="90Gi"
     )
     text = render.capacity_view(cap, {}).text
     assert "Memory usage: <b>30.0Gi</b> / <b>60.0Gi</b> · 50.0%" in text
-    assert "Committed: <b>90.0Gi</b> · 1.5×" in text
+    assert "Committed" not in text and "90.0Gi" not in text and "×" not in text
     assert "Environments:" not in text  # no envs → no env section, as before
 
 
-def test_capacity_zero_total_omits_percentage_and_factor() -> None:  # CT-14
-    # A zero allocatable total must not divide by zero: both ratios drop and every figure that is
+def test_capacity_zero_total_omits_the_percentage() -> None:  # CT-14
+    # A zero allocatable total must not divide by zero: the ratio drops and every figure that is
     # still meaningful stays.
     cap = CapacityView(
         node="srvk8s4", allocatable_memory="0", used_memory="2Gi", committed_memory="4Gi"
     )
     text = render.capacity_view(cap, {}).text
     assert "Memory usage: <b>2.0Gi</b> / <b>0.0Gi</b>" in text
-    assert "Committed: <b>4.0Gi</b>" in text
-    assert "%" not in text and "×" not in text
+    assert "%" not in text
 
 
 def test_capacity_zero_usage_is_a_measurement() -> None:  # CT-16
@@ -2884,7 +2882,6 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
     )
     msg = render.capacity_view(cap, {})
     assert "60.0Gi" in msg.text
-    assert "56.0Gi" in msg.text
     assert "4.0Gi" in msg.text
     assert "• e-1 — running — 2.0Gi / 8.0Gi" in msg.text  # both per-env figures normalised
     assert "Ki" not in msg.text and "Mi" not in msg.text  # no mixed units survive
@@ -2906,10 +2903,10 @@ def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10 / CT-14
     )
     msg = render.capacity_view(cap, {})
     assert "unknown" in msg.text  # verbatim fallback, no exception
-    assert "56.0Gi" in msg.text  # the parseable figures still normalise
+    assert "21.0Gi" in msg.text  # the parseable figures still normalise
     assert "• e-1 — running — !!! / ???" in msg.text  # both env figures degrade verbatim
     # an unreadable total yields no ratio rather than a guessed one
-    assert "%" not in msg.text and "×" not in msg.text
+    assert "%" not in msg.text
 
 
 def test_refusal_admission_renders_capacity_numbers_and_hint() -> None:
