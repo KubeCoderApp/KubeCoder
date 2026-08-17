@@ -74,7 +74,7 @@ def build_context(settings: Settings) -> BotContext:
     state = BotState()
     if settings.bot_token:
         application = build_application(settings, controller, state)
-        events = EventRenderer(application, state, settings)
+        events = EventRenderer(application, state, settings, controller)
     else:
         application = None
         events = None

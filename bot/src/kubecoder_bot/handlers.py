@@ -292,6 +292,10 @@ async def create_entry(
         if not already_answered:
             await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
+        # The Create control sits on the env list, so this tap turns that message into the repo
+        # picker. Release the chat's list claim BEFORE the edit lands, or a surface-② event
+        # arriving after it would re-render the picker back into the list.
+        _state(context).untrack_list_message(chat_id, message_id)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     try:
@@ -755,8 +759,15 @@ async def _menu(
 async def _show_env_list(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
 ) -> None:
-    envs = await _controller(context).list_environments()
-    await send_or_edit(context.bot, chat_id, render.env_list(envs), message_id)
+    """Render the fleet-wide env list and track the message it lands on, so every later surface-②
+    event re-renders it in place. Resolve and write are held under the state's list lock — the
+    same lock the event refresh takes — so a render that resolved an older fleet can never land
+    on top of one that resolved a newer one."""
+    state = _state(context)
+    async with state.list_lock:
+        envs = await _controller(context).list_environments()
+        sent = await send_or_edit(context.bot, chat_id, render.env_list(envs), message_id)
+        state.track_list_message(chat_id, sent)
 
 
 async def _show_env(

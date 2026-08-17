@@ -5,6 +5,9 @@ task (see :mod:`kubecoder_bot.app`). It edits the env's tracked message(s) in pl
 broadcasts a fresh message to the allow-listed chats for an env it hasn't rendered yet
 (created out-of-band, or seen post-restart) — R4/R7. De-duplication by event ``id`` happens
 at the sink (D025), so by the time we render an event it is new.
+
+Every rendered event also re-renders the fleet-wide env list a chat is showing, which is what
+makes that list live rather than a snapshot of the moment it was asked for.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from kubecoder_contracts import (
 
 from . import render
 from .config import Settings
+from .controller_client import ControllerClient, ControllerError
 from .messaging import send_or_edit
 from .render import RenderedMessage
 from .state import BotState
@@ -47,12 +51,21 @@ _EVENT_HEADER_WORD = {
 
 
 class EventRenderer:
-    """Renders surface ② events to Telegram, given the PTB ``bot`` and the bot-global state."""
+    """Renders surface ② events to Telegram, given the PTB ``bot``, the bot-global state and the
+    controller client — the env list is fleet-wide while an event carries one env, so re-rendering
+    it needs a fleet the envelope cannot supply."""
 
-    def __init__(self, application: Application, state: BotState, settings: Settings) -> None:
+    def __init__(
+        self,
+        application: Application,
+        state: BotState,
+        settings: Settings,
+        controller: ControllerClient,
+    ) -> None:
         self.bot = application.bot
         self.state = state
         self.settings = settings
+        self.controller = controller
         # R3 / D142: per-env serialization + a per-env high-water mark of the last rendered
         # envelope time. The controller's surface-② is at-least-once and *unordered* and the sink
         # renders each event in its own background task, so two events for one env can race; these
@@ -69,7 +82,8 @@ class EventRenderer:
     async def handle_event(self, envelope: EventEnvelope) -> None:
         """Render one surface-② event. ``agent.notification`` is a standalone broadcast handled
         outside R3's ordering (R2 governs its degraded delivery); every other type renders
-        through the per-env serialized, ordered path (R3 / D142)."""
+        through the per-env serialized, ordered path (R3 / D142) and then refreshes the env list
+        — a notification changes no env state, so it leaves the list alone."""
         if envelope.type == EventType.agent_notification:
             data = envelope.data
             message = data.message if isinstance(data, AgentNotificationData) else ""
@@ -98,6 +112,31 @@ class EventRenderer:
                 return
             self._last_rendered[envelope.env_id] = envelope.time
             await self._render_envelope(envelope)
+        # Outside the per-env lock: the list is fleet-wide, so it takes the list lock instead, and
+        # a dropped stale event needs no refresh — the newer event that superseded it took one.
+        await self._refresh_env_list()
+
+    async def _refresh_env_list(self) -> None:
+        """Re-render every chat's tracked env-list message from a fleet resolved **now**, so the
+        list a chat is showing follows both statuses and membership without the operator asking
+        again.
+
+        The resolve and the edits share ``BotState.list_lock`` with every other writer of that
+        message, which is what keeps a burst of events for different envs — rendered concurrently
+        by design — from leaving the list behind the fleet. Per-chat edit failures are isolated
+        like the card path; a fleet that will not resolve leaves the list untouched, since a
+        surface-② render has no operator waiting on it to report to."""
+        if not self.state.list_messages():
+            return
+        async with self.state.list_lock:
+            try:
+                envs = await self.controller.list_environments()
+            except ControllerError:
+                logger.warning("failed to resolve the fleet for an env-list refresh", exc_info=True)
+                return
+            rendered = render.env_list(envs)
+            for chat_id, message_id in self.state.list_messages():
+                await self._edit_safe(chat_id, message_id, rendered)
 
     async def _render_envelope(self, envelope: EventEnvelope) -> None:
         """Render one ordered event for an env — the terminal ``deleted`` line, or the env-detail

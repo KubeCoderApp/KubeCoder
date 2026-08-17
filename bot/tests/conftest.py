@@ -307,7 +307,7 @@ async def bot_app(
     state = BotState()
     rec = rec or RecordingRequest()
     app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
-    events = EventRenderer(app, state, settings)
+    events = EventRenderer(app, state, settings, controller)  # type: ignore[arg-type]
     await app.initialize()
     try:
         yield Driver(app=app, rec=rec, controller=controller, state=state, settings=settings,
@@ -811,7 +811,7 @@ def make_sink_context(
     rec = rec or RecordingRequest()
     state = BotState()
     app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
-    events = EventRenderer(app, state, settings)
+    events = EventRenderer(app, state, settings, controller)  # type: ignore[arg-type]
     context = BotContext(
         settings=settings,
         controller=controller,  # type: ignore[arg-type]

@@ -33,6 +33,7 @@ from .conftest import (
     CHAT_ID,
     OTHER_CHAT_ID,
     SENT_MESSAGE_ID,
+    FakeController,
     RecordingRequest,
     admission_error,
     agent_notification_event,
@@ -2069,6 +2070,204 @@ def test_edit_failure_logs_and_continues(controller) -> None:  # R3 failure surf
         assert d.rec.of("editMessageText")  # the edit was attempted
 
     drive(controller, body, rec=rec)
+
+
+# --- slice 155 R2: the env list a chat is showing re-renders itself on events ------------
+
+# The list message is the first fresh send of each of these tests, so it carries SENT_MESSAGE_ID.
+_LIST_HEADER = "<b>Environments</b>"
+
+
+class _FleetController(FakeController):
+    """A controller whose successive ``list_environments`` reads answer successive fleets — the
+    fleet as it stood at each read — and whose read yields to the loop mid-call, the way a real
+    HTTP read does. Both are what let two concurrent renders of the one list message interleave."""
+
+    def __init__(self, fleets: list[list[Environment]]) -> None:
+        super().__init__()
+        self._fleets = list(fleets)
+
+    async def list_environments(self, status=None, repo=None) -> list[Environment]:
+        self._guard("list_environments")
+        await asyncio.sleep(0)
+        return self._fleets.pop(0) if len(self._fleets) > 1 else self._fleets[0]
+
+
+def _reads_at_list_edit(d, message_id: int) -> list[int]:
+    """Snapshot, at each fleet read, how many edits of the list message have already landed, and
+    return the (filling) log. ``[0, 1, …]`` is one render at a time — resolve, write, resolve,
+    write. A repeated number is two renders that each resolved their own fleet before either had
+    written, which is the last-write-wins hole: the one that read the older fleet can land last
+    and leave the list behind it, with nothing scheduled to correct it (V24)."""
+    reads: list[int] = []
+
+    def observe(call: tuple) -> None:
+        if call[0] == "list_environments":
+            reads.append(len(_edits_on(d, message_id)))
+
+    d.controller.on_call = observe
+    return reads
+
+
+def test_shown_env_list_re_renders_on_an_event(controller) -> None:  # V07
+    # The complaint: the list is a snapshot of the moment it was asked for. It now follows the
+    # fleet — no operator action, no control to tap.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        assert "running" in " ".join(b["text"] for b in d.rec.buttons_of(d.rec.sends[-1]))
+        controller.list_result = [make_env("e-1", status=EnvStatus.stopped)]
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        row_labels = d.rec.buttons_of(_edits_on(d, SENT_MESSAGE_ID)[-1])
+        assert any("stopped" in b["text"] for b in row_labels)
+        assert not any("Refresh" in b["text"] for b in row_labels)  # live, not tap-to-refresh (V10)
+
+    drive(controller, body)
+
+
+def test_shown_env_list_follows_fleet_membership(controller) -> None:  # V08
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        assert f"{_LIST_HEADER} (1)" in d.rec.last_text()
+        controller.list_result = [make_env("e-1"), ready_env("e-2")]  # created out of band
+        await d.event(event(EventType.ready, ready_env("e-2")))
+        assert f"{_LIST_HEADER} (2)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
+        controller.list_result = [make_env("e-1")]
+        await d.event(deleted_event("e-2", "pvginkel/DesignAssistant"))
+        assert f"{_LIST_HEADER} (1)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
+
+    drive(controller, body)
+
+
+def test_event_with_no_list_on_screen_resolves_no_fleet(controller) -> None:
+    # Nothing is showing the list, so the refresh costs no controller call and touches no message
+    # but the env's own card.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert ("list_environments",) not in controller.calls
+        assert [p["message_id"] for p in d.rec.of("editMessageText")] == [55]
+
+    drive(controller, body)
+
+
+def test_tapping_an_env_row_stops_the_list_re_render(controller) -> None:  # V09
+    env = make_env("e-1", status=EnvStatus.running)
+    controller.list_result = [env]
+    controller.by_id = {"e-1": env}
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=SENT_MESSAGE_ID)  # into the env card
+        seen = len(controller.calls)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert ("list_environments",) not in controller.calls[seen:]  # no list left to refresh
+        last = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert "Stopped" in last["text"]  # the card the operator moved to…
+        assert _LIST_HEADER not in last["text"]  # …never rewritten back into the list
+
+    drive(controller, body)
+
+
+def test_env_card_that_becomes_the_list_is_no_longer_the_card(controller) -> None:  # V09
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)  # message 55 renders the env card
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back turns it into the list
+        assert d.state.messages_for("e-1") == []
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert all(_LIST_HEADER in p["text"] for p in _edits_on(d, 55))  # 55 stays the list
+        assert d.rec.of("sendMessage")  # the card broadcast fresh instead of taking the list over
+
+    drive(controller, body)
+
+
+def test_create_picker_raised_from_the_list_is_not_re_rendered_as_the_list(controller) -> None:
+    # V09 — the list's own Create control rewrites that message into the repo picker.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        await d.tap(cb(render.CB_MENU, "create"), message_id=SENT_MESSAGE_ID)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert _LIST_HEADER not in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]  # still the picker
+
+    drive(controller, body)
+
+
+def test_concurrent_events_cannot_leave_the_list_behind(controller) -> None:  # V24
+    # Two envs' events render concurrently by design (their per-env locks are different) and both
+    # edit the ONE fleet-wide list message, each having resolved its own fleet.
+    fleets = [
+        [make_env("e-a"), make_env("e-b")],  # the /ls read
+        [make_env("e-a", status=EnvStatus.stopped), make_env("e-b")],
+        [make_env("e-a", status=EnvStatus.stopped)],  # e-b deleted: the newest fleet
+    ]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        reads = _reads_at_list_edit(d, SENT_MESSAGE_ID)
+        await asyncio.gather(
+            d.event(event(EventType.stopped, make_env("e-a", status=EnvStatus.stopped),
+                          time=_at(1), event_id="a")),
+            d.event(deleted_event("e-b", "pvginkel/DesignAssistant", event_id="b")),
+        )
+        assert reads == [0, 1]  # neither read overtook the other's write…
+        assert f"{_LIST_HEADER} (1)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]  # …newest last
+
+    drive(_FleetController(fleets), body)
+
+
+def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None:  # V24
+    # The operator's own render of the list resolves a fleet and writes the same message, so an
+    # event refresh landing between its resolve and its write would leave the operator's older
+    # fleet on screen — the same hole, with the operator as one of the two writers.
+    fleets = [
+        [make_env("e-a"), make_env("e-b")],
+        [make_env("e-a")],  # e-b deleted while the operator's render was in flight
+    ]
+
+    async def body(d) -> None:
+        d.state.track_list_message(CHAT_ID, 55)  # a list already on screen
+        spawned: list[asyncio.Task] = []
+        reads = _reads_at_list_edit(d, 55)
+        observe = d.controller.on_call
+
+        def spawn_event(call: tuple) -> None:
+            observe(call)
+            if call[0] == "list_environments" and not spawned:
+                spawned.append(
+                    asyncio.create_task(d.event(deleted_event("e-b", "pvginkel/DesignAssistant")))
+                )
+
+        d.controller.on_call = spawn_event
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back re-renders the list in place
+        await asyncio.gather(*spawned)
+        assert reads == [0, 1]
+        assert f"{_LIST_HEADER} (1)" in _edits_on(d, 55)[-1]["text"]
+
+    drive(_FleetController(fleets), body)
+
+
+def test_unresolvable_fleet_leaves_the_list_and_the_card_alone(controller) -> None:
+    # A surface-② render has no operator waiting on it, so a fleet that will not resolve is logged
+    # and the list is left as it was — without taking the env's own card down with it.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        d.state.track_message("e-1", CHAT_ID, 55)
+        controller.raise_on["list_environments"] = controller_down_error()
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert "Stopped" in _edits_on(d, 55)[-1]["text"]  # the card still rendered
+        assert _edits_on(d, SENT_MESSAGE_ID) == []  # the list untouched
+
+    drive(controller, body)
 
 
 # --- R2: malformed agent.notification arrives degraded, not lost ------------------------
