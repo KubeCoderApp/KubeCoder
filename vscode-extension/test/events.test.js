@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
-const { startOpenSessionConsumer } = require('../lib/events');
+const { startOpenSessionConsumer, startSetupProgressConsumer } = require('../lib/events');
 const { declaredEventsPath } = require('../lib/window');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
@@ -841,6 +841,240 @@ test('declares nothing when the window has no minted id', async () => {
     await waitFor(() => signals.length >= 1);
     assert.strictEqual(urls[0], '/local/sessions/events');
     assert.strictEqual(urls[0].includes('windowId'), false);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The advisory setup-progress channel (slice 155)
+// ---------------------------------------------------------------------------
+
+// The level's defining property: the CURRENT phase is the first frame of every
+// connection, so a window that dials long after advisory setup ended still learns it.
+// Nothing sequences VS Code's activation against the worker's setup goroutines, which
+// makes this the ordinary case rather than the edge one.
+test('fires on a finished level that was already set when the consumer connected', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"phase":"finished"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => finished === 1);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// The transition arm: a window that connects while setup is still running is told
+// nothing until the sequence leaves `running` — the reported case, where the window
+// came up first and the failing step ran for minutes afterwards.
+test('a running level fires nothing until the transition frame arrives', async () => {
+  let stream = null;
+  const srv = await startServer((req, res) => {
+    stream = openStream(res);
+    res.write('data: {"phase":"running"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => stream !== null);
+    await settle(50);
+    assert.strictEqual(finished, 0, 'a running level is not a transition');
+
+    stream.write('data: {"phase":"finished"}\n\n');
+    await waitFor(() => finished === 1);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// What hangs off onFinished is the extension's ONE further issues read, not a
+// schedule — and the level is re-delivered on every connection, so a consumer that
+// kept reading would take a second read on the next reconnect. It fires once and
+// stops itself: the dropped stream below draws no reconnect.
+test('fires once and stops itself, so a redelivered level takes no second read', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    res.write('data: {"phase":"finished"}\n\n');
+    res.write('data: {"phase":"finished"}\n\n');
+    res.end();
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => finished === 1);
+    await settle(120);
+    assert.strictEqual(finished, 1);
+    assert.strictEqual(connections, 1, 'a fired consumer must not reconnect');
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// Before it has fired, the consumer is the ordinary reconnecting one: a dropped
+// stream is re-dialled and the level is read again off the new connection.
+test('reconnects before it has fired and reads the level off the new connection', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      res.write('data: {"phase":"running"}\n\n');
+      res.end();
+      return;
+    }
+    res.write('data: {"phase":"finished"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => finished === 1, 2000);
+    assert.ok(connections >= 2);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// A frame that is not a phase fires nothing and does not kill the stream: the
+// following well-formed transition is still delivered.
+test('drops frames carrying no phase and keeps consuming', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: not json\n\n');
+    res.write('data: {}\n\n');
+    res.write('data: {"phase":""}\n\n');
+    res.write('data: {"phase":42}\n\n');
+    res.write('data: null\n\n');
+    res.write('data: {"phase":"starting"}\n\n');
+    res.write('data: {"phase":"finished"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => finished === 1);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// A phase the worker does not frame is not a transition: only `finished` is.
+test('a phase other than finished never fires', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"phase":"succeeded"}\n\n');
+    res.write('data: {"phase":"failed"}\n\n');
+    res.write('data: {"name":"claude","cwd":"/work/proj"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await settle(80);
+    assert.strictEqual(finished, 0);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// stop() before the transition ends it for good — a disposed window takes no read.
+test('a stopped consumer never fires', async () => {
+  let stream = null;
+  const srv = await startServer((req, res) => {
+    stream = openStream(res);
+    res.write('data: {"phase":"running"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => stream !== null);
+    consumer.stop();
+    stream.write('data: {"phase":"finished"}\n\n');
+    await settle(80);
+    assert.strictEqual(finished, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+// The path is the contract's (api/worker-api.md) and it is re-dialled on reconnect,
+// like the open-session channel's.
+test('dials the setup-progress path by default', async () => {
+  const urls = [];
+  const srv = await startServer((req, res) => {
+    urls.push(req.url);
+    openStream(res);
+    res.write('data: {"phase":"finished"}\n\n');
+  });
+  let finished = 0;
+  const consumer = startSetupProgressConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onFinished: () => {
+      finished += 1;
+    },
+  });
+  try {
+    await waitFor(() => finished === 1);
+    assert.deepStrictEqual(urls, ['/local/setup/events']);
   } finally {
     consumer.stop();
     await srv.close();

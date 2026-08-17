@@ -104,11 +104,24 @@ function respond(res, scripted, delayMs) {
   }
 }
 
-// The worker's unauthenticated localhost surface: the one-shot session list and the
-// open-session SSE channel. Event-stream responses are kept so a test can push frames
-// down them.
+// The worker's unauthenticated localhost surface: the one-shot session list, the
+// open-session SSE channel and the setup-progress SSE channel. Event-stream responses
+// are kept so a test can push frames down them.
+//
+// The setup-progress channel is a LEVEL, so the fixture answers every connection with
+// the current phase as its first frame, exactly as the worker does — a test that opts
+// into `setupPhase: 'finished'` is the pod whose setup ended before this window ever
+// activated.
 function startWorkerServer(state) {
   return startServer((req, res) => {
+    if (req.url === '/local/setup/events') {
+      state.setupRequests.push(req.url);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      state.setupStreams.push(res);
+      res.write('data: ' + JSON.stringify({ phase: state.setupPhase }) + '\n\n');
+      return;
+    }
     if (req.method === 'POST' && req.url === '/local/viewers') {
       let raw = '';
       req.setEncoding('utf8');
@@ -166,13 +179,13 @@ function startControllerServer(state) {
         return;
       }
       state.environmentReads += 1;
-      respond(
-        res,
-        nextScripted(state.environmentResponses, {
-          status: 200,
-          body: { envId: ENV_ID, name: 'Test Repo', status: 'running', issues: [] },
-        })
-      );
+      // A scripted read may carry its own `delayMs`, which is how a test puts two reads
+      // in flight at once and decides which of them answers first.
+      const scripted = nextScripted(state.environmentResponses, {
+        status: 200,
+        body: { envId: ENV_ID, name: 'Test Repo', status: 'running', issues: [] },
+      });
+      respond(res, scripted, scripted.delayMs);
     });
   });
 }
@@ -208,6 +221,9 @@ async function startHarness(options) {
     eventRequests: [],
     streams: [],
     viewerReports: [],
+    setupPhase: opts.setupPhase || 'running',
+    setupRequests: [],
+    setupStreams: [],
   };
   const controller = {
     environmentResponses: (opts.environmentResponses || []).slice(),
@@ -229,6 +245,7 @@ async function startHarness(options) {
 
   const sessionOptions = [];
   const consumerOptions = [];
+  const setupConsumerOptions = [];
   const viewerOptions = [];
 
   // The servers are already listening, and a listening server holds the event loop
@@ -249,6 +266,13 @@ async function startHarness(options) {
         startOpenSessionConsumer(callOptions) {
           consumerOptions.push(callOptions);
           return realEvents.startOpenSessionConsumer({
+            ...callOptions,
+            port: workerServer.port,
+          });
+        },
+        startSetupProgressConsumer(callOptions) {
+          setupConsumerOptions.push(callOptions);
+          return realEvents.startSetupProgressConsumer({
             ...callOptions,
             port: workerServer.port,
           });
@@ -308,6 +332,7 @@ async function startHarness(options) {
     warnings,
     sessionOptions,
     consumerOptions,
+    setupConsumerOptions,
     viewerOptions,
 
     activate() {
@@ -344,8 +369,24 @@ async function startHarness(options) {
       }
     },
 
+    // The setup-progress transition: the level leaves `running` while this window is
+    // connected, which is the reported case — the window activated first and the setup
+    // step failed minutes later.
+    pushSetupPhase(phase) {
+      worker.setupPhase = phase;
+      for (const stream of worker.setupStreams) {
+        stream.write('data: ' + JSON.stringify({ phase }) + '\n\n');
+      }
+    },
+
     endStreams() {
       for (const stream of worker.streams.splice(0)) {
+        stream.end();
+      }
+    },
+
+    endSetupStreams() {
+      for (const stream of worker.setupStreams.splice(0)) {
         stream.end();
       }
     },
@@ -374,7 +415,7 @@ async function startHarness(options) {
             process.env[name] = value;
           }
         }
-        for (const stream of worker.streams.splice(0)) {
+        for (const stream of worker.streams.splice(0).concat(worker.setupStreams.splice(0))) {
           stream.destroy();
         }
         await workerServer.close();

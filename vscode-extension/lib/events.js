@@ -1,11 +1,15 @@
 'use strict';
 
-// vscode-free, long-lived consumer of the worker's unauthenticated localhost
-// open-session SSE channel GET http://127.0.0.1:44556/local/sessions/events
-// (D071, D103, slice 047). It uses Node's built-in http module only (no global
-// fetch assumption, no SSE dependency), parses the byte stream into
-// {name, cwd, windowId?, launchId?} signal objects, and invokes a per-signal
-// callback for each well-formed `data:` JSON frame.
+// vscode-free, long-lived consumers of the worker's unauthenticated localhost SSE
+// channels (D071), over Node's built-in http module only (no global fetch assumption,
+// no SSE dependency). One reconnecting stream reader, startSseConsumer, parses the
+// byte stream and hands each well-formed `data:` frame's decoded JSON to a per-channel
+// projection; the two channels are:
+//
+//   - GET /local/sessions/events — the open-session channel (D103, slice 047),
+//     projected into {name, cwd, windowId?, launchId?} signal objects.
+//   - GET /local/setup/events — the advisory setup-progress channel (slice 155),
+//     a LEVEL whose `finished` phase fires a one-shot callback.
 //
 // The subscribing window DECLARES its own id by dialling a path that carries
 // `?windowId=<id>` (built by lib/window.js, slice 071 R1). Nothing here knows about
@@ -24,10 +28,10 @@
 // successful 200). "Bounded" is the interval cap, not a give-up — it keeps trying
 // for the life of the window.
 //
-// Cancellable (C3): startOpenSessionConsumer returns a disposable with stop(); it
-// clears the reconnect timer, marks the consumer stopped, and aborts/destroys the
-// in-flight request + socket so nothing leaks and `node --test` exits cleanly. A
-// single-stop guard means no late callback fires after stop().
+// Cancellable (C3): a consumer is a disposable with stop(); it clears the reconnect
+// timer, marks the consumer stopped, and aborts/destroys the in-flight request +
+// socket so nothing leaks and `node --test` exits cleanly. A single-stop guard means
+// no late callback fires after stop().
 
 const http = require('node:http');
 
@@ -35,23 +39,24 @@ const http = require('node:http');
 const BACKOFF_FLOOR_MS = 500;
 const BACKOFF_CAP_MS = 5000;
 
-// startOpenSessionConsumer dials the SSE channel and calls onSignal({name,cwd})
-// for each well-formed `data:` frame. It returns a disposable { stop } the caller
-// pushes into context.subscriptions (C3). The localhost surface carries NO bearer
-// token by design — the 127.0.0.1 bind is the security boundary (D071).
-function startOpenSessionConsumer(options) {
-  const host = (options && options.host) || '127.0.0.1';
-  const port = (options && options.port) || 44556;
-  const path = (options && options.path) || '/local/sessions/events';
-  const onSignal = options && options.onSignal;
+// The phase the setup-progress level reaches when the advisory setup sequence has
+// stopped AND its final status has been served to the controller — so an issues read
+// taken on it finds whatever that sequence produced (api/worker-api.md).
+const SETUP_FINISHED_PHASE = 'finished';
+
+// startSseConsumer dials one channel and calls onFrame(parsed) with the decoded JSON
+// of each `data:` frame, leaving what a frame MEANS to the caller. `label` names the
+// channel in the dropped-frame warnings, so a garbled stream is diagnosable. It
+// returns a disposable { stop } the caller pushes into context.subscriptions (C3).
+// The localhost surface carries NO bearer token by design — the 127.0.0.1 bind is the
+// security boundary (D071).
+function startSseConsumer(options) {
+  const host = options.host || '127.0.0.1';
+  const port = options.port || 44556;
+  const { path, label, onFrame } = options;
   const floorMs =
-    options && typeof options.backoffFloorMs === 'number'
-      ? options.backoffFloorMs
-      : BACKOFF_FLOOR_MS;
-  const capMs =
-    options && typeof options.backoffCapMs === 'number'
-      ? options.backoffCapMs
-      : BACKOFF_CAP_MS;
+    typeof options.backoffFloorMs === 'number' ? options.backoffFloorMs : BACKOFF_FLOOR_MS;
+  const capMs = typeof options.backoffCapMs === 'number' ? options.backoffCapMs : BACKOFF_CAP_MS;
 
   let stopped = false;
   let backoffMs = floorMs;
@@ -99,40 +104,10 @@ function startOpenSessionConsumer(options) {
       try {
         parsed = JSON.parse(payload);
       } catch (err) {
-        console.warn('[kubecoder-session-restore] open-session frame dropped: invalid JSON');
+        console.warn('[kubecoder-session-restore] ' + label + ' frame dropped: invalid JSON');
         return;
       }
-      if (
-        !parsed ||
-        typeof parsed.name !== 'string' ||
-        parsed.name.length === 0 ||
-        typeof parsed.cwd !== 'string' ||
-        parsed.cwd.length === 0
-      ) {
-        console.warn('[kubecoder-session-restore] open-session frame dropped: missing name or cwd');
-        return;
-      }
-      if (onSignal) {
-        // The projection is explicit, so a field the worker adds does NOT reach the
-        // callback until it is named here. `windowId` is optional on the frame — the
-        // worker omits it when the request had no originating window — so it is
-        // carried only when it is a non-empty string. A frame without it therefore
-        // projects byte-identically to the pre-R1 {name,cwd} shape, and a malformed
-        // (non-string) one degrades to "no originating window", which every window
-        // opens: the fail-open direction lib/plan.js acceptsSignal documents.
-        const signal = { name: parsed.name, cwd: parsed.cwd };
-        if (typeof parsed.windowId === 'string' && parsed.windowId.length > 0) {
-          signal.windowId = parsed.windowId;
-        }
-        // `launchId` is carried on exactly those terms (slice 131, R2): the worker
-        // omits it unless the `kc` that emitted was an extension-launched panel's own
-        // process, and a malformed one degrades to absent, which reads as "no panel of
-        // mine" and leaves the frame to the ordinary open path.
-        if (typeof parsed.launchId === 'string' && parsed.launchId.length > 0) {
-          signal.launchId = parsed.launchId;
-        }
-        onSignal(signal);
-      }
+      onFrame(parsed);
     }
 
     // Parse a single completed line (newline already stripped). Blank line ->
@@ -193,7 +168,9 @@ function startOpenSessionConsumer(options) {
       if (res.statusCode !== 200) {
         // Not a usable stream — drain and reconnect with backoff.
         res.resume();
-        console.warn('[kubecoder-session-restore] open-session stream non-200 status ' + res.statusCode);
+        console.warn(
+          '[kubecoder-session-restore] ' + label + ' stream non-200 status ' + res.statusCode
+        );
         teardownAndReconnect();
         return;
       }
@@ -272,4 +249,82 @@ function startOpenSessionConsumer(options) {
   };
 }
 
-module.exports = { startOpenSessionConsumer };
+// startOpenSessionConsumer dials the open-session channel and calls
+// onSignal({name,cwd}) for each well-formed frame.
+function startOpenSessionConsumer(options) {
+  const onSignal = options && options.onSignal;
+  return startSseConsumer({
+    ...options,
+    path: (options && options.path) || '/local/sessions/events',
+    label: 'open-session',
+    onFrame(parsed) {
+      if (
+        !parsed ||
+        typeof parsed.name !== 'string' ||
+        parsed.name.length === 0 ||
+        typeof parsed.cwd !== 'string' ||
+        parsed.cwd.length === 0
+      ) {
+        console.warn('[kubecoder-session-restore] open-session frame dropped: missing name or cwd');
+        return;
+      }
+      if (onSignal) {
+        // The projection is explicit, so a field the worker adds does NOT reach the
+        // callback until it is named here. `windowId` is optional on the frame — the
+        // worker omits it when the request had no originating window — so it is
+        // carried only when it is a non-empty string. A frame without it therefore
+        // projects byte-identically to the pre-R1 {name,cwd} shape, and a malformed
+        // (non-string) one degrades to "no originating window", which every window
+        // opens: the fail-open direction lib/plan.js acceptsSignal documents.
+        const signal = { name: parsed.name, cwd: parsed.cwd };
+        if (typeof parsed.windowId === 'string' && parsed.windowId.length > 0) {
+          signal.windowId = parsed.windowId;
+        }
+        // `launchId` is carried on exactly those terms (slice 131, R2): the worker
+        // omits it unless the `kc` that emitted was an extension-launched panel's own
+        // process, and a malformed one degrades to absent, which reads as "no panel of
+        // mine" and leaves the frame to the ordinary open path.
+        if (typeof parsed.launchId === 'string' && parsed.launchId.length > 0) {
+          signal.launchId = parsed.launchId;
+        }
+        onSignal(signal);
+      }
+    },
+  });
+}
+
+// startSetupProgressConsumer dials the advisory setup-progress channel and calls
+// onFinished() at most ONCE — when the phase is, or becomes, `finished` (slice 155).
+//
+// The channel frames a LEVEL: the current phase is the first frame of EVERY
+// connection, so a window that activated long after advisory setup ended learns it on
+// connect, and a reconnect re-delivers it. That is what the one-shot guard is for, and
+// why the consumer stops itself once it has fired: what hangs off onFinished is the
+// extension's one further issues read, not a schedule, so a redelivered level must not
+// take a second one. A sequence that never leaves `running` fires nothing.
+function startSetupProgressConsumer(options) {
+  const onFinished = options && options.onFinished;
+  let fired = false;
+  const consumer = startSseConsumer({
+    ...options,
+    path: (options && options.path) || '/local/setup/events',
+    label: 'setup-progress',
+    onFrame(parsed) {
+      if (!parsed || typeof parsed.phase !== 'string' || parsed.phase.length === 0) {
+        console.warn('[kubecoder-session-restore] setup-progress frame dropped: missing phase');
+        return;
+      }
+      if (fired || parsed.phase !== SETUP_FINISHED_PHASE) {
+        return;
+      }
+      fired = true;
+      consumer.stop();
+      if (onFinished) {
+        onFinished();
+      }
+    },
+  });
+  return consumer;
+}
+
+module.exports = { startOpenSessionConsumer, startSetupProgressConsumer };

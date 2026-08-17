@@ -819,6 +819,371 @@ test('a re-refused fix leaves the recovery surface standing and names the refusa
 });
 
 // ---------------------------------------------------------------------------
+// The setup-progress read (slice 155, R1)
+// ---------------------------------------------------------------------------
+
+// The entry the controller files when a step of the advisory setup sequence failed
+// (P1), as this extension reads it back off the issues channel.
+const SETUP_ISSUES = [
+  {
+    severity: 'warning',
+    title: "The environment's setup failed",
+    detail: 'apt-get install -y libpq-dev',
+  },
+];
+
+test('the setup-progress consumer is wired to the worker localhost surface', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    // The harness redirects the port; these are the values extension.js passed, so the
+    // production endpoint is pinned rather than bypassed.
+    assert.strictEqual(harness.setupConsumerOptions.length, 1);
+    assert.strictEqual(harness.setupConsumerOptions[0].host, '127.0.0.1');
+    assert.strictEqual(harness.setupConsumerOptions[0].port, 44556);
+    assert.strictEqual(harness.setupConsumerOptions[0].path, '/local/setup/events');
+
+    await waitFor(() => harness.worker.setupRequests.length >= 1);
+    assert.deepStrictEqual(harness.worker.setupRequests, ['/local/setup/events']);
+  });
+});
+
+// THE REPORTED CASE: the window activates while advisory setup is still running, so
+// the activation read finds no issues and builds nothing — "I don't get a warning in VS
+// Code". The step then fails minutes later, and the surface an activation read on those
+// issues would have built is what the operator gets: the item, its command, and the
+// notification that tells them rather than leaving them to notice a status bar.
+test('a setup failure landing after activation stands the surface up from nothing', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody([]) },
+        { status: 200, body: environmentBody(SETUP_ISSUES) },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.controller.environmentReads === 1);
+      await sleep(25);
+      assert.strictEqual(harness.host.item, null, 'activation built nothing, as reported');
+      assert.strictEqual(harness.host.notifications.length, 0);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => harness.host.item !== null);
+
+      const item = harness.host.item;
+      assert.strictEqual(item.text, WARNING_TEXT);
+      assert.strictEqual(item.command, WARNINGS_COMMAND);
+      assert.strictEqual(item.name, 'KubeCoder Environment Warnings');
+      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+      assert.strictEqual(item.shown, 1);
+      assert.strictEqual(
+        item.tooltip,
+        'Warning: ' + SETUP_ISSUES[0].title + ' — ' + SETUP_ISSUES[0].detail
+      );
+      assert.strictEqual(harness.host.notifications.length, 1);
+      assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Restart']);
+      assert.ok(
+        harness.host.commandRegistrations.some((entry) => entry.id === WARNINGS_COMMAND),
+        'the flow the item and the notification point at must be registered'
+      );
+      assert.strictEqual(harness.controller.environmentReads, 2);
+    }
+  );
+});
+
+// The level's other arm: a window that comes up on a pod whose setup already finished
+// reads the phase off its first frame. Both reads then land in one activation, and what
+// they build is ONE surface — not a second item and a second notification over it.
+test('a window that connects after setup finished takes the read and builds one surface', async () => {
+  await withHarness(
+    { setupPhase: 'finished', environmentResponses: withIssues() },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.controller.environmentReads === 2);
+      await sleep(25);
+
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 1);
+      assert.strictEqual(
+        harness.host.commandRegistrations.filter((entry) => entry.id === WARNINGS_COMMAND).length,
+        1
+      );
+      assert.strictEqual(harness.host.item.text, WARNING_TEXT);
+    }
+  );
+});
+
+// The two reads are serialized, so the later one is the one the surface ends on. Here
+// the activation read is held open and answers the pod as it was BEFORE the failure:
+// were it allowed to run alongside and land last, the surface would revert to what the
+// operator complained about — nothing on screen.
+test('the setup-finished read is never overtaken by the activation read it followed', async () => {
+  await withHarness(
+    {
+      setupPhase: 'finished',
+      environmentResponses: [
+        { status: 200, body: environmentBody([]), delayMs: 120 },
+        { status: 200, body: environmentBody(SETUP_ISSUES) },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.controller.environmentReads === 2, 3000);
+      await waitFor(() => harness.host.item !== null);
+      // Past the held read's own answer: the assertion is that it did not land last.
+      await sleep(250);
+
+      assert.strictEqual(harness.host.item.text, WARNING_TEXT);
+      assert.strictEqual(harness.host.item.disposed, false);
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 1);
+    }
+  );
+});
+
+// A surface activation already built is rebuilt in place, never doubled: one item, one
+// notification, and the fresh list is what it shows.
+test('the setup-finished read rebuilds a standing surface rather than doubling it', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(ISSUES) },
+        { status: 200, body: environmentBody(MORE_ISSUES) },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+      assert.strictEqual(item.text, WARNING_TEXT);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => item.text === MORE_TEXT);
+
+      assert.strictEqual(item.disposed, false);
+      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.errorBackground');
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 1);
+      assert.strictEqual(
+        harness.host.commandRegistrations.filter((entry) => entry.id === WARNINGS_COMMAND).length,
+        1
+      );
+    }
+  );
+});
+
+// And it leaves no item standing when the fresh list is empty — the surface says what
+// the environment reports now, not what it reported at activation.
+test('the setup-finished read retires a standing item on an empty fresh list', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(ISSUES) },
+        { status: 200, body: environmentBody([]) },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => harness.host.item.disposed === true);
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+    }
+  );
+});
+
+// A surface stood up a second time — the operator restarted on the activation read, the
+// post-restart re-read found nothing and retired the item, and setup then failed — gets
+// a fresh item and a fresh notification over the SAME command registration: the id is
+// registered once per activation, because registering it twice throws.
+test('a surface stood up again after retirement reuses its one command registration', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(ISSUES) },
+        { status: 200, body: environmentBody([]) },
+        { status: 200, body: environmentBody(SETUP_ISSUES) },
+      ],
+      restartResponses: [ACCEPTED],
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined, undefined];
+      harness.host.modalResponses = ['Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.host.item.disposed, true);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => harness.host.statusBarItems.length === 2);
+
+      const rebuilt = harness.host.statusBarItems[1];
+      assert.strictEqual(rebuilt.text, WARNING_TEXT);
+      assert.strictEqual(rebuilt.command, WARNINGS_COMMAND);
+      assert.strictEqual(rebuilt.shown, 1);
+      assert.strictEqual(rebuilt.disposed, false);
+      assert.strictEqual(harness.host.notifications.length, 2);
+      assert.strictEqual(
+        harness.host.commandRegistrations.filter((entry) => entry.id === WARNINGS_COMMAND).length,
+        1
+      );
+    }
+  );
+});
+
+// The two writers to the item can meet: this read can land while the restart flow is
+// waiting on its POST, and a read that returned an empty list retires the item on a
+// fresher truth than the flow holds. The flow then has nothing to present on, and that
+// is an outcome rather than a failure — a retired surface stays retired, and the flow
+// finishes without a reported error.
+test('a setup-finished read landing inside the restart flow retires the item for good', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody(ISSUES) },
+        { status: 200, body: environmentBody([]) },
+        { status: 200, body: environmentBody([]) },
+      ],
+      restartResponses: [ACCEPTED],
+      // Hold the restart open so the read lands inside the flow.
+      restartDelayMs: 150,
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      const flow = harness.host.runCommand(WARNINGS_COMMAND);
+      await waitFor(() => harness.controller.restartRequests.length === 1);
+      harness.pushSetupPhase('finished');
+      await waitFor(() => item.disposed === true);
+      await flow;
+
+      assert.strictEqual(harness.host.logMatching('restart flow failed').length, 0);
+      assert.strictEqual(harness.host.errorMessages.length, 0);
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.controller.environmentReads, 3);
+    }
+  );
+});
+
+// EXACTLY ONE FURTHER READ, AND NO SCHEDULE. The consumer speaks once and stops itself,
+// so the level being redelivered on a reconnect cannot take a second read — and nothing
+// polls, retries or re-reads afterwards.
+test('the setup-finished read is one read and starts no schedule', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody([]) },
+        { status: 200, body: environmentBody(SETUP_ISSUES) },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.controller.environmentReads === 1);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => harness.controller.environmentReads === 2);
+
+      // A second transition frame, a dropped stream, and time: none of them is a
+      // second read, and the dropped stream draws no reconnect either.
+      harness.pushSetupPhase('finished');
+      harness.endSetupStreams();
+      await sleep(700);
+
+      assert.strictEqual(harness.controller.environmentReads, 2);
+      assert.strictEqual(harness.worker.setupRequests.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 1);
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+    }
+  );
+});
+
+// Advisory setup that never leaves `running` reads nothing and changes nothing on
+// screen — the window is exactly the one slice 120 shipped.
+test('a setup sequence still running takes no read at all', async () => {
+  await withHarness({ environmentResponses: [{ status: 200, body: environmentBody([]) }] }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.setupRequests.length >= 1);
+    await sleep(300);
+
+    assert.strictEqual(harness.controller.environmentReads, 1);
+    assert.strictEqual(harness.host.item, null);
+    assert.strictEqual(harness.host.notifications.length, 0);
+  });
+});
+
+// A failure on this path is logged and nothing else: no error put in front of the
+// operator, no surface built, and the credential is not in the naming.
+test('a failed setup-finished read is logged, never reported', async () => {
+  await withHarness(
+    {
+      environmentResponses: [
+        { status: 200, body: environmentBody([]) },
+        { status: 503, body: { type: 'service-unavailable', title: 'Unavailable' } },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.controller.environmentReads === 1);
+
+      harness.pushSetupPhase('finished');
+      await waitFor(() => harness.host.logMatching('setup-finished read failed:').length === 1);
+
+      assert.strictEqual(harness.host.item, null);
+      assert.strictEqual(harness.host.errorMessages.length, 0);
+      assert.strictEqual(harness.host.notifications.length, 0);
+      for (const line of harness.host.logLines) {
+        assert.ok(!line.includes(TOKEN), line);
+      }
+    }
+  );
+});
+
+// A pod that handed this window no controller config cannot be read on this path
+// either: the three variables are baked into the pod, so nothing about that state
+// changed while setup ran.
+test('an unconfigured pod reads nothing when setup finishes', async () => {
+  await withHarness(
+    { env: { KUBECODER_ENV_TOKEN: undefined }, setupPhase: 'finished' },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(
+        () => harness.host.logMatching('advisory setup finished, no issues read:').length === 1
+      );
+
+      assert.strictEqual(harness.controller.environmentReads, 0);
+      assert.strictEqual(harness.host.item, null);
+    }
+  );
+});
+
+test('teardown stops the setup-progress consumer', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.setupRequests.length >= 1);
+
+    // Drop the stream so the consumer is mid-reconnect-loop when it is disposed — a
+    // stopped consumer that only looked stopped would dial again below.
+    harness.endSetupStreams();
+    await waitFor(() => harness.worker.setupRequests.length >= 2);
+
+    harness.disposeExtension();
+    const dialsAtTeardown = harness.worker.setupRequests.length;
+    await sleep(700);
+
+    assert.strictEqual(harness.worker.setupRequests.length, dialsAtTeardown);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The palette commands' host halves
 // ---------------------------------------------------------------------------
 

@@ -5,15 +5,17 @@
 //
 // This is the only module that imports `vscode`; all decision logic lives in the
 // pure lib/plan.js, lib/title.js and lib/warnings.js, the one-shot HTTP read in
-// lib/sessions.js, the long-lived open-session SSE consumer in lib/events.js, the
+// lib/sessions.js, the two long-lived SSE consumers in lib/events.js, the
 // viewer-presence reporter in lib/viewers.js, the env-name read/watch in lib/envname.js,
 // the controller surface-① client in lib/controller.js, and the palette commands' shape
 // and precondition in lib/commands.js and lib/project.js. On activation it runs the
-// restore once, registers the palette commands, starts the SSE consumer so sessions
-// created after startup open immediately, starts the viewer reporter so the worker can
-// tell a live panel from a phantom tmux client, reads the environment's issue list once
-// to stand up the warning surface, and contributes the window-title variable. Both the
-// restore loop and the SSE handler open panels through the single openPanel helper.
+// restore once, registers the palette commands, starts the open-session consumer so
+// sessions created after startup open immediately, starts the viewer reporter so the
+// worker can tell a live panel from a phantom tmux client, reads the environment's issue
+// list to stand up the warning surface, subscribes to the worker's setup-progress level
+// so a setup failure landing after activation still reaches that surface, and contributes
+// the window-title variable. Both the restore loop and the SSE handler open panels
+// through the single openPanel helper.
 //
 // It never throws on activation (EX-08) with exactly one deliberate, documented
 // exception: the registerWindowTitleVariable call at the end of activate is
@@ -21,7 +23,7 @@
 
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
-const { startOpenSessionConsumer } = require('./lib/events');
+const { startOpenSessionConsumer, startSetupProgressConsumer } = require('./lib/events');
 const { startViewerReporter } = require('./lib/viewers');
 const {
   planRestore,
@@ -76,6 +78,7 @@ const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
 const SESSIONS_PATH = '/local/sessions';
 const SESSIONS_EVENTS_PATH = '/local/sessions/events';
+const SETUP_EVENTS_PATH = '/local/setup/events';
 const VIEWERS_PATH = '/local/viewers';
 const SESSIONS_TIMEOUT_MS = 1500;
 
@@ -137,12 +140,30 @@ let viewerReporter = null;
 // REQ-18 / EX-06.
 let inFlight = null;
 
-// The warning surface's state (slice 120). All of it is set by the one activation
-// read; the item is disposed and nulled again when a post-restart re-read returns no
-// issues, which ends the surface for this window — nothing re-reads on its own.
+// The warning surface's state (slice 120, slice 155). The activation read sets it, and
+// so does the one further read taken when advisory setup leaves `running`; the item is
+// disposed and nulled again on a read that returns no issues.
 let controllerConfig = null;
 let lastEnvironment = null;
 let warningItem = null;
+
+// The command behind the item and the notification's button, registered with the first
+// surface this activation stands up and kept for the life of the activation: a retired
+// item leaves it registered, because re-registering the same id throws and runWarningFlow
+// already refuses to run without an item.
+let warningCommand = null;
+
+// The setup-progress consumer (slice 155), held at module scope like the two loops
+// above so deactivate stops it even if the host never disposed the subscription. It
+// stops itself once it has fired.
+let setupConsumer = null;
+
+// Every issues read runs through this queue, one at a time, so the last read issued is
+// the last one applied. A pod whose advisory setup already finished answers the
+// setup-progress level on connect, which puts that read in flight alongside the
+// activation read it followed; unserialized, the older snapshot can answer last and put
+// the surface back to what it showed before the failure.
+let surfaceReads = Promise.resolve();
 
 // The restart flow's serialization, the same module-level in-flight pattern as
 // runRestore: a second entry-point activation while a flow (dialog + restart) is under
@@ -473,7 +494,15 @@ async function runProjectCommand(spec) {
 // Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
 // constructed here because only this module may import vscode; the pure module hands
 // back the colour's id (the seam pattern, docs/module-split.md).
+//
+// Having no item to apply to is a reachable state, not a bug: the setup-finished read
+// (slice 155) can land while the restart flow is awaiting its dialog or its POST, and a
+// read that returned an empty list retires the item on a fresher truth than the flow
+// holds. A retired surface stays retired.
 function applyWarningPresentation(presentation) {
+  if (!warningItem) {
+    return;
+  }
   warningItem.text = presentation.text;
   warningItem.tooltip = presentation.tooltip;
   warningItem.backgroundColor = presentation.backgroundColorId
@@ -481,26 +510,89 @@ function applyWarningPresentation(presentation) {
     : undefined;
 }
 
-// The post-restart re-read: the second and last read this extension ever schedules. It
-// rebuilds the item and tooltip from the fresh issues, and an empty fresh list retires
-// the item. A failed re-read is logged, never reported: an accepted restart is tearing
-// down the pod this window is attached to, so the read failing IS an expected outcome
-// here, and the new pod's own activation read rebuilds the surface. The standing
-// (possibly stale) presentation is kept — a failed read is not an empty list.
-async function rereadAndRebuild() {
+// Stand the surface up: the command, the item, and the notification that tells the
+// operator rather than leaving them to notice a status-bar item appear. It runs once
+// per surface — a read that finds an item already standing rebuilds it instead, so a
+// second notification is never fired for issues already announced.
+function standUpWarningSurface(context, presentation) {
+  if (!warningCommand) {
+    warningCommand = vscode.commands.registerCommand(WARNINGS_COMMAND, () =>
+      runWarningFlow(context)
+    );
+    context.subscriptions.push(warningCommand);
+  }
+
+  warningItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+  warningItem.name = 'KubeCoder Environment Warnings';
+  warningItem.command = WARNINGS_COMMAND;
+  applyWarningPresentation(presentation);
+  warningItem.show();
+  context.subscriptions.push(warningItem);
+
+  // The notification fires with the surface it announces and nowhere else — never on a
+  // rebuild. Its thenable resolves once, to the pressed item, and carries no handle to
+  // the shown message — which is why the in-flight restart state lives on the
+  // status-bar item, a surface that outlives this notification's dismissal.
+  //
+  // The chain is not awaited, so it is detached from the wrapper around the read that
+  // got here: followNotification owns both of the thenable's arms, which is what keeps a
+  // rejecting host thenable off the unhandled-rejection path and puts the handler under
+  // `node --test`.
+  const notification = buildNotification(lastEnvironment.issues);
+  followNotification(
+    vscode.window.showWarningMessage(notification.message, notification.button),
+    notification,
+    () => runWarningFlow(context),
+    (err) => {
+      log('warning notification failed: ' + (err && err.message ? err.message : err));
+    }
+  );
+}
+
+// Apply the last-read environment to the surface — the one place that decides what an
+// issues read produces. An empty list is the single decider for "no surface": nothing
+// is built for it at activation and a standing item is retired on it. Otherwise the
+// surface is rebuilt in place when one stands, and stood up from nothing when none
+// does, whichever read this is.
+function presentIssues(context) {
+  const presentation = warningPresentation(lastEnvironment);
+  if (!presentation) {
+    if (warningItem) {
+      warningItem.dispose();
+      warningItem = null;
+    }
+    return;
+  }
+  if (warningItem) {
+    applyWarningPresentation(presentation);
+    return;
+  }
+  standUpWarningSurface(context, presentation);
+}
+
+// One issues read, applied. `ok` is the only outcome that touches the surface: a failed
+// read is not an empty list, so a standing (possibly stale) presentation is kept and
+// the cause is logged under the name of the read that took it — the post-restart one in
+// particular is expected to fail, an accepted restart being the teardown of the pod this
+// window is attached to, and the new pod's own activation read rebuilds the surface.
+async function readAndPresentIssues(context, label) {
   const read = await fetchEnvironment(controllerConfig);
   if (read.outcome !== 'ok') {
-    log('post-restart re-read failed: ' + failureCause(read));
+    log(label + ' failed: ' + failureCause(read));
     return;
   }
   lastEnvironment = read.body;
-  const presentation = warningPresentation(lastEnvironment);
-  if (!presentation) {
-    warningItem.dispose();
-    warningItem = null;
-    return;
-  }
-  applyWarningPresentation(presentation);
+  presentIssues(context);
+}
+
+// Run one read after whatever is already queued, so a read issued later can never be
+// overwritten by an older snapshot answering after it.
+function afterPendingSurfaceReads(work) {
+  const done = surfaceReads.then(work);
+  // Every caller reports its own failure, and the queue must not carry a rejection
+  // forward into the next read.
+  surfaceReads = done.catch(() => {});
+  return done;
 }
 
 // One pass of the ruled one-dialog restart flow (slice 152, R7). Both entry points —
@@ -508,7 +600,7 @@ async function rereadAndRebuild() {
 // nowhere else, and neither restarts on its own: the dialog always comes first. A
 // dismissed dialog fires nothing, and there is nothing to re-read for, because nothing
 // ran.
-async function warningFlowOnce() {
+async function warningFlowOnce(context) {
   const dialog = buildRestartDialog(lastEnvironment);
   const choice = await vscode.window.showWarningMessage(
     dialog.message,
@@ -536,21 +628,21 @@ async function warningFlowOnce() {
   // 'reread' — the restart was accepted. The item reverting to warning and keeping
   // standing is a correct post-restart state, not a failed restart: an issue the
   // restart did not clear is still an issue.
-  await rereadAndRebuild();
+  await afterPendingSurfaceReads(() => readAndPresentIssues(context, 'post-restart re-read'));
 }
 
 // The single entry point behind the item's command and the notification's button.
 // Once the item is retired the flow is over for good: the startup notification may
 // still be on screen, and its Restart press must not resurrect a surface the re-read
 // took down.
-function runWarningFlow() {
+function runWarningFlow(context) {
   if (!warningItem) {
     return Promise.resolve();
   }
   if (warningFlowInFlight) {
     return warningFlowInFlight;
   }
-  warningFlowInFlight = warningFlowOnce()
+  warningFlowInFlight = warningFlowOnce(context)
     .catch((err) => {
       log('restart flow failed: ' + (err && err.message ? err.message : err));
     })
@@ -598,13 +690,13 @@ async function runStopCommand() {
   log('stop accepted, the environment is shutting down');
 }
 
-// Stand up the warning surface (slice 120 R1): ONE issues read at activation and no
-// other schedule — no timer, no poll, no watcher, no re-read loop. An issue arising
-// later shows on the post-restart re-read or on the next window's activation read, and
-// a restart this extension did not start changes nothing here; both are ruled scope
-// (Q4, Q11). Any failure logs its cause and builds no surface, leaving the restore, the
-// SSE consumer and the window title alone (EX-08) — and the missing-config report
-// names variables, never the token's value.
+// Stand up the warning surface (slice 120 R1): the activation issues read, and the
+// controller config every later read on this path uses. There is no schedule here — no
+// timer, no poll, no watcher, no re-read loop; the only other read this extension takes
+// on its own is the single one advisory setup finishing triggers (slice 155). Any
+// failure logs its cause and builds no surface, leaving the restore, the SSE consumers
+// and the window title alone (EX-08) — and the missing-config report names variables,
+// never the token's value.
 async function setupWarningSurface(context) {
   const configRead = readControllerConfig(process.env);
   if (configRead.outcome !== 'ok') {
@@ -612,50 +704,26 @@ async function setupWarningSurface(context) {
     return;
   }
   controllerConfig = configRead.config;
+  await readAndPresentIssues(context, 'warning surface not built, issues read');
+}
 
-  const read = await fetchEnvironment(controllerConfig);
-  if (read.outcome !== 'ok') {
-    log('warning surface not built, issues read failed: ' + failureCause(read));
-    return;
+// The one further read (slice 155, R1). A window that activated while advisory setup
+// was still running found no issues and built nothing — the reported case, the tunnel
+// it connects through being a gating step of seconds while the failing step ran for
+// minutes. The worker's setup-progress level says when that sequence left `running`,
+// and it flips only once the controller has been served the sequence's final status, so
+// this read finds whatever the sequence produced already projected: no wait, no retry,
+// and no second read if it finds nothing.
+//
+// A pod that never handed this window a controller config reads nothing: the three
+// variables are baked into the pod, so the state that stopped the activation read is
+// the state this read would find.
+function readIssuesOnSetupFinished(context) {
+  if (!controllerConfig) {
+    log('advisory setup finished, no issues read: the controller is not configured for this pod');
+    return Promise.resolve();
   }
-  lastEnvironment = read.body;
-
-  const presentation = warningPresentation(lastEnvironment);
-  if (!presentation) {
-    // No issues → no item, no notification, no command: the entry points exist only
-    // when the environment reports issues, and nothing re-checks later.
-    return;
-  }
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(WARNINGS_COMMAND, () => runWarningFlow())
-  );
-
-  warningItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-  warningItem.name = 'KubeCoder Environment Warnings';
-  warningItem.command = WARNINGS_COMMAND;
-  applyWarningPresentation(presentation);
-  warningItem.show();
-  context.subscriptions.push(warningItem);
-
-  // The one-shot startup notification: it fires here and only here, never on the
-  // post-restart re-read. Its thenable resolves once, to the pressed item, and carries
-  // no handle to the shown message — which is why the in-flight restart state lives on
-  // the status-bar item, a surface that outlives this notification's dismissal.
-  //
-  // The chain is not awaited, so it is detached from the wrapper activation puts around
-  // this function: followNotification owns both of the thenable's arms, which is what
-  // keeps a rejecting host thenable off the unhandled-rejection path and puts the
-  // handler under `node --test`.
-  const notification = buildNotification(lastEnvironment.issues);
-  followNotification(
-    vscode.window.showWarningMessage(notification.message, notification.button),
-    notification,
-    runWarningFlow,
-    (err) => {
-      log('warning notification failed: ' + (err && err.message ? err.message : err));
-    }
-  );
+  return readAndPresentIssues(context, 'setup-finished read');
 }
 
 async function runRestoreOnce() {
@@ -846,13 +914,35 @@ function activate(context) {
     vscode.window.onDidCloseTerminal(() => reportViewers())
   );
 
-  // The environment warning surface (slice 120): its one issues read, wrapped like
-  // the restore so no failure on this path can fail activation (EX-08).
-  Promise.resolve()
-    .then(() => setupWarningSurface(context))
-    .catch((err) => {
-      log('warning surface failed: ' + (err && err.message ? err.message : err));
-    });
+  // The environment warning surface (slice 120): its activation issues read, wrapped
+  // like the restore so no failure on this path can fail activation (EX-08).
+  afterPendingSurfaceReads(() => setupWarningSurface(context)).catch((err) => {
+    log('warning surface failed: ' + (err && err.message ? err.message : err));
+  });
+
+  // The setup-progress consumer (slice 155): the worker tells this window when the
+  // advisory setup sequence left `running`, which is what a window that activated while
+  // setup was still running has no other way to learn. Exactly one read hangs off it —
+  // the consumer fires once and stops itself — so this is a moment, not a schedule.
+  setupConsumer = startSetupProgressConsumer({
+    host: SESSIONS_HOST,
+    port: SESSIONS_PORT,
+    path: SETUP_EVENTS_PATH,
+    onFinished: () => {
+      log('advisory setup finished, reading this environment\'s issues');
+      afterPendingSurfaceReads(() => readIssuesOnSetupFinished(context)).catch((err) => {
+        log('warning surface failed: ' + (err && err.message ? err.message : err));
+      });
+    },
+  });
+  context.subscriptions.push({
+    dispose() {
+      if (setupConsumer) {
+        setupConsumer.stop();
+        setupConsumer = null;
+      }
+    },
+  });
 
   // Last, and returned: the only part of activation allowed to fail it (see
   // establishWindowTitle). Everything above is wired by the time this can reject.
@@ -861,7 +951,7 @@ function activate(context) {
 
 function deactivate() {
   // Belt-and-braces with the context.subscriptions disposables above: if the host
-  // calls deactivate without disposing subscriptions, still stop the two long-lived
+  // calls deactivate without disposing subscriptions, still stop the long-lived
   // loops this activation started.
   if (openConsumer) {
     openConsumer.stop();
@@ -870,6 +960,10 @@ function deactivate() {
   if (viewerReporter) {
     viewerReporter.stop();
     viewerReporter = null;
+  }
+  if (setupConsumer) {
+    setupConsumer.stop();
+    setupConsumer = null;
   }
 }
 
