@@ -433,8 +433,8 @@ Two things follow from the block being the platform's:
 
 These are set on the container itself, not carried in by `kc cexec`. What `cexec` mirrors is the
 *dev container's* environment, layered on top and minus the `KUBECODER_*` names — the full rule is
-on [its own page](cli/kc-cexec.md), and the trap in it is [the caveat
-below](#the-cexec-name-caveat-some-names-never-reach-a-tool).
+on [how `kc cexec` behaves](../behavior/cexec.md#the-environment-it-runs-in), and the trap in it is
+[the caveat below](#the-cexec-name-caveat-some-names-never-reach-a-tool).
 
 ### `imageBuilder`
 

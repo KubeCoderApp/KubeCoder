@@ -1,0 +1,210 @@
+# Running a command in a tool container
+
+`kc cexec <container> <command…>` runs a command in one of the environment's **tool sidecars** — a
+container in the same pod as the dev container, sharing the same `/work` and the same home directory.
+It is installed as a bare `cexec` too, so `cexec go go build ./...` and `kc cexec go go build ./...`
+are the same command.
+
+The flags it takes are on [its reference page](../reference/cli/kc-cexec.md). This page is the rest:
+which containers it reaches, how your command crosses, what directory and environment it lands in,
+what a terminal changes, and what comes back.
+
+## Which containers you can reach
+
+Exactly the [`tools:`](../reference/config-yaml.md#tools) entries of the repository's
+`.kubecoder/config.yaml` — catalog `use:` selectors and inline tools alike. KubeCoder gives each of
+those containers the small agent `kc cexec` talks to, and nothing else in the pod has one:
+
+- a [`services:`](../reference/config-yaml.md#services) sidecar — a database, a queue — runs its own
+  program and is **not** a `kc cexec` target;
+- neither is the [image builder](../reference/config-yaml.md#imagebuilder); `kaniko` in the dev
+  container is how you reach that;
+- and there is no other pod to reach. `kc cexec` never leaves this environment's pod, and no flag
+  points it elsewhere.
+
+The names it accepts are the ones the **running** pod carries, not the ones the file names today:
+`kc cexec` reads no `.kubecoder/config.yaml` and calls nothing outside the pod. A tool you have just
+added to the file is reachable once [`kc env restart`](../reference/cli/kc-env-restart.md) has built
+the pod that has it. [Tab completion](../using/shell-completion.md) offers the names that are there.
+
+Naming anything else fails with **255**, before your command goes anywhere, in one of two ways — and
+which one you get says where the fault is.
+
+**The environment answered, and does not have that name:**
+
+```
+cexec: tool "postgres" is not available in this environment; the tools it has are: esp-idf, go; if you just added it to .kubecoder/config.yaml, run `kc env restart` to apply it
+```
+
+The list is the whole of what this pod carries, so a typo is usually answered inside the message. A
+`services:` name lands here as well — `kc cexec` cannot tell a service from a misspelling, and does
+not try. In [recovery mode](recovery-mode.md) no tool exists at all, and the middle clause reads *it
+has no tools at all*.
+
+**The environment could not say what it has:**
+
+```
+cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
+```
+
+Nothing is wrong with the name here. The pod is missing what tells `kc cexec` which tools it has, and
+the restart is what rebuilds it.
+
+A name that resolves to a container that will not answer is a third case, one step further on: exit
+**125**, with a line naming the tool and saying the environment is at fault — a restart again.
+
+## Your command crosses exactly as you typed it
+
+Everything after the container name reaches the tool **verbatim**, argument by argument, the way
+`kubectl exec` does: quoting, spaces inside an argument, embedded newlines and empty arguments all
+survive.
+
+- **`~`, `$VARS` and globs are expanded by your own shell**, before `kc cexec` runs. The directory and
+  the environment are mirrored anyway, so that is normally the value you meant.
+- **Remote shell features take an explicit `sh -c '…'`** — `kc cexec frontend sh -c 'cd web && npm run
+  build'`. The `sh -c` and its single argument arrive intact, so the tool's own shell runs the compound
+  command.
+- **A bare compound string is one argument.** `kc cexec frontend 'cd web && npm run build'` asks the
+  tool for a command literally named `cd web && npm run build`, and fails with *command not found*
+  rather than quietly running something else. Add the `sh -c`.
+
+A dash-leading word is already part of the remote command, so `kc cexec go idf.py --clean` needs
+nothing special. `--` is for the three words that are `kc cexec`'s own flags: `kc cexec go -- -s` runs
+a command named `-s` in the tool.
+
+### A whole script instead of a command
+
+`-s` reads the script body from stdin and runs that:
+
+```sh
+kc cexec go -s <<'EOF'
+cd /work/MyRepo
+go build ./...
+EOF
+```
+
+The body passes through unchanged. `-s` and a command are mutually exclusive, and the script gets **no
+stdin of its own** — it is handed `/dev/null`, stdin being where the script came from.
+
+## Which directory it runs in
+
+`kc cexec` runs the command in **the directory you are standing in**, which works because `/work` and
+the home directory are the same paths in every container of the pod.
+
+A directory under neither of those — `/tmp`, `/etc`, anything that exists only in the dev container —
+falls back to the home directory, with a warning on stderr naming both:
+
+```
+cexec: cwd /etc not present in container go; running from /home/ubuntu
+```
+
+The command still runs; nothing fails over the directory. The test is on the path text alone, with no
+symlink resolved, so a directory you reached *through* a symlink from outside `/work` falls back the
+same way.
+
+A directory that exists here but **not in the tool** is the tool failing to start the command: exit
+**1**, with a message naming both the container and the directory it asked for.
+
+## The environment it runs in
+
+Every command runs under **`bash -lc`** in the target container — a login shell, always `bash`, with
+no per-tool override. A [toolchain image therefore has to carry
+`bash`](../reference/controller-yaml.md#toolchains); one that does not fails to start the command,
+exit **1**.
+
+On top of the tool container's own environment, `kc cexec` layers **the dev container's**: every
+ambient variable except the `KUBECODER_*` platform block — [the pod sets those on the tool
+itself](../reference/config-yaml.md#the-variables-every-tool-sidecar-carries) — and a curated set of
+names that never cross. Those names, and the `_PORT` trap among them, are [on `config.yaml`'s
+page](../reference/config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool). `HOME` always
+crosses.
+
+**Your secrets cross with it.** `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
+your [`env:`](../reference/config-yaml.md#env) all reach the tool: a tool sidecar is part of the same
+pod and is trusted with what the dev container holds. Values are applied to the remote process
+directly and never written into its command line, so nothing mirrored shows up in the tool's process
+list.
+
+**The tool image's login profile wins over what crossed.** The remote shell is a login shell, so the
+image's own profile is sourced *over* the mirrored environment: a profile that assigns a name you also
+mirrored overrides your value, and the `PATH` that profile leaves behind is what resolves your command
+— so the toolchain's own installation is what runs.
+
+## What runs before your command
+
+A toolchain can declare an [`activationWrapper`](../reference/controller-yaml.md#toolchains) — an argv
+prefix KubeCoder puts in front of every command `kc cexec` runs in that container, typically an
+entrypoint that activates the toolchain and then runs what it was handed. A `-s` script is wrapped the
+same way, so a piped build activates as a plain command does. A tool declaring none runs your command
+unchanged.
+
+The wrapper has to be an **executable** entrypoint that ends up running its arguments (`exec "$@"`). A
+sourced fragment such as `[".", "/opt/esp/export.sh"]` is not one: it sources the file with your
+command sitting in the positional parameters and never runs it, and nothing reports that.
+
+### The checks it makes first
+
+`kc cexec` makes one cheap probe in the tool before running your command, bounded by **5 seconds**.
+Two things it **warns** about, leaving your command and its exit code alone:
+
+- **your uid has no passwd entry** in the image — the `I have no name!` shell — with the suggestion to
+  use an Ubuntu-based image or add a user;
+- **`HOME` is unset or not writable** there, checked with a touch and a remove that cleans up after
+  itself.
+
+Both are muted for a toolchain whose catalog entry sets
+[`skipParityChecks`](../reference/controller-yaml.md#toolchains), for an image whose passwd database
+nobody here controls.
+
+One thing **stops** the command: a declared activation wrapper whose first element cannot be found in
+the tool. That is exit **255**, naming the wrapper and the container, and `skipParityChecks` never
+mutes it.
+
+If the probe itself fails or runs out of time, you get a warning and your command runs anyway. Where a
+wrapper was declared, that warning says the wrapper was **not verified** — so a *command not found*
+after it is the command's, not a wrapper the probe cleared.
+
+## When you get a terminal
+
+| What you pass | PTY |
+| --- | --- |
+| `-t` | forced on |
+| `-T` | forced off |
+| `-s` | never — a script reads no terminal |
+| neither | on exactly when **both** stdin and stdout of `kc cexec` are terminals |
+
+The last rule is ssh's: `kc cexec -t frontend bash` typed at your own terminal gets one, the same
+command in a script or on either side of a pipe does not. `-t` and `-s` are mutually exclusive; `-T`
+with `-s` is fine.
+
+**On a terminal** your local terminal goes into raw mode — restored on every way out, a signal
+included — stderr is merged into stdout as it is on any terminal, and resizing your window resizes the
+tool's. A terminal that will not go raw is reported on stderr and the command runs regardless, with
+keystroke handling left to your own terminal.
+
+**Off a terminal** the two streams stay separate, so `kc cexec go go build ./... 2>build.err` splits
+them, and the command reads **your** stdin: `kc cexec python python - < script.py` feeds it the file.
+
+## When the command ends
+
+**A terminal command ends with your command, not with whatever else is holding the terminal.** Once
+your command exits, `kc cexec` gives the output still in flight at most **2 seconds** to arrive and
+then returns. A process your command left running in the background is left alone — it keeps running
+in the tool, and it cannot hold `kc cexec` open beyond that bound.
+
+**A terminating signal on a terminal** — Ctrl-C, `SIGTERM`, `SIGHUP` — restores your terminal, closes
+the session, which is what kills the command's process group in the tool, and exits **128+N**. The
+signal stays local: what ends the remote command is the session closing, not a signal forwarded to it.
+
+## Exit codes
+
+| Exit code | What happened |
+| --- | --- |
+| the command's own | your command ran and exited; a signal-killed remote command reports **128+N**, as a shell reports one |
+| **1** | the tool could not *start* the command — a working directory that does not exist there, an image with no `bash`. A remote failure, not a `kc cexec` one |
+| **125** | the connection to the tool failed, with a line on stderr saying so |
+| **255** | a `kc cexec` problem: a tool this environment does not have, an environment that cannot report its tools, a declared activation wrapper that cannot be run, a request the tool refuses, a bad invocation |
+| **128+N** | a terminating signal reached `kc cexec` itself |
+
+`kc cexec -h` prints usage on stdout and exits **0**. After a container name `-h` belongs to the
+remote command, so `kc cexec go -h` asks the tool to run `-h`.
