@@ -73,6 +73,12 @@ class CapacityView(CamelModel):
     # Summed container limits over admission-counting envs with a live pod. Never null, and may
     # exceed allocatableMemory — the count cap is a deliberate overcommit (D066/D124).
     committed_memory: str
+    # The admission gate's own slot count on `node` (D066) — never the length of `environments`: a
+    # stopped, pod-less env is a row here that holds no slot.
+    running_environments: int
+    # The node's configured maxEnvironments. Null is "this node carries no entry", which the gate
+    # refuses closed on (D140) — an absent cap, never an unlimited one.
+    max_environments: int | None = None
     environments: list[CapacityEnvironment] = Field(default_factory=list)
 
 

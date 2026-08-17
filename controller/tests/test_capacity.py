@@ -508,3 +508,61 @@ def test_the_capacity_view_shows_a_repaired_env_by_construction(
     view = service.capacity()
 
     assert sorted(e.env_id for e in view.environments) == ["e-1", "e-poison"]
+
+
+# --- the admission pair on the view (slice 155 R3) ---------------------------------------
+
+
+def test_the_view_counts_slots_not_rows(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The numerator is the gate's own predicate, so a stopped pod-less env is a ROW that holds no
+    # slot: the two figures differ, and the row count is the wrong one.
+    service, core, cache = _capacity_service(config, settings, metadata_store)
+    _env_with_pod(metadata_store, cache, core, "e-1", containers=[_container("dev", "8Gi")])
+    write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+
+    view = service.capacity()
+
+    assert len(view.environments) == 2
+    assert view.running_environments == 1
+    assert view.max_environments == 2  # SAMPLE_CONFIG's cap for srvk8s4
+
+
+def test_the_views_count_is_the_figure_the_gate_refuses_on(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One predicate, two readers: at the cap the view reports n == m and a create is refused, so
+    # the screen cannot say there is room while the gate says there is none.
+    service = _service(config, settings, metadata_store, running=2)  # at the cap of 2
+
+    view = service.capacity()
+
+    assert (view.running_environments, view.max_environments) == (2, 2)
+    with pytest.raises(ProblemException):
+        service.check_admission()
+
+
+def test_an_uncapped_node_renders_a_count_with_no_cap(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # D140: no `maxEnvironments` entry is the state the gate refuses everything in, not an
+    # unlimited node. The view carries the absence as null and still answers with the count.
+    config = config.model_copy(update={"nodes": {}})
+    service, core, cache = _capacity_service(config, settings, metadata_store)
+    _env_with_pod(metadata_store, cache, core, "e-1", containers=[_container("dev", "8Gi")])
+
+    view = service.capacity()
+
+    assert view.max_environments is None
+    assert view.running_environments == 1
+
+
+def test_an_empty_node_reports_zero_against_its_cap(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service, _core, _cache = _capacity_service(config, settings, metadata_store)
+
+    view = service.capacity()
+
+    assert (view.running_environments, view.max_environments) == (0, 2)

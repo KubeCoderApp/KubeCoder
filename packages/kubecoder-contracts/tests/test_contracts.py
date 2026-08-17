@@ -664,12 +664,16 @@ def _sample_catalog_view() -> CatalogView:
     )
 
 
-def _sample_capacity_view(*, used: str | None, env_used: str | None) -> CapacityView:
+def _sample_capacity_view(
+    *, used: str | None, env_used: str | None, cap: int | None = 5
+) -> CapacityView:
     return CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
         used_memory=used,
         committed_memory="72Gi",
+        running_environments=1,
+        max_environments=cap,
         environments=[
             CapacityEnvironment(
                 env_id="e-1",
@@ -685,9 +689,32 @@ def test_capacity_view_serialises_camel_case() -> None:
     data = _sample_capacity_view(used="21Gi", env_used="1200Mi").model_dump(by_alias=True)
     assert data["usedMemory"] == "21Gi"
     assert data["committedMemory"] == "72Gi"
+    assert data["runningEnvironments"] == 1
+    assert data["maxEnvironments"] == 5
     row = data["environments"][0]
     assert row["committedMemory"] == "9Gi"
     assert row["usedMemory"] == "1200Mi"
+
+
+def test_capacity_admission_count_is_required() -> None:  # slice 155 R3
+    # The gate's count is what the screen renders; a default would let a producer that never filled
+    # it report an empty node, and the suite would stay green. So it has no default anywhere on its
+    # path — never softened for the rollout skew window.
+    wire = _sample_capacity_view(used="21Gi", env_used=None).model_dump(by_alias=True)
+    del wire["runningEnvironments"]
+    with pytest.raises(ValidationError):
+        CapacityView.model_validate(wire)
+
+
+def test_capacity_uncapped_node_round_trips_present_but_null() -> None:  # slice 155 R3 / D140
+    # A node with no `maxEnvironments` entry: null is "no entry", the state the gate refuses
+    # everything in — never an unlimited node — and it serialises present-but-null like the usage
+    # fields (D083), while the count beside it still answers.
+    view = _sample_capacity_view(used="21Gi", env_used=None, cap=None)
+    wire = view.model_dump(by_alias=True)
+    assert wire["maxEnvironments"] is None
+    assert wire["runningEnvironments"] == 1
+    assert CapacityView.model_validate(wire) == view
 
 
 def test_capacity_view_round_trips_from_camel_case() -> None:
@@ -717,6 +744,7 @@ def test_capacity_view_rejects_the_removed_fields() -> None:
                 "node": "srvk8s4",
                 "allocatableMemory": "60Gi",
                 "committedMemory": "72Gi",
+                "runningEnvironments": 0,
                 "runningTotalMemory": "56Gi",
                 "environments": [],
             }

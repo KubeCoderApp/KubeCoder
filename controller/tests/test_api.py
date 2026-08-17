@@ -149,6 +149,11 @@ def test_capacity(client: TestClient) -> None:
     assert body["allocatableMemory"] == "64Gi"
     assert body["usedMemory"] == "2Gi"  # the default fake's whole-node sample
     assert body["committedMemory"] == "0"  # the env has no live pod in the fake cluster
+    # slice 155 R3: the gate's own pair on the route. The fixture env is `running`, so it holds a
+    # slot off the status term alone — the pod object the committed sum needs is what the fake
+    # cluster lacks, and the two figures are read from different places.
+    assert body["runningEnvironments"] == 1
+    assert body["maxEnvironments"] == 2
     row = body["environments"][0]
     assert row["committedMemory"] == "8Gi"  # no pod → the profile limit as prospective size
     assert row["usedMemory"] is None

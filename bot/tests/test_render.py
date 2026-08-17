@@ -1469,6 +1469,8 @@ def test_capacity_view_maps_labels_with_env_id_fallback() -> None:  # TS-02-08
         allocatable_memory="60Gi",
         used_memory="21Gi",
         committed_memory="56Gi",
+        running_environments=2,
+        max_environments=5,
         environments=[
             CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
             CapacityEnvironment(env_id="e-2", status=EnvStatus.running, committed_memory="8Gi"),
@@ -2164,6 +2166,8 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
                 node="srvk8s4",
                 allocatable_memory="60Gi",
                 committed_memory="56Gi",
+                running_environments=0,
+                max_environments=5,
                 environments=[],
             ),
             {},
@@ -2754,14 +2758,16 @@ def test_restart_confirm_escapes_the_label() -> None:  # M-1
 
 
 def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03 / card #508
-    # The whole operator-provided layout, end to end: the usage header with its percentage, a row
-    # carrying usage / limits and one carrying limits alone. The wire's node-level committed
-    # figure is present and renders nowhere.
+    # The whole operator-provided layout, end to end: the usage header with its percentage, the
+    # admission pair, a row carrying usage / limits and one carrying limits alone. The wire's
+    # node-level committed figure is present and renders nowhere.
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
         used_memory="21Gi",
         committed_memory="56Gi",
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(
                 env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="2Gi"
@@ -2773,6 +2779,9 @@ def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03 / card #5
     assert msg.text.splitlines() == [
         "<b>Capacity</b> · srvk8s4",
         "Memory usage: <b>21.0Gi</b> / <b>60.0Gi</b> · 35.0%",
+        # slice 155 R3: the count is the wire's, so it reads 1 over two rows — the stopped env is
+        # a row that holds no slot.
+        "Running environments: <b>1</b> / <b>5</b>",
         "",
         "Environments:",
         "• KubeCoderTestRepo-1 — running — 2.0Gi / 8.0Gi",
@@ -2787,6 +2796,8 @@ def test_capacity_usage_unavailable_keeps_the_total_and_the_limits() -> None:  #
         node="srvk8s4",
         allocatable_memory="60Gi",
         committed_memory="56Gi",
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
         ],
@@ -2795,6 +2806,8 @@ def test_capacity_usage_unavailable_keeps_the_total_and_the_limits() -> None:  #
     assert msg.text.splitlines() == [
         "<b>Capacity</b> · srvk8s4",
         "Memory usage: unavailable · total <b>60.0Gi</b>",
+        # the count is not a metrics reading, so it answers whatever the metrics API did
+        "Running environments: <b>1</b> / <b>5</b>",
         "",
         "Environments:",
         # a running env with no sample takes the limits-only form — the row keys off the null
@@ -2807,19 +2820,72 @@ def test_capacity_never_states_the_node_wide_commitment() -> None:  # card #508
     # Admission counts environments (D066), so the summed limits and the overcommit factor over
     # them gate nothing and are not shown — not even here, where they sit above the node's total.
     cap = CapacityView(
-        node="srvk8s4", allocatable_memory="60Gi", used_memory="30Gi", committed_memory="90Gi"
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory="30Gi",
+        committed_memory="90Gi",
+        running_environments=0,
+        max_environments=5,
     )
     text = render.capacity_view(cap, {}).text
     assert "Memory usage: <b>30.0Gi</b> / <b>60.0Gi</b> · 50.0%" in text
     assert "Committed" not in text and "90.0Gi" not in text and "×" not in text
     assert "Environments:" not in text  # no envs → no env section, as before
+    # …and the admission pair is a header line, not part of that section: an empty node still
+    # states how much room it has.
+    assert "Running environments: <b>0</b> / <b>5</b>" in text
+
+
+# --- the admission pair (slice 155 R3) ---------------------------------------------------
+
+
+def test_capacity_states_the_wires_count_not_the_row_count() -> None:  # slice 155 R3
+    # The numerator is the admission gate's slot count as the controller resolved it. Three rows,
+    # one slot: re-deriving the figure from the rows below would render 3 and misstate the gate.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory="21Gi",
+        committed_memory="8Gi",
+        running_environments=1,
+        max_environments=5,
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.stopped, committed_memory="8Gi"),
+            CapacityEnvironment(env_id="e-3", status=EnvStatus.stopped, committed_memory="8Gi"),
+        ],
+    )
+    text = render.capacity_view(cap, {}).text
+    assert "Running environments: <b>1</b> / <b>5</b>" in text
+    assert "<b>3</b>" not in text
+
+
+def test_capacity_uncapped_node_renders_the_count_with_no_denominator() -> None:  # D140
+    # The node carries no maxEnvironments entry, so there is no cap to state — the gate refuses
+    # everything there and the refusal is where the operator learns that. The count still renders.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory="21Gi",
+        committed_memory="8Gi",
+        running_environments=2,
+    )
+    text = render.capacity_view(cap, {}).text
+    assert "Running environments: <b>2</b>" in text
+    assert "Running environments: <b>2</b> /" not in text  # no denominator, and none invented
+    assert "None" not in text
 
 
 def test_capacity_zero_total_omits_the_percentage() -> None:  # CT-14
     # A zero allocatable total must not divide by zero: the ratio drops and every figure that is
     # still meaningful stays.
     cap = CapacityView(
-        node="srvk8s4", allocatable_memory="0", used_memory="2Gi", committed_memory="4Gi"
+        node="srvk8s4",
+        allocatable_memory="0",
+        used_memory="2Gi",
+        committed_memory="4Gi",
+        running_environments=1,
+        max_environments=5,
     )
     text = render.capacity_view(cap, {}).text
     assert "Memory usage: <b>2.0Gi</b> / <b>0.0Gi</b>" in text
@@ -2833,6 +2899,8 @@ def test_capacity_zero_usage_is_a_measurement() -> None:  # CT-16
         allocatable_memory="60Gi",
         used_memory="0",
         committed_memory="8Gi",
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(
                 env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="0"
@@ -2871,6 +2939,8 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
         allocatable_memory="62914560Ki",  # 60 Gi expressed in Ki
         used_memory="4Gi",
         committed_memory="57344Mi",  # 56 Gi expressed in Mi
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(
                 env_id="e-1",
@@ -2895,6 +2965,8 @@ def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10 / CT-14
         allocatable_memory="unknown",
         used_memory="21Gi",
         committed_memory="56Gi",
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(
                 env_id="e-1", status=EnvStatus.running, committed_memory="???", used_memory="!!!"

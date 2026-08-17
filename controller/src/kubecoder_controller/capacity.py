@@ -17,10 +17,12 @@ none.
 ``/capacity`` reports **measured** memory beside the gate (D190): the node's allocatable and its
 whole-node usage (``NodeMetrics``), each env pod's usage (``PodMetrics``), and the committed
 figures — the sum of every container's memory limit in each env's live pod spec, dev container plus
-native init/sidecar containers, falling back to the profile's limit for an env with no pod. The
-figures still gate nothing — the count does. The two metrics reads are tolerant: unavailable, the
-usage fields degrade to ``null`` and the rest of the view still answers; the core-apiserver reads
-(the node read, the pod list) keep their failing posture.
+native init/sidecar containers, falling back to the profile's limit for an env with no pod. Those
+figures gate nothing — the count does, and the view carries that count and the node's cap beside
+them (``runningEnvironments`` / ``maxEnvironments``), from the gate's own predicate rather than from
+the row list. The two metrics reads are tolerant: unavailable, the usage fields degrade to ``null``
+and the rest of the view still answers; the core-apiserver reads (the node read, the pod list) keep
+their failing posture.
 """
 
 from __future__ import annotations
@@ -213,10 +215,16 @@ class CapacityService:
                     used_memory=None if used is None else format_quantity(used),
                 )
             )
+        # The gate's own figures, on the view's node: its slot count (never ``len(environments)``,
+        # which counts pod-less rows too) and the cap it is measured against, absent when the node
+        # carries no entry (D140).
+        limit = self._config.nodes.get(node)
         return CapacityView(
             node=node,
             allocatable_memory=format_quantity(allocatable),
             used_memory=None if node_used is None else format_quantity(node_used),
             committed_memory=format_quantity(committed_total),
+            running_environments=self._running_count_on(node),
+            max_environments=None if limit is None else limit.max_environments,
             environments=environments,
         )

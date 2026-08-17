@@ -1487,12 +1487,27 @@ def _percent_tail(numerator: str, denominator: str) -> str:
     return f" · {top / bottom * 100:.1f}%"
 
 
+def _environment_count_line(cap: CapacityView) -> str:
+    """The one line on this screen that states a limit: the admission gate's slot count on the node
+    against the cap that refuses a create or start (D066). The numerator is the wire's own count,
+    not ``len(cap.environments)`` — a stopped env is a row below that holds no slot, so the two
+    figures legitimately differ.
+
+    A node with no configured cap has no denominator to render (D140 — the gate refuses everything
+    there, so the missing entry is a misconfiguration the refusal names, not a limit this screen can
+    state); the count still renders."""
+    count = f"Running environments: <b>{cap.running_environments}</b>"
+    if cap.max_environments is None:
+        return count
+    return f"{count} / <b>{cap.max_environments}</b>"
+
+
 def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
     """The node-capacity view: measured usage against the node's allocatable total with a
-    percentage, then one row per env. ``labels`` maps env_id → display label (built by the handler
-    from ``list_environments``, since a :class:`CapacityEnvironment` carries no ``name``, A1); a
-    capacity env absent from the map falls back to its env_id so a missing join never blanks a
-    row (BT-04).
+    percentage, the admission count against the node's cap, then one row per env. ``labels`` maps
+    env_id → display label (built by the handler from ``list_environments``, since a
+    :class:`CapacityEnvironment` carries no ``name``, A1); a capacity env absent from the map falls
+    back to its env_id so a missing join never blanks a row (BT-04).
 
     The node-level ``committed_memory`` and the overcommit factor over it are on the wire and
     deliberately unrendered: admission counts environments rather than summing memory (D066), so
@@ -1521,6 +1536,7 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
     parts = [
         f"<b>Capacity</b> · {esc(cap.node)}",
         usage_line,
+        _environment_count_line(cap),
     ]
     if cap.environments:
         parts.append("")

@@ -471,6 +471,8 @@ def _capacity_view():
         allocatable_memory="64Gi",
         used_memory="21Gi",
         committed_memory="8Gi",
+        running_environments=0,
+        max_environments=5,
         environments=[],
     )
 
@@ -3046,6 +3048,8 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
         allocatable_memory="60Gi",
         used_memory="21Gi",
         committed_memory="56Gi",
+        running_environments=2,
+        max_environments=5,
         environments=[
             CapacityEnvironment(
                 env_id="e-1", status=EnvStatus.running, committed_memory="8Gi", used_memory="2Gi"
@@ -3075,6 +3079,8 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
         node="srvk8s4",
         allocatable_memory="60Gi",
         committed_memory="56Gi",
+        running_environments=1,
+        max_environments=5,
         environments=[
             CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
         ],
@@ -3084,6 +3090,7 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
         await d.message("Capacity")
         text = d.rec.last_text()
         assert "Memory usage: unavailable · total <b>60.0Gi</b>" in text
+        assert "Running environments: <b>1</b> / <b>5</b>" in text  # the gate's pair is not metrics
         assert "• My Env — running — 8.0Gi" in text  # per-env limits still render
 
     drive(controller, body)
