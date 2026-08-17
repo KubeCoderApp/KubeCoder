@@ -2083,13 +2083,18 @@ class _FleetController(FakeController):
     fleet as it stood at each read — and whose read yields to the loop mid-call, the way a real
     HTTP read does. Both are what let two concurrent renders of the one list message interleave."""
 
-    def __init__(self, fleets: list[list[Environment]]) -> None:
+    def __init__(self, fleets: list[list[Environment]], *, yields: int = 1) -> None:
         super().__init__()
         self._fleets = list(fleets)
+        # How many times the read yields before answering. One is enough to interleave two renders;
+        # a test that needs a coroutine spawned at the read to run as far as it *can* — up to
+        # blocking on the list lock — raises it so the read is not what cuts that coroutine short.
+        self._yields = yields
 
     async def list_environments(self, status=None, repo=None) -> list[Environment]:
         self._guard("list_environments")
-        await asyncio.sleep(0)
+        for _ in range(self._yields):
+            await asyncio.sleep(0)
         return self._fleets.pop(0) if len(self._fleets) > 1 else self._fleets[0]
 
 
@@ -2252,6 +2257,37 @@ def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None
         assert f"{_LIST_HEADER} (1)" in _edits_on(d, 55)[-1]["text"]
 
     drive(_FleetController(fleets), body)
+
+
+def test_event_during_the_render_that_claims_the_list_still_refreshes_it(controller) -> None:  # V24
+    # The render that ESTABLISHES a chat's claim is the same hazard, and it is the reachable half:
+    # every route into the list starts unclaimed — `/ls` and the action bar fresh-send, and « Back
+    # arrives on a message whose claim the env card released. An event landing while that render is
+    # in flight must still refresh the list the render is about to become; dropping it leaves the
+    # operator's older fleet on screen with nothing scheduled to correct it.
+    fleets = [
+        [make_env("e-1", status=EnvStatus.running)],  # the render's own read
+        [make_env("e-1", status=EnvStatus.stopped)],  # the fleet the event announces
+    ]
+
+    async def body(d) -> None:
+        spawned: list[asyncio.Task] = []
+
+        def spawn_event(call: tuple) -> None:
+            if call[0] == "list_environments" and not spawned:
+                spawned.append(
+                    asyncio.create_task(
+                        d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+                    )
+                )
+
+        d.controller.on_call = spawn_event
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back, on an unclaimed message
+        await asyncio.gather(*spawned)
+        rows = d.rec.buttons_of(_edits_on(d, 55)[-1])
+        assert any("stopped" in b["text"] for b in rows)
+
+    drive(_FleetController(fleets, yields=10), body)
 
 
 def test_unresolvable_fleet_leaves_the_list_and_the_card_alone(controller) -> None:
