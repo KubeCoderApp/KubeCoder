@@ -3,7 +3,7 @@
 The chart (`/work/HelmCharts`), the images (`/work/DockerImages`) and the node's provisioning
 (`/work/Ansible`) are separate repos with their own deploy triggers. A slice that needs them plans
 them as ordinary phases whose `Target:` names the sibling repo (`../HelmCharts`); the run loop
-roots its branch, merge and dirty-checks there ([run-loop.md](run-loop.md)). What a chart or
+roots its branch, merge and dirty-checks there (the dev plugin's `run-loop.md`). What a chart or
 image change costs once it *is* deployed is
 [deploy-operations.md](../operations/deploy-operations.md).
 
