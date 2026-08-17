@@ -2208,6 +2208,242 @@ def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
 
 
+# --- the setup-failure warning (slice 155, #439) ---------------------------------------
+# The advisory setup sequence reaches the wire on `Environment.setup`, a channel the VS Code
+# extension never reads — its warning surface renders `env.issues`. So a failed step ALSO becomes a
+# `warning` on that channel, assembled from the same blob the projection already holds: live, no
+# timestamp, and gone with the worker-status entry. It derives no status — an advisory failure never
+# gates readiness — and the bot card's ⚠️ header and issues section carrying it too is accepted.
+_SETUP_FAILED_BLOB: dict[str, Any] = {
+    "overall": "failed",
+    "steps": [
+        {"name": "apt-update", "command": "apt-get update", "status": "succeeded"},
+        {
+            "name": "setup-1",
+            "command": "pip install -r requirements.txt",
+            "status": "failed",
+            "outputTail": "ERROR: Could not find a version that satisfies foo",
+        },
+    ],
+}
+
+_SETUP_SKIPPED_BLOB: dict[str, Any] = {
+    "overall": "succeeded",
+    "steps": [
+        {"name": "apt-update", "command": "apt-get update", "status": "succeeded"},
+        {"name": "apt-install", "command": "apt-get install -y", "status": "skipped"},
+    ],
+}
+
+
+def _setup_warning(env: Any) -> EnvIssue | None:
+    return next((i for i in env.issues if i.title == store_module._SETUP_FAILED_TITLE), None)
+
+
+def _running_env_with_setup(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    env_id: str,
+    setup: dict[str, Any] | None,
+) -> tuple[EnvironmentStore, WorkerStatusCache]:
+    """A running env with a worker-status entry carrying ``setup`` (``None`` → an entry with no
+    setup blob at all), the shape every assertion below reads."""
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=setup)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
+    return store, wsc
+
+
+def test_a_failed_setup_step_warns_on_the_issue_channel(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole of R1's controller half: the failure that reaches `setup` today ALSO reaches the one
+    # channel every consumer of the error/warning surface reads. `warning`, never `error` — the
+    # sequence continues through failures and gates no readiness, so the env stays `running`.
+    env_id = "e-setup-warn"
+    store, _wsc = _running_env_with_setup(
+        config, settings, metadata_store, env_id, _SETUP_FAILED_BLOB
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running  # additive surfacing — the warning derives no status
+    warning = _setup_warning(env)
+    assert warning is not None
+    assert warning.severity == IssueSeverity.warning
+    assert warning.time is None  # live re-derived, so no timestamp (CT-20)
+    # Reading ONLY this entry, the operator learns that setup failed AND which step did: the
+    # extension shows nothing else, so the prose is their whole route to the fact.
+    assert warning.detail is not None
+    assert "pip install -r requirements.txt" in warning.detail
+    assert "apt-get update" not in warning.detail  # the succeeded step is not named
+    assert ".kubecoder/config.yaml" in warning.detail  # …and where the fix goes
+    # The setup blob it is assembled from is untouched — the two channels carry the same failure.
+    assert env.setup is not None and env.setup.overall == SetupStepStatus.failed
+
+
+def test_the_setup_warning_names_every_failed_step(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # More than one `setup:` command can fail — the sequence runs on through the first — so the
+    # entry names them all rather than the first alone.
+    env_id = "e-setup-warn-many"
+    store, _wsc = _running_env_with_setup(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {
+            "overall": "failed",
+            "steps": [
+                {"name": "setup-1", "command": "make deps", "status": "failed"},
+                {"name": "setup-2", "command": "npm ci", "status": "succeeded"},
+                {"name": "setup-3", "command": "./configure", "status": "failed"},
+            ],
+        },
+    )
+
+    warning = _setup_warning(store.get(env_id))
+    assert warning is not None and warning.detail is not None
+    assert "make deps" in warning.detail
+    assert "./configure" in warning.detail
+    assert "npm ci" not in warning.detail
+
+
+def test_a_failed_step_warns_while_later_steps_are_still_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The sequence does not stop at a failure, so a blob can hold a failed step AND a running one.
+    # The failure already happened, so the entry is filed then — not once every step has stopped.
+    env_id = "e-setup-warn-inflight"
+    store, _wsc = _running_env_with_setup(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {
+            "overall": "failed",
+            "steps": [
+                {"name": "setup-1", "command": "make deps", "status": "failed"},
+                {"name": "setup-2", "command": "npm ci", "status": "running"},
+            ],
+        },
+    )
+
+    warning = _setup_warning(store.get(env_id))
+    assert warning is not None and warning.detail is not None
+    assert "make deps" in warning.detail
+    assert "npm ci" not in warning.detail  # a step still running has not failed
+
+
+@pytest.mark.parametrize(
+    ("case", "setup"),
+    [
+        ("running", _SETUP_RUNNING_BLOB),
+        ("succeeded", _SETUP_BLOB),
+        ("skipped", _SETUP_SKIPPED_BLOB),
+        ("no blob", None),
+    ],
+)
+def test_setup_that_has_not_failed_files_nothing(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    case: str,
+    setup: dict[str, Any] | None,
+) -> None:
+    # No false positives: setup still in flight, setup that succeeded, a sequence whose only
+    # non-succeeded step was SKIPPED (an empty `packages:` list), and an entry with no blob at all.
+    env_id = f"e-setup-quiet-{case.replace(' ', '-')}"
+    store, _wsc = _running_env_with_setup(config, settings, metadata_store, env_id, setup)
+
+    env = store.get(env_id)
+    assert env.issues == []
+
+
+def test_an_env_with_no_worker_status_entry_carries_no_setup_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The entry's lifetime IS the cache entry's: a stopped env has none, projects no setup blob, and
+    # so projects no warning either — nothing survives to claim a setup failure of a past pod.
+    env_id = "e-setup-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped
+    assert env.setup is None
+    assert env.issues == []
+
+
+def test_the_setup_warning_goes_when_the_cache_entry_does(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Live, not stored: eviction (the env stopped, the stream dropped) clears the entry on the NEXT
+    # READ, exactly as it clears the setup blob — nothing latched it.
+    env_id = "e-setup-evicted"
+    store, wsc = _running_env_with_setup(
+        config, settings, metadata_store, env_id, _SETUP_FAILED_BLOB
+    )
+    assert _setup_warning(store.get(env_id)) is not None
+
+    wsc.pop(env_id)
+
+    env = store.get(env_id)
+    assert env.setup is None
+    assert _setup_warning(env) is None
+
+
+def test_the_setup_warning_holds_a_fixed_slot_among_the_live_warnings(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ordering (CT-34): a `warning`, so it sits in the warning partition, and among the live
+    # warnings it holds a deterministic slot — after the pod-derived ones, before dead weight.
+    # Identical state re-reads identically, which is what keeps `events._detail_for` quiet. (The
+    # broken-manifest warning cannot join them: dead weight is detected off the manifest, so an
+    # invalid one yields no copies.)
+    env_id = "e-setup-warn-order"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
+    _leave_shadowed_copy(metadata_store, env_id)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_FAILED_BLOB)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, deployment_id=_STALE_DEPLOYMENT_ID))
+
+    env = store.get(env_id)
+    assert [i.title for i in env.issues] == [
+        store_module._STALE_WORKER_TITLE,
+        store_module._SETUP_FAILED_TITLE,
+        store_module._DEAD_WEIGHT_TITLE,
+    ]
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
+def test_a_stored_error_still_precedes_the_setup_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The partition needs nothing new for the producer: an error — here a recorded one, which also
+    # derives the env's status — stays ahead of the setup warning the live half files.
+    env_id = "e-setup-warn-after-error"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(severity=IssueSeverity.error, title="Bring-up failed", detail="image pull"),
+    )
+    store, _cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_FAILED_BLOB)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert [i.severity for i in env.issues] == [IssueSeverity.error, IssueSeverity.warning]
+    assert env.issues[1].title == store_module._SETUP_FAILED_TITLE
+
+
 # --- the projection of a DIVERGENT on-disk manifest -------------------------------------
 # The projection reads the ON-DISK file, which is never guaranteed to describe the running pod: the
 # dev edits it mid-session, and a recovery env's file names by definition something the catalog does

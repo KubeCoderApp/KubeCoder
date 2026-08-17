@@ -47,6 +47,8 @@ from kubecoder_contracts import (
     SambaCapability,
     ServiceSelector,
     ServiceStatus,
+    SetupStatus,
+    SetupStepStatus,
     Storage,
     TunnelState,
     WorkerStatus,
@@ -298,6 +300,31 @@ _STALE_WORKER_DETAIL = (
     "then start it again to move it onto the current one."
 )
 
+# The setup-failure warning (slice 155, #439): the advisory setup sequence reaches the wire on
+# `Environment.setup`, which the VS Code extension never reads — its warning surface renders
+# `env.issues` and nothing else. So the failure also becomes an entry on the one error/warning
+# channel (D165), and every consumer of that channel learns of it. `warning`, never `error`: the
+# sequence continues through failures and gates no readiness (worker/internal/setup/advisory.go), so
+# D165's "can't start" demarcation does not apply. Carries no status claim — the producer is gated
+# on the worker-status entry, not on `running`, and a `stopping` env can still hold one.
+_SETUP_FAILED_TITLE = "The environment's setup failed"
+
+
+def _setup_failed_detail(commands: list[str]) -> str:
+    """The setup-failure warning's prose, naming the commands that failed.
+
+    The entry is the whole route to the fact on a consumer that shows nothing else (the VS Code
+    extension), so it names WHICH steps failed rather than only that setup did. The commands are
+    the operator's own ``.kubecoder/config.yaml`` text — `packages:` becomes the apt steps, `setup:`
+    the rest — and they go on verbatim like the recovery refusal above; consumers clamp their own
+    rendering. The output stays where it already is (the card's setup section, the pod logs).
+    """
+    return (
+        f"These setup commands failed: {'; '.join(commands)}. Whatever they install or configure "
+        "is missing from the environment. Fix .kubecoder/config.yaml, then restart the environment "
+        "to run setup again."
+    )
+
 
 def _assemble_issues(
     meta: EnvMetadata,
@@ -306,6 +333,7 @@ def _assemble_issues(
     manifest_invalid: bool,
     dead_weight_copies: list[DeadWeightCopy],
     deployment_id: str,
+    setup: SetupStatus | None,
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
@@ -347,6 +375,14 @@ def _assemble_issues(
     the stamp, it catches any stale pod and self-clears the moment the pod is recreated under the
     current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
     Ready and its "still running…" prose is true.
+
+    A **setup-failure warning** joins them for an env whose ``setup`` blob — the same value the
+    projection puts on ``Environment.setup``, and its whole input here — holds a failed step (slice
+    155). It carries the SAME lifetime as that blob: no worker-status entry, no ``setup``, no entry.
+    Keyed on the failed steps rather than on ``overall`` so the prose can always name them; the two
+    agree by the worker's own reduction (``computeOverall``: ``failed`` iff some step is). It takes
+    no ``running`` gate — a stopping env still holding a cache entry projects the blob, so it
+    projects the entry too — and no status is derived from it.
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
@@ -464,6 +500,24 @@ def _assemble_issues(
                 detail=_STALE_WORKER_DETAIL,
             )
         )
+
+    # The setup-failure warning, after the two pod-derived warnings and before dead weight. Read off
+    # the STEPS, so an entry can never claim a failure it cannot name; that set is also the only
+    # per-read-varying thing in the prose, and it moves only when a step's outcome does — the
+    # `events._detail_for` gate compares this assembled prose, so a value that changed every read
+    # would re-render the card every read.
+    if setup is not None:
+        failed_commands = [
+            step.command for step in setup.steps if step.status is SetupStepStatus.failed
+        ]
+        if failed_commands:
+            live.append(
+                EnvIssue(
+                    severity=IssueSeverity.warning,
+                    title=_SETUP_FAILED_TITLE,
+                    detail=_setup_failed_detail(failed_commands),
+                )
+            )
 
     # The entry carries no action and no payload — `cleanup_pending` carries the actionability — so
     # the PROSE is the operator's only route to it: it names the copies, and says they go away by an
@@ -587,6 +641,12 @@ class EnvironmentBuilder:
             _max_dt(meta.created_at, pod.started_at if pod else None) or meta.created_at
         )
 
+        # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry → None. A
+        # stopped/unreachable env (entry evicted) can no longer show a stale "Setup succeeded" line
+        # — absence is structural, not a status-keyed suppression. One value feeds both the blob and
+        # the issue channel's setup-failure warning, so the two can never disagree.
+        setup = ws.setup if ws else None
+
         return Environment(
             env_id=meta.env_id,
             name=meta.name,
@@ -631,12 +691,10 @@ class EnvironmentBuilder:
                 manifest_invalid,
                 dead_weight_copies,
                 self._settings.deployment_id,
+                setup,
             ),
             cleanup_pending=bool(dead_weight_copies),
-            # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
-            # None. A stopped/unreachable env (entry evicted) can no longer show a stale
-            # "Setup succeeded" line — absence is structural, not a status-keyed suppression.
-            setup=ws.setup if ws else None,
+            setup=setup,
         )
 
     def _build_services(
