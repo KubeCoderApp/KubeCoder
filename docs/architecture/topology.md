@@ -60,8 +60,9 @@ The rule is about the **principal**, not about which in-pod binary holds it: a c
 environment it runs in dials the controller's inbound REST API, while the daemon does not. Two
 clients hold that principal: the `kc` verbs `env restart`, `env stop`, `env rename`, `env describe`,
 `status` and `catalog`, through `internal/controllerclient`; and the VS Code extension, on its own
-HTTP client, reading its env's snapshot at activation and restarting or stopping the environment
-when the operator asks. Between them they reach `POST /environments/{envId}/restart`,
+HTTP client, reading its env's snapshot at each of the three moments its warning surface reads
+([environment-warnings.md](../../vscode-extension/docs/environment-warnings.md)) and restarting or
+stopping the environment when the operator asks. Between them they reach `POST /environments/{envId}/restart`,
 `POST /environments/{envId}/stop`, `POST /environments/{envId}/rename`,
 `GET /environments/{envId}` and `GET /catalog`.
 

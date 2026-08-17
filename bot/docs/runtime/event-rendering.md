@@ -47,6 +47,44 @@ out-of-order this closes. Both dicts live for the process and are as disposable 
 own standalone message, not a lifecycle-state snapshot, so there is nothing for a high-water mark to
 protect.
 
+## The env list refreshes itself, under its own lock
+
+Every ordered event also re-renders the fleet-wide env list each chat is showing, which is what makes
+that list follow statuses and membership rather than freezing at the moment it was asked for. It runs
+**after** the per-env critical section and takes `BotState.list_lock` instead: the list is fleet-wide
+while an envelope carries one env, so D142's per-env machinery does not reach it. Two consequences of
+that:
+
+- **An envelope carries no fleet, so the refresh resolves one.** `EventRenderer` holds the
+  `ControllerClient` for exactly this — `list_environments()`, the same read `_show_env_list` makes.
+  A fleet that will not resolve is logged and the list left as it stands: a surface-② render has no
+  operator waiting on it to report to, and the env's own card still renders.
+- **The lock spans resolve *and* write, for every writer of a list message** — this refresh and the
+  handler's own `_show_env_list` alike. Two writers that each resolved their own fleet could otherwise
+  land in either order, and the older one landing last would leave the list behind the fleet, which is
+  the staleness this exists to remove. Holding the lock across the pair makes the last write the one
+  that read the fleet last; no coalescing and no per-message high-water mark, because a fleet read is
+  current truth and the newest read therefore wins by construction.
+
+The "is a list on screen?" test is **inside** the lock with the resolve and the edits. A render tracks
+its message only after both of its awaits, so a chat can be unclaimed while a render is in flight; a
+refresh that tested outside would find no claim there, take none, and leave that render's older fleet
+standing with nothing scheduled to correct it. Waiting for the lock puts the refresh after it, on a
+later fleet.
+
+Two events take no refresh: a **stale-dropped** one (the newer event that superseded it took the
+refresh) and `agent.notification` (it changes no env state). Per-chat edit failures are isolated the
+way the card path's are, and re-rendering identical content is already a benign no-op
+([message-path.md](message-path.md)), so an event that changes nothing visible needs no diffing guard.
+
+`BotState` keys list tracking by **chat**, since a list message has no single `env_id`, and enforces
+**one message renders one view** on the message id: claiming a message for an env releases the chat's
+list claim on it, and claiming it for the list releases every env's. Two routes rewrite a list message
+into something else and are covered by that — tapping an env row (`_show_env` → `track_message`) and
+the list's Create control, which releases explicitly before the picker edit lands. Both maps are as
+disposable as the rest of `BotState`: a restart drops them and the next **Envs** re-establishes the
+list, which nothing re-broadcasts on its own.
+
 ## Notification loudness (D107)
 
 `disable_notification` is computed here and nowhere else

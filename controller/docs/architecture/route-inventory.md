@@ -87,7 +87,7 @@ The `{verb}` is proxied one-for-one rather than validated here, so an unknown ve
 | `GET /repos` | discover repos; `q` searches, otherwise `sort`/`page`/`perPage` list | operator | `200` |
 | `GET /repos/recent` | the operator's recents MRU | operator | `200` |
 | `GET /profiles` | the configured profiles with their memory limit and tunnel auto-start | operator | `200` |
-| `GET /capacity` | the node's allocatable, measured and committed memory, and each env's share | operator | `200` `CapacityView` |
+| `GET /capacity` | the node's allocatable, measured and committed memory, each env's share, and the admission count against the node's cap | operator | `200` `CapacityView` |
 | `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads (D182) | open | `200`, always |
 | `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
 

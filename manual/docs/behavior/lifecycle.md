@@ -158,14 +158,15 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   right: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
-  has gone bad since the pod was built, ownership that could not be applied, an outdated worker.
+  has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
+  setup command that failed.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Three warnings ask something specific of you:
+Four warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -182,6 +183,13 @@ Three warnings ask something specific of you:
   deployment and never replaced. **Stop it and then Start it again**: a Start on its own does
   nothing to a running environment ([above](#start)), so the old pod has to go before a current one
   can take its place.
+- **the environment's setup failed** — one of the commands the environment runs at pod start failed:
+  the apt installs behind [`packages:`](../reference/config-yaml.md#packages), or a
+  [`setup:`](../reference/config-yaml.md#setup) entry. The environment comes up and runs anyway, so
+  the warning is how you find out that whatever those commands install or configure is missing. It
+  names the commands that failed; the tail of their output is on the environment's card in Telegram,
+  and all of it is in the pod's log. **Fix `.kubecoder/config.yaml`, then restart** — a restart is
+  what runs setup again.
 
 **One error asks something of you on an environment that is running.** *The environment is in
 recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it
@@ -220,21 +228,26 @@ They stay until you act on the environment: a Start or a Reset clears all of the
 Kill clears the errors among them, as [above](#kill).
 
 The rest are **read from the environment as it stands right now** — the leftover copies, the
-unreadable manifest, the outdated worker, the default-configuration error — and are worked out
-afresh on every read, so they stop being reported the moment they stop being true. Clean the copies
-up and that warning is gone from the next read; the manifest warning goes when the file parses
-again; the outdated-worker warning and the default-configuration error go when the pod is replaced,
-on the next Stop and Start, or a Reset — and the second of those comes straight back if the file is
-still one KubeCoder will not build from.
+unreadable manifest, the outdated worker, the failed setup, the default-configuration error — and
+are worked out afresh on every read, so they stop being reported the moment they stop being true.
+Clean the copies up and that warning is gone from the next read; the manifest warning goes when the
+file parses again; the outdated-worker warning and the default-configuration error go when the pod
+is replaced, on the next Stop and Start, or a Reset — and the second of those comes straight back if
+the file is still one KubeCoder will not build from. The setup warning is read from the same setup
+status the card shows, so it goes when the pod is replaced and setup gets through — and a **stopped**
+environment reports neither the status nor the warning, there being no pod under it to have run
+setup.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder works out at
 the moment the list is read, whatever its severity — errors included.
 
 **How often that read happens is up to the surface you are reading.** The Telegram card follows the
 environment's detail, so it re-reads on its own and drops the entry itself rather than waiting for
-you to look again. VS Code's status-bar indicator does not: it reads when the window attaches and
-again after a restart you started there is accepted, and at no other time, so an entry can linger on
-it after it has stopped being true ([once you are attached](tunnel.md#once-you-are-attached)).
+you to look again. VS Code's status-bar indicator does not: it reads when the window attaches, once
+the environment is done with its start-up setup, and after each restart you start from that window is
+accepted — and at no other time, so an entry the environment picks up between those moments is not
+on it, and one that has stopped being true can linger on it
+([once you are attached](tunnel.md#once-you-are-attached)).
 
 ## The statuses, and where the controls live
 

@@ -71,6 +71,16 @@ kill the pod, so a *running* env can carry one — the block ends with one `<a h
 **Open in Headlamp**, deep-linking to the env pod's container logs. It is a **body line, not a
 button**, so the keyboard shape is unchanged across every status.
 
+**A failed setup reaches the card twice, deliberately.** The controller files the same fact on the
+issues channel as a `warning`
+([issues-channel.md](../../../controller/docs/state/issues-channel.md)), so a failing env carries a
+generic entry naming the failed commands in the section above *and* this section's `Setup failed:`
+block — and, on a `running` env, the header's ⚠️ in place of its ✅. Neither is suppressed for the
+other: the entry exists because that channel is the only thing some consumers read, and dropping it
+here would make the card the one surface that stops rendering an entry the channel carries. The two
+divide the fact rather than repeat it — the entry names *which* commands failed and where to fix
+them, this section carries *what they printed*.
+
 **The bot holds no URL and builds none.** `Environment.logsUrl` is the controller's own short redirect
 link, which 307s to the operator's real Headlamp deep link; the bot takes it verbatim and HTML-escapes
 it, performs no `{env_id}` substitution, and has no config knob for it. That is what makes the link

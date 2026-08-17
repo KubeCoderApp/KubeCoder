@@ -82,6 +82,12 @@ The list is ordered by the **name on the button** — the one you gave the envir
 [renamed](#rename) it, its id otherwise — ignoring case, and reading digits as numbers so `env2`
 comes before `env10` rather than after it. Renaming an environment therefore moves it in the list.
 
+The list is **live**: the bot rewrites it in place as environments change status, appear and
+disappear, so it follows the fleet without your asking for it again. Tapping a row turns that same
+message into the environment's card, and **« Back** turns it back into a list that goes on updating.
+Tapping **Envs** a second time posts a fresh list further down the chat and stops updating the older
+one — the bottom-most list is the live one, the same rule cards follow.
+
 The card is the environment's home screen:
 
 - a status header — normally the environment's own status (**Provisioning**, **Running**,
@@ -121,7 +127,8 @@ rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md
 **Envs** to render it fresh. And a bot restart loses track of which message is an environment's
 card: the next thing that happens to the environment arrives as a *new* card lower down the chat,
 and the one in your scrollback stops updating. The bottom-most card for an environment is always the
-live one.
+live one. A restart loses the environment list the same way, and nothing re-posts one — tap **Envs**
+for a list that is live again.
 
 ## The controls on the card
 
@@ -227,17 +234,24 @@ has a card on screen already: that card is edited in place, and no new message a
 ## The capacity view
 
 **Capacity** answers one question — how full is the node your environments run on — and opens with
-the answer: the node's name, then a **Memory usage** line giving its memory usage against the memory
-the node has to give, as a figure and a percentage.
+the answer: the node's name, a **Memory usage** line giving its memory usage against the memory the
+node has to give, as a figure and a percentage, and a **Running environments** line giving the count
+that decides whether the node will take another one.
 
 That usage is the **whole node's**: everything running on it, not only your environments. It
 therefore sits above what the environment lines further down add up to, and the difference is
 everything else the node is doing rather than anything unaccounted for.
 
-Nothing on this screen is a limit. What decides whether the node will take another environment is the
-**number** of environments it already runs, against the limit set for that node — the count a
-[refused create](#creating-an-environment) quotes as *running/cap*. Memory does not enter into that
-decision, so a full node and a busy one are different things.
+The memory figures are not a limit; the **Running environments** line is. It reads
+`Running environments: 4 / 5` — the environments holding a slot on the node against the limit set for
+that node, the same pair a [refused create](#creating-an-environment) quotes. Memory does not enter
+into that decision, so a full node and a busy one are different things.
+
+That count is not the number of lines below it. An environment holds a slot while it is
+provisioning, starting or running, and for as long as it has a pod at all — so a **stopped**
+environment is a line on this screen that costs the node nothing. Where the node has no limit
+configured, the line gives the count alone: there is no limit to state, and every create there is
+refused until one is added.
 
 Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
 environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.

@@ -36,10 +36,13 @@ A startup pull would have nothing to pull *into* — the bot stores no env state
 boot could only be logged and dropped — and the reachability signal it would double as is what the
 operator's first `/ls` gives them anyway.
 
-A restart therefore loses three things, each with a defined recovery:
+A restart therefore loses four things, each with a defined recovery:
 
 - **Env → message tracking.** The first event for an env with no tracked message broadcasts a fresh
   card to every allow-listed chat and tracks *that*, so the env re-attaches on its next event
+  ([event-rendering.md](event-rendering.md)).
+- **List → message tracking.** There is no fresh-broadcast path for the env list, so the one in a
+  chat's scrollback simply stops refreshing; the next `Envs` tap sends a list and tracks that
   ([event-rendering.md](event-rendering.md)).
 - **The seen-event id set.** Surface ② is at-least-once, so an event redelivered across the restart
   can render twice. It renders the same snapshot, so the cost is a duplicate message, not a wrong one.

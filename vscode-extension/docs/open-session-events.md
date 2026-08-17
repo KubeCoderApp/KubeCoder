@@ -8,8 +8,15 @@ loopback bind excludes off-pod callers, not co-pod ones, exactly like the `GET /
 
 ## Reading the stream
 
-`lib/events.js` (`startOpenSessionConsumer`) consumes the byte stream over `node:http` with no SSE
-dependency:
+`lib/events.js` holds **one** reconnecting stream reader, `startSseConsumer`, and both of the
+extension's localhost channels are a thin projection over it — this one and the
+[setup-progress level](environment-warnings.md#the-setup-finished-read). The reader owns the transport
+and the framing and knows nothing about what a frame means: it hands each well-formed `data:` frame's
+decoded JSON to a per-channel `onFrame`, and carries a `label` naming the channel in its dropped-frame
+warnings so a garbled stream is attributable. Frame validation is per channel, deliberately — the
+`name`/`cwd` check below is open-session-specific and would reject a phase frame.
+
+`startOpenSessionConsumer` consumes the byte stream over `node:http` with no SSE dependency:
 
 - It buffers across TCP chunks and splits on `\n`, so a `data:` frame split mid-line is reassembled;
   a blank line dispatches the accumulated payload.
@@ -63,7 +70,11 @@ ready yet and the stream ending:
   floor 500ms, doubling to a 5s cap. "Capped" is the interval, not a give-up: it keeps trying for
   the life of the window. A successful 200 counts as connected (the worker flushes headers before
   any data) and **resets the backoff to the floor**.
-- It is **cancellable.** `startOpenSessionConsumer` returns a disposable whose `stop()` halts the
-  reconnect timer and aborts/destroys the in-flight request and socket. `extension.js` registers it
-  in `context.subscriptions` **and** stops it in `deactivate`, so it is torn down cleanly even if
+- It is **cancellable.** A consumer is a disposable whose `stop()` halts the reconnect timer and
+  aborts/destroys the in-flight request and socket. `extension.js` registers each in
+  `context.subscriptions` **and** stops it in `deactivate`, so it is torn down cleanly even if
   the host skips one of the two — nothing leaks and no late callback fires after stop.
+
+Both properties are the reader's, so they hold for the setup-progress channel unchanged. That channel
+adds one rule of its own on top of them, and the reason is the level's redelivery on reconnect: see
+[environment-warnings.md](environment-warnings.md#the-setup-finished-read).

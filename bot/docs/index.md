@@ -30,7 +30,8 @@ controller.
   Service the surface fits, the health probes, and the four-step `/callbacks` sink.
 - [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
   broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
-  (D107) splitting by path rather than by type, the three untracked standalone broadcasts, and the
+  (D107) splitting by path rather than by type, the three untracked standalone broadcasts, the
+  fleet-wide env-list refresh and the one lock that orders every writer of it, and the
   event-driven header word — including what `environment.updated`'s absence from the map costs the
   card.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
@@ -53,8 +54,9 @@ How messages and buttons read to the operator.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, the warning triangle that displaces a running env's ✅, event-driven word overrides, the
   display-label fallback and where it is resolved, and the value formatters (the session title and its
-  no-fallback rule, relative age, `/work`-relative cwd D087, capacity `Gi`, and the render-side
-  capacity percentage with the cases that drop it entirely).
+  no-fallback rule, relative age, `/work`-relative cwd D087, capacity `Gi`, the capacity view's
+  admission pair and its uncapped case, and the render-side capacity percentage with the cases that
+  drop it entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
   three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues

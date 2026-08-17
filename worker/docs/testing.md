@@ -42,7 +42,10 @@ agent, where nothing does. Two fixed paths need explicit redirection:
   `/etc/claude-code`, so an un-overridden render test reaches outside its own temp dir — failing
   where that path is not writable and polluting a real system directory where it is.
 
-The SessionStart-hook report fold is staged through `StageReport`.
+The SessionStart-hook report fold is staged through `StageReport`. The advisory setup status is staged
+through `SeedSetupStatus` — or `SeedFinalSetupStatus`, which publishes it as the sequence's *terminal*
+status the way the real last publish does, and is what a test needs to reach the state where serving
+`GET /status` flips the [setup-progress level](api/setup-progress-channel.md).
 
 ## API tests — `httptest`
 

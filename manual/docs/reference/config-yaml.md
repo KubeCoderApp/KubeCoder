@@ -607,8 +607,9 @@ apt packages installed into the dev container at pod start (`apt-get update`, th
 `apt-get install -y <packages>`), **before** `setup:` runs.
 
 - Default: none — no install runs at all.
-- The install is *advisory*: if it fails, the environment still comes up and the failure is reported
-  in the environment's setup status.
+- The install is *advisory*: if it fails, the environment still comes up. The failure is reported in
+  the environment's setup status, and the environment also carries a
+  [warning](../behavior/lifecycle.md#errors-and-warnings) naming the commands that failed.
 - **Read when the pod is built** — a change waits for the next restart.
 
 Packages are reinstalled on every pod start, so keep the list short; anything heavy belongs in a
@@ -621,7 +622,9 @@ are checked out and `packages:` are installed. They run in order.
 
 - Default: none.
 - *Advisory*: a failing command does not fail the environment. The result shows up in the
-  environment's setup status, and Claude sessions start regardless.
+  environment's setup status, the environment carries a
+  [warning](../behavior/lifecycle.md#errors-and-warnings) naming the commands that failed, and
+  Claude sessions start regardless.
 - **Read when the pod is built** — an edited `setup:` runs on the next restart, not before it.
 
 The recommended value is a single line:

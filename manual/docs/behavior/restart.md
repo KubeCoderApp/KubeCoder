@@ -110,7 +110,7 @@ carries on running.
 when the environment reports errors or warnings ([once you are
 attached](tunnel.md#once-you-are-attached)). There is no menu or command-palette entry beside it, so
 an environment reporting nothing cannot be restarted from VS Code at all. Clicking the indicator, or
-pressing **Restart** on the message shown at attach, opens one dialog: it names the environment and
+pressing **Restart** on the message shown with it, opens one dialog: it names the environment and
 what it is reporting, quotes the entries, and offers **Restart**. Anything else — Cancel, Escape,
 dismissing it — does nothing at all.
 

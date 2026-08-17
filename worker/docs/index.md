@@ -75,8 +75,12 @@ the root [`docs/`](../../docs/index.md).
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
-  report route, the VS Code viewer-claim route, and the open-session push channel with its window-id
-  routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
+  report route, the VS Code viewer-claim route, the setup-progress route, and the open-session push
+  channel with its window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
+- [api/setup-progress-channel.md](api/setup-progress-channel.md) — the in-pod advisory
+  setup-progress level: why it is a level and not an edge, the third typed hub behind it, and why
+  `finished` means a `/status` response carrying the sequence's final status has been written rather
+  than that the sequence stopped.
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
@@ -87,7 +91,8 @@ the root [`docs/`](../../docs/index.md).
 - [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps driving `/readyz`, the
   first-failure-stops rule, and what sits deliberately outside the machine.
 - [setup/advisory.md](setup/advisory.md) — the apt + `setup:` phase that returns no error and so
-  cannot gate readiness, its 4 KiB tails and the framed pod-log relay (D108).
+  cannot gate readiness, its 4 KiB tails, the framed pod-log relay (D108), and the terminal publish
+  that marks the sequence over.
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook

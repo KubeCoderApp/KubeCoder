@@ -19,8 +19,10 @@ It therefore holds:
   `RenderedMessage` out — so the whole presentation layer is testable without a transport.
 
 The only in-process state is ephemeral and disposable (`state.py`, `BotState`): which Telegram
-message renders which env per chat, and a bounded set of seen event ids for de-duplication. Losing
-both on restart costs the operator nothing they cannot recover by tapping **Envs** — see
+message renders which env per chat, which renders the fleet-wide env list per chat (plus the one lock
+every writer of that message holds — [runtime/event-rendering.md](runtime/event-rendering.md)), and a
+bounded set of seen event ids for de-duplication. Losing it all on restart costs the operator nothing
+they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
 per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
 `context.chat_data`, not in `BotState`.

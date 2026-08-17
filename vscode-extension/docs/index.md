@@ -20,9 +20,9 @@ one line per doc — read the entry for the area you are changing.
 - [panel-lifecycle.md](panel-lifecycle.md) — the shared `openPanel` create path (D169): the attach
   as the pane's own process with no shell, the injected identity the double-open guard keys on, the
   two options members that are load-bearing by their absence, and transience.
-- [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): frame
-  parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the
-  reconnect/teardown behaviour.
+- [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): the
+  shared reconnecting stream reader both localhost channels use, frame parsing and keepalives,
+  `planOpen`'s two deliberate divergences from the boot path, and the reconnect/teardown behaviour.
 - [window-routing.md](window-routing.md) — which of several windows opens an incoming panel (D143):
   the mint/inject/declare/decide chain, why both empty cases open, and why the discriminator is an
   extension-minted id rather than the session's cwd.
@@ -52,10 +52,12 @@ one line per doc — read the entry for the area you are changing.
 ## Environment warnings
 
 - [environment-warnings.md](environment-warnings.md) — the surface that shows what the controller
-  has to say about this environment: the single activation read and the absent timer, the status-bar
-  item and the startup notification, recovery mode as the one thing the surface says in its own
-  voice, the one-dialog restart flow and its two outcomes, the in-place restarting state, and what
-  retires the item.
+  has to say about this environment: its three reads (activation, setup-finished, post-restart) with
+  no schedule behind them and their serialization, the setup-progress subscription that triggers the
+  second, the one presentation path that stands up / rebuilds / retires, the status-bar item and the
+  notification that fires with the surface it announces, recovery mode as the one thing the surface
+  says in its own voice, the one-dialog restart flow and its two outcomes, and the in-place restarting
+  state.
 
 ## Build and verification
 

@@ -741,7 +741,8 @@ nodes:
 - The cap is a **count**, not a memory figure, and it is the only capacity governor: environment
   pods book a zero memory request, so the Kubernetes scheduler does not bound them.
 - Creating or starting an environment on a node already at its cap is refused, reporting the node,
-  the number running and the limit.
+  the number running and the limit. The same pair — the count against this cap — is the one line on
+  Telegram's [capacity view](../using/telegram.md#the-capacity-view) that states a limit.
 - **What counts against it**: every environment that is coming up or running, and every environment
   that still has a pod on the node, whatever state it reads. What holds the node's memory is the
   pod, so that is what the cap follows — an environment in `error`, or one on its way down, keeps

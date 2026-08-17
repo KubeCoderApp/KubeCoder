@@ -36,6 +36,13 @@ poke from inside the holder, under its own mutex, after the store — see
 [../api/notifications.md](../api/notifications.md). `Snapshot` returns a deep copy including a fresh
 step slice, so a reader can never alias the holder's state.
 
+The **last** publish goes through `Holder.Finish` instead, which stores the status and marks it the
+sequence's terminal one in the same write. That mark is what the in-pod setup-progress level rests on
+([../api/setup-progress-channel.md](../api/setup-progress-channel.md)) — `overall` cannot stand in for
+it, reading `succeeded` in every gap between one step's outcome and the next step being appended. Only
+the paths that run to the end reach it: a sequence cancelled between steps returns above and marks
+nothing.
+
 ## The pod-log relay (D108)
 
 Every **executed** step's full, untruncated combined output is relayed to the worker's own stdout —

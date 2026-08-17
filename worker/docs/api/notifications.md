@@ -81,11 +81,14 @@ is worth knowing: the surface-③ session list can change with no poke behind it
 ([mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification or a session
 clear.
 
-## The other two SSE channels
+## The other three SSE channels
 
-This is not the worker's only stream, and the three are deliberately distinct:
+This is not the worker's only stream, and the four are deliberately distinct:
 
 - the **open-session channel** on the localhost listener, over a separately-typed hub so a
   cross-delivery cannot compile ([localhost-subpath.md](localhost-subpath.md));
+- the **advisory setup-progress channel**, also on the localhost listener and also over a hub of its
+  own type — a level rather than a stream of events
+  ([setup-progress-channel.md](setup-progress-channel.md));
 - the **headless response stream**, which is per-session and does use named events
   ([surface-3.md](surface-3.md)).

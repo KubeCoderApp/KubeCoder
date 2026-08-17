@@ -41,9 +41,11 @@ environment's identity, so two env windows are tellable apart. The operator writ
 `window.title` template; the extension writes no VS Code settings.
 
 **Environment warnings.** When the controller has recorded issues against the environment — the
-refusal that put it on the recovery floor, say — the window would otherwise show none of them. At startup the extension reads this environment's snapshot from the controller once and, when
-the list is non-empty, stands up a status-bar item whose tooltip lists the issues and a one-shot
-notification carrying the first of them. Both offer **Restart**, which opens one confirmation dialog
+refusal that put it on the recovery floor, say — the window would otherwise show none of them. The
+extension reads this environment's snapshot from the controller at startup, and again once the pod's
+setup commands have finished — so a window that came up while setup was still running still hears
+about a failure. When the list is non-empty it stands up a status-bar item whose tooltip lists the
+issues and a notification carrying the first of them. Both offer **Restart**, which opens one confirmation dialog
 and then applies the environment's on-disk configuration by recreating its pod. The call runs
 in-process against the controller's REST surface, scoped to this environment by the pod's own token.
 The controller validates the configuration **before** it stops anything, so a faulty one is reported

@@ -25,6 +25,11 @@ decides what belongs on the wire at all. The base classes themselves are
   did not answer instead of formatting a zero quantity, and the bot's `/capacity` view branches on
   the null to report usage unavailable instead of rendering a figure. A producer that defaults such a
   field to zero, or a consumer that reads zero as absent, breaks the field at that layer.
+  `CapacityView.max_environments` on the same view is the other flavour, where the mistakable value
+  is not zero but *unlimited*: null means the node carries no `maxEnvironments` entry, which is the
+  state the admission gate refuses everything on (D140), so a consumer reading it as "no cap" would
+  render the opposite of what it says. Its neighbour `running_environments` is left **required** —
+  the count is always knowable, and a defaulted zero would read as an idle node.
 - `bool | None` is a deliberate **tri-state**, used where the third state is load-bearing. The
   manifest's per-cluster write grants (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset
   key resolves to the controller's global default instead of to `False`.

@@ -77,7 +77,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
   status **or** a pod (D209) — the fail-closed refusal on a node with no cap entry (D140),
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
-  (D190), and the placement failure that surfaces as a 500.
+  carrying the gate's own count-against-cap pair (D190) — and why its node needs no resolution of its
+  own — and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up into
   recovery mode and where they are caught, why an extra repo may not land on the primary checkout

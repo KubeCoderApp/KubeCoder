@@ -65,3 +65,10 @@ from the Downward API (`KUBECODER_NODE_NAME` ← `spec.nodeName`), and `Capacity
 node a new env would land on by matching the configured affinity labels against live `Node`
 metadata — which is what makes the per-node admission cap (`controllerConfig.nodes.<node>`) follow
 the labels instead of a literal.
+
+Those two reads meet on the `/capacity` view, which states the admission count and cap for the
+controller's **own** node while the gate refuses on the node it resolves
+([admission.md](../../controller/docs/lifecycle/admission.md)). They agree because both point at the
+node holding `zpool5` — the controller through its PV's required hostname affinity above, the gate
+through the `homelab.local/storage` placement label — and by configuration rather than by a shared
+lookup, so repointing one without the other is what would split them.

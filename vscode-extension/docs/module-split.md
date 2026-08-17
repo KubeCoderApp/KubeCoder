@@ -31,8 +31,9 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   task's inputs). Fully unit-assertable against object literals,
   `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
-  `node:http`, never assuming a global `fetch`), `lib/events.js` (`startOpenSessionConsumer`, the
-  long-lived SSE consumer over the same loopback surface — never throws, reconnects with capped
+  `node:http`, never assuming a global `fetch`), `lib/events.js` (`startSseConsumer` and the two
+  channel consumers over it, `startOpenSessionConsumer` and `startSetupProgressConsumer`, long-lived
+  over the same loopback surface — never throws, reconnects with capped
   backoff, cancellable), `lib/viewers.js` (`startViewerReporter`, the heartbeat POSTing this
   window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one keyed and
@@ -59,9 +60,9 @@ importing another would make the pure half testable only through the filesystem 
 
 Only the host glue that cannot run without a `vscode` host: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
-`context.environmentVariableCollection`, the SSE-consumer wiring, the warning-surface wiring (the
-status-bar item, the startup notification, the modal restart dialog and the flow's in-flight
-serialization), the palette commands' host halves (`runStopCommand`, which shows the Stop modal and
+`context.environmentVariableCollection`, the two SSE consumers' wiring, the warning-surface wiring (the
+status-bar item, the notification, the modal restart dialog, the flow's in-flight serialization and the
+queue that serializes the issues reads), the palette commands' host halves (`runStopCommand`, which shows the Stop modal and
 POSTs, `runLaunchedCommand`, which creates the panel the
 session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the

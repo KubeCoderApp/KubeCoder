@@ -72,6 +72,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | an env in [recovery mode](../lifecycle/recovery-mode.md), carrying the refusal that put it there as its `detail` | `error` | any status |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
+| an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
 The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
@@ -84,6 +85,26 @@ no-ops a `running` env and so cannot swap a live pod.
 **The recovery-mode entry takes no status gate at all**, and that is the mode's durability showing
 through: a *stopped* recovery env is still in recovery and still owes the operator the reason, so
 the entry's prose is written to stay true with no pod under it.
+
+**The setup-failure entry takes no status gate either**, for a different reason: its gate is the
+*presence of its input*. `build()` hoists one `setup` local — the worker-status cache entry's blob —
+and feeds it both to `Environment.setup` and to this producer, so the two channels cannot disagree: a
+cache entry means both, no entry means neither, and a `stopping` env still holding one carries both.
+That also fixes the entry's lifetime as the cache entry's, so it needs no prose about a pod. It is a
+`warning` rather than an `error` because the advisory sequence continues through failures and gates
+no readiness — the env is up and serving with whatever those commands install missing from it, which
+is the warning side of the demarcation. It exists because `Environment.setup` reaches only consumers
+that render that blob, and the VS Code extension renders `issues` and nothing else.
+
+The entry is keyed on the **failed steps**, not on `overall`, so it can never claim a failure it
+cannot name; the two agree by the worker's own reduction (`overall` is `failed` exactly when some
+step is). The `detail` names those steps by their `command` — the operator's own
+`.kubecoder/config.yaml` text, `packages:` becoming the apt steps and `setup:` the rest — and adds
+the fix site, because on a consumer that shows nothing else the entry is the whole route to the fact.
+The output stays where it already is: the bot card's setup section and the pod log. That the prose
+varies with the failed set is what keeps it safe under the D166 detail comparison
+([../surfaces/events.md](../surfaces/events.md)) — it moves only when a step's outcome does, so it
+adds no re-render of its own.
 
 **A transient fact does not file here.** An entry on this channel stands until something clears it —
 a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that

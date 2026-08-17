@@ -1,8 +1,9 @@
 # Watching KubeCoder's event channels live
 
-Two ways to observe and drive the worker→controller→bot chain from outside, with no Telegram client
-and no signed-in Claude in the pod: subscribe to the worker's SSE stream, and speak MCP to the
-worker directly. Both are read/write against a live env pod — see
+Three ways to observe and drive the worker→controller→bot chain from outside, with no Telegram client
+and no signed-in Claude in the pod: subscribe to the worker's notifications stream, watch its in-pod
+setup-progress level, and speak MCP to the worker directly. All three are read/write against a live
+env pod — see
 [live-verification.md](live-verification.md) for the access spine and the throwaway-env discipline.
 
 ## Subscribing to the worker's notifications stream
@@ -33,6 +34,27 @@ Drive actions through the controller API — a session create, a tunnel start/st
 `WorkerStatusCache`, which is what it re-emits to the bot as surface-② callbacks, so frames on this
 stream prove the worker→controller half of the chain end to end. The final bot→Telegram render is
 the operator's eyeball ([live-verification.md](live-verification.md)).
+
+## Watching the advisory setup-progress level
+
+The worker's other SSE channel sits on the **unauthenticated localhost bind** `127.0.0.1:44556`, so
+it needs no token and no port-forward — run the `curl` from inside the env pod's `dev` container:
+
+```bash
+curl -sN http://127.0.0.1:44556/local/setup/events
+```
+
+It frames a **level**, not a stream of events, and that is the property to check: the first frame of
+every connection carries the current phase, so a fresh connect long after setup ended answers
+`data: {"phase":"finished"}` straight away, and reconnecting repeatedly after completion answers
+`finished` every time without re-announcing a transition. `finished` also means the controller has
+already been served the sequence's final status, so `GET /environments/{envId}` on surface ① carries
+whatever setup produced by the time that frame arrives — the two are worth checking as a pair.
+Semantics: [setup-progress-channel.md](../../worker/docs/api/setup-progress-channel.md).
+
+To force the interesting case, add a package name that does not exist to a throwaway env's
+`.kubecoder/config.yaml` `packages:` list and restart it: the advisory step fails,
+`Environment.issues` gains the setup-failure warning, and the level flips.
 
 ## Driving the worker's MCP tools directly
 

@@ -106,7 +106,10 @@ compares assembled **prose**, which stays quiet across repeat reconciles only be
 env re-derives an identical list: live entries carry no `time` and the ordering is fixed (CT-34).
 That dependency is pinned both ways — a test that a repeat reconcile of an unchanged env with a
 non-empty `issues` stays quiet, and the comment at the tracked-tuple site — because an entry that
-ever embedded a count, an age or any per-read-varying value would turn the gate into a spammer.
+ever embedded a count, an age or any per-read-varying value would turn the gate into a spammer. The
+setup-failure entry reads like such a value and is not one: the commands it names move only when a
+step's outcome does, and `setup` is tracked beside `issues`, so the blob's own change is what fires
+that event anyway.
 
 ## The detail re-render has a type of its own: `environment.updated`
 

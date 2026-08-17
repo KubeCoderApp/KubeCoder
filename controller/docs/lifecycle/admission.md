@@ -1,7 +1,7 @@
 # The admission gate
 
 Whether a new or resumed environment may run at all. `CapacityService` (`capacity.py`) answers that,
-and serves the `/capacity` memory view alongside it. What the controller enforces about the
+and serves the `/capacity` view alongside it. What the controller enforces about the
 repo's own `.kubecoder/config.yaml` is [manifest-guards.md](manifest-guards.md); the operations that
 consult the gate are [operations.md](operations.md).
 
@@ -28,8 +28,9 @@ lies about its memory.
 
 ## A slot is held by a counting status *or* a pod (D209)
 
-`_occupies_a_slot` is the one predicate, and the gate's per-node count and the `/capacity` header
-total both go through it. An env occupies a slot when its **status** counts
+`_occupies_a_slot` is the one predicate, and the gate's per-node count, the `/capacity` view's own
+count and its committed-memory header total all go through it. An env occupies a slot when its
+**status** counts
 (`EnvStatus.counts_against_admission`: `provisioning | starting | running`) **or** it holds a **pod
 object** — either term, not both. The pod term takes any pod whatever its phase: Running, Pending,
 Terminating and a Failed corpse alike, since `Environment.pod` is non-null exactly when the watch
@@ -83,11 +84,18 @@ the configured placement affinity, `target_node` raises `500 internal` — "no n
 configured env placement". That is a placement misconfiguration rather than anything about the
 request, and it fails create, start and reset alike, ahead of the cap comparison.
 
-## `/capacity` reports measured memory beside the count cap (D190)
+## `/capacity` reports measured memory beside the gate's own pair (D190)
 
-`GET /capacity` answers "how full is the node" and **gates nothing** — the count cap does. Three
-kinds of figure, three sources:
+`GET /capacity` answers "how full is the node". Its **memory** figures gate nothing — the count cap
+does — and the view carries that count and the node's cap beside them, so the screen and a refusal
+name the same numbers. Four kinds of figure:
 
+- **The admission pair is the gate's own.** `runningEnvironments` is `_running_count_on` over the
+  view's node — the same call and the same predicate the gate refuses on, never `len(environments)`,
+  which counts pod-less rows too — and `maxEnvironments` is that node's `nodes` entry, **null** when
+  it carries none. Null is *no entry*, the state the gate refuses closed on (D140), never an
+  unlimited node; the count still answers. The two wire names are the ones the at-cap refusal's
+  extensions already carry, so nothing was coined for the view.
 - **Usage is measured**, from the aggregated `metrics.k8s.io` API. The header `usedMemory` is the
   **whole node's** usage (`NodeMetrics`) — everything on the node, system pods and the controller
   included — so it is *expected* to exceed the sum of the env rows. Each env row's `usedMemory` is
@@ -98,6 +106,13 @@ kinds of figure, three sources:
   Because the count cap deliberately overcommits, `committedMemory` may exceed `allocatableMemory`
   — nothing clamps, floors or warns.
 - **`allocatableMemory`** still comes off the node object, unchanged.
+
+**The pair is counted on the controller's own node** — `settings.node_name`, off the Downward API —
+while the gate resolves *its* node from live node metadata. They are the same node by configuration
+rather than by a shared lookup: the controller's storage anchor and the env-placement labels both
+name the node holding `zpool5`
+([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the pair the gate
+would compute, and `CapacityView.node` needs no second resolution of its own.
 
 Committed is read per env row and totalled separately, and the **header total** applies the same
 `_occupies_a_slot` predicate the gate does — one predicate for the slot and for the memory. A

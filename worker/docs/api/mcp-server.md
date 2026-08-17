@@ -1,7 +1,7 @@
 # The loopback MCP server
 
 A third listener, bound to `127.0.0.1:44557` only, serves an MCP server over Streamable HTTP for the
-in-pod Claude to call (D074). Like the localhost session sub-path, the loopback bind excludes
+in-pod Claude to call (D074). Like the localhost sub-path, the loopback bind excludes
 **off-pod** callers — it carries no bearer token and is unreachable on the pod IP — while deliberately
 trusting every co-pod container
 ([pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).

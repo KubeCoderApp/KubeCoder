@@ -16,7 +16,9 @@ orderings this bot depends on.
   transport plus `AIORateLimiter`; the test path skips both, and *everything else* — routing, the auth
   gate, `ConversationHandler` state — runs for real.
 - **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
-  `BotState`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
+  `BotState`, `Settings` and `EventRenderer` — the renderer built over that same `FakeController`, so
+  the env-list refresh an event provokes resolves the fleet the test canned. `message(text, …)` and
+  `tap(callback_data, …)` build a
   real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
   PTB's command filter fires) and feed it through `app.process_update`. `event(envelope)` calls
   `EventRenderer.handle_event` directly — the surface-② renderer is not a PTB handler, so it is driven

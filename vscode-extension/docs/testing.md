@@ -138,12 +138,20 @@ permission games.
 ## The `extension.js` wiring harness
 
 `extension.js` is the half where the guarantees are wiring-shaped: that activation never throws
-whatever its reads return, that the status-bar spinner is never left standing, that the one-shot
-startup notification never re-fires on the post-restart re-read, that a palette entry reaches the host
+whatever its reads return, that the status-bar spinner is never left standing, that the notification
+fires with the surface it announces and never on a rebuild, that a palette entry reaches the host
 call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
 assertions rather than claims. `withHarness` starts two real `http.createServer()` servers — the
 worker's localhost surface and the controller's — loads a fresh copy of `extension.js` and runs the
 real `activate()` against the fake host in `test/support/fake-vscode.js`.
+
+The fake worker serves `/local/setup/events` **as a level**, the way the real one does: the current
+phase on connect, then whatever `pushSetupPhase` sends. That is what lets the suite drive the reported
+case (activate while running, then fail) and the late-connect case (activate against a pod that
+already finished) as different scripts rather than the same one. Queued controller responses take an
+optional `delayMs`, which is how the read-ordering test makes the older snapshot answer last — it
+fails without the serialization queue and passes with it, so the guarantee is pinned rather than
+incidental.
 
 Four properties of it are deliberate:
 

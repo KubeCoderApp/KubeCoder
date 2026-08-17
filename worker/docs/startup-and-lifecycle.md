@@ -28,8 +28,9 @@ declaratively, so the worker never clones (D045), and the **serve path originate
 6. The session manager, the headless engine, the two capabilities, the launch-cwd discoverer and the
    project service are constructed and tied together by `runtime.New`, with the drive coordinator and
    the project service injected after.
-7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
-   ([api/notifications.md](api/notifications.md)).
+7. **Three hubs** are created, deliberately distinct: the notification hub, the open-session hub
+   ([api/notifications.md](api/notifications.md)) and the setup-progress hub, which `runtime.New`
+   builds at phase `running` ([api/setup-progress-channel.md](api/setup-progress-channel.md)).
 8. One shared payload-less `status-changed` closure is built and injected into the three `/status`
    producers that already exist — the session registry writer, the tunnel status setters and the
    advisory setup-status holder.
@@ -63,7 +64,7 @@ The last four share the one background context cancelled on shutdown.
 | Port | Bind | Surface |
 | --- | --- | --- |
 | control (44555 default, D063) | `0.0.0.0` | the token-protected control API, surface ③ ([api/surface-3.md](api/surface-3.md)) |
-| 44556 | `127.0.0.1` | the unauthenticated localhost session sub-path ([api/localhost-subpath.md](api/localhost-subpath.md)) |
+| 44556 | `127.0.0.1` | the unauthenticated localhost sub-path ([api/localhost-subpath.md](api/localhost-subpath.md)) |
 | 44557 | `127.0.0.1` | the loopback MCP server ([api/mcp-server.md](api/mcp-server.md)) |
 
 The control port defaults to 44555 but the controller injects the real one (D004); the other two are
@@ -87,8 +88,8 @@ worker, in order:
 1. stops the background context, so the monitor quiesces **before** the flip;
 2. flips every running session to `was-running` and persists the registry
    ([sessions/status-machine.md](sessions/status-machine.md));
-3. **ends every long-lived stream** so its handler returns promptly — a shutdown broadcast on both SSE
-   hubs, plus a cancel of the MCP listener's own base context, which is what ends the standing GET the
+3. **ends every long-lived stream** so its handler returns promptly — a shutdown broadcast on all three
+   SSE hubs, plus a cancel of the MCP listener's own base context, which is what ends the standing GET the
    MCP SDK parks for a connected client (it returns on request-context cancellation, stream completion
    or session close, and a `Shutdown` is none of those). A plain `Shutdown` does **not** cancel an
    in-flight request context, so without this drain each `Shutdown` would block on a parked handler for

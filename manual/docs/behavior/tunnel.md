@@ -49,7 +49,7 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
 - The **session-restore extension** is installed into the tunnel automatically and reopens a terminal
   panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
 - The same extension carries the environment's **errors and warnings** into the window. When the
-  environment reports any as your editor attaches, a **status-bar indicator** appears — *KubeCoder:
+  environment reports any, a **status-bar indicator** appears — *KubeCoder:
   1 error and 2 warnings*, or *KubeCoder: Recovery mode* when the environment is in
   [one](recovery-mode.md) — and hovering it lists the entries in full: each one's severity and
   title, plus the detail and the time on the entries that carry them. These are the environment's
@@ -64,16 +64,24 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   restarting* with a spinning icon, in place of the counts, and turns back when the restart ends
   however it ends. It is the only progress you get — nothing announces that it finished.
 
-  **The indicator is a snapshot, not a live readout.** It is read when the window attaches, and
-  again after a restart you started from that window is **accepted** — and at no other time. Each
-  read rebuilds it from what the environment reports at that moment; nothing reads in between, and a
-  restart that was refused or that you cancelled leaves the previous read's entries standing. So an
-  entry the environment picks up after the window attached is not on the indicator until the next
-  read, and an indicator whose entries have since stopped being true keeps standing until then too.
-  A read can hand back a longer list than the one you clicked from as easily as a shorter one, and
-  one that comes back with nothing takes the indicator away — and with it the way in. (An accepted
-  restart takes the pod down with the window, so what you see after it is the reconnecting window's
-  own attach read.)
+  **The indicator is a snapshot, not a live readout.** It is read when the window attaches, once the
+  environment is done with its start-up setup — the
+  [`packages:`](../reference/config-yaml.md#packages) installs and the
+  [`setup:`](../reference/config-yaml.md#setup) commands — and after each
+  restart you start from that window is **accepted** — and at no other time. Each read rebuilds it
+  from what the environment reports at that moment; nothing reads in between, and a restart that was
+  refused or that you cancelled leaves the previous read's entries standing. So an entry the
+  environment picks up between two reads is not on the indicator until the next one, and an indicator
+  whose entries have since stopped being true keeps standing until then too. A read can hand back a
+  longer list than the one you clicked from as easily as a shorter one, and one that comes back with
+  nothing takes the indicator away — and with it the way in. (An accepted restart takes the pod down
+  with the window, so what you see after it is the reconnecting window's own attach read.)
+
+  The **setup read** is what makes a window that came up while the environment was still installing
+  packages hear about an install that then failed: it attaches to an environment reporting nothing,
+  gets no indicator, and gains one — message included — the moment setup is over. Where setup had
+  already finished before the window attached, that read only confirms what the attach read found;
+  where it never finishes, no read is taken and nothing appears.
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
   to an environment you have used before does not re-download it.
 - **Settings you save at *Machine* scope are shared by every environment.** They land in one file for

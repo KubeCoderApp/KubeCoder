@@ -19,7 +19,7 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_controller_app_crossapp.py`| The same client against the **real controller app** in-process (below).     |
 | `test_callbacks.py`              | The `POST /callbacks` sink through FastAPI's `TestClient`: auth, de-dup, ack-fast, background render. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
-| `test_state.py`                  | `BotState` — latest-wins message tracking, de-dup, LRU eviction.            |
+| `test_state.py`                  | `BotState` — latest-wins env and list message tracking with their mutual exclusion, de-dup, LRU eviction. |
 | `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
