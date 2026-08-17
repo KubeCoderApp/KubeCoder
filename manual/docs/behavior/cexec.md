@@ -51,7 +51,9 @@ Nothing is wrong with the name here. The pod is missing what tells `kc cexec` wh
 the restart is what rebuilds it.
 
 A name that resolves to a container that will not answer is a third case, one step further on: exit
-**125**, with a line naming the tool and saying the environment is at fault — a restart again.
+**125**, with a line naming the tool and saying the environment is at fault — a restart again. Two
+lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
+could not reach the container either; the second one is the failure.
 
 ## Your command crosses exactly as you typed it
 
@@ -71,6 +73,9 @@ survive.
 A dash-leading word is already part of the remote command, so `kc cexec go idf.py --clean` needs
 nothing special. `--` is for the three words that are `kc cexec`'s own flags: `kc cexec go -- -s` runs
 a command named `-s` in the tool.
+
+**A container with no command runs nothing.** `kc cexec go` exits **0** having done nothing at all; it
+is not a way into a shell. Ask for the shell — `kc cexec -t go bash`.
 
 ### A whole script instead of a command
 
@@ -117,7 +122,8 @@ ambient variable except the `KUBECODER_*` platform block — [the pod sets those
 itself](../reference/config-yaml.md#the-variables-every-tool-sidecar-carries) — and a curated set of
 names that never cross. Those names, and the `_PORT` trap among them, are [on `config.yaml`'s
 page](../reference/config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool). `HOME` always
-crosses.
+crosses. `KUBECODER_SESSION_NAME` is the one platform name with no counterpart on the tool — it lives
+only in a Claude session's own shell — so a command run in a tool reads it as unset.
 
 **Your secrets cross with it.** `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
 your [`env:`](../reference/config-yaml.md#env) all reach the tool: a tool sidecar is part of the same
@@ -148,7 +154,7 @@ command sitting in the positional parameters and never runs it, and nothing repo
 Two things it **warns** about, leaving your command and its exit code alone:
 
 - **your uid has no passwd entry** in the image — the `I have no name!` shell — with the suggestion to
-  use an Ubuntu-based image or add a user;
+  use an Ubuntu-based image or add a uid-1000 user;
 - **`HOME` is unset or not writable** there, checked with a touch and a remove that cleans up after
   itself.
 
@@ -157,8 +163,8 @@ Both are muted for a toolchain whose catalog entry sets
 nobody here controls.
 
 One thing **stops** the command: a declared activation wrapper whose first element cannot be found in
-the tool. That is exit **255**, naming the wrapper and the container, and `skipParityChecks` never
-mutes it.
+the tool, or is not executable there. That is exit **255**, naming the wrapper and the container, and
+`skipParityChecks` never mutes it.
 
 If the probe itself fails or runs out of time, you get a warning and your command runs anyway. Where a
 wrapper was declared, that warning says the wrapper was **not verified** — so a *command not found*
@@ -177,6 +183,10 @@ The last rule is ssh's: `kc cexec -t frontend bash` typed at your own terminal g
 command in a script or on either side of a pipe does not. `-t` and `-s` are mutually exclusive; `-T`
 with `-s` is fine.
 
+**Forcing `-t` where you have no terminal is accepted and rarely what you want.** The tool gets a
+terminal sized 0×0, so anything that reads the window size sees nothing, and the output comes back
+with carriage returns in it the way a terminal writes them. In a script or a pipeline, leave `-t` off.
+
 **On a terminal** your local terminal goes into raw mode — restored on every way out, a signal
 included — stderr is merged into stdout as it is on any terminal, and resizing your window resizes the
 tool's. A terminal that will not go raw is reported on stderr and the command runs regardless, with
@@ -192,9 +202,20 @@ your command exits, `kc cexec` gives the output still in flight at most **2 seco
 then returns. A process your command left running in the background is left alone — it keeps running
 in the tool, and it cannot hold `kc cexec` open beyond that bound.
 
+**Off a terminal there is no such bound**, because the command is handed your own stdout and stderr: a
+background process it leaves behind holds those open for as long as it lives, so
+`kc cexec go sh -c 'mydaemon &' | cat` sits there until the daemon exits even though `kc cexec` is
+gone. Redirect what you background — `>/dev/null 2>&1` inside the remote command — or do not background
+it there.
+
 **A terminating signal on a terminal** — Ctrl-C, `SIGTERM`, `SIGHUP` — restores your terminal, closes
-the session, which is what kills the command's process group in the tool, and exits **128+N**. The
-signal stays local: what ends the remote command is the session closing, not a signal forwarded to it.
+the session, and exits **128+N**. The signal never travels to the tool: closing the session is what
+ends the command, and the tool kills its process group outright, so a `trap` inside your remote command
+does not run. That holds off a terminal too — a signal that kills `kc cexec` takes the remote command
+with it, ungracefully.
+
+**Ctrl-\\ (`SIGQUIT`) is not one of the three.** It kills `kc cexec` with your terminal still in raw
+mode, and `reset` is what gets your shell back. Use Ctrl-C.
 
 ## Exit codes
 
