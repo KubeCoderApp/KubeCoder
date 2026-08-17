@@ -127,9 +127,13 @@ to `--stage=dev`.
 `poetry run deploy` runs `TF infra apply → helm upgrade --install → TF config apply`
 (`tools/deploy/deploy_cli/main.py`), so it also applies the chart's Terraform storage anchor.
 `setup-env.sh` reads the `HOMELAB_*` / `TF_VAR_*` provider credentials out of OpenBao and pins
-`KUBE_CONFIG_PATH` — it *fails* rather than exporting a partial environment if a leaf is missing or
-the kubeconfig does not prove it addresses the requested cluster. The TF phases fast-fail if the
-state backend is not listening. Hand back the full deploy output.
+`KUBE_CONFIG_PATH`, and it **does not** stop you on a bad result — check its status yourself. Each
+credential is exported as it resolves, so a missing leaf is a warning and the shell keeps whatever
+did resolve: a partial environment, not a refusal. The kubeconfig is the one exception — if it
+cannot be proved to address the requested cluster, `KUBE_CONFIG_PATH` is left unset rather than set
+wrong. The script returns non-zero for either fault, but since you *source* it, nothing checks that
+status and the next line deploys anyway. The TF phases fast-fail if the state backend is not
+listening. Hand back the full deploy output.
 
 ## The control plane replaces its pods, never overlaps them (D141)
 

@@ -44,10 +44,13 @@ MCP client ─▶ mcp-server ───┘
 
 Mirrors the [`../DockerImages`](../DockerImages) layout — one directory per
 deployable. The Python side is a single **uv** workspace; the worker is a standalone
-Go module and the extension its own Node project. Images build in
-[`../DockerImages`](../DockerImages); the chart that deploys them (`kubecoder`) lives
-in [`../HelmCharts`](../HelmCharts); the node they run on is provisioned in
-[`../Ansible`](../Ansible).
+Go module and the extension its own Node project. All seven component images build
+**here**, from this repo's own `Jenkinsfile` (controller, worker, vscode-extension,
+bot, mcp-server, manual, controller ingress); the environment-side images — the dev
+container and the toolchain sidecars — are the ones in
+[`../DockerImages`](../DockerImages). The chart that deploys the components
+(`kubecoder`) lives in [`../HelmCharts`](../HelmCharts); the node they run on is
+provisioned in [`../Ansible`](../Ansible).
 
 The node is taint-dedicated, so **every controller and env pod must opt in** — the
 contract each one honours (the `homelab.local/performance=high` toleration and the

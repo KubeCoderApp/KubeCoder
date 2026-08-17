@@ -4,10 +4,11 @@ KubeCoder runs per-project dev environments in Kubernetes. Six components live i
 **controller** (FastAPI control plane — the brain), the **worker** (in-pod agent, Go — daemon plus
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
 bot's twin), the shared **`kubecoder-contracts`** package, and the **vscode-extension** (session
-restore). The chart that deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`;
-the node it runs on is provisioned in `/work/Ansible` — a phase that lands in one of those follows
-[`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md). The MVP is done;
-the repo runs in maintenance mode.
+restore). The chart that deploys it is in `/work/HelmCharts`; the seven component images build here,
+from this repo's own `Jenkinsfile`, while the dev container and toolchain sidecar images live in
+`/work/DockerImages`; the node it runs on is provisioned in `/work/Ansible` — a phase that lands in
+one of those follows [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
+The MVP is done; the repo runs in maintenance mode.
 
 **Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
 `/dev:run-slice`. It is the `dev` plugin, installed from the `aiworkflow` marketplace
