@@ -118,12 +118,13 @@ no per-tool override. A [toolchain image therefore has to carry
 exit **1**.
 
 On top of the tool container's own environment, `kc cexec` layers **the dev container's**: every
-ambient variable except the `KUBECODER_*` platform block — [the pod sets those on the tool
-itself](../reference/config-yaml.md#the-variables-every-tool-sidecar-carries) — and a curated set of
+ambient variable except the `KUBECODER_*` platform block — [the tool carries its
+own](../reference/config-yaml.md#the-variables-every-tool-sidecar-carries) — and a curated set of
 names that never cross. Those names, and the `_PORT` trap among them, are [on `config.yaml`'s
 page](../reference/config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool). `HOME` always
-crosses. `KUBECODER_SESSION_NAME` is the one platform name with no counterpart on the tool — it lives
-only in a Claude session's own shell — so a command run in a tool reads it as unset.
+crosses. That linked table is the whole of the block a tool carries: a `KUBECODER_*` name outside it —
+`KUBECODER_SESSION_NAME`, `KUBECODER_ENVIRONMENT_NAME` — crosses neither way, so a command run in a
+tool reads it as unset.
 
 **Your secrets cross with it.** `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
 your [`env:`](../reference/config-yaml.md#env) all reach the tool: a tool sidecar is part of the same
@@ -179,7 +180,7 @@ after it is the command's, not a wrapper the probe cleared.
 | `-s` | never — a script reads no terminal |
 | neither | on exactly when **both** stdin and stdout of `kc cexec` are terminals |
 
-The last rule is ssh's: `kc cexec -t frontend bash` typed at your own terminal gets one, the same
+The last rule is ssh's: `kc cexec frontend bash` typed at your own terminal gets one, the same
 command in a script or on either side of a pipe does not. `-t` and `-s` are mutually exclusive; `-T`
 with `-s` is fine.
 
@@ -199,8 +200,9 @@ them, and the command reads **your** stdin: `kc cexec python python - < script.p
 
 **A terminal command ends with your command, not with whatever else is holding the terminal.** Once
 your command exits, `kc cexec` gives the output still in flight at most **2 seconds** to arrive and
-then returns. A process your command left running in the background is left alone — it keeps running
-in the tool, and it cannot hold `kc cexec` open beyond that bound.
+then returns. A process your command left running in the background goes with it: your command is what
+holds the tool's terminal, so the hangup when it exits kills the background process too. One that
+ignores the hangup survives, and even then it cannot hold `kc cexec` open beyond that bound.
 
 **Off a terminal there is no such bound**, because the command is handed your own stdout and stderr: a
 background process it leaves behind holds those open for as long as it lives, so
@@ -208,11 +210,15 @@ background process it leaves behind holds those open for as long as it lives, so
 gone. Redirect what you background — `>/dev/null 2>&1` inside the remote command — or do not background
 it there.
 
-**A terminating signal on a terminal** — Ctrl-C, `SIGTERM`, `SIGHUP` — restores your terminal, closes
-the session, and exits **128+N**. The signal never travels to the tool: closing the session is what
-ends the command, and the tool kills its process group outright, so a `trap` inside your remote command
-does not run. That holds off a terminal too — a signal that kills `kc cexec` takes the remote command
-with it, ungracefully.
+**Ctrl-C on a terminal reaches the tool.** Your own terminal is raw, so `^C` crosses as a keystroke and
+the tool's terminal raises the interrupt there, in your remote command: a `trap … INT` inside it runs,
+and what comes back is the command's own exit code — **130** where it dies of the interrupt instead.
+
+**A terminating signal that reaches `kc cexec` itself** — `SIGINT`, `SIGTERM`, `SIGHUP`, which is what
+Ctrl-C sends when you are not on a terminal — restores your terminal, closes the session, and exits
+**128+N**. That signal does not travel to the tool: closing the session is what ends the command, and
+the tool kills its process group outright, so a `trap` inside your remote command does not run. It holds
+off a terminal too — a signal that kills `kc cexec` takes the remote command with it, ungracefully.
 
 **Ctrl-\\ (`SIGQUIT`) is not one of the three.** It kills `kc cexec` with your terminal still in raw
 mode, and `reset` is what gets your shell back. Use Ctrl-C.
