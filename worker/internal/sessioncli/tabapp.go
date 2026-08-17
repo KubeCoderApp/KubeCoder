@@ -37,13 +37,17 @@ type tabApp struct {
 	sessions      []sessionRow
 	sessionCursor int
 
+	// pointerX/pointerY is where the pointer last reported itself (tea.MouseMotionMsg) and the only
+	// pointer state kept. A NEGATIVE Y is "no pointer has been reported", which hitTest already
+	// resolves to no hit, so it needs no flag beside it; newTabApp seeds it.
+	pointerX, pointerY int
+
 	// The row the POINTER is over, which is where the chevron sits while it is set: hovering says
 	// whether the pointer is on a row at all, so the zero value is "over no row" and hoverRow is read
-	// only through it. It is a row IDENTITY rather than a coordinate — motion inside a row changes
-	// nothing — and it belongs to the SELECTED tab, resolved against the frame that was on screen when
-	// the motion arrived. Anything that re-lays that frame under a motionless pointer therefore drops
-	// it (moveTo, selectTab): a retained identity would mark a row the pointer is no longer over, and
-	// could sit outside the window entirely, leaving the frame with no chevron at all.
+	// only through it. Both are DERIVED from the pointer against the frame as it stands, re-resolved
+	// after every message (resolveHover) rather than carried across them — a cursor move, a tab switch
+	// and a resize each re-lay the frame under a pointer that did not move, and the chevron has to
+	// travel with the row block or it names a row a press would miss.
 	hovering bool
 	hoverRow int
 
@@ -152,6 +156,7 @@ func newTabApp(in tabAppInput) tabApp {
 		now:           in.now,
 		warning:       in.warning,
 		styles:        newStyleSet(defaultDarkBackground),
+		pointerY:      -1, // no pointer reported yet; hitTest resolves a negative Y to no hit
 	}
 }
 
@@ -164,27 +169,45 @@ func (m tabApp) Init() tea.Cmd { return tea.RequestBackgroundColor }
 // Update is the Elm loop: the size message records the viewport height (one height for both tabs,
 // so a tab switch cannot reach a frame that does not know its viewport), the background-colour
 // answer rebuilds the palette, the keymap is shared, the scroll wheel moves the selected tab's
-// cursor, a click acts on what it lands on and bare pointer motion moves the chevron. Every other
-// mouse message the picker's reporting mode delivers falls through inert, as every unbound key does.
-// The program issues no commands but tea.Quit.
+// cursor, a click acts on what it lands on and bare pointer motion records where the pointer is.
+// Every other mouse message the picker's reporting mode delivers falls through inert, as every
+// unbound key does. The program issues no commands but tea.Quit.
+//
+// EVERY message then ends in resolveHover, which is the one place the hover is set: a message that
+// re-lays the frame — a cursor move, a tab switch, a resize — moves the row block under a pointer
+// that did not move, so the hover has to be re-resolved against the frame the operator is now
+// looking at rather than kept from the frame it was resolved against.
 func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.height = msg.Height
-		return m, nil
 	case tea.BackgroundColorMsg:
 		m.styles = newStyleSet(msg.IsDark())
-		return m, nil
 	case tea.KeyPressMsg:
-		return m.onKey(msg)
+		m, cmd = m.onKey(msg)
 	case tea.MouseWheelMsg:
-		return m.onWheel(msg), nil
+		m = m.onWheel(msg)
 	case tea.MouseClickMsg:
-		return m.onClick(msg)
+		m, cmd = m.onClick(msg)
 	case tea.MouseMotionMsg:
-		return m.onMotion(msg), nil
+		m = m.onMotion(msg)
 	}
-	return m, nil
+	return m.resolveHover(), cmd
+}
+
+// resolveHover re-derives the hover from the pointer through the SAME hit test the click uses, so the
+// chevron can never mark a row a press would miss. Over anything that is not a row — an inert line,
+// the tab bar, a tab with no rows, a frame that has shrunk out from under the pointer — it leaves the
+// hover clear, which returns the chevron to the cursor row and restores exactly the rendering the
+// picker had before any pointer arrived.
+//
+// Rows alone get the affordance. A tab carries no chevron and a click on one merely switches tabs, so
+// it carries none of the risk a whole-line row target does.
+func (m tabApp) resolveHover() tabApp {
+	h := m.hitTest(m.pointerX, m.pointerY)
+	m.hovering, m.hoverRow = h.kind == hitRow, h.row
+	return m
 }
 
 // onKey is the whole keymap: left/right switch tabs, up/down move the selected tab's cursor,
@@ -198,7 +221,7 @@ func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // PgUp/PgDn rides along with them.
 //
 // The tab bar needs no Home/End of its own: there are two tabs and left/right already reach both.
-func (m tabApp) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m tabApp) onKey(msg tea.KeyPressMsg) (tabApp, tea.Cmd) {
 	switch msg.String() {
 	case "left":
 		return m.switchTab(-1), nil
@@ -245,7 +268,7 @@ func (m tabApp) onWheel(msg tea.MouseWheelMsg) tabApp {
 //
 // It acts on the press and NOT on the release, which is what makes one press one action; the other
 // buttons carry nothing here.
-func (m tabApp) onClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+func (m tabApp) onClick(msg tea.MouseClickMsg) (tabApp, tea.Cmd) {
 	if msg.Button != tea.MouseLeft {
 		return m, nil
 	}
@@ -258,17 +281,13 @@ func (m tabApp) onClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// onMotion is bare pointer movement, the one thing all-motion reporting is enabled for: it resolves
-// the pointer through the SAME hit test the click uses, so the chevron can never mark a row a click
-// would miss. Over anything that is not a row — an inert line, the tab bar, a tab with no rows — it
-// clears the hover, which returns the chevron to the cursor row and restores exactly the rendering
-// the picker had before any pointer arrived.
-//
-// Rows alone get the affordance. A tab carries no chevron and a click on one merely switches tabs,
-// so it carries none of the risk a whole-line row target does.
+// onMotion is bare pointer movement, the one thing all-motion reporting is enabled for: it records
+// where the pointer now is and nothing else, leaving resolveHover to turn that into the hover. Motion
+// is the ONLY message that moves the pointer — a click, a release and a wheel notch all carry a
+// position too, but reading it out of them would give the horizontal wheel and the non-left buttons
+// an effect on the frame, and those are inert.
 func (m tabApp) onMotion(msg tea.MouseMotionMsg) tabApp {
-	h := m.hitTest(msg.X, msg.Y)
-	m.hovering, m.hoverRow = h.kind == hitRow, h.row
+	m.pointerX, m.pointerY = msg.X, msg.Y
 	return m
 }
 
@@ -279,12 +298,9 @@ func (m tabApp) switchTab(delta int) tabApp {
 	return m.selectTab(tabKind(clampCursor(int(m.tab)+delta, tabCount)))
 }
 
-// selectTab puts the selection on tab t — the arrows and a tab click both land here, so both drop the
-// hover the same way: the switch replaces the row block outright, and a pointer that reached the tab
-// bar to click it is over no row in any case.
+// selectTab puts the selection on tab t — the arrows and a tab click both land here.
 func (m tabApp) selectTab(t tabKind) tabApp {
 	m.tab = t
-	m.hovering, m.hoverRow = false, 0
 	return m
 }
 
@@ -293,14 +309,9 @@ func (m tabApp) selectTab(t tabKind) tabApp {
 // arrows, Home/End, the wheel, and the click that resolved to a row), so they clamp identically, and
 // on an empty list clampCursor pins the cursor at 0, so all of them are inert there rather than
 // walking off the end.
-//
-// Moving the cursor drops the hover: the window is derived from the cursor (tabWindow), so a move
-// re-lays the row block under a pointer that did not move, and the next motion event is what
-// re-establishes which row it is over.
 func (m tabApp) move(delta int) tabApp { return m.moveTo(m.cursor() + delta) }
 
 func (m tabApp) moveTo(i int) tabApp {
-	m.hovering, m.hoverRow = false, 0
 	if m.tab == tabNew {
 		m.folderCursor = clampCursor(i, len(m.folders))
 		return m
@@ -344,7 +355,7 @@ func clampCursor(i, n int) int {
 // them: with the synthetic rows gone a list can genuinely hold no rows, and a tab with no rows has
 // nothing to choose. Either tab can reach that state — Reconnect with no sessions, New when
 // `--omit-current-folder` suppresses the row a candidate-less env's only one would have been.
-func (m tabApp) choose() (tea.Model, tea.Cmd) {
+func (m tabApp) choose() (tabApp, tea.Cmd) {
 	if m.tab == tabNew {
 		if len(m.folders) == 0 {
 			return m, nil
@@ -365,7 +376,7 @@ func (m tabApp) choose() (tea.Model, tea.Cmd) {
 // cancel kind apart. The survivor is outcomeCancel, the kind that carries no cwd: only a create
 // outcome carries one, so a close still cannot reach a Start. That guarantee is what the split
 // existed to protect, and it survives the collapse.
-func (m tabApp) finish(o outcome) (tea.Model, tea.Cmd) {
+func (m tabApp) finish(o outcome) (tabApp, tea.Cmd) {
 	o.warning = m.warning
 	m.outcome = o
 	return m, tea.Quit
@@ -572,7 +583,8 @@ type hit struct {
 //
 // A row's target is its WHOLE line, edge to edge: Y alone picks the row and X is read on the tab bar
 // only. A Y past the last assembled line hits nothing, which is what an unsized (height 0) frame
-// leaves below itself.
+// leaves below itself; so does a NEGATIVE Y, which is how resolveHover asks about a pointer that has
+// never reported a position.
 func (m tabApp) hitTest(x, y int) hit {
 	lines := m.frame()
 	if y < 0 || y >= len(lines) {

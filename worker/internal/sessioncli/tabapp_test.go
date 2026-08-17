@@ -432,9 +432,10 @@ func quits(cmd tea.Cmd) bool {
 }
 
 // sameSelection reports whether two models agree on everything a mouse message could move: the tab,
-// both cursors, the hover and the decision.
+// both cursors, the pointer, the hover derived from it and the decision.
 func sameSelection(a, b tabApp) bool {
 	return a.tab == b.tab && a.folderCursor == b.folderCursor && a.sessionCursor == b.sessionCursor &&
+		a.pointerX == b.pointerX && a.pointerY == b.pointerY &&
 		a.hovering == b.hovering && a.hoverRow == b.hoverRow && a.outcome == b.outcome
 }
 
@@ -689,29 +690,76 @@ func TestTabHoverOffTheRowsRestoresTheCursorChevron(t *testing.T) {
 	}
 }
 
-// The hover is a row identity resolved against the frame that was on screen, so anything that re-lays
-// the row block under a motionless pointer drops it: the window is derived from the cursor, so every
-// cursor move shifts the rows, and a tab switch replaces them outright.
-func TestTabHoverIsDroppedWhenTheRowBlockMoves(t *testing.T) {
-	m := tabAppWith(tabFolderRows(20), tabSessionRows(20), tabNew)
-	m.height = 14
-	onRow := hoverTab(t, m, 0, frameLineOf(t, m, "folder03"))
-	if !onRow.hovering || onRow.hoverRow != 3 {
-		t.Fatalf("hover = %v/%d, want it on row 3 before anything moves", onRow.hovering, onRow.hoverRow)
+// chevronAgreesWithTheClick fails unless the ONE chevron in m's frame marks exactly the row a left
+// press at (x, y) would activate — the cursor row when a press there activates nothing, which is the
+// picker's no-hover rendering. It reads the marked row out of the RENDERED line rather than out of the
+// model, so an expectation cannot be derived from the geometry it is checking.
+func chevronAgreesWithTheClick(t *testing.T, m tabApp, x, y int, what string) {
+	t.Helper()
+	clicked, _ := clickTab(m, x, y)
+	want, activated := rowOfOutcome(clicked.outcome)
+	if !activated {
+		want = m.cursor()
 	}
 
-	for _, tc := range []struct {
-		what  string
-		after tabApp
-	}{
-		{"an arrow", driveTab(onRow, "down")},
-		{"End", driveTab(onRow, "end")},
-		{"a wheel notch", scrollTab(t, onRow, tea.MouseWheelDown, 1)},
-		{"a tab switch", driveTab(onRow, "right")},
-	} {
-		if tc.after.hovering {
-			t.Errorf("%s left the hover set on row %d, want it dropped — the row block moved under a pointer that did not",
-				tc.what, tc.after.hoverRow)
+	lines := plainLines(m.View().Content)
+	marked := -1
+	for i, line := range lines {
+		if !strings.Contains(line, strings.TrimSpace(chevron)) {
+			continue
+		}
+		if marked >= 0 {
+			t.Fatalf("%s: the frame carries a chevron on lines %d and %d, want exactly one:\n%s", what, marked, i, strings.Join(lines, "\n"))
+		}
+		marked = i
+	}
+	if marked < 0 {
+		t.Fatalf("%s: the frame carries no chevron at all:\n%s", what, strings.Join(lines, "\n"))
+	}
+	if got, isRow := rowOnLine(lines[marked]); !isRow || got != want {
+		t.Errorf("%s: the chevron is on %q but a press at (%d,%d) acts on row %d:\n%s",
+			what, lines[marked], x, y, want, strings.Join(lines, "\n"))
+	}
+}
+
+// The chevron names the row a click would activate, and it goes on naming it when the frame re-lays
+// under a MOTIONLESS pointer. A cursor move re-windows the row block, a tab switch replaces it, and
+// none of the keyboard, Home/End or the wheel moves the pointer — so the hover is RE-RESOLVED against
+// the new frame rather than remembered or dropped. Remembering it would mark a row the pointer had
+// left; dropping it would return the chevron to the cursor row while a press at the unmoved pointer
+// still acts on the row under it. Asserted at every line of the frame, on both tabs, over a list that
+// fits the viewport (where the row block does not move at all) and one that scrolls through the
+// pointer.
+func TestTabHoverFollowsTheFrameUnderAMotionlessPointer(t *testing.T) {
+	const x = 0
+	for _, tc := range bothTabs {
+		for _, fixture := range []struct {
+			what   string
+			rows   int
+			height int
+		}{
+			{"a list that fits the viewport", 5, 40},
+			{"a list that scrolls under the pointer", 30, 14},
+		} {
+			m := tabAppWith(tabFolderRows(fixture.rows), tabSessionRows(fixture.rows), tc.tab)
+			m.height = fixture.height
+
+			for y := range plainLines(m.View().Content) {
+				hovered := hoverTab(t, m, x, y)
+				for _, ev := range []struct {
+					what string
+					next tabApp
+				}{
+					{"a down arrow", driveTab(hovered, "down")},
+					{"End", driveTab(hovered, "end")},
+					{"a wheel notch", scrollTab(t, hovered, tea.MouseWheelDown, 1)},
+					{"a left tab switch", driveTab(hovered, "left")},
+					{"a right tab switch", driveTab(hovered, "right")},
+				} {
+					chevronAgreesWithTheClick(t, ev.next, x, y,
+						fmt.Sprintf("%s tab, %s: hovering line %d then %s", tc.name, fixture.what, y, ev.what))
+				}
+			}
 		}
 	}
 }
