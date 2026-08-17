@@ -4,8 +4,9 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// chevron is the selected-row marker; unselected rows indent by the same visible width so titles
-// line up. The chevron rune + trailing space is two display cells wide.
+// chevron marks the row a press would act on — the hovered row while the pointer is over one, the
+// cursor row otherwise (tabApp.chevronRow) — and every other row indents by the same visible width so
+// titles line up. The chevron rune + trailing space is two display cells wide.
 const (
 	chevron      = "❯ "
 	chevronBlank = "  "
@@ -26,8 +27,8 @@ const defaultDarkBackground = true
 // colour type and no global renderer to detect a background through: the caller supplies the answer
 // and the whole set is rebuilt when it changes (tabApp.Update).
 type styleSet struct {
-	selectedTitle   lipgloss.Style // bold + accent (selected row title + chevron)
-	unselectedTitle lipgloss.Style // bold, terminal default fg
+	selectedTitle   lipgloss.Style // bold + accent (the cursor row's title, and its chevron when it carries one)
+	unselectedTitle lipgloss.Style // bold, terminal default fg (every other row's title, and its chevron on hover)
 	meta            lipgloss.Style // muted metadata line
 	scroll          lipgloss.Style // muted scroll indicators
 	tabIdle         lipgloss.Style // bold, terminal default fg (an unselected tab, tabApp)

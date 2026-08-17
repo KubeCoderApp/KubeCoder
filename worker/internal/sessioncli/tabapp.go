@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // tabApp is the two-tab (New | Reconnect) alternate-screen Bubble Tea program behind the reworked
@@ -35,6 +36,16 @@ type tabApp struct {
 	folderCursor  int
 	sessions      []sessionRow
 	sessionCursor int
+
+	// The row the POINTER is over, which is where the chevron sits while it is set: hovering says
+	// whether the pointer is on a row at all, so the zero value is "over no row" and hoverRow is read
+	// only through it. It is a row IDENTITY rather than a coordinate — motion inside a row changes
+	// nothing — and it belongs to the SELECTED tab, resolved against the frame that was on screen when
+	// the motion arrived. Anything that re-lays that frame under a motionless pointer therefore drops
+	// it (moveTo, selectTab): a retained identity would mark a row the pointer is no longer over, and
+	// could sit outside the window entirely, leaving the frame with no chevron at all.
+	hovering bool
+	hoverRow int
 
 	// now is the reference instant a Reconnect row's relative last-activity renders against. It is
 	// INJECTED rather than read from the clock here, so a test pins the render against a fixed
@@ -152,9 +163,10 @@ func (m tabApp) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 // Update is the Elm loop: the size message records the viewport height (one height for both tabs,
 // so a tab switch cannot reach a frame that does not know its viewport), the background-colour
-// answer rebuilds the palette, the keymap is shared, and the scroll wheel moves the selected tab's
-// cursor. Every other mouse message the picker's reporting mode delivers falls through inert, as
-// every unbound key does. The program issues no commands but tea.Quit.
+// answer rebuilds the palette, the keymap is shared, the scroll wheel moves the selected tab's
+// cursor, a click acts on what it lands on and bare pointer motion moves the chevron. Every other
+// mouse message the picker's reporting mode delivers falls through inert, as every unbound key does.
+// The program issues no commands but tea.Quit.
 func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -167,6 +179,10 @@ func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onKey(msg)
 	case tea.MouseWheelMsg:
 		return m.onWheel(msg), nil
+	case tea.MouseClickMsg:
+		return m.onClick(msg)
+	case tea.MouseMotionMsg:
+		return m.onMotion(msg), nil
 	}
 	return m, nil
 }
@@ -221,21 +237,70 @@ func (m tabApp) onWheel(msg tea.MouseWheelMsg) tabApp {
 	return m
 }
 
+// onClick is the left-button PRESS: one press, one action, against the frame that was on screen when
+// it arrived. A click on a row does exactly what Enter on that row does — a create in the clicked
+// folder, an open of the clicked session — whether or not it was the highlighted row; a click on a
+// tab label selects that tab, which is all there is to do to a tab. Anything else the pointer can
+// land on is inert, as every unbound key is.
+//
+// It acts on the press and NOT on the release, which is what makes one press one action; the other
+// buttons carry nothing here.
+func (m tabApp) onClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+	if msg.Button != tea.MouseLeft {
+		return m, nil
+	}
+	switch h := m.hitTest(msg.X, msg.Y); h.kind {
+	case hitRow:
+		return m.moveTo(h.row).choose()
+	case hitTab:
+		return m.selectTab(h.tab), nil
+	}
+	return m, nil
+}
+
+// onMotion is bare pointer movement, the one thing all-motion reporting is enabled for: it resolves
+// the pointer through the SAME hit test the click uses, so the chevron can never mark a row a click
+// would miss. Over anything that is not a row — an inert line, the tab bar, a tab with no rows — it
+// clears the hover, which returns the chevron to the cursor row and restores exactly the rendering
+// the picker had before any pointer arrived.
+//
+// Rows alone get the affordance. A tab carries no chevron and a click on one merely switches tabs,
+// so it carries none of the risk a whole-line row target does.
+func (m tabApp) onMotion(msg tea.MouseMotionMsg) tabApp {
+	h := m.hitTest(msg.X, msg.Y)
+	m.hovering, m.hoverRow = h.kind == hitRow, h.row
+	return m
+}
+
 // switchTab steps the tab selection by delta, CLAMPED at both ends rather than wrapping: with two
 // tabs a wrap would send Left from the leftmost tab to the rightmost, which reads as a jump rather
 // than a step. The row cursors clamp the same way, so both arrow pairs behave alike at their edges.
 func (m tabApp) switchTab(delta int) tabApp {
-	m.tab = tabKind(clampCursor(int(m.tab)+delta, tabCount))
+	return m.selectTab(tabKind(clampCursor(int(m.tab)+delta, tabCount)))
+}
+
+// selectTab puts the selection on tab t — the arrows and a tab click both land here, so both drop the
+// hover the same way: the switch replaces the row block outright, and a pointer that reached the tab
+// bar to click it is over no row in any case.
+func (m tabApp) selectTab(t tabKind) tabApp {
+	m.tab = t
+	m.hovering, m.hoverRow = false, 0
 	return m
 }
 
 // move steps the SELECTED tab's cursor by delta and moveTo puts it on row i — both clamped into that
 // tab's rows, leaving the other tab's cursor untouched. EVERY cursor binding goes through moveTo (the
-// arrows, Home/End, the wheel), so they clamp identically, and on an empty list clampCursor pins the
-// cursor at 0, so all of them are inert there rather than walking off the end.
+// arrows, Home/End, the wheel, and the click that resolved to a row), so they clamp identically, and
+// on an empty list clampCursor pins the cursor at 0, so all of them are inert there rather than
+// walking off the end.
+//
+// Moving the cursor drops the hover: the window is derived from the cursor (tabWindow), so a move
+// re-lays the row block under a pointer that did not move, and the next motion event is what
+// re-establishes which row it is over.
 func (m tabApp) move(delta int) tabApp { return m.moveTo(m.cursor() + delta) }
 
 func (m tabApp) moveTo(i int) tabApp {
+	m.hovering, m.hoverRow = false, 0
 	if m.tab == tabNew {
 		m.folderCursor = clampCursor(i, len(m.folders))
 		return m
@@ -315,24 +380,51 @@ const (
 	tabLabelReconnect = "Reconnect"
 )
 
-// tabBar renders the chrome: each label space-padded to ` Label `, the selected tab in the selected
-// style and the other in the idle one, joined by a single space. The slice order is the tab order
-// (New leftmost), and it is indexed by tabKind, so the bar and the selection cannot disagree about
-// which tab is which.
-func (m tabApp) tabBar() string {
-	labels := [tabCount]string{
+// tabLabels is the bar's two labels in tab order (New leftmost), indexed by tabKind so the bar, the
+// selection and the hit test cannot disagree about which tab is which. Reconnect's carries its row
+// count. It is the ONE place the labels are built: tabBar renders from it and tabAt measures the
+// cells from it, so a click can never select a tab by columns the bar does not occupy.
+func (m tabApp) tabLabels() [tabCount]string {
+	return [tabCount]string{
 		tabNew:       tabLabelNew,
 		tabReconnect: fmt.Sprintf("%s (%d)", tabLabelReconnect, len(m.sessions)),
 	}
+}
+
+// tabCell is one bar cell's text — the label space-padded on both sides — and tabCellGap the single
+// space joining the cells. Both the render and the hit test measure the bar through them, so the
+// columns tabAt selects on are the columns tabBar drew.
+func tabCell(label string) string { return " " + label + " " }
+
+const tabCellGap = " "
+
+// tabBar renders the chrome: each label in its cell, the selected tab in the selected style and the
+// other in the idle one, joined by a single space.
+func (m tabApp) tabBar() string {
 	cells := make([]string, 0, tabCount)
-	for i, label := range labels {
+	for i, label := range m.tabLabels() {
 		style := m.styles.tabIdle
 		if tabKind(i) == m.tab {
 			style = m.styles.tabSelected
 		}
-		cells = append(cells, style.Render(" "+label+" "))
+		cells = append(cells, style.Render(tabCell(label)))
 	}
-	return strings.Join(cells, " ")
+	return strings.Join(cells, tabCellGap)
+}
+
+// tabAt resolves a column on the tab-bar line to the tab whose label CELL holds it, walking the same
+// cells the bar renders. Only a cell's own columns select it: the space between the cells and every
+// column past the last cell hit nothing.
+func (m tabApp) tabAt(x int) (tabKind, bool) {
+	col := 0
+	for i, label := range m.tabLabels() {
+		width := lipgloss.Width(tabCell(label))
+		if x >= col && x < col+width {
+			return tabKind(i), true
+		}
+		col += width + lipgloss.Width(tabCellGap)
+	}
+	return 0, false
 }
 
 // --- the frame ---
@@ -434,29 +526,82 @@ const tabFooter = "Esc to cancel"
 // The Reconnect tab has no such line: its count in the tab bar already says it is empty.
 const folderEmptyMessage = "no repositories found"
 
-// View renders the selected tab's frame, glued at both edges, into an ALTERNATE-SCREEN view: the
-// alt screen is a property of what the model renders rather than a program option, so the model —
-// not the RunPicker seam — is what asserts D163's "the picker takes the whole screen for its
-// lifetime and leaves the operator's scrollback untouched". Bubble Tea restores the main screen
-// buffer on quit, so applyOutcome execs `tmux attach` on a clean tty.
+// lineKind is what an assembled frame line IS, and frameLine one line: its rendered text and what a
+// pointer landing on it hits. The frame is assembled ONCE as these and both rendered and hit-tested
+// from that one assembly, so the row a click resolves to and the row the operator sees cannot drift
+// apart.
 //
-// Mouse reporting rides the same view, UNCONDITIONALLY — no flag, no config key, no environment
-// escape hatch — and in ALL-MOTION mode: that reports bare pointer movement, where cell motion
-// reports motion only while a button is held. Its cost is that the terminal no longer handles
-// drag-select natively inside the picker (Shift held is what copies text out of it), which is an
-// accepted cost and not to be mitigated. Bubble Tea's renderer turns the mode off when the program
-// closes (cursed_renderer.go:181-187), on the same tty restore the alt screen leaves on.
-func (m tabApp) View() tea.View {
-	rows, scrollUp, scrollDown := m.rowLines()
+// A line's index in the assembly IS its terminal row: the frame is painted from the top of the
+// alternate screen, padded to the viewport height, and when it would overrun its LEADING lines are
+// dropped — so a dropped line takes its hit target off screen with it. Nothing wraps either: Bubble
+// Tea renders the view unwrapped, truncating a too-wide line rather than folding it onto a second
+// row, so one frame line is one terminal row at any width.
+type lineKind int
 
-	lines := make([]string, 0, len(rows)+tabFrameFixedRows)
-	lines = append(lines, "", m.tabBar(), "")
+const (
+	lineInert  lineKind = iota // blank lines, the scroll indicators, the filler, the footer, the New tab's empty state
+	lineRow                    // a row of the SELECTED tab: a New row's one line, or either of a session row's two
+	lineTabBar                 // the tab bar, whose label CELLS are resolved by column (tabAt)
+)
+
+type frameLine struct {
+	text string
+	kind lineKind
+	row  int // lineRow only: the index into the selected tab's rows
+}
+
+// hitKind is what a pointer position landed on and hit what it resolved to. ONE resolver answers
+// both the click and the hover (hitTest), so the chevron can never mark a row a click would miss.
+type hitKind int
+
+const (
+	hitNone hitKind = iota
+	hitRow
+	hitTab
+)
+
+type hit struct {
+	kind hitKind
+	row  int     // hitRow: the index into the selected tab's rows
+	tab  tabKind // hitTab: the tab whose label cell holds the column
+}
+
+// hitTest resolves a terminal position against the frame ON SCREEN — the same assembly View renders,
+// derived from the model as it stands, so a click after a wheel scroll or a tab switch lands on what
+// the operator is looking at.
+//
+// A row's target is its WHOLE line, edge to edge: Y alone picks the row and X is read on the tab bar
+// only. A Y past the last assembled line hits nothing, which is what an unsized (height 0) frame
+// leaves below itself.
+func (m tabApp) hitTest(x, y int) hit {
+	lines := m.frame()
+	if y < 0 || y >= len(lines) {
+		return hit{}
+	}
+	switch line := lines[y]; line.kind {
+	case lineRow:
+		return hit{kind: hitRow, row: line.row}
+	case lineTabBar:
+		if t, ok := m.tabAt(x); ok {
+			return hit{kind: hitTab, tab: t}
+		}
+	}
+	return hit{}
+}
+
+// frame assembles the selected tab's frame, glued at both edges: what View renders and what hitTest
+// resolves against.
+func (m tabApp) frame() []frameLine {
+	rows, scrollUp, scrollDown := m.rowBlock()
+
+	lines := make([]frameLine, 0, len(rows)+tabFrameFixedRows)
+	lines = append(lines, frameLine{text: ""}, frameLine{text: m.tabBar(), kind: lineTabBar}, frameLine{text: ""})
 	if scrollUp {
-		lines = append(lines, m.styles.scroll.Render("↑"))
+		lines = append(lines, frameLine{text: m.styles.scroll.Render("↑")})
 	}
 	lines = append(lines, rows...)
 	if scrollDown {
-		lines = append(lines, m.styles.scroll.Render("↓"))
+		lines = append(lines, frameLine{text: m.styles.scroll.Render("↓")})
 	}
 
 	// Pad until the footer lands on the viewport's last line. At least one filler line always
@@ -467,9 +612,9 @@ func (m tabApp) View() tea.View {
 		filler = want
 	}
 	for i := 0; i < filler; i++ {
-		lines = append(lines, "")
+		lines = append(lines, frameLine{text: ""})
 	}
-	lines = append(lines, m.styles.meta.Render(tabFooter))
+	lines = append(lines, frameLine{text: m.styles.meta.Render(tabFooter)})
 
 	// tabWindow already sized the row block against the height, so this only bites below the frame's
 	// real floor: the assembly never costs fewer than five lines — the three glued top lines, one
@@ -485,70 +630,113 @@ func (m tabApp) View() tea.View {
 	// bites one row higher (h<=5), still below the reservation.
 	//
 	// It drops LEADING lines, so the footer — the line the operator needs, and the one an alternate
-	// screen would otherwise silently eat — always survives.
+	// screen would otherwise silently eat — always survives. The tab bar is what goes with them, and
+	// it takes its own hit target along.
 	if m.height > 0 && len(lines) > m.height {
 		lines = lines[len(lines)-m.height:]
 	}
+	return lines
+}
 
-	v := tea.NewView(strings.Join(lines, "\n"))
+// View renders the assembled frame into an ALTERNATE-SCREEN view: the alt screen is a property of
+// what the model renders rather than a program option, so the model — not the RunPicker seam — is
+// what asserts D163's "the picker takes the whole screen for its lifetime and leaves the operator's
+// scrollback untouched". Bubble Tea restores the main screen buffer on quit, so applyOutcome execs
+// `tmux attach` on a clean tty.
+//
+// Mouse reporting rides the same view, UNCONDITIONALLY — no flag, no config key, no environment
+// escape hatch — and in ALL-MOTION mode: that reports bare pointer movement, where cell motion
+// reports motion only while a button is held. Its cost is that the terminal no longer handles
+// drag-select natively inside the picker (Shift held is what copies text out of it), which is an
+// accepted cost and not to be mitigated. Bubble Tea's renderer turns the mode off when the program
+// closes (cursed_renderer.go:181-187), on the same tty restore the alt screen leaves on.
+func (m tabApp) View() tea.View {
+	lines := m.frame()
+	texts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		texts = append(texts, line.text)
+	}
+
+	v := tea.NewView(strings.Join(texts, "\n"))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeAllMotion
 	return v
 }
 
-// rowLines renders the selected tab's windowed row block and reports whether rows are hidden above
-// and below it (the two scroll indicators' conditions).
-func (m tabApp) rowLines() ([]string, bool, bool) {
+// rowBlock renders the selected tab's windowed row block as TAGGED lines — each carrying the row it
+// belongs to — and reports whether rows are hidden above and below it (the two scroll indicators'
+// conditions). Both of a session row's lines are that row; the blank separator between two of them
+// belongs to neither, and neither does the New tab's empty state, which stands where rows would be
+// without being one.
+func (m tabApp) rowBlock() ([]frameLine, bool, bool) {
 	if m.tab == tabNew {
 		n := len(m.folders)
 		if n == 0 {
-			return []string{chevronBlank + m.styles.meta.Render(folderEmptyMessage)}, false, false
+			return []frameLine{{text: chevronBlank + m.styles.meta.Render(folderEmptyMessage)}}, false, false
 		}
 		top, bottom := tabWindow(n, m.folderCursor, m.height, folderRowsPer, folderRowGap)
-		rows := make([]string, 0, bottom-top)
+		rows := make([]frameLine, 0, bottom-top)
 		for i := top; i < bottom; i++ {
-			rows = append(rows, m.renderFolderRow(i))
+			rows = append(rows, frameLine{text: m.renderFolderRow(i), kind: lineRow, row: i})
 		}
 		return rows, top > 0, bottom < n
 	}
 
 	n := len(m.sessions)
 	top, bottom := tabWindow(n, m.sessionCursor, m.height, sessionRowsPer, sessionRowGap)
-	var rows []string
+	var rows []frameLine
 	for i := top; i < bottom; i++ {
 		if i > top {
-			rows = append(rows, "") // a blank separator BETWEEN rows, never around the block
+			rows = append(rows, frameLine{text: ""}) // a blank separator BETWEEN rows, never around the block
 		}
-		rows = append(rows, m.renderSessionRow(i)...)
+		for _, line := range m.renderSessionRow(i) {
+			rows = append(rows, frameLine{text: line, kind: lineRow, row: i})
+		}
 	}
 	return rows, top > 0, bottom < n
 }
 
-// renderFolderRow renders New-tab row i as its ONE display line (folderRowsPer): a bold
-// title carrying the accent chevron on the selected row, and a chevron-width indent otherwise so the
-// titles line up.
-func (m tabApp) renderFolderRow(i int) string {
-	e := m.folders[i]
-	if i == m.folderCursor {
-		return m.styles.selectedTitle.Render(chevron + e.display)
+// chevronRow is the row the chevron marks: the HOVERED row while the pointer is over one, the cursor
+// row otherwise. The chevron and the keyboard highlight are therefore no longer the same row — the
+// pointer moves the chevron, and NOTHING moves the accent title off the cursor row — which is what
+// tells the operator, before committing, which whole-line target a click would activate.
+func (m tabApp) chevronRow() int {
+	if m.hovering {
+		return m.hoverRow
 	}
-	return chevronBlank + m.styles.unselectedTitle.Render(e.display)
+	return m.cursor()
 }
 
-// renderSessionRow renders Reconnect-tab row i as its TWO display lines (sessionRowsPer): a
-// bold title — accented and chevroned when selected, indented to align otherwise — over a muted
-// ` · `-joined metadata line of the relative last activity and the row's cwd (rendered
-// relative-under-/work; the stored cwd keeps its absolute form). The relative time is measured
-// against the program's injected `now`, never the clock.
+// renderTitle renders a row's title line: the chevron on the chevron row and a chevron-width indent
+// on every other, so the titles stay in column whichever row carries it. The chevron takes the
+// LINE'S OWN colour, which is the row's title style — the accent on the cursor row, the
+// terminal-default bold elsewhere — because it is rendered inside that style rather than beside it.
+func (m tabApp) renderTitle(i, cursor int, text string) string {
+	style := m.styles.unselectedTitle
+	if i == cursor {
+		style = m.styles.selectedTitle
+	}
+	if i == m.chevronRow() {
+		return style.Render(chevron + text)
+	}
+	return chevronBlank + style.Render(text)
+}
+
+// renderFolderRow renders New-tab row i as its ONE display line (folderRowsPer): a bold title, the
+// accent on the cursor row and the chevron on whichever row the pointer or the cursor marks.
+func (m tabApp) renderFolderRow(i int) string {
+	return m.renderTitle(i, m.folderCursor, m.folders[i].display)
+}
+
+// renderSessionRow renders Reconnect-tab row i as its TWO display lines (sessionRowsPer): a bold
+// title over a muted ` · `-joined metadata line of the relative last activity and the row's cwd
+// (rendered relative-under-/work; the stored cwd keeps its absolute form). The relative time is
+// measured against the program's injected `now`, never the clock.
 func (m tabApp) renderSessionRow(i int) []string {
 	r := m.sessions[i]
-
-	var title string
-	if i == m.sessionCursor {
-		title = m.styles.selectedTitle.Render(chevron + r.title)
-	} else {
-		title = chevronBlank + m.styles.unselectedTitle.Render(r.title)
-	}
 	meta := strings.Join([]string{humanize(r.lastActivityAt, m.now), displayCwd(r.cwd)}, " · ")
-	return []string{title, chevronBlank + m.styles.meta.Render(meta)}
+	return []string{
+		m.renderTitle(i, m.sessionCursor, r.title),
+		chevronBlank + m.styles.meta.Render(meta),
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -372,8 +373,11 @@ func TestTabWheelIsNotHitTested(t *testing.T) {
 	}
 }
 
-// Everything else the reporting mode delivers is inert, exactly as every unbound key is: the
-// horizontal wheel, the non-left buttons, button presses, releases and bare pointer motion.
+// Everything the reporting mode delivers that is neither a wheel notch, a LEFT press nor pointer
+// motion is inert, exactly as every unbound key is: the horizontal wheel, the other buttons, and
+// releases — the click acts on the press, so the release that follows one must carry nothing of its
+// own. Y 4 is a row line on both tabs at this height, so each of these is delivered onto a target a
+// left press WOULD have acted on.
 func TestTabOtherMouseMessagesAreInert(t *testing.T) {
 	for _, tab := range []tabKind{tabNew, tabReconnect} {
 		before := tabAppWith(tabFolderRows(5), tabSessionRows(5), tab)
@@ -381,21 +385,441 @@ func TestTabOtherMouseMessagesAreInert(t *testing.T) {
 		for _, msg := range []tea.Msg{
 			wheelMsg(tea.MouseWheelLeft, 2, 3),
 			wheelMsg(tea.MouseWheelRight, 2, 3),
-			tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 4},
 			tea.MouseClickMsg{Button: tea.MouseRight, X: 2, Y: 4},
+			tea.MouseClickMsg{Button: tea.MouseMiddle, X: 2, Y: 4},
 			tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 4},
-			tea.MouseMotionMsg{X: 2, Y: 4},
 		} {
 			next, cmd := before.Update(msg)
 			after := next.(tabApp)
-			if after.tab != before.tab || after.folderCursor != before.folderCursor || after.sessionCursor != before.sessionCursor {
-				t.Errorf("tab %v: %s changed the model (tab=%v folder=%d session=%d), want it ignored",
-					tab, msg, after.tab, after.folderCursor, after.sessionCursor)
+			if !sameSelection(after, before) {
+				t.Errorf("tab %v: %s changed the model (tab=%v folder=%d session=%d hover=%v/%d outcome=%+v), want it ignored",
+					tab, msg, after.tab, after.folderCursor, after.sessionCursor, after.hovering, after.hoverRow, after.outcome)
 			}
-			if after.outcome != before.outcome || cmd != nil {
-				t.Errorf("tab %v: %s decided %+v, want it ignored (it must not act or end the program)", tab, msg, after.outcome)
+			if cmd != nil {
+				t.Errorf("tab %v: %s issued a command, want it ignored (it must not act or end the program)", tab, msg)
 			}
 		}
+	}
+}
+
+// --- the mouse: hover and clicks ---
+
+// clickTab feeds a LEFT press at (x, y) and returns the resulting model with the command it issued, so
+// a test can tell a click that only moved the selection from one that decided and quit.
+func clickTab(m tabApp, x, y int) (tabApp, tea.Cmd) {
+	next, cmd := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	return next.(tabApp), cmd
+}
+
+// hoverTab feeds bare pointer motion to (x, y), failing if it issued a command: motion moves the
+// chevron and can never act.
+func hoverTab(t *testing.T, m tabApp, x, y int) tabApp {
+	t.Helper()
+	next, cmd := m.Update(tea.MouseMotionMsg{X: x, Y: y})
+	if cmd != nil {
+		t.Fatalf("motion to (%d,%d) issued a command, want motion to move the chevron and nothing else", x, y)
+	}
+	return next.(tabApp)
+}
+
+// quits reports whether cmd is the tea.Quit a decision ends the program with.
+func quits(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	_, quit := cmd().(tea.QuitMsg)
+	return quit
+}
+
+// sameSelection reports whether two models agree on everything a mouse message could move: the tab,
+// both cursors, the hover and the decision.
+func sameSelection(a, b tabApp) bool {
+	return a.tab == b.tab && a.folderCursor == b.folderCursor && a.sessionCursor == b.sessionCursor &&
+		a.hovering == b.hovering && a.hoverRow == b.hoverRow && a.outcome == b.outcome
+}
+
+// frameLineOf returns the index of the ONE frame line whose text carries want — a test addresses a
+// line by what the operator sees on it rather than by arithmetic that mirrors the geometry it is
+// checking.
+func frameLineOf(t *testing.T, m tabApp, want string) int {
+	t.Helper()
+	found := -1
+	for i, line := range plainLines(m.View().Content) {
+		if strings.Contains(line, want) {
+			if found >= 0 {
+				t.Fatalf("%q is on frame lines %d and %d, want exactly one", want, found, i)
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		t.Fatalf("no frame line carries %q:\n%s", want, plain(m.View().Content))
+	}
+	return found
+}
+
+// rowTextRe reads the row index a frame line SHOWS out of its rendered text — folderNN on the New
+// tab, sessionNN (the title line) or projNN (the metadata line's cwd) on Reconnect. A hit-test
+// expectation derived this way comes from what is rendered rather than from the geometry under test.
+var rowTextRe = regexp.MustCompile(`(?:folder|session|proj)(\d\d)`)
+
+func rowOnLine(line string) (int, bool) {
+	match := rowTextRe.FindStringSubmatch(line)
+	if match == nil {
+		return 0, false
+	}
+	i, _ := strconv.Atoi(match[1]) // two digits, matched by the pattern
+	return i, true
+}
+
+// rowOfOutcome reads back which row a decision came from: the New tab's launch cwd is CandNN and the
+// Reconnect tab's session name claude-NN, both seeded DISTINCT from the row's rendered text, so a
+// click that resolved to the wrong row cannot pass.
+func rowOfOutcome(o outcome) (int, bool) {
+	var i int
+	switch o.kind {
+	case outcomeCreate:
+		if _, err := fmt.Sscanf(o.cwd, "Cand%d", &i); err == nil {
+			return i, true
+		}
+	case outcomeOpen:
+		if _, err := fmt.Sscanf(o.name, "claude-%d", &i); err == nil {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// A left click on a cwd-selector (New) row launches in THAT folder immediately — what Enter on it does
+// — whether or not it was the highlighted row, and from anywhere on its line: the target is the whole
+// line, edge to edge, not the columns the folder name occupies.
+func TestTabClickOnANewRowCreatesInThatFolder(t *testing.T) {
+	m := tabAppWith(tabFolderRows(5), tabSessionRows(5), tabNew)
+	m.height = 24
+	if m.folderCursor == 3 {
+		t.Fatalf("the fixture highlights row 3, but this must click a row the keyboard has NOT selected")
+	}
+	y := frameLineOf(t, m, "folder03")
+
+	for _, x := range []int{0, 1, 9, 60, 200} {
+		after, cmd := clickTab(m, x, y)
+		if after.outcome.kind != outcomeCreate || after.outcome.cwd != "Cand03" {
+			t.Errorf("a click at column %d of the folder03 line decided %+v, want a create in that row's launch cwd Cand03", x, after.outcome)
+		}
+		if !quits(cmd) {
+			t.Errorf("a click at column %d issued %v, want the program to quit on the decision, as Enter does", x, cmd)
+		}
+		if after.sessionCursor != m.sessionCursor {
+			t.Errorf("a click at column %d moved the OTHER tab's cursor to %d", x, after.sessionCursor)
+		}
+	}
+}
+
+// A left click on a session-selector (Reconnect) row reconnects to THAT session immediately — what
+// Enter on it does. Both of the row's lines are the row: its title and its metadata line alike.
+func TestTabClickOnAReconnectRowOpensThatSession(t *testing.T) {
+	m := tabAppWith(tabFolderRows(5), tabSessionRows(5), tabReconnect)
+	m.height = 24
+	title := frameLineOf(t, m, "session03")
+	meta := frameLineOf(t, m, "proj03")
+	if meta != title+1 {
+		t.Fatalf("the metadata line of session03 is at %d and its title at %d, want them adjacent", meta, title)
+	}
+
+	for _, tc := range []struct {
+		what string
+		y    int
+	}{{"title line", title}, {"metadata line", meta}} {
+		for _, x := range []int{0, 4, 60, 200} {
+			after, cmd := clickTab(m, x, tc.y)
+			if after.outcome.kind != outcomeOpen || after.outcome.name != "claude-03" {
+				t.Errorf("a click at column %d of session03's %s decided %+v, want an open of that row's session claude-03", x, tc.what, after.outcome)
+			}
+			if !quits(cmd) {
+				t.Errorf("a click at column %d of session03's %s issued %v, want the program to quit on the decision", x, tc.what, cmd)
+			}
+		}
+	}
+}
+
+// A left click on a tab's label cell selects that tab and decides nothing; the cursors stay where the
+// operator left them. Only the cells' OWN columns select — the space joining them and everything past
+// the last cell hit nothing — and clicking the tab already selected changes nothing.
+func TestTabClickOnATabLabelSelectsThatTab(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
+	m.height = 24
+	bar := frameLineOf(t, m, tabLabelReconnect)
+	text := plainLines(m.View().Content)[bar]
+	label := fmt.Sprintf("%s (%d)", tabLabelReconnect, 3)
+	reconnect := strings.Index(text, label)
+
+	switched, cmd := clickTab(m, reconnect, bar)
+	if switched.tab != tabReconnect {
+		t.Errorf("a click on the Reconnect label selected tab %v, want the Reconnect tab", switched.tab)
+	}
+	if cmd != nil || switched.outcome != (outcome{}) {
+		t.Errorf("a click on a tab decided %+v issuing %v, want a tab switch and nothing else", switched.outcome, cmd)
+	}
+	if switched.folderCursor != m.folderCursor || switched.sessionCursor != m.sessionCursor {
+		t.Errorf("a tab click moved a cursor (folder=%d session=%d), want both untouched", switched.folderCursor, switched.sessionCursor)
+	}
+	if same, cmd := clickTab(m, strings.Index(text, tabLabelNew), bar); !sameSelection(same, m) || cmd != nil {
+		t.Errorf("a click on the ALREADY selected tab changed the model (tab=%v folder=%d), want nothing to happen", same.tab, same.folderCursor)
+	}
+
+	// The cells are ` New ` and ` Reconnect (3) ` joined by one space: the joining column and every
+	// column past the bar select nothing.
+	for _, x := range []int{reconnect - 2, len(text), len(text) + 40} {
+		if after, cmd := clickTab(m, x, bar); !sameSelection(after, m) || cmd != nil {
+			t.Errorf("a click at column %d of the tab bar selected tab %v, want a column outside both label cells to hit nothing", x, after.tab)
+		}
+	}
+}
+
+// A tab click resolves only while the bar is actually ON SCREEN. At the heights where the frame's
+// leading-line drop bites, the tab bar is among the lines dropped — and a dropped line takes its hit
+// target with it, so no click anywhere can then reach a tab.
+func TestTabClickOnATabAtTheDropHeights(t *testing.T) {
+	full := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
+	full.height = 24
+	label := fmt.Sprintf("%s (%d)", tabLabelReconnect, 3)
+	barText := plainLines(full.View().Content)[frameLineOf(t, full, tabLabelReconnect)]
+	cell := strings.Index(barText, tabCell(label)) // the Reconnect cell's first column
+
+	for height := 1; height <= 9; height++ {
+		m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
+		m.height = height
+		onScreen := -1
+		for i, line := range plainLines(m.View().Content) {
+			if strings.Contains(line, tabLabelNew) && strings.Contains(line, tabLabelReconnect) {
+				onScreen = i
+			}
+		}
+		for y := 0; y < height; y++ {
+			for x := 0; x < len(barText)+4; x++ {
+				after, _ := clickTab(m, x, y)
+				want := y == onScreen && x >= cell && x < cell+len(tabCell(label))
+				if got := after.tab == tabReconnect; got != want {
+					t.Errorf("height %d: a click at (%d,%d) selected Reconnect = %v, want %v (the bar is on line %d)",
+						height, x, y, got, want, onScreen)
+				}
+			}
+		}
+	}
+}
+
+// The chevron moves onto the HOVERED row and renders in that row's own text colour; the bold-accent
+// keyboard highlight does not move. Titles stay in column whichever row carries the chevron, and only
+// one row carries it.
+func TestTabHoverMovesTheChevronAndNotTheHighlight(t *testing.T) {
+	m := tabAppWith(tabFolderRows(5), nil, tabNew)
+	m.height = 24
+	hovered := hoverTab(t, m, 60, frameLineOf(t, m, "folder03")) // a column far past the row's 8-cell name
+
+	frame := hovered.View().Content
+	if want := m.styles.unselectedTitle.Render(chevron + "folder03"); !strings.Contains(frame, want) {
+		t.Errorf("frame = %q, want the hovered row's chevron rendered in the line's own text colour (%q)", frame, want)
+	}
+	if want := chevronBlank + m.styles.selectedTitle.Render("folder00"); !strings.Contains(frame, want) {
+		t.Errorf("frame = %q, want the cursor row to keep its accent highlight and lose the chevron (%q)", frame, want)
+	}
+	if hovered.folderCursor != m.folderCursor {
+		t.Errorf("hovering moved the cursor to %d, want the keyboard selection left alone", hovered.folderCursor)
+	}
+	if got := strings.Count(plain(frame), strings.TrimSpace(chevron)); got != 1 {
+		t.Errorf("frame = %q carries %d chevrons, want exactly one", plain(frame), got)
+	}
+	for i := 0; i < 5; i++ {
+		name := fmt.Sprintf("folder%02d", i)
+		line := plainLines(frame)[frameLineOf(t, hovered, name)]
+		if line != chevron+name && line != chevronBlank+name {
+			t.Errorf("row line %q, want %q or %q — the titles stay in column whichever row carries the chevron", line, chevron+name, chevronBlank+name)
+		}
+	}
+
+	// The chevron on the cursor row takes the ACCENT, which is exactly today's rendering.
+	onCursor := hoverTab(t, m, 0, frameLineOf(t, m, "folder00"))
+	if want := m.styles.selectedTitle.Render(chevron + "folder00"); !strings.Contains(onCursor.View().Content, want) {
+		t.Errorf("frame = %q, want the accent chevron when the hovered row IS the cursor row (%q)", onCursor.View().Content, want)
+	}
+	if got, want := onCursor.View().Content, m.View().Content; got != want {
+		t.Errorf("hovering the cursor row rendered %q, want the frame it already had %q", got, want)
+	}
+
+	// A session row's metadata line is that row too, and its chevron lands on the row's title line.
+	rec := tabAppWith(nil, tabSessionRows(5), tabReconnect)
+	rec.height = 24
+	viaMeta := hoverTab(t, rec, 0, frameLineOf(t, rec, "proj03"))
+	if want := rec.styles.unselectedTitle.Render(chevron + "session03"); !strings.Contains(viaMeta.View().Content, want) {
+		t.Errorf("frame = %q, want hovering the metadata line to chevron its own row's title (%q)", viaMeta.View().Content, want)
+	}
+}
+
+// Motion onto anything that is not a row clears the hover, which returns the chevron to the cursor row
+// and restores exactly the frame the picker rendered before any pointer arrived.
+func TestTabHoverOffTheRowsRestoresTheCursorChevron(t *testing.T) {
+	m := tabAppWith(tabFolderRows(5), nil, tabNew)
+	m.height = 24
+	onRow := hoverTab(t, m, 0, frameLineOf(t, m, "folder03"))
+
+	for _, at := range []struct {
+		where string
+		x, y  int
+	}{
+		{"the tab bar", 2, 1},
+		{"the blank line under it", 0, 2},
+		{"the filler", 0, 20},
+		{"the footer", 0, 23},
+		{"below the frame", 0, 99},
+	} {
+		cleared := hoverTab(t, onRow, at.x, at.y)
+		if cleared.hovering {
+			t.Errorf("motion onto %s left the hover on row %d, want it cleared", at.where, cleared.hoverRow)
+		}
+		if got, want := cleared.View().Content, m.View().Content; got != want {
+			t.Errorf("motion onto %s rendered %q, want the un-hovered frame %q", at.where, got, want)
+		}
+	}
+
+	// The New tab's empty state stands where rows would be without being one.
+	empty := tabAppWith(nil, tabSessionRows(2), tabNew)
+	empty.height = 20
+	if h := hoverTab(t, empty, 0, frameLineOf(t, empty, folderEmptyMessage)); h.hovering {
+		t.Errorf("the %q line took the hover, want it inert like every other non-row line", folderEmptyMessage)
+	}
+}
+
+// The hover is a row identity resolved against the frame that was on screen, so anything that re-lays
+// the row block under a motionless pointer drops it: the window is derived from the cursor, so every
+// cursor move shifts the rows, and a tab switch replaces them outright.
+func TestTabHoverIsDroppedWhenTheRowBlockMoves(t *testing.T) {
+	m := tabAppWith(tabFolderRows(20), tabSessionRows(20), tabNew)
+	m.height = 14
+	onRow := hoverTab(t, m, 0, frameLineOf(t, m, "folder03"))
+	if !onRow.hovering || onRow.hoverRow != 3 {
+		t.Fatalf("hover = %v/%d, want it on row 3 before anything moves", onRow.hovering, onRow.hoverRow)
+	}
+
+	for _, tc := range []struct {
+		what  string
+		after tabApp
+	}{
+		{"an arrow", driveTab(onRow, "down")},
+		{"End", driveTab(onRow, "end")},
+		{"a wheel notch", scrollTab(t, onRow, tea.MouseWheelDown, 1)},
+		{"a tab switch", driveTab(onRow, "right")},
+	} {
+		if tc.after.hovering {
+			t.Errorf("%s left the hover set on row %d, want it dropped — the row block moved under a pointer that did not",
+				tc.what, tc.after.hoverRow)
+		}
+	}
+}
+
+// Hover and click run the SAME hit test: at every position in the frame, motion marks a row exactly
+// when a press there would activate one, and it marks the row that press would activate. The chevron
+// can therefore never point at a row a click would miss.
+func TestTabHoverAndClickResolveTheSameRow(t *testing.T) {
+	for _, tc := range bothTabs {
+		m := tabAppWith(tabFolderRows(30), tabSessionRows(30), tc.tab)
+		m.height = 16
+		m.folderCursor, m.sessionCursor = 15, 15
+
+		for y := 0; y < m.height; y++ {
+			for _, x := range []int{0, 3, 79} {
+				hovered := hoverTab(t, m, x, y)
+				clicked, _ := clickTab(m, x, y)
+				row, activated := rowOfOutcome(clicked.outcome)
+				if hovered.hovering != activated {
+					t.Errorf("%s tab at (%d,%d): hover marks a row = %v but the click activated one = %v",
+						tc.name, x, y, hovered.hovering, activated)
+				}
+				if activated && hovered.hoverRow != row {
+					t.Errorf("%s tab at (%d,%d): hover marks row %d but the click activated row %d",
+						tc.name, x, y, hovered.hoverRow, row)
+				}
+			}
+		}
+	}
+}
+
+// The row a click activates is the row whose text is on the line under the pointer — at every viewport
+// height, including the ones where each scroll indicator appears and shifts the row block, where a
+// session row's two lines and the separator that belongs to neither interleave, and where the frame's
+// leading-line drop leaves no row block at all. A line showing no row activates nothing.
+func TestTabClickResolvesToTheRowTheFrameShows(t *testing.T) {
+	for _, tc := range bothTabs {
+		for height := 1; height <= 40; height++ {
+			m := tabAppWith(tabFolderRows(30), tabSessionRows(30), tc.tab)
+			m.height = height
+			m.folderCursor, m.sessionCursor = 15, 15
+			lines := plainLines(m.View().Content)
+
+			for y, line := range lines {
+				want, isRow := rowOnLine(line)
+				onTabBar := strings.Contains(line, tabLabelNew) && strings.Contains(line, tabLabelReconnect)
+				for _, x := range []int{0, 79} {
+					after, cmd := clickTab(m, x, y)
+					switch {
+					case isRow:
+						got, activated := rowOfOutcome(after.outcome)
+						if !activated || got != want {
+							t.Errorf("%s tab at height %d: a click at (%d,%d) on %q decided %+v, want row %d",
+								tc.name, height, x, y, line, after.outcome, want)
+						}
+						if !quits(cmd) {
+							t.Errorf("%s tab at height %d: a click at (%d,%d) on %q issued %v, want the program to quit",
+								tc.name, height, x, y, line, cmd)
+						}
+					case onTabBar:
+						if after.outcome != (outcome{}) || cmd != nil {
+							t.Errorf("%s tab at height %d: a click at (%d,%d) on the tab bar decided %+v, want a tab switch at most",
+								tc.name, height, x, y, after.outcome)
+						}
+					default:
+						if !sameSelection(after, m) || cmd != nil {
+							t.Errorf("%s tab at height %d: a click at (%d,%d) on %q changed the model (tab=%v folder=%d session=%d outcome=%+v), want the line inert",
+								tc.name, height, x, y, line, after.tab, after.folderCursor, after.sessionCursor, after.outcome)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// The lines that are chrome rather than content stay inert under a click, exactly as every unbound key
+// is: the blank lines, both scroll indicators, the filler and the footer.
+func TestTabClickOnTheChromeDoesNothing(t *testing.T) {
+	m := tabAppWith(tabFolderRows(30), nil, tabNew)
+	m.height = 14
+	m.folderCursor = 15
+
+	for _, at := range []struct {
+		where string
+		y     int
+	}{
+		{"the blank line above the tab bar", 0},
+		{"the blank line under it", 2},
+		{"the ↑ scroll indicator", frameLineOf(t, m, "↑")},
+		{"the ↓ scroll indicator", frameLineOf(t, m, "↓")},
+		{"the filler", m.height - 2},
+		{"the footer", frameLineOf(t, m, tabFooter)},
+	} {
+		for _, x := range []int{0, 2, 40} {
+			after, cmd := clickTab(m, x, at.y)
+			if !sameSelection(after, m) || cmd != nil {
+				t.Errorf("a click at column %d of %s changed the model (folder=%d outcome=%+v), want it inert",
+					x, at.where, after.folderCursor, after.outcome)
+			}
+		}
+	}
+
+	// A tab with nothing to activate has nothing to click: the New tab's empty state is a line, not a row.
+	empty := tabAppWith(nil, tabSessionRows(2), tabNew)
+	empty.height = 20
+	if after, cmd := clickTab(empty, 5, frameLineOf(t, empty, folderEmptyMessage)); !sameSelection(after, empty) || cmd != nil {
+		t.Errorf("a click on the %q line decided %+v, want a row-less tab to have nothing to activate", folderEmptyMessage, after.outcome)
 	}
 }
 
