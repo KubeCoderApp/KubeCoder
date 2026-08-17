@@ -88,6 +88,17 @@ func tabAppWith(folders []folderEntry, sessions []sessionRow, tab tabKind) tabAp
 	return newTabApp(tabAppInput{folders: folders, sessions: sessions, tab: tab, now: fixedNow})
 }
 
+// bothTabs pairs each tab with the reader of its OWN cursor, so a binding that must behave identically
+// on the cwd selector (New) and the session selector (Reconnect) is asserted once over both.
+var bothTabs = []struct {
+	name   string
+	tab    tabKind
+	cursor func(tabApp) int
+}{
+	{"New", tabNew, func(m tabApp) int { return m.folderCursor }},
+	{"Reconnect", tabReconnect, func(m tabApp) int { return m.sessionCursor }},
+}
+
 // --- keys: tabs, cursors, choosing, closing ---
 
 // The left/right arrows switch tabs and CLAMP at both ends of the tab list (Left on the leftmost tab
@@ -125,6 +136,66 @@ func TestTabCursorsAreIndependent(t *testing.T) {
 	}
 	if m.sessionCursor != 1 {
 		t.Errorf("Reconnect cursor = %d, want 1 (untouched by leaving and returning)", m.sessionCursor)
+	}
+}
+
+// Home jumps the selected tab's cursor to the FIRST row and End to the LAST, on both tabs, and
+// pressing either again stays put rather than walking off the end (R2).
+func TestTabHomeAndEndJumpToTheEndsOfTheList(t *testing.T) {
+	for _, tc := range bothTabs {
+		m := tabAppWith(tabFolderRows(5), tabSessionRows(5), tc.tab)
+		for _, step := range []struct {
+			keys []string
+			want int
+		}{
+			{[]string{"down", "down", "end"}, 4},
+			{[]string{"end", "home"}, 0},
+			{[]string{"end", "end"}, 4},
+			{[]string{"home", "home"}, 0},
+			{[]string{"down", "home"}, 0},
+		} {
+			if got := tc.cursor(driveTab(m, step.keys...)); got != step.want {
+				t.Errorf("%s tab: cursor after %v = %d, want row %d", tc.name, step.keys, got, step.want)
+			}
+		}
+	}
+}
+
+// Home and End move the SELECTED tab's cursor only — the other tab's highlight stays where the
+// operator left it, exactly as the arrows leave it.
+func TestTabHomeAndEndMoveOnlyTheSelectedTabsCursor(t *testing.T) {
+	m := driveTab(tabAppWith(tabFolderRows(5), tabSessionRows(5), tabNew),
+		"right", "down", "down", // Reconnect -> row 2
+		"left", "end", // back on New -> its last row
+	)
+	if m.folderCursor != 4 {
+		t.Errorf("New cursor after End = %d, want the last row 4", m.folderCursor)
+	}
+	if m.sessionCursor != 2 {
+		t.Errorf("Reconnect cursor = %d, want 2 (untouched by End on the other tab)", m.sessionCursor)
+	}
+}
+
+// On an EMPTY list Home and End do nothing — one rule with the arrows, which clamp to 0 there — and
+// neither ends the program.
+func TestTabHomeAndEndAreInertOnAnEmptyList(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		m    tabApp
+	}{
+		{"New with no folders", tabAppWith(nil, tabSessionRows(3), tabNew)},
+		{"Reconnect with no sessions", tabAppWith(tabFolderRows(3), nil, tabReconnect)},
+	} {
+		for _, key := range []string{"home", "end"} {
+			after, cmd := pressTab(tc.m, key)
+			if after.folderCursor != tc.m.folderCursor || after.sessionCursor != tc.m.sessionCursor {
+				t.Errorf("%s: %s moved a cursor (folder=%d session=%d), want both left where they were",
+					tc.name, key, after.folderCursor, after.sessionCursor)
+			}
+			if cmd != nil {
+				t.Errorf("%s: %s issued a command, want it inert (it must not end the program)", tc.name, key)
+			}
+		}
 	}
 }
 
@@ -203,6 +274,144 @@ func TestTabWarningRidesOutWithEveryOutcome(t *testing.T) {
 	} {
 		if tc.m.outcome.warning != warning {
 			t.Errorf("%s outcome.warning = %q, want the pre-program warning carried out", tc.name, tc.m.outcome.warning)
+		}
+	}
+}
+
+// --- the mouse: the reporting mode, and the wheel ---
+
+// wheelMsg builds the wheel message a terminal sends for one scroll notch at (x, y). The button is the
+// whole of what the model reads; the coordinates are here so a test can prove the wheel is not
+// hit-tested.
+func wheelMsg(button tea.MouseButton, x, y int) tea.MouseWheelMsg {
+	return tea.MouseWheelMsg{Button: button, X: x, Y: y}
+}
+
+// scrollTab feeds n wheel notches of one button at the frame's top-left corner, failing if any of them
+// issued a command: the wheel moves the cursor and does nothing else, so it can neither decide an
+// outcome nor end the program.
+func scrollTab(t *testing.T, m tabApp, button tea.MouseButton, n int) tabApp {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		next, cmd := m.Update(wheelMsg(button, 0, 0))
+		if cmd != nil {
+			t.Fatalf("wheel notch %d issued a command, want the wheel to move the cursor and nothing else", i+1)
+		}
+		m = next.(tabApp)
+	}
+	return m
+}
+
+// The wheel moves the selected tab's cursor, one row per notch, up or down — and clamps at both ends
+// exactly as the arrows clamp.
+func TestTabWheelMovesTheCursorOneRowPerNotch(t *testing.T) {
+	for _, tc := range bothTabs {
+		m := tabAppWith(tabFolderRows(5), tabSessionRows(5), tc.tab)
+		m.height = 24
+
+		down3 := scrollTab(t, m, tea.MouseWheelDown, 3)
+		if got := tc.cursor(down3); got != 3 {
+			t.Errorf("%s tab: cursor after 3 notches down = %d, want row 3 (one row per notch)", tc.name, got)
+		}
+		if got := tc.cursor(scrollTab(t, down3, tea.MouseWheelUp, 1)); got != 2 {
+			t.Errorf("%s tab: cursor after one notch back up = %d, want row 2", tc.name, got)
+		}
+		if got := tc.cursor(scrollTab(t, m, tea.MouseWheelUp, 3)); got != 0 {
+			t.Errorf("%s tab: cursor after 3 notches up from the first row = %d, want row 0 (clamped)", tc.name, got)
+		}
+		if got := tc.cursor(scrollTab(t, m, tea.MouseWheelDown, 9)); got != 4 {
+			t.Errorf("%s tab: cursor after 9 notches down over 5 rows = %d, want the last row 4 (clamped)", tc.name, got)
+		}
+	}
+}
+
+// The wheel moves the CURSOR, which is what the visible window is derived from — so scrolling a list
+// taller than the viewport brings the scrolled-to row on screen and leaves the rows it passed behind.
+// The cursor cannot end up outside the window it scrolled.
+func TestTabWheelScrollsTheWindowWithTheCursor(t *testing.T) {
+	m := tabAppWith(tabFolderRows(20), nil, tabNew)
+	m.height = 14 // (14 - tabFrameFixedRows) / folderRowsPer = 7 visible rows
+	bottom := scrollTab(t, m, tea.MouseWheelDown, 19)
+
+	if bottom.folderCursor != 19 {
+		t.Fatalf("cursor after 19 notches down over 20 rows = %d, want the last row 19", bottom.folderCursor)
+	}
+	frame := plain(bottom.View().Content)
+	if !strings.Contains(frame, chevron+"folder19") {
+		t.Errorf("frame = %q, want the scrolled-to row folder19 on screen carrying the chevron", frame)
+	}
+	if strings.Contains(frame, "folder00") {
+		t.Errorf("frame = %q, want the rows scrolled past out of the window", frame)
+	}
+	if !strings.Contains(frame, "↑") || strings.Contains(frame, "↓") {
+		t.Errorf("frame = %q, want the ↑ indicator alone — the wheel stopped on the last row", frame)
+	}
+}
+
+// The wheel is NOT hit-tested: the picker owns the whole screen and has one row list on it, so a notch
+// anywhere in the frame — over the tab bar, over the footer, or in a column far past the row's text —
+// moves that list.
+func TestTabWheelIsNotHitTested(t *testing.T) {
+	m := tabAppWith(tabFolderRows(5), nil, tabNew)
+	m.height = 24
+	for _, at := range []struct {
+		where string
+		x, y  int
+	}{
+		{"the tab bar", 2, 1},
+		{"the footer", 0, 23},
+		{"a column far past the row text", 200, 3},
+	} {
+		next, cmd := m.Update(wheelMsg(tea.MouseWheelDown, at.x, at.y))
+		if got := next.(tabApp).folderCursor; got != 1 {
+			t.Errorf("a notch down over %s left the cursor at %d, want row 1", at.where, got)
+		}
+		if cmd != nil {
+			t.Errorf("a notch down over %s issued a command, want the wheel to move the cursor only", at.where)
+		}
+	}
+}
+
+// Everything else the reporting mode delivers is inert, exactly as every unbound key is: the
+// horizontal wheel, the non-left buttons, button presses, releases and bare pointer motion.
+func TestTabOtherMouseMessagesAreInert(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		before := tabAppWith(tabFolderRows(5), tabSessionRows(5), tab)
+		before.height = 24
+		for _, msg := range []tea.Msg{
+			wheelMsg(tea.MouseWheelLeft, 2, 3),
+			wheelMsg(tea.MouseWheelRight, 2, 3),
+			tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 4},
+			tea.MouseClickMsg{Button: tea.MouseRight, X: 2, Y: 4},
+			tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 4},
+			tea.MouseMotionMsg{X: 2, Y: 4},
+		} {
+			next, cmd := before.Update(msg)
+			after := next.(tabApp)
+			if after.tab != before.tab || after.folderCursor != before.folderCursor || after.sessionCursor != before.sessionCursor {
+				t.Errorf("tab %v: %s changed the model (tab=%v folder=%d session=%d), want it ignored",
+					tab, msg, after.tab, after.folderCursor, after.sessionCursor)
+			}
+			if after.outcome != before.outcome || cmd != nil {
+				t.Errorf("tab %v: %s decided %+v, want it ignored (it must not act or end the program)", tab, msg, after.outcome)
+			}
+		}
+	}
+}
+
+// Mouse reporting is a property of what the model renders, like the alternate screen beside it: every
+// frame asks for ALL-MOTION reporting — the mode that reports bare pointer movement, where cell motion
+// reports movement only while a button is held — on either tab and whether or not the viewport is
+// known. It is unconditional: nothing in the model consults a flag, a config key or the environment.
+func TestTabViewAlwaysEnablesAllMotionMouseReporting(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		for _, height := range []int{0, 24} {
+			m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
+			m.height = height
+			if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+				t.Errorf("tab %v at height %d: view mouse mode = %v, want all-motion reporting (%v)",
+					tab, height, got, tea.MouseModeAllMotion)
+			}
 		}
 	}
 }
@@ -672,6 +881,40 @@ const (
 	altScreenEnter = "\x1b[?1049h"
 	altScreenLeave = "\x1b[?1049l"
 )
+
+// The DECSET/DECRST sequences Bubble Tea writes for tea.MouseModeAllMotion: mode 1003 (any-event
+// tracking, the one that reports bare motion) and mode 1006 (SGR extended coordinates). Asserted as
+// literals because they are what the terminal actually receives.
+const (
+	mouseAnyEventOn  = "\x1b[?1003h"
+	mouseSgrOn       = "\x1b[?1006h"
+	mouseAnyEventOff = "\x1b[?1003l"
+	mouseSgrOff      = "\x1b[?1006l"
+)
+
+// Mouse reporting goes on for the picker's lifetime and OFF again before it quits. Asserted against the
+// bytes the REAL renderer wrote (teatest), like the alternate-screen pair above, because the outcome
+// execs `tmux attach`: that replaces the process image, so a reporting mode left set would be inherited
+// by the operator's tmux client.
+func TestTabProgramTurnsMouseReportingOnThenOff(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), nil, tabNew)
+	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
+	tm.Send(keyMsg("enter"))
+
+	out, err := io.ReadAll(tm.FinalOutput(t, teatest.WithFinalTimeout(3*time.Second)))
+	if err != nil {
+		t.Fatalf("read final output: %v", err)
+	}
+	got := string(out)
+	for _, want := range []string{mouseAnyEventOn, mouseSgrOn, mouseAnyEventOff, mouseSgrOff} {
+		if !strings.Contains(got, want) {
+			t.Errorf("program output = %q, want it to carry %q", got, want)
+		}
+	}
+	if on, off := strings.Index(got, mouseAnyEventOn), strings.LastIndex(got, mouseAnyEventOff); off < on {
+		t.Errorf("program output = %q, want the any-event RESET (%q) after the enable (%q)", got, mouseAnyEventOff, mouseAnyEventOn)
+	}
+}
 
 // Drive the program through the REAL Bubble Tea event loop (teatest) headlessly — a tab switch, a
 // move and Enter — and assert it finishes with the expected outcome and that the renderer emitted

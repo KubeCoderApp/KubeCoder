@@ -152,8 +152,9 @@ func (m tabApp) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 // Update is the Elm loop: the size message records the viewport height (one height for both tabs,
 // so a tab switch cannot reach a frame that does not know its viewport), the background-colour
-// answer rebuilds the palette, and the keymap is shared. The program issues no commands but
-// tea.Quit.
+// answer rebuilds the palette, the keymap is shared, and the scroll wheel moves the selected tab's
+// cursor. Every other mouse message the picker's reporting mode delivers falls through inert, as
+// every unbound key does. The program issues no commands but tea.Quit.
 func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -164,17 +165,23 @@ func (m tabApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyPressMsg:
 		return m.onKey(msg)
+	case tea.MouseWheelMsg:
+		return m.onWheel(msg), nil
 	}
 	return m, nil
 }
 
-// onKey is the whole keymap: left/right switch tabs, up/down move the selected tab's cursor, Enter
-// chooses, and Esc/Ctrl+C close the program. Anything else — Ctrl+A included, which the surface this
-// replaces used for a scoping toggle that no longer exists — falls through inert.
+// onKey is the whole keymap: left/right switch tabs, up/down move the selected tab's cursor,
+// Home/End jump it to the first and last row, Enter chooses, and Esc/Ctrl+C close the program.
+// Anything else — Ctrl+A included, which the surface this replaces used for a scoping toggle that no
+// longer exists — falls through inert.
 //
 // up/down keep their k/j aliases from the program this replaces, so the rework removes no binding
 // the operator already has. The tab switch has no vim alias because there was no tab switch to
-// alias: inventing one is a new binding, not a preserved one.
+// alias: inventing one is a new binding, not a preserved one. Home/End get none either, and no
+// PgUp/PgDn rides along with them.
+//
+// The tab bar needs no Home/End of its own: there are two tabs and left/right already reach both.
 func (m tabApp) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "left":
@@ -185,12 +192,33 @@ func (m tabApp) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.move(-1), nil
 	case "down", "j":
 		return m.move(1), nil
+	case "home":
+		return m.moveTo(0), nil
+	case "end":
+		return m.moveTo(m.rowCount() - 1), nil
 	case "enter":
 		return m.choose()
 	case "esc", "ctrl+c":
 		return m.finish(outcome{kind: outcomeCancel})
 	}
 	return m, nil
+}
+
+// onWheel is the scroll wheel: one row per event on the SELECTED tab's cursor, up or down. The picker
+// keeps no scroll offset — tabWindow derives the visible window from the cursor — so scrolling the
+// list IS moving the cursor, and the cursor can never leave the window it is scrolling.
+//
+// The wheel is NOT hit-tested: the picker owns the whole alternate screen and has exactly one row
+// list on it, so a wheel event anywhere in the frame moves that list. The horizontal wheel carries
+// nothing to move here and falls through inert.
+func (m tabApp) onWheel(msg tea.MouseWheelMsg) tabApp {
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		return m.move(-1)
+	case tea.MouseWheelDown:
+		return m.move(1)
+	}
+	return m
 }
 
 // switchTab steps the tab selection by delta, CLAMPED at both ends rather than wrapping: with two
@@ -201,16 +229,35 @@ func (m tabApp) switchTab(delta int) tabApp {
 	return m
 }
 
-// move steps the SELECTED tab's cursor by delta, clamped into that tab's rows — leaving the other
-// tab's cursor untouched. On an empty list clampCursor pins it at 0, so the arrows are inert there
-// rather than walking off the end.
-func (m tabApp) move(delta int) tabApp {
+// move steps the SELECTED tab's cursor by delta and moveTo puts it on row i — both clamped into that
+// tab's rows, leaving the other tab's cursor untouched. EVERY cursor binding goes through moveTo (the
+// arrows, Home/End, the wheel), so they clamp identically, and on an empty list clampCursor pins the
+// cursor at 0, so all of them are inert there rather than walking off the end.
+func (m tabApp) move(delta int) tabApp { return m.moveTo(m.cursor() + delta) }
+
+func (m tabApp) moveTo(i int) tabApp {
 	if m.tab == tabNew {
-		m.folderCursor = clampCursor(m.folderCursor+delta, len(m.folders))
+		m.folderCursor = clampCursor(i, len(m.folders))
 		return m
 	}
-	m.sessionCursor = clampCursor(m.sessionCursor+delta, len(m.sessions))
+	m.sessionCursor = clampCursor(i, len(m.sessions))
 	return m
+}
+
+// cursor and rowCount read the SELECTED tab's cursor and its row count, so a binding that moves the
+// cursor states the move once instead of repeating the tab split.
+func (m tabApp) cursor() int {
+	if m.tab == tabNew {
+		return m.folderCursor
+	}
+	return m.sessionCursor
+}
+
+func (m tabApp) rowCount() int {
+	if m.tab == tabNew {
+		return len(m.folders)
+	}
+	return len(m.sessions)
 }
 
 // clampCursor clamps i into [0, n-1] (0 for an empty list). Shared by the row cursors and the tab
@@ -392,6 +439,13 @@ const folderEmptyMessage = "no repositories found"
 // not the RunPicker seam — is what asserts D163's "the picker takes the whole screen for its
 // lifetime and leaves the operator's scrollback untouched". Bubble Tea restores the main screen
 // buffer on quit, so applyOutcome execs `tmux attach` on a clean tty.
+//
+// Mouse reporting rides the same view, UNCONDITIONALLY — no flag, no config key, no environment
+// escape hatch — and in ALL-MOTION mode: that reports bare pointer movement, where cell motion
+// reports motion only while a button is held. Its cost is that the terminal no longer handles
+// drag-select natively inside the picker (Shift held is what copies text out of it), which is an
+// accepted cost and not to be mitigated. Bubble Tea's renderer turns the mode off when the program
+// closes (cursed_renderer.go:181-187), on the same tty restore the alt screen leaves on.
 func (m tabApp) View() tea.View {
 	rows, scrollUp, scrollDown := m.rowLines()
 
@@ -438,6 +492,7 @@ func (m tabApp) View() tea.View {
 
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeAllMotion
 	return v
 }
 

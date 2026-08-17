@@ -114,14 +114,18 @@ func pump(m tea.Model, cmd tea.Cmd) (tea.Model, bool) {
 }
 
 // keyMsg builds the key-press message a terminal sends for a key string ("up"/"down"/"left"/"right"/
-// "enter"/"esc"/"k"/"j"/"ctrl+c"/"ctrl+a"). Every one of them round-trips: the model matches on
-// msg.String(), which reproduces the string handed in here.
+// "home"/"end"/"enter"/"esc"/"k"/"j"/"ctrl+c"/"ctrl+a"). Every one of them round-trips: the model
+// matches on msg.String(), which reproduces the string handed in here.
 func keyMsg(s string) tea.KeyPressMsg {
 	switch s {
 	case "up":
 		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "down":
 		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "home":
+		return tea.KeyPressMsg{Code: tea.KeyHome}
+	case "end":
+		return tea.KeyPressMsg{Code: tea.KeyEnd}
 	case "left":
 		return tea.KeyPressMsg{Code: tea.KeyLeft}
 	case "right":
