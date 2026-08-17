@@ -188,9 +188,9 @@ with `-s` is fine.
 terminal sized 0×0, so anything that reads the window size sees nothing, and the output comes back
 with carriage returns in it the way a terminal writes them. In a script or a pipeline, leave `-t` off.
 
-**On a terminal** your local terminal goes into raw mode — restored on every way out, a signal
-included — stderr is merged into stdout as it is on any terminal, and resizing your window resizes the
-tool's. A terminal that will not go raw is reported on stderr and the command runs regardless, with
+**On a terminal** your local terminal goes into raw mode — restored on every way out but
+[Ctrl-\\](#when-the-command-ends) — stderr is merged into stdout as it is on any terminal, and
+resizing your window resizes the tool's. A terminal that will not go raw is reported on stderr and the command runs regardless, with
 keystroke handling left to your own terminal.
 
 **Off a terminal** the two streams stay separate, so `kc cexec go go build ./... 2>build.err` splits
