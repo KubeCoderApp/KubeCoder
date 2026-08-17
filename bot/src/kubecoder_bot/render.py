@@ -1422,7 +1422,7 @@ def restart_confirm(env_id: str, label: str) -> RenderedMessage:
 # --- capacity ---------------------------------------------------------------------------
 
 # k8s memory quantities reach the bot in mixed units (Ki / Mi / Gi / a bare byte count) straight
-# off the controller — every capacity figure is typed `str` on the contract — so the capacity view
+# off the controller — every memory figure on the contract is typed `str` — so the capacity view
 # normalises them to one uniform Gi display (R10 / #102). Binary suffixes are powers of 1024,
 # decimal suffixes powers of 1000; a bare number is bytes. Multi-char binary suffixes precede the
 # single-char decimal ones so the endswith scan matches `Mi` before `M`, `Ki` before `k`, etc.

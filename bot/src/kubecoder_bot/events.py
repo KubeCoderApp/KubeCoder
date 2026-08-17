@@ -124,11 +124,13 @@ class EventRenderer:
         The "is a list on screen?" test, the resolve and the edits all share ``BotState.list_lock``
         with every other writer of that message, which is what keeps a burst of events for
         different envs — rendered concurrently by design — from leaving the list behind the fleet.
-        The test belongs INSIDE the lock: every route into the list starts from a chat that holds
-        no claim, so a render in flight is a claim about to exist, and an event that tested for one
-        outside the lock would find none, take no refresh, and let that render's older fleet land
-        last with nothing scheduled to correct it. Waiting for the lock instead puts this refresh
-        after it, on a fleet resolved later. Per-chat edit failures are isolated like the card path;
+        The test belongs INSIDE the lock, with the resolve and the edits: every writer resolves the
+        fleet under the lock, so whichever goes second resolved later and its write lands last. A
+        render tracks its message only after both of its awaits, so a chat can be unclaimed while a
+        render is in flight; an event that tested for a claim outside the lock would find none
+        there, take no refresh, and let that render's older fleet land last with nothing scheduled
+        to correct it. Waiting for the lock instead puts this refresh after it, on a fleet resolved
+        later. Per-chat edit failures are isolated like the card path;
         a fleet that will not resolve leaves the list untouched, since a surface-② render has no
         operator waiting on it to report to."""
         async with self.state.list_lock:

@@ -1038,9 +1038,9 @@ test('a surface stood up again after retirement reuses its one command registrat
 // The two writers to the item can meet: this read can land while the restart flow is
 // waiting on its POST, and a read that returned an empty list retires the item on a
 // fresher truth than the flow holds. The flow then has nothing to present on, and that
-// is an outcome rather than a failure — a retired surface stays retired, and the flow
-// finishes without a reported error.
-test('a setup-finished read landing inside the restart flow retires the item for good', async () => {
+// is an outcome rather than a failure: it finishes without a reported error, and with
+// nothing on the re-read it leaves the surface down.
+test('a setup-finished read landing inside the restart flow retires the item, and the flow does not fail', async () => {
   await withHarness(
     {
       environmentResponses: [

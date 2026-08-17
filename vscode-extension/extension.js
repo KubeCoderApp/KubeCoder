@@ -498,7 +498,7 @@ async function runProjectCommand(spec) {
 // Having no item to apply to is a reachable state, not a bug: the setup-finished read
 // (slice 155) can land while the restart flow is awaiting its dialog or its POST, and a
 // read that returned an empty list retires the item on a fresher truth than the flow
-// holds. A retired surface stays retired.
+// holds.
 function applyWarningPresentation(presentation) {
   if (!warningItem) {
     return;

@@ -36,10 +36,13 @@ func New(rt *runtime.Runtime) http.Handler {
 
 	// This route is the controller's alone — the per-env bearer token is the controller's, and an
 	// in-pod client reaches its own env through surface ① (D101/D182). Answering it is therefore the
-	// point at which the controller has been handed the advisory setup status, so a response carrying
+	// point at which the advisory setup status is handed to the controller, so a response carrying
 	// the sequence's FINAL status is what flips the in-pod setup-progress level (slice 155): that
 	// level's subscriber takes one controller read and no retry, so it must not be told before the
-	// controller was. An unfinished write is not a status the controller parsed, so it flips nothing.
+	// controller was told. An unfinished write is not a status the controller could read, so it flips
+	// nothing. What this orders the subscriber behind is the WRITTEN response, not the controller's
+	// own caching of it — that leg is one delivery already in flight, and a pull that fails there
+	// still evicts (`notifications.py`), which is the residual the flip does not cover.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
 		err := writeJSON(w, http.StatusOK, contracts.WorkerStatus{

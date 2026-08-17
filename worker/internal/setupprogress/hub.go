@@ -13,8 +13,9 @@
 // read on the transition and never retries, and the controller learns a new setup status only by
 // pulling /status after the worker's status-changed poke; a level flipped at the end of the sequence
 // would let that read beat the controller's own copy of the failure and find nothing. The worker is
-// the party that both publishes the status and serves the controller's pull of it, so the gap closes
-// here.
+// the party that both publishes the status and serves the controller's pull of it, so the gap narrows
+// here: the flip is ordered behind the WRITTEN /status response, not behind the controller caching
+// what it read, which the worker cannot observe.
 //
 // The hub mirrors notify.Hub / opensession.Hub's lifecycle (buffered per-subscriber channels, a
 // mutex-guarded registry, a once-closed shutdown broadcast) and is a third typed instance of its
