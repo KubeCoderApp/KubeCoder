@@ -198,6 +198,10 @@ them, and the command reads **your** stdin: `kc cexec python python - < script.p
 
 ## When the command ends
 
+*On a terminal* below means the **session** got one, which [the table above](#when-you-get-a-terminal)
+decides — not where you are sitting. A `-T` invocation, or either side of a pipe, is off a terminal
+even when you type it at your own.
+
 **A terminal command ends with your command, not with whatever else is holding the terminal.** Once
 your command exits, `kc cexec` gives the output still in flight at most **2 seconds** to arrive and
 then returns. A process your command left running in the background goes with it: your command is what
@@ -214,8 +218,9 @@ it there.
 the tool's terminal raises the interrupt there, in your remote command: a `trap … INT` inside it runs,
 and what comes back is the command's own exit code — **130** where it dies of the interrupt instead.
 
-**A terminating signal that reaches `kc cexec` itself** — `SIGINT`, `SIGTERM`, `SIGHUP`, which is what
-Ctrl-C sends when you are not on a terminal — restores your terminal, closes the session, and exits
+**A terminating signal that reaches `kc cexec` itself** — `SIGINT`, `SIGTERM`, `SIGHUP`, which is where
+Ctrl-C lands when the session has no terminal, a `-T` invocation or a pipe included even though you
+typed it at your own — restores your terminal, closes the session, and exits
 **128+N**. That signal does not travel to the tool: closing the session is what ends the command, and
 the tool kills its process group outright, so a `trap` inside your remote command does not run. It holds
 off a terminal too — a signal that kills `kc cexec` takes the remote command with it, ungracefully.
