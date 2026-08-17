@@ -106,8 +106,9 @@ either way. `--attach` in the same no-terminal setup **refuses** instead (below)
 
 The picker is **one alternate-screen Bubble Tea + Lipgloss program** (`tabApp`) holding **both tabs
 resident**: **New**, the launch-folder rows a session is created in, and **Reconnect**, the
-cross-folder rows an existing session is opened from. The library owns raw mode, key decoding,
-in-place repaint, resize, and terminal cleanup, rather than hand-rolling them (which produced bugs).
+cross-folder rows an existing session is opened from. The library owns raw mode, key and mouse
+decoding, in-place repaint, resize, and terminal cleanup, rather than hand-rolling them (which
+produced bugs).
 It enters the alternate screen before the first frame and restores the main screen buffer on quit, so
 the interaction takes the whole screen for its lifetime and gives it back — the operator's scrollback
 is left as it was, with no picker frames behind it.
@@ -125,7 +126,8 @@ path that builds the New tab, and only to those: the bare 0-branch creates witho
 not pay for a fetch it never uses.
 
 How the program paints itself — the tab bar, the full keymap and the frame budget that decides how
-many rows a short terminal shows: [picker-frame.md](picker-frame.md).
+many rows a short terminal shows: [picker-frame.md](picker-frame.md). What the mouse does on that
+frame, and the geometry that resolves a pointer position to a row: [picker-mouse.md](picker-mouse.md).
 
 **The program decides; the caller acts.** It returns an *outcome* — open this session, create in this
 cwd, cancel — and every effect that outcome implies runs after the program has quit and restored the
@@ -137,9 +139,10 @@ printed afterwards; writing to stderr into a live frame would corrupt it.
 Every external effect is an injectable seam (`Deps`) — the localhost client, the program runner, the
 writers, the tmux-attach exec, the TTY detector, and the attached-session query — so the
 routing/keymap/empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or
-network. Alt-screen entry rides the model's own view rather than a program option, so no seam can
-hide it: the sandbox asserts it both at model level — every frame is an alternate-screen view — and
-as the actual enter/leave escape pair the real event loop emits.
+network. Alt-screen entry and mouse reporting both ride the model's own view rather than a program
+option, so no seam can hide either: the sandbox asserts them at model level — every frame is an
+alternate-screen view with all-motion mouse reporting on — and as the actual enable/restore escape
+pairs the real event loop emits.
 
 ### The Reconnect tab
 

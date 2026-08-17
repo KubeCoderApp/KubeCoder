@@ -120,8 +120,8 @@ What stays faked is what sits *above* those binaries, or outside the pod:
   that dropped the context would prove only that the engine works when the interrupt happens to land
   late, and the losing interleave is pinned by a test that parks the spawn and interrupts inside it.
 - **the TUI** — the picker is driven through `teatest/v2`, which runs the real Bubble Tea event
-  loop headlessly, so even the alternate-screen escape pair the program emits is assertable without
-  a terminal.
+  loop headlessly, so even the escape pairs the program emits — the alternate-screen enter/leave and
+  the mouse-reporting enable/reset — are assertable without a terminal.
 
 ## Goldens
 

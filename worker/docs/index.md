@@ -122,6 +122,10 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/picker-frame.md](sessions/picker-frame.md) — the picker's tab bar, full keymap, the one
   question it asks the terminal (its background colour) and the default when nothing answers, and
   the frame budget that decides how many rows a short terminal shows.
+- [sessions/picker-mouse.md](sessions/picker-mouse.md) — the picker's pointer surface: unconditional
+  all-motion mouse reporting and the drag-select it costs (D211), the one assembly that both renders
+  the frame and hit-tests it, the whole-line row target, the click that acts at once, the derived
+  hover chevron, and the wheel.
 - [sessions/open-transport.md](sessions/open-transport.md) — `--attach` / `--no-attach` / auto: where
   a session opens, routing-aware deliverability, the two not-deliverable causes, the launch id that
   turns `--attach`'s emit back on, and the short bound that emit alone runs under (D103/D201).

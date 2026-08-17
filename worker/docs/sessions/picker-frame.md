@@ -1,7 +1,8 @@
 # The picker's chrome, keymap and frame budget
 
 How the two-tab picker paints itself and what it does with a short terminal. The program's role and
-its tabs are in [connect-cli.md](connect-cli.md).
+its tabs are in [connect-cli.md](connect-cli.md); what the pointer does on the frame this doc
+describes is [picker-mouse.md](picker-mouse.md).
 
 The tab bar renders both labels — `New` and `Reconnect (<count>)`, each space-padded to ` Label ` —
 bold throughout, with the selected one filled with the set's **adaptive `accent`** colour (`#5769f7`
@@ -30,12 +31,19 @@ it rides the running program rather than process start, so a `kc` verb that open
 query at all.
 
 The whole keymap: **←/→** switch tabs, **↑/↓** (with their `k`/`j` aliases) move the *selected* tab's
-cursor, **Enter** chooses, and **Esc**/**Ctrl+C** close. Both pairs **clamp** at their edges rather
-than wrapping — with two tabs a wrap would read as a jump rather than a step — and each tab keeps its
-**own** cursor, so switching away and back leaves the other tab's highlight where the operator left
-it. Every other key falls through inert. There is no vim alias for the tab switch: `k`/`j` were
-already bound before the rework, whereas a tab-switch alias would be a new binding rather than a
-preserved one.
+cursor, **Home**/**End** jump that cursor to the first and last row, **Enter** chooses, and
+**Esc**/**Ctrl+C** close. Both arrow pairs **clamp** at their edges rather than wrapping — with two
+tabs a wrap would read as a jump rather than a step — and each tab keeps its **own** cursor, so
+switching away and back leaves the other tab's highlight where the operator left it. Every other key
+falls through inert. There is no vim alias for the tab switch: `k`/`j` were already bound before the
+rework, whereas a tab-switch alias would be a new binding rather than a preserved one. Home and End
+get no alias either, and no PgUp/PgDn rides along with them. The tab bar needs no Home/End of its own:
+there are two tabs and ←/→ already reach both.
+
+**Every binding that moves a row cursor goes through one clamped setter** — the arrows, Home/End, the
+wheel, and a click that resolved to a row ([picker-mouse.md](picker-mouse.md)). So all of them behave
+identically at the edges, each moves only the *selected* tab's cursor, and on an empty list all of
+them are inert rather than walking off the end.
 
 **Enter on an empty list does nothing** — one rule for both tabs, not a guard bolted onto one. Either
 tab can reach that state: Reconnect with no sessions, New when `--omit-current-folder` drops the row a

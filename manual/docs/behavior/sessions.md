@@ -143,8 +143,21 @@ on. `--ui` always opens on **New**, and arrowing over to Reconnect leaves the cu
 recently active session in the **whole environment**. Bare `kc session` opens on **Reconnect**, with
 the cursor on the most recently active session in **your** directory.
 
-`←`/`→` switch tabs, `↑`/`↓` move within the selected one, **Enter** chooses, and **Esc cancels**.
-**New** is how you start one, Esc is how you leave.
+`←`/`→` switch tabs, `↑`/`↓` move within the selected one, `Home`/`End` jump to the first and last
+row, **Enter** chooses, and **Esc cancels**. **New** is how you start one, Esc is how you leave.
+
+**The mouse works, and a single click commits.** Clicking a row does what Enter on it does: on **New**
+it starts a session in that folder, on **Reconnect** it opens that session. There is no second click
+and no confirmation, so a stray click starts or opens something. The whole line is the target, not
+just the text on it, and the `❯` marker follows the pointer, so you can see which row you are about
+to hit before you press it — the highlight stays where your arrow keys left it. Clicking a tab label
+switches tabs, and the scroll wheel moves through the rows one at a time. Clicking anywhere else —
+the footer, the `↑`/`↓` markers, the empty space — does nothing.
+
+**Selecting text inside the picker needs Shift.** While the picker is open the mouse belongs to it
+rather than to your terminal, so a plain click-and-drag does not select. Holding Shift while you drag
+is what most terminals fall back to; exactly how that behaves is your terminal's business, and tmux's
+if you are inside it.
 
 Two things about the **Reconnect** tab. It spans **every folder** in the environment, not just the
 one you are standing in, so it is how you get back to a session you left in another repository. And
@@ -154,7 +167,8 @@ hides nothing; that is where to look for one.
 
 The picker takes over the terminal while it is open and hands the screen back when it closes —
 whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing of its
-own.
+own. The mouse goes back to the terminal when it closes too, so Shift is only ever needed while the
+picker is on screen.
 
 #### From a script, with no terminal
 
