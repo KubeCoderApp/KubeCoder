@@ -64,6 +64,63 @@ func TestSnapshotIsDeepCopy(t *testing.T) { // TS-02-02
 	}
 }
 
+// TS-155-01: the final flag is NOT derived from the status. `overall` reads succeeded in every gap
+// between one step's outcome and the next step being appended, so a succeeded Replace is not the
+// sequence being over — only Finish is.
+func TestSucceededReplaceIsNotFinal(t *testing.T) {
+	h := New()
+	h.Replace(&contracts.SetupStatus{
+		Overall: contracts.SetupStepStatusSucceeded,
+		Steps:   []contracts.SetupStep{{Name: "apt-update", Status: contracts.SetupStepStatusSucceeded}},
+	})
+	if _, final := h.SnapshotFinal(); final {
+		t.Error("SnapshotFinal after a succeeded Replace reports final, want not final")
+	}
+	if _, final := New().SnapshotFinal(); final {
+		t.Error("SnapshotFinal on an empty holder reports final, want not final")
+	}
+}
+
+// TS-155-02: Finish stores the status like Replace AND marks the sequence over.
+func TestFinishStoresStatusAndMarksFinal(t *testing.T) {
+	h := New()
+	h.Finish(&contracts.SetupStatus{
+		Overall: contracts.SetupStepStatusFailed,
+		Steps:   []contracts.SetupStep{{Name: "setup-1", Command: "make build", Status: contracts.SetupStepStatusFailed}},
+	})
+
+	got, final := h.SnapshotFinal()
+	if !final {
+		t.Error("SnapshotFinal after Finish = not final, want final")
+	}
+	if got == nil || got.Overall != contracts.SetupStepStatusFailed || len(got.Steps) != 1 {
+		t.Fatalf("Snapshot after Finish = %+v, want the stored failed status", got)
+	}
+	if got.Steps[0].Command != "make build" {
+		t.Errorf("stored step = %+v, want the one Finish was given", got.Steps[0])
+	}
+}
+
+// TS-155-03: the flag and the status land under one lock and the poke fires after both — so the
+// /status pull that poke provokes can never observe the final status without the flag (which would
+// leave the in-pod level running with no further publish to flip it) or the flag without the status.
+func TestFinishFlagAndStatusObservableAtFireTime(t *testing.T) {
+	h := New()
+	var finalAtFire bool
+	var statusAtFire *contracts.SetupStatus
+	// Read the PRIVATE fields: Snapshot would re-lock the non-reentrant mutex and deadlock.
+	h.SetSignal(func() { finalAtFire, statusAtFire = h.final, h.status })
+
+	h.Finish(&contracts.SetupStatus{Overall: contracts.SetupStepStatusFailed})
+
+	if !finalAtFire {
+		t.Error("final flag at fire time = false, want it already set")
+	}
+	if statusAtFire == nil || statusAtFire.Overall != contracts.SetupStepStatusFailed {
+		t.Errorf("status at fire time = %+v, want the just-stored failed status", statusAtFire)
+	}
+}
+
 // TS-03-01: a Holder from New() with no SetSignal called defaults the fire to a no-op, so Replace
 // does not panic on a nil signal.
 func TestReplaceWithoutSetSignalDoesNotPanic(t *testing.T) {

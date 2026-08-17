@@ -431,11 +431,62 @@ func TestAdvisoryHonoursCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already cancelled before the sequence starts
 	rec := &recordingRunner{}
-	RunAdvisorySetup(ctx, cfg, rec, setupstatus.New(), io.Discard)
+	holder := setupstatus.New()
+	RunAdvisorySetup(ctx, cfg, rec, holder, io.Discard)
 
 	if len(rec.specs) != 0 {
 		t.Errorf("cancelled ctx should launch no subprocesses; got %v", rec.lines())
 	}
+	// TS-155-04: a sequence that stopped on cancellation never ran to the end, so it never marks the
+	// holder final — the in-pod level stays running for the rest of this (shutting-down) pod's life.
+	if _, final := holder.SnapshotFinal(); final {
+		t.Error("a cancelled sequence marked the holder final, want not final")
+	}
+}
+
+// TS-155-05: the sequence marks the holder final on its last publish — the fact the in-pod
+// setup-progress level is gated on, and one `overall` alone cannot carry.
+func TestAdvisoryMarksHolderFinalWhenDone(t *testing.T) {
+	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, []string{"make build"}))
+	cfg.Env.Cwd = "proj"
+	if err := os.MkdirAll(cfg.LaunchCwd(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Mid-run — while apt-update is executing — the sequence is not final; by the end it is.
+	holder := setupstatus.New()
+	var midFinal bool
+	RunAdvisorySetup(context.Background(), cfg, &finalDuringRunner{holder: holder, dest: &midFinal}, holder, io.Discard)
+	if midFinal {
+		t.Error("holder reported final while the sequence was still running")
+	}
+	if _, final := holder.SnapshotFinal(); !final {
+		t.Error("holder not final after the sequence finished, want final")
+	}
+
+	// A sequence that FAILED is just as over: the flag reports the sequence, not its outcome.
+	failed := setupstatus.New()
+	RunAdvisorySetup(context.Background(), cfg, &recordingRunner{failAt: map[int]bool{2: true}}, failed, io.Discard)
+	status, final := failed.SnapshotFinal()
+	if !final {
+		t.Fatal("holder not final after a failed sequence finished, want final")
+	}
+	if status.Overall != contracts.SetupStepStatusFailed {
+		t.Errorf("final overall = %q, want failed (setup-1 failed)", status.Overall)
+	}
+}
+
+// finalDuringRunner ORs the holder's final flag into dest on every call it serves, capturing whether
+// the sequence ever claims to be over while it is demonstrably still running.
+type finalDuringRunner struct {
+	holder *setupstatus.Holder
+	dest   *bool
+}
+
+func (r *finalDuringRunner) Run(spec wexec.Spec) (string, error) {
+	if _, final := r.holder.SnapshotFinal(); final {
+		*r.dest = true
+	}
+	return "", nil
 }
 
 func TestAdvisoryReturnedOutputDrivesTail(t *testing.T) { // TS-06-03

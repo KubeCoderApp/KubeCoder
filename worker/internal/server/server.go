@@ -34,14 +34,24 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, status, report)
 	})
 
+	// This route is the controller's alone — the per-env bearer token is the controller's, and an
+	// in-pod client reaches its own env through surface ① (D101/D182). Answering it is therefore the
+	// point at which the controller has been handed the advisory setup status, so a response carrying
+	// the sequence's FINAL status is what flips the in-pod setup-progress level (slice 155): that
+	// level's subscriber takes one controller read and no retry, so it must not be told before the
+	// controller was. An unfinished write is not a status the controller parsed, so it flips nothing.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
+		setup, final := rt.SetupSnapshot()
+		err := writeJSON(w, http.StatusOK, contracts.WorkerStatus{
 			EnvId:      rt.Config.Env.EnvId,
 			Phase:      rt.SetupReport().Phase,
 			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
-			Setup:      rt.SetupSnapshot(),
+			Setup:      setup,
 		})
+		if err == nil && final {
+			rt.SetupProgress.FinalStatusServed()
+		}
 	}))
 
 	mux.HandleFunc("GET /capabilities/code-tunnel", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
@@ -212,8 +222,12 @@ func requireTunnelEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
 	return false
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
+// writeJSON writes body as the JSON response. It returns the encode error for the one caller that
+// acts on it — GET /status, where a body that never reached the controller must not flip the
+// setup-progress level; every other route has nothing to do about a write that failed mid-body and
+// ignores it.
+func writeJSON(w http.ResponseWriter, status int, body any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	return json.NewEncoder(w).Encode(body)
 }

@@ -360,12 +360,13 @@ func run() error {
 	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
 	// drain ends every long-lived stream BEFORE the graceful Shutdowns — http.Server.Shutdown does
 	// not cancel in-flight request contexts, so without this each Shutdown would burn the full
-	// timeout waiting on a parked handler. The two SSE handlers (/notifications,
-	// /local/sessions/events) end on their hubs' broadcast; the MCP listener's standing GET ends on
-	// its own base context (newMCPServer).
+	// timeout waiting on a parked handler. The three SSE handlers (/notifications,
+	// /local/sessions/events, /local/setup/events) end on their hubs' broadcast; the MCP listener's
+	// standing GET ends on its own base context (newMCPServer).
 	drain := func() {
 		hub.Shutdown()
 		openHub.Shutdown()
+		rt.SetupProgress.Shutdown()
 		stopMCPStreams()
 	}
 	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, drain)

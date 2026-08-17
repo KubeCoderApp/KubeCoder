@@ -12,6 +12,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
+	"github.com/pvginkel/KubeCoder/worker/internal/setupprogress"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
@@ -277,21 +278,28 @@ type Runtime struct {
 	Viewers     Viewers
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
+	// SetupProgress is the in-pod setup-progress level (slice 155) the localhost
+	// GET /local/setup/events stream publishes and the surface-③ GET /status handler flips: a
+	// concrete hub like SetupStatus rather than an injected seam, since it touches nothing outside
+	// its own mutex and every test drives the real one.
+	SetupProgress *setupprogress.Hub
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known; SetupStatus is initialised to an empty holder
-// (Snapshot returns nil until the background setup goroutine publishes).
+// (Snapshot returns nil until the background setup goroutine publishes) and SetupProgress to a
+// fresh hub at phase running.
 func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
 	return &Runtime{
-		Config:      cfg,
-		ClaudeCode:  claudeCode,
-		CodeTunnel:  codeTunnel,
-		Sessions:    sessions,
-		Notifier:    notifier,
-		OpenSession: openSession,
-		Cwds:        cwds,
-		SetupStatus: setupstatus.New(),
+		Config:        cfg,
+		ClaudeCode:    claudeCode,
+		CodeTunnel:    codeTunnel,
+		Sessions:      sessions,
+		Notifier:      notifier,
+		OpenSession:   openSession,
+		Cwds:          cwds,
+		SetupStatus:   setupstatus.New(),
+		SetupProgress: setupprogress.New(),
 	}
 }
 
@@ -304,11 +312,13 @@ func (r *Runtime) SetupReport() contracts.ReadyzReport {
 	return r.SetupState.Snapshot()
 }
 
-// SetupSnapshot returns a deep copy of the advisory setup status, or nil until the background
-// setup goroutine has published one. Read by the server for GET /status.
-func (r *Runtime) SetupSnapshot() *contracts.SetupStatus {
+// SetupSnapshot returns a deep copy of the advisory setup status — nil until the background setup
+// goroutine has published one — together with whether that status is the sequence's FINAL one. Read
+// by the server for GET /status, which serves the copy and, having served it, reports the pair's
+// second half to SetupProgress.
+func (r *Runtime) SetupSnapshot() (*contracts.SetupStatus, bool) {
 	if r.SetupStatus == nil {
-		return nil
+		return nil, false
 	}
-	return r.SetupStatus.Snapshot()
+	return r.SetupStatus.SnapshotFinal()
 }

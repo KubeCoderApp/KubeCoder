@@ -21,11 +21,19 @@ import (
 
 // SeedSetupStatus publishes status into rt's advisory setup-status holder so server/writer
 // tests can drive the /status + persisted-file setup block. Passing nil leaves the holder
-// empty (Snapshot returns nil → omitempty drops the setup block).
+// empty (Snapshot returns nil → omitempty drops the setup block). The sequence is left
+// UNFINISHED — use SeedFinalSetupStatus for the terminal publish.
 func SeedSetupStatus(rt *runtime.Runtime, status *contracts.SetupStatus) {
 	if status != nil {
 		rt.SetupStatus.Replace(status)
 	}
+}
+
+// SeedFinalSetupStatus publishes status as the advisory sequence's FINAL one (holder.Finish), the
+// way RunAdvisorySetup's last publish does — the state in which serving GET /status flips the in-pod
+// setup-progress level.
+func SeedFinalSetupStatus(rt *runtime.Runtime, status *contracts.SetupStatus) {
+	rt.SetupStatus.Finish(status)
 }
 
 // SettingsOpts configures the Config factory (mirrors conftest._make_settings kwargs).

@@ -27,7 +27,9 @@ const aptBin = "/usr/bin/apt-get"
 // every step is recorded and the sequence continues through failures (decision 2); a non-zero
 // exit is advisory and never gates /readyz. The per-step status (Name/Command/OutputTail/Status)
 // and the computed overall are published to the holder on every transition so GET /status observes
-// the in-progress and completed states. It never returns an error.
+// the in-progress and completed states; the last publish goes through holder.Finish, which is what
+// tells the in-pod setup-progress level (slice 155) that the sequence is over. It never returns an
+// error.
 //
 // Cancellation: between steps it checks ctx; on cancellation it stops without launching further
 // subprocesses (the holder mutex makes any teardown-time overlap safe regardless).
@@ -49,13 +51,16 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
 	var steps []contracts.SetupStep
-	publish := func() {
-		// Build a fresh value the goroutine no longer mutates so readers see a stable snapshot.
-		// Replace fires the status-changed freshness poke itself (publish-then-fire), so the
-		// controller's reconcile always re-reads the just-published status.
+	// build makes a fresh value the goroutine no longer mutates so readers see a stable snapshot.
+	build := func() *contracts.SetupStatus {
 		stepsCopy := make([]contracts.SetupStep, len(steps))
 		copy(stepsCopy, steps)
-		holder.Replace(&contracts.SetupStatus{Overall: computeOverall(stepsCopy), Steps: stepsCopy})
+		return &contracts.SetupStatus{Overall: computeOverall(stepsCopy), Steps: stepsCopy}
+	}
+	publish := func() {
+		// Replace fires the status-changed freshness poke itself (publish-then-fire), so the
+		// controller's reconcile always re-reads the just-published status.
+		holder.Replace(build())
 	}
 
 	// runStep appends a running step, publishes (overall=running), runs spec, records the
@@ -133,7 +138,11 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		}
 	}
 
-	publish()
+	// The terminal publish goes through Finish, which stores the status and marks the sequence over in
+	// one write: `overall` alone cannot carry that fact, since it reads succeeded in every gap between
+	// one step's outcome and the next step being appended. Only the paths that reach here have
+	// finished — a cancelled sequence returns above and never marks.
+	holder.Finish(build())
 	slog.Info("advisory setup done", "overall", string(computeOverall(steps)))
 }
 

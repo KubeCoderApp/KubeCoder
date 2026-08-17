@@ -122,6 +122,13 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// surface-③ pod-IP mux is 404 (the bind is the boundary, WK-01/WK-05).
 	mux.HandleFunc("GET /local/sessions/events", openEventsHandler(rt))
 
+	// GET /local/setup/events -> the unauthenticated advisory-setup progress SSE stream (slice 155):
+	// the in-pod VS Code extension learns whether that sequence is still running and, when it stops,
+	// that it has. Mounted ONLY here, so a request against the surface-③ pod-IP mux is 404 (the bind
+	// is the boundary). In-pod state about the pod's own setup, on the surface whose clients are
+	// in-pod.
+	mux.HandleFunc("GET /local/setup/events", setupEventsHandler(rt))
+
 	// The headless-drive primitive mirrored for the in-pod kc session CLI (slice 075), unauthenticated
 	// like every /local/* route (the bind is the boundary). Headless-only ops carry `headless` in the
 	// path; they reach the SAME Drive coordinator as surface ③ via the shared handlers.
