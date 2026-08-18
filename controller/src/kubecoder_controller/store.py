@@ -253,6 +253,22 @@ _BROKEN_MANIFEST_DETAIL = (
     "The environment is running with no services or ports because its .kubecoder/config.yaml is "
     "invalid. Fix the file to restore them."
 )
+# The image-builder gap warning (slice 159, R2): the manifest half of the two-key switch is set
+# (`imageBuilder: true`) and the DEPLOYMENT half is absent (`ControllerConfig.kaniko is None`), so
+# `podcomposer._image_builder` resolves to None and all five builder sites skip — the environment
+# composes with no builder. `warning`, not `error`: the env starts, runs and serves with only its
+# builder missing, which is D165's warning side.
+#
+# The prose names the DEPLOYMENT as the half that cannot provide one and does NOT send the dev to
+# `.kubecoder/config.yaml` — that file is already right. It asserts nothing about a pod, which is
+# what lets the entry ride an env in any status.
+_IMAGE_BUILDER_UNAVAILABLE_TITLE = "This deployment has no image builder"
+_IMAGE_BUILDER_UNAVAILABLE_DETAIL = (
+    "The environment asks for an image builder (imageBuilder: true), but this KubeCoder deployment "
+    "carries no image-builder configuration, so the environment gets none and kaniko cannot build "
+    "in it. The environment's own configuration is right — the image builder is the deployment's "
+    "to provide."
+)
 # The recovery-mode error (slice 151, D205): an env whose own `.kubecoder/config.yaml` the
 # controller REFUSED runs the constant floor rather than not at all, and this entry is the only
 # thing that says WHY. `error`, unlike the warning above, and the two are mutually exclusive by
@@ -341,6 +357,7 @@ def _assemble_issues(
     pod: LivePod | None,
     status: EnvStatus,
     manifest_invalid: bool,
+    image_builder_unavailable: bool,
     dead_weight_copies: list[DeadWeightCopy],
     deployment_id: str,
     setup: SetupStatus | None,
@@ -365,6 +382,15 @@ def _assemble_issues(
     its ``work/`` manifest across a stop (D099) and may carry the signal, but must not carry the
     entry. It is re-derived every read like family 2 (the manifest is re-read every projection,
     D045), so fixing the file clears it on the next read.
+
+    An **image-builder-gap warning** joins them for an env whose manifest sets ``imageBuilder:
+    true`` on a deployment carrying no ``kaniko`` block (slice 159): both halves of that switch must
+    hold for a builder to compose, and the deployment half is the one missing, so the entry names
+    the deployment rather than the file. It takes **no** status gate — the fault is a property of
+    the manifest and the deployment, not of a pod, and its prose claims nothing about one — and it
+    is re-derived every read, so a deployment that regains the block clears it with no stored state
+    to reconcile. It cannot coincide with the broken-manifest warning: an invalid manifest projects
+    as no manifest at all, and this condition needs one to read the key off.
 
     A **recovery-mode error** joins them on an env whose declared mode is ``recovery`` (D205): its
     pod is the constant floor, because the controller refused the env's own configuration, and
@@ -493,6 +519,19 @@ def _assemble_issues(
             )
         )
 
+    # The image-builder gap, next among the live warnings and beside the broken manifest because
+    # both name a configuration fault the composition already acted on. NO status gate: the two
+    # halves it reads are the on-disk manifest and this deployment's config, neither of which a
+    # stopped env loses, and a dev who stops the env still owes nothing to make the entry true.
+    if image_builder_unavailable:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_IMAGE_BUILDER_UNAVAILABLE_TITLE,
+                detail=_IMAGE_BUILDER_UNAVAILABLE_DETAIL,
+            )
+        )
+
     # The stale-worker warning, gated on `running` (a running env's pod is present and Ready, so
     # `pod is not None` here is a type-narrowing guard, never a live case). A `None` stamp — a pod
     # composed before the deployment-id stamp existed — differs too and is stale by the same rule:
@@ -579,6 +618,14 @@ class EnvironmentBuilder:
         # ``profiles`` or ``default_profile``, whose membership ``load_config`` checks at startup.
         # There is no third case, so there is no fallback to write.
         profile_cfg = self._config.profiles[profile_name]
+
+        # The two halves of the image-builder switch, read where both are already in hand — the
+        # same pair `podcomposer._image_builder` gates on. Only the deployment-side gap is a fault:
+        # a manifest that asks for nothing gets nothing by design, and a deployment that can build
+        # composes a builder for the env that asks.
+        image_builder_unavailable = (
+            manifest is not None and manifest.image_builder and self._config.kaniko is None
+        )
 
         svc_dns = service.dns_name if service else None
         dns_name = svc_dns or f"{meta.env_id}.home"
@@ -699,6 +746,7 @@ class EnvironmentBuilder:
                 pod,
                 status,
                 manifest_invalid,
+                image_builder_unavailable,
                 dead_weight_copies,
                 self._settings.deployment_id,
                 setup,

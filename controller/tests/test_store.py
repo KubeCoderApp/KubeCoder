@@ -28,6 +28,7 @@ from kubecoder_controller.metadata import QUARANTINE_FILENAME, UNKNOWN_REPO, Env
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
 from .conftest import (
+    IMAGE_BUILDER_CONFIG_BLOCK,
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
@@ -1907,6 +1908,103 @@ def test_the_manifest_warning_sits_after_stored_warnings(
         store_module._BROKEN_MANIFEST_TITLE,
     ]
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
+# --- the image-builder gap warning (slice 159, R2) --------------------------------------
+# `imageBuilder: true` is half a switch — the deployment's `kaniko` block is the other half. A
+# manifest that asks for a builder the deployment cannot provide composes none, all five builder
+# sites skipping silently, and this entry is the only thing that names the gap — on the DEPLOYMENT
+# side, never sending the dev back to a manifest key they already set.
+_BUILDER_MANIFEST: dict[str, Any] = {**SAMPLE_MANIFEST, "imageBuilder": True}
+
+
+def _builder_gap_warning(env: Any) -> EnvIssue | None:
+    return next(
+        (i for i in env.issues if i.title == store_module._IMAGE_BUILDER_UNAVAILABLE_TITLE),
+        None,
+    )
+
+
+def test_an_env_asking_for_a_builder_this_deployment_lacks_warns(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The `config` fixture carries no `kaniko` block, so this env is exactly the R2 population: its
+    # manifest opted in and the deployment cannot supply one. `warning`, never `error` — the env
+    # starts, runs and serves with only its builder missing — and live, so it stores nothing and
+    # `has_error` stays False (the status is untouched).
+    env_id = "e-builder-gap"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_BUILDER_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert not metadata_store.read(env_id).has_error
+    assert [i.title for i in env.issues] == [store_module._IMAGE_BUILDER_UNAVAILABLE_TITLE]
+    warning = env.issues[0]
+    assert warning.severity == IssueSeverity.warning
+    assert warning.time is None  # live re-derived, so no timestamp
+    assert warning.detail == store_module._IMAGE_BUILDER_UNAVAILABLE_DETAIL
+    # The prose the requirement exists for: the DEPLOYMENT is named as the half that cannot
+    # provide a builder, and the dev is not sent to a manifest key they already set.
+    assert "deployment" in warning.detail
+    assert "Fix .kubecoder/config.yaml" not in warning.detail
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
+def test_a_deployment_with_an_image_builder_files_no_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other half of the switch present ⇒ the env composes the builder it asked for and there is
+    # nothing to report. Same record as the test above, read through a config that carries the
+    # block: the entry is derived from the deployment config on every read, so a deployment that
+    # regains it clears the entry with no stored state to reconcile.
+    env_id = "e-builder-present"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_BUILDER_MANIFEST)
+    builder_config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "kaniko": IMAGE_BUILDER_CONFIG_BLOCK}
+    )
+
+    without_builder, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    assert _builder_gap_warning(without_builder.get(env_id)) is not None
+
+    with_builder = make_store(builder_config, settings, metadata_store, cache, WorkerStatusCache())
+    assert _builder_gap_warning(with_builder.get(env_id)) is None
+
+
+def test_an_env_asking_for_no_builder_files_no_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The default population, on the same builderless deployment: a manifest that never set the key
+    # gets no builder by design, which is not a fault and files nothing.
+    env_id = "e-no-builder-asked"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    assert _builder_gap_warning(store.get(env_id)) is None
+
+
+def test_a_stopped_env_still_carries_the_image_builder_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # NO status gate, unlike the two pod-derived warnings above: the fault is a property of the
+    # manifest (which survives a stop, D099) and of the deployment, and the entry's prose claims
+    # nothing about a pod — so a stopped env still owes the operator the reason its next start
+    # composes no builder.
+    env_id = "e-builder-gap-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=_BUILDER_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped
+    assert _builder_gap_warning(env) is not None
 
 
 # --- recovery mode (slice 151, D205) ---------------------------------------------------
