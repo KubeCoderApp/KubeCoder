@@ -410,18 +410,24 @@ func TestAnExecutorThatCannotSpawnIsNotARefusal(t *testing.T) {
 	}
 }
 
-// TestWithoutABuilderSaysHowToGetOne is failure shape (a): the discovery variable's ABSENCE is the
-// signal, and the message has to carry the manifest key or an agent cannot act on it.
-func TestWithoutABuilderSaysHowToGetOne(t *testing.T) {
+// TestWithoutABuilderSaysHowToGetOneWithoutBlamingTheManifest is failure shape (a): the discovery
+// variable's ABSENCE is the signal, and it has two causes the client cannot tell apart — a manifest
+// that never asked for a builder, and one that asked on a deployment that has none. The message has
+// to stay actionable under the first without misdirecting under the second, so the manifest key is
+// there but never as a bare instruction to add it.
+func TestWithoutABuilderSaysHowToGetOneWithoutBlamingTheManifest(t *testing.T) {
 	ctx := fixture(t, map[string]string{"Dockerfile": "FROM scratch\n"})
 	got := runClient(t, "", ctx, "--no-push")
 	if got.code != exitSetup {
 		t.Fatalf("exit code = %d, want %d", got.code, exitSetup)
 	}
-	for _, want := range []string{"no image builder", manifestKey, ".kubecoder/config.yaml", "kc env restart"} {
+	for _, want := range []string{"no image builder", "imageBuilder: true", ".kubecoder/config.yaml", "kc env restart", "deployment"} {
 		if !strings.Contains(got.client, want) {
 			t.Errorf("the not-enabled message is missing %q: %q", want, got.client)
 		}
+	}
+	if strings.Contains(got.client, "add `imageBuilder: true`") {
+		t.Errorf("the message tells the dev to add a key that may already be set: %q", got.client)
 	}
 	if got.out != "" {
 		t.Errorf("a diagnostic landed on the client's stdout: %q", got.out)

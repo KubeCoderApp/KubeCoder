@@ -46,11 +46,6 @@ import (
 // builder — nothing about whether one exists is ever inferred from a stat.
 const SocketEnv = "KUBECODER_IMAGE_BUILDER_SOCKET"
 
-// manifestKey is the `.kubecoder/config.yaml` line that gets an environment a builder. It is quoted
-// verbatim in the not-enabled message, because that message is the only thing standing between an
-// agent and a wrong conclusion about why the command failed.
-const manifestKey = "imageBuilder: true"
-
 // DefaultTimeout is how long the client waits for the builder's queue slot before giving up (ruling
 // 3). Concurrent builds are very unlikely; the bound exists so an agent understands it must change
 // tack rather than waiting indefinitely.
@@ -145,8 +140,12 @@ func Run(d Deps, argv []string) int {
 		return exitSetup
 	}
 
+	// The socket's absence has two causes this client cannot tell apart — a manifest that never asked
+	// for a builder, and one that asked on a deployment carrying no image-builder configuration —
+	// because the composer projects SocketEnv only when both halves of the switch hold. The advice is
+	// conditional so that it is true either way and never asks for a key that is already set.
 	if d.Socket == "" {
-		fmt.Fprintf(d.Err, "kaniko: this environment has no image builder; add `%s` to .kubecoder/config.yaml, then run `kc env restart`\n", manifestKey)
+		fmt.Fprintln(d.Err, "kaniko: this environment has no image builder; if .kubecoder/config.yaml does not set `imageBuilder: true`, add it and run `kc env restart` — if it already does, this KubeCoder deployment carries no image builder to give it, which `kc status` reports under issues")
 		return exitSetup
 	}
 
