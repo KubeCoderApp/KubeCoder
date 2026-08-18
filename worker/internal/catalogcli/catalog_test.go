@@ -203,9 +203,13 @@ func TestCatalogOtherStatus(t *testing.T) {
 		want string
 	}{
 		{"problem document", controllerclient.CatalogResponse{
-			Status:     controllerclient.CatalogOther,
-			Title:      "the secret catalog is unavailable",
-			Detail:     "try again shortly",
+			Status: controllerclient.CatalogOther,
+			Problem: controllerclient.Problem{
+				Document: true,
+				Type:     "secret-catalog-unavailable",
+				Title:    "the secret catalog is unavailable",
+				Detail:   "try again shortly",
+			},
 			HTTPStatus: 503,
 		}, "kc catalog: the secret catalog is unavailable\ntry again shortly\n"},
 		{"no problem document", controllerclient.CatalogResponse{

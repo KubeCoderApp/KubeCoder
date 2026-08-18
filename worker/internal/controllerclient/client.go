@@ -8,16 +8,16 @@
 //
 // The authenticated methods present the per-env SELF-ACTION token (KUBECODER_ENV_TOKEN) as the
 // bearer; Catalog presents NO token (GET /catalog is an open route, D182). The client never touches
-// the control token. It is stdlib-only (net/http + encoding/json) and decodes each response into a
-// worker-LOCAL shape — CatalogView, Environment — neither of which is in the worker codegen closure,
-// so there is no internal/contracts change and the drift gate is unaffected.
+// the control token. It is stdlib-only and decodes each response into a worker-LOCAL shape —
+// CatalogView, Environment, Problem — none of which is in the worker codegen closure, so there is
+// no internal/contracts change and the drift gate is unaffected.
 package controllerclient
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
+	"mime"
 	"net/http"
 	"time"
 )
@@ -33,12 +33,12 @@ const (
 	// LifecycleRefused is a 409 (`conflict` not-running / `admission-blocked`), a 422
 	// (`validation-error`, whose detail IS the composition error) or a 503
 	// (`secret-catalog-unavailable`) — the three refusals these verbs are contracted to render.
-	// Title/Detail carry the controller's own words.
+	// Problem carries the controller's own words.
 	LifecycleRefused
 	// LifecycleForbidden is a 403 (cross-env / non-whitelisted self-action).
 	LifecycleForbidden
-	// LifecycleOther is any other non-2xx (401/404/500): Title/Detail are still populated when the
-	// body carried a problem document, and HTTPStatus is the fallback when it did not.
+	// LifecycleOther is any other non-2xx (401/404/500): Problem is still populated when the answer
+	// carried a problem document, and HTTPStatus is the fallback when it did not.
 	LifecycleOther
 	// LifecycleTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	LifecycleTransport
@@ -48,12 +48,10 @@ const (
 // on Status and reads exactly the field that outcome populates.
 type LifecycleResponse struct {
 	Status LifecycleStatus
-	// Title and Detail are the RFC 9457 problem document's own words, decoded for EVERY non-2xx.
-	// Printing them is the point of the two verbs (a 422's Detail is the full composition error the
-	// dev must fix from inside their still-running pod); Detail is string|null on the wire and a null
-	// decodes to "".
-	Title  string
-	Detail string
+	// Problem is the RFC 9457 document the answer carried, decoded for EVERY non-2xx. Printing it is
+	// the point of the two verbs (a 422's Detail is the full composition error the dev must fix from
+	// inside their still-running pod).
+	Problem Problem
 	// HTTPStatus is the raw status code, populated for every non-2xx — the caller's fallback when the
 	// answer carried no problem document at all.
 	HTTPStatus int
@@ -75,7 +73,7 @@ const (
 	RenameStatusRefused
 	// RenameStatusForbidden is a 403 (cross-env / non-whitelisted self-action).
 	RenameStatusForbidden
-	// RenameStatusOther is any other non-2xx (401/404/500): Title/Detail carry the controller's own
+	// RenameStatusOther is any other non-2xx (401/404/500): Problem carries the controller's own
 	// words and HTTPStatus is the fallback for an answer that carried no problem document.
 	RenameStatusOther
 	// RenameStatusTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
@@ -89,11 +87,10 @@ type RenameResponse struct {
 	// Name is the controller's returned display name, populated for RenameStatusOK. It is the poll
 	// TARGET (nil → expect the file absent; non-nil → expect the file present with content *Name).
 	Name *string
-	// Title and Detail are the RFC 9457 problem document's own words, decoded for EVERY non-2xx: the
-	// controller has already told the refusals apart (an invalid name, a name in use, an env being
-	// deleted), so the caller quotes it rather than guessing between them.
-	Title  string
-	Detail string
+	// Problem is the RFC 9457 document the answer carried, decoded for EVERY non-2xx: the controller
+	// has already told the refusals apart (an invalid name, a name in use, an env being deleted), so
+	// the caller quotes it rather than guessing between them.
+	Problem Problem
 	// HTTPStatus is the raw status code, populated for every non-2xx — the caller's fallback when the
 	// answer carried no problem document at all.
 	HTTPStatus int
@@ -148,7 +145,7 @@ type CatalogStatus int
 const (
 	// CatalogOK is a 200: View carries the decoded catalog.
 	CatalogOK CatalogStatus = iota
-	// CatalogOther is any non-2xx (or a malformed 200): Title/Detail carry the controller's own words
+	// CatalogOther is any non-2xx (or a malformed 200): Problem carries the controller's own words
 	// and HTTPStatus is the fallback for an answer that carried no problem document.
 	CatalogOther
 	// CatalogTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
@@ -184,9 +181,8 @@ type CatalogResponse struct {
 	Status CatalogStatus
 	// View is the decoded catalog, populated for CatalogOK.
 	View CatalogView
-	// Title and Detail are the RFC 9457 problem document's own words, decoded for every non-2xx.
-	Title  string
-	Detail string
+	// Problem is the RFC 9457 document the answer carried, decoded for every non-2xx.
+	Problem Problem
 	// HTTPStatus is the raw status code, populated for CatalogOther (for the caller's message).
 	HTTPStatus int
 	// Err is the transport (or malformed-body) error, populated for CatalogTransport / CatalogOther.
@@ -205,7 +201,7 @@ const (
 	// EnvReadUnauthenticated folds 401 (absent/garbage bearer) AND 403 (a token for a different env):
 	// the controller is reachable but did not accept this env's token for its own read.
 	EnvReadUnauthenticated
-	// EnvReadOther is any other non-2xx (404/500) or a malformed 200: Title/Detail carry the
+	// EnvReadOther is any other non-2xx (404/500) or a malformed 200: Problem carries the
 	// controller's own words and HTTPStatus is the fallback for an answer that carried no problem
 	// document.
 	EnvReadOther
@@ -309,9 +305,8 @@ type EnvResponse struct {
 	Status EnvReadStatus
 	// Env is the decoded snapshot, populated for EnvReadOK.
 	Env Environment
-	// Title and Detail are the RFC 9457 problem document's own words, decoded for every non-2xx.
-	Title  string
-	Detail string
+	// Problem is the RFC 9457 document the answer carried, decoded for every non-2xx.
+	Problem Problem
 	// HTTPStatus is the raw status code, populated for EnvReadUnauthenticated / EnvReadOther.
 	HTTPStatus int
 	// Err is the transport (or malformed-body) error, populated for EnvReadTransport / EnvReadOther.
@@ -347,19 +342,48 @@ type renameResult struct {
 	Name *string `json:"name"`
 }
 
-// problemBody is the tolerant decode target for an RFC 9457 problem document: the title, and the
-// detail that carries the refusal's substance (`detail` is string|null — a null decodes to "").
-type problemBody struct {
+// problemMediaType is RFC 9457's media type. The controller sets it on every problem it raises;
+// an answer that does not carry it is not a problem document, whatever its body looks like.
+const problemMediaType = "application/problem+json"
+
+// Problem is what a non-2xx answer carried, decoded for every method. Title and Detail are the
+// controller's own words (`detail` is string|null on the wire — a null decodes to ""). Node,
+// RunningEnvironments and MaxEnvironments are `admission-blocked`'s extension members: the at-cap
+// refusal passes NO detail and carries its whole substance there (it is the wire contract's
+// canonical problem document, api/README.md), so reading Title/Detail alone renders it as a bare
+// title. The counts are pointers because a node capped at 0 refuses at 0 running — an absent member
+// and a zero one are different facts.
+type Problem struct {
+	// Document is true only for an answer whose media type was problem+json AND whose body decoded.
+	// It is the "did this answer carry a problem document?" signal a caller classifies on: a
+	// proxy's bare 503 and an incidental JSON body both leave it false.
+	Document bool `json:"-"`
+
+	Type   string `json:"type"`
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
+
+	Node                string `json:"node"`
+	RunningEnvironments *int   `json:"runningEnvironments"`
+	MaxEnvironments     *int   `json:"maxEnvironments"`
 }
 
-// decodeProblem reads the problem document a non-2xx answer carries, for every method. It is
-// TOLERANT: an answer that is no problem document at all (a proxy's bare 503) leaves both fields
-// empty, and the status code is then the caller's only signal.
-func decodeProblem(body io.Reader) problemBody {
-	var p problemBody
-	_ = json.NewDecoder(body).Decode(&p)
+// decodeProblem reads the problem document a non-2xx answer carried. It is GATED on the media type:
+// an incidental JSON body that happens to carry a `detail` key — FastAPI's own
+// {"detail": "Not Found"} for a route the router refuses before any handler runs — is not the
+// controller's curated prose and must not land in the slot reserved for it. The read stays
+// TOLERANT: an answer that is no problem document leaves every field zero and the status code is
+// then the caller's only signal.
+func decodeProblem(resp *http.Response) Problem {
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != problemMediaType {
+		return Problem{}
+	}
+	var p Problem
+	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		return Problem{}
+	}
+	p.Document = true
 	return p
 }
 
@@ -390,8 +414,7 @@ func (c *HTTPClient) lifecycle(envId, action string) LifecycleResponse {
 		return LifecycleResponse{Status: LifecycleOK}
 	}
 
-	p := decodeProblem(resp.Body)
-	out := LifecycleResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	out := LifecycleResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
 	switch resp.StatusCode {
 	case http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable:
 		out.Status = LifecycleRefused
@@ -434,8 +457,7 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 		return RenameResponse{Status: RenameStatusOK, Name: res.Name}
 	}
 
-	p := decodeProblem(resp.Body)
-	out := RenameResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	out := RenameResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
 	switch resp.StatusCode {
 	case http.StatusUnprocessableEntity, http.StatusConflict:
 		// The two-case fold: 422 (invalid name) AND 409 (name-conflict / env-deleting) are BOTH a
@@ -465,8 +487,7 @@ func (c *HTTPClient) Catalog() CatalogResponse {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		p := decodeProblem(resp.Body)
-		return CatalogResponse{Status: CatalogOther, Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+		return CatalogResponse{Status: CatalogOther, Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
 	}
 	var out CatalogView
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -502,8 +523,7 @@ func (c *HTTPClient) SelfRead(envId string) EnvResponse {
 		return EnvResponse{Status: EnvReadOK, Env: env}
 	}
 
-	p := decodeProblem(resp.Body)
-	out := EnvResponse{Title: p.Title, Detail: p.Detail, HTTPStatus: resp.StatusCode}
+	out := EnvResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		out.Status = EnvReadUnauthenticated
 	} else {

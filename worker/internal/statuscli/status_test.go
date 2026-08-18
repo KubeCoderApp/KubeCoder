@@ -223,9 +223,13 @@ func TestControllerOtherStatusQuotesTheController(t *testing.T) {
 		want string
 	}{
 		{"problem document", controllerclient.EnvResponse{
-			Status:     controllerclient.EnvReadOther,
-			Title:      "this environment no longer exists",
-			Detail:     "it was deleted; nothing here will come back",
+			Status: controllerclient.EnvReadOther,
+			Problem: controllerclient.Problem{
+				Document: true,
+				Type:     "not-found",
+				Title:    "this environment no longer exists",
+				Detail:   "it was deleted; nothing here will come back",
+			},
 			HTTPStatus: 404,
 		}, "controller:     FAILED (this environment no longer exists)\n    it was deleted; nothing here will come back\n"},
 		{"no problem document", controllerclient.EnvResponse{

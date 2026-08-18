@@ -104,8 +104,8 @@ func TestCatalogCarriesTheProblemDocument(t *testing.T) {
 	defer srv.Close()
 
 	res := controllerclient.New(srv.URL, "").Catalog()
-	if res.Title != "the secret catalog is unavailable" || res.Detail != "try again shortly" {
-		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Title, res.Detail)
+	if res.Problem.Title != "the secret catalog is unavailable" || res.Problem.Detail != "try again shortly" {
+		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Problem.Title, res.Problem.Detail)
 	}
 }
 
@@ -344,8 +344,8 @@ func TestSelfReadCarriesTheProblemDocument(t *testing.T) {
 	if res.Status != controllerclient.EnvReadOther {
 		t.Fatalf("status = %v, want EnvReadOther", res.Status)
 	}
-	if res.Title != "this environment no longer exists" || res.Detail != "it was deleted; nothing here will come back" {
-		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Title, res.Detail)
+	if res.Problem.Title != "this environment no longer exists" || res.Problem.Detail != "it was deleted; nothing here will come back" {
+		t.Errorf("decoded (%q,%q), want the controller's title and detail", res.Problem.Title, res.Problem.Detail)
 	}
 }
 

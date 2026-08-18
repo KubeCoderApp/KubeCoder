@@ -344,9 +344,13 @@ func TestControllerFailureModes(t *testing.T) {
 		{"unauthenticated", controllerclient.EnvResponse{Status: controllerclient.EnvReadUnauthenticated, HTTPStatus: 403}, "not authenticated"},
 		// The controller's own words, not a status code (#478) — and the code only when it sent none.
 		{"other", controllerclient.EnvResponse{
-			Status:     controllerclient.EnvReadOther,
-			Title:      "this environment no longer exists",
-			Detail:     "it was deleted; nothing here will come back",
+			Status: controllerclient.EnvReadOther,
+			Problem: controllerclient.Problem{
+				Document: true,
+				Type:     "not-found",
+				Title:    "this environment no longer exists",
+				Detail:   "it was deleted; nothing here will come back",
+			},
 			HTTPStatus: 404,
 		}, "kc env describe: this environment no longer exists\nit was deleted; nothing here will come back\n"},
 		{"other without a problem document", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 500},

@@ -81,9 +81,13 @@ func TestRefusalRendersTitleAndDetail(t *testing.T) {
 	for _, v := range verbs {
 		t.Run(v.name, func(t *testing.T) {
 			fc := &fakeClient{resp: controllerclient.LifecycleResponse{
-				Status:     controllerclient.LifecycleRefused,
-				Title:      ".kubecoder/config.yaml is invalid",
-				Detail:     detail,
+				Status: controllerclient.LifecycleRefused,
+				Problem: controllerclient.Problem{
+					Document: true,
+					Type:     "validation-error",
+					Title:    ".kubecoder/config.yaml is invalid",
+					Detail:   detail,
+				},
 				HTTPStatus: 422,
 			}}
 			d, out, errb := newDeps(fc)
@@ -111,7 +115,7 @@ func TestRefusalRendersTitleAndDetail(t *testing.T) {
 func TestRefusalWithoutDetailPrintsTitleOnly(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
 		Status:     controllerclient.LifecycleRefused,
-		Title:      "environment is not running",
+		Problem:    controllerclient.Problem{Document: true, Type: "conflict", Title: "environment is not running"},
 		HTTPStatus: 409,
 	}}
 	d, _, errb := newDeps(fc)
@@ -121,6 +125,34 @@ func TestRefusalWithoutDetailPrintsTitleOnly(t *testing.T) {
 	}
 	if got := errb.String(); got != "restart refused: environment is not running\n" {
 		t.Errorf("stderr = %q, want the title line alone", got)
+	}
+}
+
+// The at-cap refusal is the one the operator meets when the node is full, and the controller sends
+// it with NO detail — only its three extension members. `kc env restart` must state the counts
+// rather than the bare title, which is all the operator saw before.
+func TestAtCapRefusalRendersTheCounts(t *testing.T) {
+	running, cap_ := 5, 5
+	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+		Status: controllerclient.LifecycleRefused,
+		Problem: controllerclient.Problem{
+			Document:            true,
+			Type:                "admission-blocked",
+			Title:               "node srvk8s4 is at its environment limit",
+			Node:                "srvk8s4",
+			RunningEnvironments: &running,
+			MaxEnvironments:     &cap_,
+		},
+		HTTPStatus: 409,
+	}}
+	d, _, errb := newDeps(fc)
+
+	if code := Restart(d); code != 3 {
+		t.Fatalf("exit = %d, want 3", code)
+	}
+	want := "restart refused: node srvk8s4 is at its environment limit\nNode srvk8s4 is at capacity (5/5).\n"
+	if got := errb.String(); got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }
 
@@ -179,7 +211,7 @@ func TestTransport(t *testing.T) {
 func TestOtherStatus(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
 		Status:     controllerclient.LifecycleOther,
-		Title:      "environment not found",
+		Problem:    controllerclient.Problem{Document: true, Type: "not-found", Title: "environment not found"},
 		HTTPStatus: 404,
 	}}
 	d, _, errb := newDeps(fc)

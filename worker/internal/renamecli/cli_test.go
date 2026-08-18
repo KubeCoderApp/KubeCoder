@@ -202,9 +202,13 @@ func TestRenameOKNoOpReturnsImmediately(t *testing.T) {
 // env is being deleted" at a controller that had already told them apart (#478).
 func TestRenameRefusedQuotesTheController(t *testing.T) {
 	fc := &fakeClient{resp: controllerclient.RenameResponse{
-		Status:     controllerclient.RenameStatusRefused,
-		Title:      "another environment already uses that name",
-		Detail:     "pick a name no other environment has",
+		Status: controllerclient.RenameStatusRefused,
+		Problem: controllerclient.Problem{
+			Document: true,
+			Type:     "name-conflict",
+			Title:    "another environment already uses that name",
+			Detail:   "pick a name no other environment has",
+		},
 		HTTPStatus: 409,
 	}}
 	clk := &fakeClock{}
@@ -294,7 +298,9 @@ func TestRenameOtherStatusExitsOne(t *testing.T) {
 		want string
 	}{
 		{"problem document", controllerclient.RenameResponse{
-			Status: controllerclient.RenameStatusOther, Title: "the controller hit an unexpected error", HTTPStatus: 500,
+			Status:     controllerclient.RenameStatusOther,
+			Problem:    controllerclient.Problem{Document: true, Type: "internal", Title: "the controller hit an unexpected error"},
+			HTTPStatus: 500,
 		}, "rename failed: the controller hit an unexpected error\n"},
 		{"no problem document", controllerclient.RenameResponse{
 			Status: controllerclient.RenameStatusOther, HTTPStatus: 500,

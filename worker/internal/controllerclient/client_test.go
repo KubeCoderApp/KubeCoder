@@ -86,8 +86,8 @@ func TestLifecycleRefusalsCarryTitleAndDetail(t *testing.T) {
 	}{
 		{http.StatusConflict, `{"type":"conflict","status":409,"title":"environment is not running"}`,
 			"environment is not running", ""},
-		{http.StatusConflict, `{"type":"admission-blocked","status":409,"title":"node has no room","detail":"needs 8Gi, 2Gi free"}`,
-			"node has no room", "needs 8Gi, 2Gi free"},
+		{http.StatusConflict, `{"type":"admission-blocked","status":409,"title":"node srvk8s4 has no environment limit configured","detail":"Add controllerConfig.nodes.srvk8s4.maxEnvironments to the chart values and redeploy."}`,
+			"node srvk8s4 has no environment limit configured", "Add controllerConfig.nodes.srvk8s4.maxEnvironments to the chart values and redeploy."},
 		{http.StatusUnprocessableEntity, `{"type":"validation-error","status":422,"title":".kubecoder/config.yaml is invalid","detail":"services.pg: unknown catalog entry"}`,
 			".kubecoder/config.yaml is invalid", "services.pg: unknown catalog entry"},
 		{http.StatusServiceUnavailable, `{"type":"secret-catalog-unavailable","status":503,"title":"the secret catalog is unavailable","detail":"try again shortly"}`,
@@ -104,8 +104,11 @@ func TestLifecycleRefusalsCarryTitleAndDetail(t *testing.T) {
 		if res.Status != controllerclient.LifecycleRefused {
 			t.Errorf("status for %d = %v, want LifecycleRefused", c.code, res.Status)
 		}
-		if res.Title != c.title || res.Detail != c.detail {
-			t.Errorf("%d decoded (%q,%q), want (%q,%q)", c.code, res.Title, res.Detail, c.title, c.detail)
+		if res.Problem.Title != c.title || res.Problem.Detail != c.detail {
+			t.Errorf("%d decoded (%q,%q), want (%q,%q)", c.code, res.Problem.Title, res.Problem.Detail, c.title, c.detail)
+		}
+		if !res.Problem.Document {
+			t.Errorf("%d must be reported as carrying a problem document", c.code)
 		}
 		if res.HTTPStatus != c.code {
 			t.Errorf("HTTPStatus = %d, want %d", res.HTTPStatus, c.code)
@@ -113,7 +116,48 @@ func TestLifecycleRefusalsCarryTitleAndDetail(t *testing.T) {
 	}
 }
 
-// A refusal whose body is not a problem document at all decodes to an empty title, leaving the
+// The at-cap `admission-blocked` refusal passes NO detail: its whole substance is the three
+// extension members (the wire contract's canonical problem document), so a decode that drops them
+// leaves `kc env restart` with a bare title and no counts.
+func TestAtCapRefusalCarriesItsExtensionMembers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"type":"admission-blocked","title":"node srvk8s4 is at its environment limit","status":409,` +
+			`"node":"srvk8s4","runningEnvironments":5,"maxEnvironments":5}`))
+	}))
+	defer srv.Close()
+
+	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
+	if p.Type != "admission-blocked" || p.Node != "srvk8s4" {
+		t.Fatalf("type/node = %q/%q, want admission-blocked/srvk8s4", p.Type, p.Node)
+	}
+	if p.RunningEnvironments == nil || *p.RunningEnvironments != 5 ||
+		p.MaxEnvironments == nil || *p.MaxEnvironments != 5 {
+		t.Errorf("counts = %v/%v, want 5/5", p.RunningEnvironments, p.MaxEnvironments)
+	}
+	if p.Detail != "" {
+		t.Errorf("detail = %q, want none — the controller sends none for this refusal", p.Detail)
+	}
+}
+
+// A node capped at zero refuses at zero running, so an absent count and a zero one are different
+// facts: the counts decode as pointers and an answer that omits them leaves them nil.
+func TestAtCapExtensionsAreAbsentWhenTheAnswerOmitsThem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"type":"admission-blocked","title":"node srvk8s4 has no environment limit configured","status":409,"node":"srvk8s4"}`))
+	}))
+	defer srv.Close()
+
+	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
+	if p.RunningEnvironments != nil || p.MaxEnvironments != nil {
+		t.Errorf("counts = %v/%v, want both nil", p.RunningEnvironments, p.MaxEnvironments)
+	}
+}
+
+// A refusal whose body is not a problem document at all decodes to an empty document, leaving the
 // status code as the caller's only signal — the tolerant read, not a failure.
 func TestLifecycleRefusalWithoutAProblemDocument(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -126,8 +170,51 @@ func TestLifecycleRefusalWithoutAProblemDocument(t *testing.T) {
 	if res.Status != controllerclient.LifecycleRefused {
 		t.Fatalf("status = %v, want LifecycleRefused", res.Status)
 	}
-	if res.Title != "" || res.HTTPStatus != http.StatusServiceUnavailable {
-		t.Errorf("decoded (%q, %d), want an empty title and the status preserved", res.Title, res.HTTPStatus)
+	if res.Problem.Document {
+		t.Error("an HTML error page must not be reported as carrying a problem document")
+	}
+	if res.Problem.Title != "" || res.HTTPStatus != http.StatusServiceUnavailable {
+		t.Errorf("decoded (%q, %d), want an empty title and the status preserved", res.Problem.Title, res.HTTPStatus)
+	}
+}
+
+// The one signal that tells a curated problem document from an incidental JSON body carrying a
+// `detail` key is the media type. FastAPI's own {"detail": "Not Found"} — what the controller's
+// router answers for a path no route matches, before any handler runs — is application/json, so it
+// is NOT the controller's curated prose and must not land in the slot reserved for it.
+func TestIncidentalJSONIsNotAProblemDocument(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail":"Not Found"}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, testToken).Restart(testEnvID)
+	if res.Problem.Document {
+		t.Error("an application/json body must not be reported as carrying a problem document")
+	}
+	if res.Problem.Detail != "" || res.Problem.Title != "" {
+		t.Errorf("decoded (%q,%q), want both empty", res.Problem.Title, res.Problem.Detail)
+	}
+	if res.HTTPStatus != http.StatusNotFound {
+		t.Errorf("HTTPStatus = %d, want 404", res.HTTPStatus)
+	}
+}
+
+// The gate matches a MEDIA TYPE, not a raw header string: a charset parameter still means
+// problem+json.
+func TestProblemMediaTypeToleratesParameters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"type":"conflict","status":409,"title":"environment is not running"}`))
+	}))
+	defer srv.Close()
+
+	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
+	if !p.Document || p.Title != "environment is not running" {
+		t.Errorf("decoded (%v,%q), want the document with its title", p.Document, p.Title)
 	}
 }
 
@@ -149,6 +236,7 @@ func TestLifecycleForbidden(t *testing.T) {
 func TestLifecycleOtherStatusPreservesCode(t *testing.T) {
 	for _, code := range []int{http.StatusInternalServerError, http.StatusUnauthorized, http.StatusNotFound} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"title":"boom"}`))
 		}))
@@ -157,8 +245,8 @@ func TestLifecycleOtherStatusPreservesCode(t *testing.T) {
 		if res.Status != controllerclient.LifecycleOther {
 			t.Errorf("status for %d = %v, want LifecycleOther", code, res.Status)
 		}
-		if res.HTTPStatus != code || res.Title != "boom" {
-			t.Errorf("decoded (%d,%q), want (%d,boom)", res.HTTPStatus, res.Title, code)
+		if res.HTTPStatus != code || res.Problem.Title != "boom" {
+			t.Errorf("decoded (%d,%q), want (%d,boom)", res.HTTPStatus, res.Problem.Title, code)
 		}
 	}
 }
@@ -331,8 +419,8 @@ func TestRenameDecodesTheProblemDocument(t *testing.T) {
 		if res.Status != c.status {
 			t.Errorf("status for %d = %v, want %v", c.code, res.Status, c.status)
 		}
-		if res.Title != c.title || res.Detail != c.detail {
-			t.Errorf("%d decoded (%q,%q), want (%q,%q)", c.code, res.Title, res.Detail, c.title, c.detail)
+		if res.Problem.Title != c.title || res.Problem.Detail != c.detail {
+			t.Errorf("%d decoded (%q,%q), want (%q,%q)", c.code, res.Problem.Title, res.Problem.Detail, c.title, c.detail)
 		}
 		if res.HTTPStatus != c.code {
 			t.Errorf("HTTPStatus = %d, want %d", res.HTTPStatus, c.code)

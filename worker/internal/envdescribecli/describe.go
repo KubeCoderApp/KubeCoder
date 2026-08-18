@@ -147,7 +147,7 @@ func Run(d Deps, jsonOutput bool) int {
 		fmt.Fprintln(d.Err, "kc env describe: controller unreachable:", res.Err)
 		return 1
 	default: // EnvReadOther
-		cliproblem.Report(d.Err, "kc env describe", res.Title, res.Detail, res.HTTPStatus)
+		cliproblem.Report(d.Err, "kc env describe", res.Problem, res.HTTPStatus)
 		return 1
 	}
 }

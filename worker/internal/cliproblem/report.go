@@ -7,11 +7,17 @@
 // The status code is the LAST resort, never the first answer: it is printed only for an answer that
 // carried no problem document at all (a proxy's bare 503), where it is the only thing there is to
 // say.
+//
+// It renders the decoded controllerclient.Problem whole, so a refusal whose substance is in
+// extension members rather than in prose — the at-cap `admission-blocked`, which carries no detail
+// at all — reads the same way at every verb that meets it.
 package cliproblem
 
 import (
 	"fmt"
 	"io"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
 // Line is the one-line summary of a refused answer: the controller's title, or the bare status code
@@ -25,11 +31,25 @@ func Line(title string, httpStatus int) string {
 }
 
 // Report writes the failure to a CLI's error sink as "<lead>: <summary>", then the detail on its own
-// line(s). The argument order mirrors the controller response fields it is called with: title,
-// detail, status.
-func Report(w io.Writer, lead, title, detail string, httpStatus int) {
-	fmt.Fprintf(w, "%s: %s\n", lead, Line(title, httpStatus))
-	if detail != "" {
-		fmt.Fprintln(w, detail)
+// line(s), then whatever the problem's extension members say that its prose does not.
+func Report(w io.Writer, lead string, p controllerclient.Problem, httpStatus int) {
+	fmt.Fprintf(w, "%s: %s\n", lead, Line(p.Title, httpStatus))
+	if p.Detail != "" {
+		fmt.Fprintln(w, p.Detail)
 	}
+	if line := capacityLine(p); line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// capacityLine renders the at-cap refusal's substance, which lives entirely in its three extension
+// members: the controller passes NO detail for it, so a caller reading only title and detail shows
+// a bare "node X is at its environment limit" and never says how many. The wording is the one
+// already in service on the bot. The OTHER `admission-blocked` refusal — a node with no configured
+// cap — carries a detail and only `node`, and renders through that detail instead.
+func capacityLine(p controllerclient.Problem) string {
+	if p.Type != "admission-blocked" || p.Node == "" || p.RunningEnvironments == nil || p.MaxEnvironments == nil {
+		return ""
+	}
+	return fmt.Sprintf("Node %s is at capacity (%d/%d).", p.Node, *p.RunningEnvironments, *p.MaxEnvironments)
 }
