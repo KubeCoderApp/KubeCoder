@@ -119,6 +119,14 @@ with three dangling names is fixed in one edit rather than one restart per name.
 twice — as restart's `422` `detail` while the pod is still running, and as the recovery mode's stored
 refusal — so it states the bare fact per name and leaves the remedy to whichever seam wraps it.
 
+**Neither wrapping seam asserts whose fault it is**, because neither can: one joined message may
+carry the last row's catalog miss beside four faults in the operator's own file. Restart's `422` is
+titled *the environment's configuration was refused*, and the recovery entry's remedy names the
+file **and** the catalog. The precision that costs the four operator-fault cases is accepted —
+the joined `detail` is what names the offending key either way. The sibling `422` for a
+`.kubecoder/config.yaml` **absent** from the checkout does still name the file in its title: an
+absent file is a fact about that file, not an attribution.
+
 Nothing is substituted, nothing is dropped, and no issue entry is filed for an unresolved name: an
 env in `normal` mode is composed from exactly its configuration, with no partially-populated middle
 state between the environment the operator declared and the floor. The composer has nothing to say
@@ -188,11 +196,10 @@ regardless, and checking at composition turns it into a refusal that says what i
 A catalog that **cannot be read at all** — absent, or any non-404 API error — raises the same
 refusal, and it is deliberately not collapsed into an empty admissible set. An empty set is
 indistinguishable from a catalog holding nothing, so one hiccup in a single read would refuse every
-environment naming any secret *as though its file were wrong* — a `422` titled
-`.kubecoder/config.yaml is invalid` over a file that is correct. `CatalogUnavailable` keeps the blame
-where it belongs, and the blast radius honest: no environment comes up as itself until the catalog is
-back. A Secret that reads fine but carries no keys is not unreadable — it is read-OK-with-no-keys,
-and fails the required-key check above.
+environment naming any secret as unprocessable input — a `422` over a file that is correct.
+`CatalogUnavailable` keeps the blame where it belongs, and the blast radius honest: no environment
+comes up as itself until the catalog is back. A Secret that reads fine but carries no keys is not
+unreadable — it is read-OK-with-no-keys, and fails the required-key check above.
 
 Neither condition is a fault in the operator's `.kubecoder/config.yaml`, and the two seams say so
 differently because they can afford to. Restart answers a `503` under a title naming the *catalog*,

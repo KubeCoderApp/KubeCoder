@@ -82,7 +82,10 @@ cannot be read, and is reported with no services and no ports until it can.
 
 ## Getting back to normal
 
-1. **Fix `.kubecoder/config.yaml`.** Your file was never overwritten — it is exactly as you wrote it.
+1. **Fix what was refused.** Usually that is `.kubecoder/config.yaml`, which was never overwritten —
+   it is exactly as you wrote it. Where the error names a catalog key your deployment does not hold,
+   nothing you can write in that file fixes it: that one goes to whoever runs the deployment, and
+   dropping the service that needs it gets you back to normal in the meantime.
 2. **[Restart the environment.](restart.md)** From inside it,
    [`kc env restart`](../reference/cli/kc-env-restart.md); from Telegram, **Restart** on its card;
    from an attached VS Code window, **Restart** on the dialog behind the status-bar indicator. A Stop

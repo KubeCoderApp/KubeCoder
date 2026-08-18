@@ -16,7 +16,7 @@ The order is the point:
    have](../reference/config-yaml.md#a-name-the-catalog-does-not-have), the file is not there any
    more — **the restart is refused and nothing is touched.** Your pod is still up, with your sessions,
    your tool containers and your working tree exactly as they were, and the refusal quotes what was
-   wrong with the file.
+   refused.
 3. Only then is the pod replaced: stopped, then built again from the file just read.
 
 So the way back from a configuration that does not work never takes you out of the environment: edit
@@ -32,7 +32,8 @@ Two other refusals land in the same place, before anything is stopped:
   check a Start makes. The environment's own slot does not count against the cap while it restarts,
   so a node that is full *because of* the environments running on it does not refuse their restarts.
   It can still refuse one where the node is over its cap — more environments holding pods there than
-  the cap allows.
+  the cap allows — and the refusal names the node and how many environments it is holding against
+  that cap.
 
 Past that point the pod is gone, and a build that then fails leaves the environment in `error`
 carrying the reason, like any other failed build — **Retry** on the card starts it again.

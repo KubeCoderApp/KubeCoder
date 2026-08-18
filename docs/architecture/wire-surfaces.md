@@ -53,7 +53,8 @@ All three surfaces share one set of conventions, specified once in
 [`api/README.md`](../../../KubeCoderSpecs/api/README.md): **no API versioning** anywhere — bare paths,
 a controller/worker skew fixed by restarting on the new image (D026, see
 [change-discipline.md](../conventions/change-discipline.md)); **RFC 9457 problem+json** on every
-non-2xx with a stable `type` slug (D011); **async 202-then-event** for provision and teardown, with
+non-2xx a surface *raises*, with a stable `type` slug (D011) — that contract also lists the known
+non-problem answers, which are not defects; **async 202-then-event** for provision and teardown, with
 the terminal outcome always observable by polling; and naturally **idempotent** `start`/`stop`/`delete`
 (a no-op against the target state is a `200`, not an error). Surface ② is at-least-once and unordered,
 so its sink dedupes on the envelope `id` and treats each event as a full-state snapshot.

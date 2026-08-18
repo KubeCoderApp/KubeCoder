@@ -20,8 +20,8 @@ maps are [manifest-guards.md](manifest-guards.md).
 1. **Running, or refuse.** An unknown env is `404`; any other status is `409 conflict`. A stopped
    env is Started, not restarted.
 2. **Re-read `.kubecoder/config.yaml` fresh off disk and compose a candidate.** `422
-   validation-error` for an invalid file, carrying the composer's own message as the problem
-   `detail`; `422` under a distinct title for a file that is **absent**; `503
+   validation-error` for a configuration the composer refused, carrying its own message as the
+   problem `detail`; `422` under a distinct title for a file that is **absent**; `503
    secret-catalog-unavailable` for an unreadable catalog Secret.
 3. **Node admission** — `check_admission(exclude_env_id=…)`, the same check `start` runs, hoisted
    **ahead of** the stop. A refusal is `409 admission-blocked` ([admission.md](admission.md)). The

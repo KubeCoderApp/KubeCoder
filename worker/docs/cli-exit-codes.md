@@ -53,25 +53,59 @@ controller URL or env id).
 
 They share their **words** too (`internal/cliproblem`), so a controller refusal reads the same
 whichever verb met it: the problem's **`title`, then its `detail` on its own line(s)** — a refused
-restart carries the whole composition error, which is what the dev fixes the file from — falling
-back to the bare status (*the controller answered `<N>`*) only when the answer carried no problem
-document at all. The status code is the last resort, never the first answer. `kc status` places the
-same two pieces differently, its report being a table rather than a lead line: the title goes in
-the `controller:` row and the detail is indented beneath it, as the `issues:` block indents its own.
+restart carries the whole composition error, which is what the dev fixes the file from — then
+whatever its **extension members** carry that the prose does not. Only one refusal needs that third
+line: the at-cap `admission-blocked` passes no `detail` at all, so its whole substance is `node`,
+`runningEnvironments` and `maxEnvironments`, rendered as `Node <node> is at capacity
+(<running>/<cap>).`, the wording the bot's card already uses. The other `admission-blocked` — a node
+carrying no cap entry — does pass a detail and only `node`, and renders through that detail.
+
+The summary line has three arms, in the order that explains a failure: the controller's own
+**`title`**; else the **error that made the answer unreadable** (*the controller's answer could not
+be read: `<err>`*); else the bare **status** (*the controller answered `<N>`*). The status arm is
+gated on a non-2xx **at the seam**, so no caller can offer a success code as a failure's
+explanation — a `200` whose body will not decode is explained by the decode error. The status stays
+the last resort in any case, reached only by an answer that carried no problem document at all.
+
+**Whether an answer carried one is decided by its media type**, `application/problem+json`,
+parameters included so a `charset` still counts. An `application/json` body that merely has a
+`detail` key — FastAPI's own `{"detail": "Not Found"}` for a path the controller's router refuses
+before any handler runs ([errors.md](../../controller/docs/architecture/errors.md)) — is not curated
+prose and never lands in the slot reserved for it; that answer reads as *the controller answered
+404*.
+
+`kc status` places the same pieces differently, its report being a table rather than a lead line:
+the title goes in the `controller:` row and the detail is indented beneath it, as the `issues:`
+block indents its own.
+
+**A `503` with no problem document is unreachable, not a refusal (D212).** The status alone does not
+say which of two things happened, so that media-type signal is what tells them apart. A `503`
+**carrying** a problem document is a refusal the controller composed — `secret-catalog-unavailable`
+is the one it raises — and keeps whatever class the verb that met it already gives a refusal. A
+`503` carrying **none** came from in front of the controller: an ingress
+answering while it rolls, with nothing behind it to consider the request. That is a transport
+failure wearing a status code, so all six controller-talking verbs classify it as **unreachable**
+and give the same cause under their own leads — *a bare 503 with no problem document — nothing
+considered the request* — and the three that have a `5` arm exit **5** for it.
 
 - **`env restart`** and **`env stop`** — one mapping, shared (`internal/lifecyclecli`): 3 a refusal,
   folding every refusal the two routes can answer (`409` not-running and `admission-blocked`, `422`
-  invalid or absent config, `503` unreadable catalog) / 4 a `403` / 5 transport / 1 a missing
-  precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray token is a
-  cobra usage 2 before the seam.
+  a configuration the controller refused or one gone from the checkout, a documented `503`
+  unreadable catalog) / 4 a `403` / 5 unreachable — a transport failure or a document-less `503` /
+  1 a missing precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray
+  token is a cobra usage 2 before the seam.
 - **`env rename`** — 3 a refusal, folding **both** `422` invalid-name and `409` conflict/deleting / 4 a
-  `403` / 5 transport / 2 the wrong positional count / 1 any other status. Which of the two the
+  `403` / 5 unreachable — a transport failure or a document-less `503` / 2 the wrong positional
+  count / 1 any other status, a *documented* `503` included — the only one the controller raises
+  comes off a restart's composition, which a rename never runs. Which of the two the
   refusal was is in the problem it prints, not in the exit code — the controller has already told
   them apart, so the command quotes it rather than guessing between them. Exit 0 covers both
   "renamed and observed" and "renamed, propagation unobserved" — the wait timing out is not a
   failure.
-- **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. `status` exits 0 iff **both**
-  health checks pass; both always run and print, so "worker down", "controller unreachable" and
+- **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. They classify a document-less
+  `503` as unreachable like the rest and say so in their text, but none has a `5` arm, so it stays
+  exit 1. `status` exits 0 iff **both** health checks pass; both always run and print, so
+  "worker down", "controller unreachable" and
   "controller reachable but not authenticated" are distinguishable in the *text* while the code stays
   the scriptable 0-iff-healthy signal. The env facts a successful self-read adds to that report —
   the name and phase, the `mode:` line, the `issues:` block — are **facts it carries, not a third

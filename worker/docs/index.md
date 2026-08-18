@@ -17,7 +17,9 @@ the root [`docs/`](../../docs/index.md).
   controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
   targets that register candidates, and the in-pod-only, silent-on-failure rules they all obey (D195).
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
-  why none is silent, and the per-command code map.
+  why none is silent, the per-command code map, and the words the six controller-talking verbs
+  share: the three-arm summary, the media type that decides whether an answer is a problem document
+  at all, and why a document-less `503` is unreachable rather than a refusal (D212).
 - [cli-output.md](cli-output.md) — the two tree-wide output conventions: `--output`'s five carriers,
   its accepted set and its exit-2 rejection (D194), and the rune-counted hand-rolled column widths.
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the

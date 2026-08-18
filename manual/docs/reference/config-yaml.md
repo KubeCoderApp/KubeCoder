@@ -865,7 +865,7 @@ Where a rejection lands depends on what you were doing:
   an **error** on its card says so and quotes what was wrong. Your file is left exactly as you wrote
   it — nothing overwrites it, because it is the file you are about to fix.
 - **Restarting** a running environment with a bad `config.yaml` → the restart is **refused**,
-  reporting what was wrong with the file, and **nothing is applied**. The pod is not even stopped:
+  reporting what was refused, and **nothing is applied**. The pod is not even stopped:
   the environment carries on running exactly as it was.
 
 **What recovery mode costs you.** The environment comes up on a minimal stand-in pod: your

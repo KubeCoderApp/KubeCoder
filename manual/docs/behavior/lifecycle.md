@@ -194,10 +194,11 @@ Four warnings ask something specific of you:
 **One error asks something of you on an environment that is running.** *The environment is in
 recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it
 brought the environment up on a minimal stand-in pod instead — your repository checked out, and none
-of your services, ports, tools, extra repositories or `setup`. The entry quotes what was wrong with
-the file, and your file is untouched on disk. Fix it, then [**restart**](restart.md) the
-environment, or Stop and Start it. Nothing takes this entry off the card until a new pod is built.
-[Recovery mode](recovery-mode.md) is the whole of it.
+of your services, ports, tools, extra repositories or `setup`. The entry quotes what was refused,
+and your file is untouched on disk. Fix that, then [**restart**](restart.md) the environment, or
+Stop and Start it — the fix is in `.kubecoder/config.yaml` unless the entry names a catalog key your
+deployment does not hold, which is one to take to whoever runs it. Nothing takes this entry off the
+card until a new pod is built. [Recovery mode](recovery-mode.md) is the whole of it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.

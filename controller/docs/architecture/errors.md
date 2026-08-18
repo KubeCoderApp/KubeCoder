@@ -52,7 +52,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the env's manifest leaves the capability off, and the worker's own slug is kept |
-| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a restart whose `.kubecoder/config.yaml` is invalid (a catalog-backed name the catalog does not hold included), or gone from the checkout — one slug, told apart by `title` |
+| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a restart whose configuration the composer refused (a catalog-backed name the catalog does not hold included), or whose `.kubecoder/config.yaml` is gone from the checkout — one slug, told apart by `title` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
@@ -92,6 +92,12 @@ than nothing, because a title naming the failure leaves the operator with no mov
 prompt, so it names an action ("stop the environment and start it again"), never a bot button or a
 `kc` verb. One type is read differently on one surface: the bot replaces an `internal` problem's
 detail with a generic retry line ([refusals.md](../../../bot/docs/ux/refusals.md)).
+
+A `title` asserts only what the raise site can **attribute**. A refusal that joins several checks
+into one message cannot say which of them failed, so its title names the outcome and leaves the
+`detail` to name what is wrong. A title that blames the operator's file is reserved for a fault that
+genuinely is one — that file being absent
+([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 Copy raised from more than one module is **shared, not copied**. The worker-proxy modules
 (`sessions.py`, `projects.py`, `tunnel.py`) refuse through `errors.ENV_NOT_READY_*`,
