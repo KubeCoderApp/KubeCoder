@@ -140,12 +140,12 @@ func Run(d Deps, argv []string) int {
 		return exitSetup
 	}
 
-	// The socket's absence has two causes this client cannot tell apart — a manifest that never asked
-	// for a builder, and one that asked on a deployment carrying no image-builder configuration —
-	// because the composer projects SocketEnv only when both halves of the switch hold. The advice is
-	// conditional so that it is true either way and never asks for a key that is already set.
+	// SocketEnv is projected at compose time, so its absence is a property of the pod as composed and
+	// names no cause: the manifest may already ask for a builder that only the next restart composes.
+	// The message therefore states no cause — the check and the restart cover every case, and the
+	// deployment-side gap reaches the dev as the controller's issue entry instead.
 	if d.Socket == "" {
-		fmt.Fprintln(d.Err, "kaniko: this environment has no image builder; if .kubecoder/config.yaml does not set `imageBuilder: true`, add it and run `kc env restart` — if it already does, this KubeCoder deployment carries no image builder to give it, which `kc status` reports under issues")
+		fmt.Fprintln(d.Err, "kaniko: this environment's pod was composed with no image builder; check that .kubecoder/config.yaml sets `imageBuilder: true`, then run `kc env restart` — if the pod still has none, `kc status` reports why under issues")
 		return exitSetup
 	}
 

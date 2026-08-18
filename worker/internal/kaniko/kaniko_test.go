@@ -411,23 +411,26 @@ func TestAnExecutorThatCannotSpawnIsNotARefusal(t *testing.T) {
 }
 
 // TestWithoutABuilderSaysHowToGetOneWithoutBlamingTheManifest is failure shape (a): the discovery
-// variable's ABSENCE is the signal, and it has two causes the client cannot tell apart — a manifest
-// that never asked for a builder, and one that asked on a deployment that has none. The message has
-// to stay actionable under the first without misdirecting under the second, so the manifest key is
-// there but never as a bare instruction to add it.
+// variable's ABSENCE is the signal, and it names no cause — SocketEnv is projected at compose time,
+// so it is equally absent when the manifest never asked for a builder and when a running pod
+// predates the manifest edit that did. The message stays actionable without instructing a dev to add
+// a key that may already be set and without attributing the absence to the deployment.
 func TestWithoutABuilderSaysHowToGetOneWithoutBlamingTheManifest(t *testing.T) {
 	ctx := fixture(t, map[string]string{"Dockerfile": "FROM scratch\n"})
 	got := runClient(t, "", ctx, "--no-push")
 	if got.code != exitSetup {
 		t.Fatalf("exit code = %d, want %d", got.code, exitSetup)
 	}
-	for _, want := range []string{"no image builder", "imageBuilder: true", ".kubecoder/config.yaml", "kc env restart", "deployment"} {
+	for _, want := range []string{"no image builder", "imageBuilder: true", ".kubecoder/config.yaml", "kc env restart"} {
 		if !strings.Contains(got.client, want) {
 			t.Errorf("the not-enabled message is missing %q: %q", want, got.client)
 		}
 	}
 	if strings.Contains(got.client, "add `imageBuilder: true`") {
 		t.Errorf("the message tells the dev to add a key that may already be set: %q", got.client)
+	}
+	if strings.Contains(got.client, "deployment") {
+		t.Errorf("the message blames the deployment, which the client has no signal for: %q", got.client)
 	}
 	if got.out != "" {
 		t.Errorf("a diagnostic landed on the client's stdout: %q", got.out)
