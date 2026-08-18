@@ -30,10 +30,8 @@ from kubecoder_controller.podcomposer import (
     IMAGE_BUILDER_SOCKET_ENV_VAR,
     REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
-    SHARED_REPOS_ANNOTATION,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
-    TOOL_SIDECARS_ANNOTATION,
     VSIX_MOUNT_PATH,
     VSIX_VOLUME_NAME,
     WORKER_BIN_DIR,
@@ -2551,20 +2549,10 @@ def test_toolchain_dns1123_unsafe_overlay_rejected() -> None:
     assert "home-Foo" in str(exc.value)
 
 
-def test_toolchain_annotation_uses_effective_name() -> None:
-    # TS-POD-11 (CT-04): the composed pod's TOOL_SIDECARS_ANNOTATION lists the toolchain's effective
-    # name (use) alongside any inline tool names.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
-    )
-    annotations = composed.pod["metadata"]["annotations"]
-    assert set(annotations[TOOL_SIDECARS_ANNOTATION].split(",")) == {"esp-idf", "esp-idf-tool"}
-
-
 def test_no_toolchains_composes_unchanged_persistent_set() -> None:
     # TS-POD-06 (RE-01): a manifest with NO toolchains and NO overlays → the persistent set is
     # exactly the system list — .cache + the four VS Code dirs; .npm/.npm-global are absent
-    # (reclaimed by slice 116) — no toolchain sidecars, no annotation.
+    # (reclaimed by slice 116) — no toolchain sidecars.
     composed = _compose()  # SAMPLE_MANIFEST declares no tools
     persistent = {
         v["name"]
@@ -2578,7 +2566,6 @@ def test_no_toolchains_composes_unchanged_persistent_set() -> None:
         "home-vscode-remote-containers",
         "home-vscode-cli-data",
     }
-    assert TOOL_SIDECARS_ANNOTATION not in (composed.pod["metadata"].get("annotations") or {})
 
 
 def test_service_port_name_collides_with_service_split_rejected() -> None:
@@ -3293,12 +3280,11 @@ def test_image_builder_sidecar_native_root_image_and_daemon_argv() -> None:
 
 def test_image_builder_is_not_a_tool_and_not_reachable_by_cexec() -> None:
     # R1/V01/V50: the builder is controller-composed infrastructure in the samba style — in neither
-    # catalog. It carries no tool-sidecars annotation entry and no tool-activation entry, and
-    # ``cexec`` refuses a target with no socket on that channel, so `cexec kaniko` names no
-    # reachable container. The interface card #433 reported against ceased to exist.
+    # catalog. It carries no tool-activation entry, and ``cexec`` refuses a target with no socket on
+    # that channel, so `cexec kaniko` names no reachable container. The interface card #433 reported
+    # against ceased to exist.
     composed = _compose_builder()
     assert IMAGE_BUILDER_CONTAINER_NAME not in _activation_map(composed)
-    assert TOOL_SIDECARS_ANNOTATION not in composed.pod["metadata"]["annotations"]
 
 
 def test_image_builder_mount_set_is_exactly_two_and_holds_no_work() -> None:
@@ -3550,23 +3536,13 @@ def test_shared_repo_overmount_reaches_the_samba_share() -> None:
     assert names.index("work") < names.index(volume)
 
 
-def test_shared_repo_annotation_sorted() -> None:
-    # TS-05-03: the pod carries SHARED_REPOS_ANNOTATION = sorted '<path>=<repo-slug>' pairs.
-    second = {"url": "https://github.com/pvginkel/Alpha.git", "path": "a", "shared": True}
-    pod = _compose_manifest({**SAMPLE_MANIFEST, "repos": [_SHARED, second]}).pod
-    assert pod["metadata"]["annotations"][SHARED_REPOS_ANNOTATION] == (
-        "a=pvginkel-alpha,libs/thing=netide-thing"  # sorted by the "<path>=<slug>" string
-    )
-
-
-def test_no_shared_repos_no_volume_mount_or_annotation() -> None:
-    # TS-05-05 (RE-01): an ordinary (non-shared) extra composes no sharedrepo-* volume/mount and no
-    # annotation; it still lands under work/ via the normal path (no overmount).
+def test_no_shared_repos_no_volume_mount() -> None:
+    # TS-05-05 (RE-01): an ordinary (non-shared) extra composes no sharedrepo-* volume/mount; it
+    # still lands under work/ via the normal path (no overmount).
     ordinary = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing"}
     composed = _compose_manifest({**SAMPLE_MANIFEST, "repos": [ordinary]})
     assert not any(v["name"].startswith("sharedrepo-") for v in composed.pod["spec"]["volumes"])
     assert not any(n.startswith("sharedrepo-") for n in _dev_mounts(composed))
-    assert SHARED_REPOS_ANNOTATION not in (composed.pod["metadata"].get("annotations") or {})
 
 
 def test_validate_shared_repos_rejects_unparseable_url() -> None:
@@ -3644,15 +3620,6 @@ def test_compose_rejects_extra_on_the_primary_repo_path() -> None:
         _compose_manifest({**SAMPLE_MANIFEST, "repos": [{**_SHARED, "path": "DesignAssistant"}]})
 
 
-def test_shared_repo_and_tool_annotations_coexist() -> None:
-    # TS-05-06 (M2): a manifest with BOTH a tool sidecar AND a shared repo carries BOTH annotation
-    # keys in one merged dict — neither clobbers the other (each independently omitted when empty).
-    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL], "repos": [_SHARED]}).pod
-    ann = pod["metadata"]["annotations"]
-    assert ann[TOOL_SIDECARS_ANNOTATION] == "esp-idf"
-    assert ann[SHARED_REPOS_ANNOTATION] == "libs/thing=netide-thing"
-
-
 # --- RE-01: a bash toolchain's channel entry resolves to the defaults object -----------
 
 
@@ -3672,26 +3639,12 @@ def test_bash_toolchain_channel_entry_is_defaults_object() -> None:
 
 
 def test_every_pod_carries_the_deployment_stamp() -> None:
-    # TS-09-01 (CT-04): an env with NO tools and NO shared repos — the case that used to compose a
-    # pod with no ``annotations`` key at all — carries the composing controller's deployment id,
-    # verbatim (embedded space and all), as the ONLY pod annotation.
-    composed = _compose()  # SAMPLE_MANIFEST declares no tools and no shared repos
+    # TS-09-01 (CT-04): the composing controller's deployment id, verbatim (embedded space and all),
+    # is the ONLY pod annotation — asserted on a manifest with a tool sidecar and a shared repo,
+    # neither of which stamps anything of its own.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL], "repos": [_SHARED]})
     assert composed.pod["metadata"]["annotations"] == {
         DEPLOYMENT_ID_ANNOTATION: SAMPLE_DEPLOYMENT_ID
-    }
-
-
-def test_deployment_stamp_coexists_with_both_conditional_annotations() -> None:
-    # TS-09-02 (CT-04, the M2 regression): an env with a tool sidecar AND a shared repo carries all
-    # THREE controller-internal keys in the ONE merged dict — the unconditional stamp neither
-    # clobbers nor is clobbered by the two conditional ones (a lost tools key would silently
-    # misclassify the tool as a catalog sidecar).
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL], "repos": [_SHARED]})
-    annotations = composed.pod["metadata"]["annotations"]
-    assert annotations == {
-        DEPLOYMENT_ID_ANNOTATION: SAMPLE_DEPLOYMENT_ID,
-        TOOL_SIDECARS_ANNOTATION: "esp-idf",
-        SHARED_REPOS_ANNOTATION: "libs/thing=netide-thing",
     }
 
 

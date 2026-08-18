@@ -39,8 +39,7 @@ for the controller model:
   A repo marked ``shared`` is cloned once per project at ``<zfsHostPath>/<slug>/repos/<repo-slug>``
   and hostPath-overmounted at ``/work/<path>`` over the per-env work volume in every container that
   mounts ``/work``, so every env of the project shares one working tree (D122) and the path resolves
-  the same checkout in a ``cexec`` session and over the Samba share; the mount set is stamped
-  on the pod as the ``SHARED_REPOS_ANNOTATION``.
+  the same checkout in a ``cexec`` session and over the Samba share.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
@@ -274,18 +273,6 @@ _SHARED_HOME_STAGE = "/shared-home"
 # The init-container name the composer emits, factored so the reserved-name collision check
 # (a tool name must not shadow it) and the emitting code share one source.
 HOME_SEED_NAME = "home-seed"
-
-# Controller-internal pod annotation (NOT a wire contract): the comma-joined names of the
-# manifest tool sidecars composed into this pod (slice 023, D6) — the pod's own record of which of
-# its non-fixed init containers are tools rather than catalog services. Omitted when there are no
-# tools.
-TOOL_SIDECARS_ANNOTATION = "kubecoder.local/tool-sidecars"
-
-# Controller-internal pod annotation (NOT a wire contract): the shared-repo mounts composed into
-# this pod (D122, slice 058), sorted comma-joined ``"<mount path>=<repo-slug>"`` pairs — the pod's
-# own record of the mount set, which no volume-name prefix can state (a ``shared-`` prefix would
-# false-match SHARED_TMP_VOLUME). Omitted when there are no shared repos.
-SHARED_REPOS_ANNOTATION = "kubecoder.local/shared-repos"
 
 # Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
 # (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
@@ -1008,14 +995,13 @@ class PodComposer:
         """The per-tool activation map (D117/A2, IC-02): one OBJECT per inline tool / selected
         toolchain, keyed by the k8s container name the worker's ``cexec`` targets — an inline
         ``ManifestTool`` by ``.name``, a toolchain selector by ``.use`` (the same effective-name
-        convention ``_normalized_tools`` / the tool-sidecars annotation use). Every entry ALWAYS
-        carries ``execSocket`` (where that container's exec daemon listens, as the DEV container
-        sees it) + ``skipParityChecks`` (the run property, defaulting to ``False``);
-        ``activationWrapper`` is added ONLY when the tool declares one (omitted entirely
-        otherwise — never ``null``, never ``[]``). Written for EVERY
-        tool (not just wrapper-declaring ones); the whole map is ``{}`` when composition emits no
-        tool sidecar at all — a manifest declaring no ``tools``. The channel-object keys mirror the
-        catalog authoring keys 1:1.
+        convention ``_normalized_tools`` uses). Every entry ALWAYS carries ``execSocket`` (where
+        that container's exec daemon listens, as the DEV container sees it) + ``skipParityChecks``
+        (the run property, defaulting to ``False``); ``activationWrapper`` is added ONLY when the
+        tool declares one (omitted entirely otherwise — never ``null``, never ``[]``). Written for
+        EVERY tool (not just wrapper-declaring ones); the whole map is ``{}`` when composition emits
+        no tool sidecar at all — a manifest declaring no ``tools``. The channel-object keys mirror
+        the catalog authoring keys 1:1.
 
         ``execSocket`` is what makes a container reachable (slice 125): ``cexec`` refuses a target
         with no socket before it dials anything, so this map must carry an entry for exactly the
@@ -1196,31 +1182,10 @@ class PodComposer:
             init_containers.append(self._image_builder_sidecar(builder))
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
-        # M2 (D122): EVERY controller-internal pod annotation goes into ONE merged dict — the two
-        # conditional ones below inserted only when their list is non-empty. A second whole-dict
-        # re-assign would clobber the tools key, so build a single ``annotations`` dict and set
-        # meta["annotations"] exactly once.
-        #
-        # The deployment stamp (D156) is UNCONDITIONAL — every env pod self-identifies the
-        # deployment that composed it, so the boot roll can tell a stale worker from a current one
-        # (the id is never empty, so there is no "omit when blank" case). It goes on the POD only —
+        # The deployment stamp (D156) — every env pod self-identifies the deployment that composed
+        # it, so the boot roll can tell a stale worker from a current one. It goes on the POD only —
         # _meta() is shared by every per-env object, and nothing reads the stamp off any other one.
-        annotations: dict[str, str] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
-        # Self-identify the tool sidecars, which the pod spec alone cannot tell from
-        # catalog-service sidecars (both are non-fixed init containers — D6). Built from EFFECTIVE
-        # names (a selector's ``use``): the annotation states which sidecars this pod carries, and a
-        # manifest declaring no ``tools`` omits it entirely rather than announcing nothing.
-        tool_names = [name for name, _, _ in _normalized_tools(manifest)]
-        if tool_names:
-            annotations[TOOL_SIDECARS_ANNOTATION] = ",".join(tool_names)
-        shared_repos = self._normalized_shared_repos(manifest)
-        if shared_repos:
-            # Self-identify the shared-repo mounts (D122): sorted ``"<mount path>=<repo-slug>"``
-            # pairs, so the set reads the same however the manifest ordered it.
-            annotations[SHARED_REPOS_ANNOTATION] = ",".join(
-                sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
-            )
-        meta["annotations"] = annotations
+        meta["annotations"] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
         containers = [self._dev_container(env_id, manifest, profile, name, kubeconfigs)]
         # The ONE seam every container builder converges on (six of them, four of which never write
         # a ``resources`` key themselves — it rides in from the config/contract raw dict). Zeroing
@@ -2300,10 +2265,9 @@ def _svc_volume(name: str) -> str:
 
 def _shared_repo_volume(repo_slug: str) -> str:
     """The hostPath volume name for a shared clone (``sharedrepo-<repo-slug>``, D122). Deliberately
-    NOT a ``shared-`` prefix — that would false-match ``SHARED_TMP_VOLUME`` (``shared-tmp``) in a
-    name-based classification; shared repos are classified via ``SHARED_REPOS_ANNOTATION`` instead.
-    The slug is a validated DNS-1123 label ≤50 chars, so ``sharedrepo-<slug>`` is a valid ≤63
-    volume name."""
+    NOT a ``shared-`` prefix — that would false-match ``SHARED_TMP_VOLUME`` (``shared-tmp``). The
+    slug is a validated DNS-1123 label ≤50 chars, so ``sharedrepo-<slug>`` is a valid ≤63 volume
+    name."""
     return f"sharedrepo-{repo_slug}"
 
 
