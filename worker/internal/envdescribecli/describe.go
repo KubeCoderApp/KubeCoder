@@ -118,7 +118,8 @@ type appPortView struct {
 // Run self-reads this env, joins it with the local instruction fields, maps the response to an exit
 // code, and prints. jsonOutput (--output=json) swaps the human rundown for a two-space-indented JSON
 // object of kc's projected describe view. It returns the process exit code and NEVER calls os.Exit:
-// 0 on render, 1 on a precondition / transport / unauthenticated / unexpected-status failure.
+// 0 on render, 1 on a precondition / unreachable (a transport failure or a document-less 503) /
+// unauthenticated / unexpected-status failure.
 func Run(d Deps, jsonOutput bool) int {
 	if d.LoadErr != "" {
 		fmt.Fprintln(d.Err, d.LoadErr)

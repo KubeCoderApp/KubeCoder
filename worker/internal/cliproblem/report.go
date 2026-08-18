@@ -5,11 +5,11 @@
 // that text without leaving the pod.
 //
 // The status code is the LAST resort, never the first answer: it is printed only for a NON-2xx that
-// carried no problem document at all, where it is the only thing there is to say. Two answers do not
-// reach it. A document-less 503 is unreachable rather than refused, and Unavailable is what every
-// verb says for it. A body the client could not decode is explained by the decode error, so the 200
-// it arrived with — a success code, which explains no failure — is not a summary this package can
-// produce whatever a caller passes it.
+// carried no problem document at all, where it is the only thing there is to say. A document-less
+// 503 is unreachable rather than refused, and Unavailable is what every verb says for it. A body the
+// client could not decode is explained by the decode error, so the 200 it arrived with — a success
+// code, which explains no failure — is not a summary this package can produce whatever a caller
+// passes it.
 //
 // It renders the decoded controllerclient.Problem whole, so a refusal whose substance is in
 // extension members rather than in prose — the at-cap `admission-blocked`, which carries no detail

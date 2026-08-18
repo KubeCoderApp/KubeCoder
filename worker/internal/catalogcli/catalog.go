@@ -41,8 +41,8 @@ type Deps struct {
 // Run reads the catalog, maps the response to an exit code, and prints. jsonOutput (--output=json)
 // swaps the human columns for a two-space-indented JSON object of the controller's catalog
 // projection (the CatalogView), mirroring `kc project list`'s bare-JSON idiom. It returns the
-// process exit code and NEVER calls os.Exit: 0 on render, 1 on a precondition / transport / decode /
-// unexpected-status failure.
+// process exit code and NEVER calls os.Exit: 0 on render, 1 on a precondition / unreachable (a
+// transport failure or a document-less 503) / decode / unexpected-status failure.
 func Run(d Deps, jsonOutput bool) int {
 	if d.LoadErr != "" {
 		fmt.Fprintln(d.Err, d.LoadErr)
