@@ -966,20 +966,17 @@ class EnvironmentService:
         self._meta.append_issue(env_id, warning)
 
     def _service_subfolders(self, manifest: Manifest) -> list[str]:
-        """The data subfolder to provision per manifest-declared catalog service.
+        """The data subfolder to provision per manifest-declared catalog service — the service's
+        own catalog key, which is what the composer hostPath-mounts (``PodComposer._volumes``).
 
-        Indexed, not ``.get``: ``validate_catalog_names`` has already refused a manifest naming a
-        service the catalog lacks (or one whose entry declares a catalog key it lacks), and a
-        refused attempt provisions nothing because it composes the floor, which declares no
-        services. What is still only pinned by test is this walk's own re-implementation of the
+        What is only pinned by test is this walk's own re-implementation of the
         ``ServiceSelector`` unwrap: diverge there, and the env gets either an orphan
-        ``sidecars/<subfolder>`` for a sidecar that was never composed, or a composed sidecar with
+        ``sidecars/<service>`` for a sidecar that was never composed, or a composed sidecar with
         no data directory."""
-        subfolders: list[str] = []
-        for entry in manifest.services:
-            name = entry.use if isinstance(entry, ServiceSelector) else entry
-            subfolders.append(self._config.services[name].subfolder)
-        return subfolders
+        return [
+            entry.use if isinstance(entry, ServiceSelector) else entry
+            for entry in manifest.services
+        ]
 
     def _append_chown_warning(self, env_id: str, warning: tuple[str, str]) -> None:
         """Append one stored bring-up chown ``warning`` (state/ or work/, slice 110 T3). Timed —

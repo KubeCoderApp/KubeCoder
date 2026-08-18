@@ -135,9 +135,8 @@ class ServicePort(ConfigModel):
 
 class ServiceConfig(ConfigModel):
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit validated
-    subfolder: str
-    # In-container path at which the env's ``<subfolder>`` is hostPath-mounted so the
-    # service's data survives a pod restart/stop-start (R9 storage layout). Omitted ⇒ the
+    # In-container path at which the env's ``sidecars/<catalog key>`` dir is hostPath-mounted so
+    # the service's data survives a pod restart/stop-start (R9 storage layout). Omitted ⇒ the
     # sidecar is ephemeral (its writes go to the container layer, lost on restart).
     data_path: str | None = None
     ports: list[ServicePort] = Field(default_factory=list)
@@ -186,8 +185,7 @@ class ToolchainConfig(ConfigModel):
     ``command``/``args``: the composer authors every tool sidecar's command (the exec daemon, slice
     125), so a declared one is refused at startup — as is a missing ``resources.limits.memory``
     (see :func:`assert_memory_limits`). The structured siblings mirror ``ServiceConfig`` minus the
-    service-data fields: a toolchain has **no** ``subfolder``/``data_path`` (no service data
-    folder).
+    service-data field: a toolchain has **no** ``data_path`` (no service data folder).
     ``home_overlays`` are env-wide persistent overlays (unioned into the per-env persistent home
     tier); ``ports`` reuse :class:`ServicePort` for the rare toolchain that listens.
 

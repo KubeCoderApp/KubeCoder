@@ -86,7 +86,7 @@ def test_toolchain_declaring_command_or_args_refuses_start(tmp_path: Path, key: 
 
 def test_valid_toolchain_parses(tmp_path: Path) -> None:
     # TS-CFG-03: a valid toolchains entry parses — raw container (memory, no command/args),
-    # camelCase homeOverlays -> snake_case, ports as ServicePort, and NO subfolder/data_path field.
+    # camelCase homeOverlays -> snake_case, ports as ServicePort, and NO data_path field.
     config = load_config(_write(tmp_path, SAMPLE_CONFIG))
     tc = config.toolchains["esp-idf"]
     assert isinstance(tc, ToolchainConfig)
@@ -94,7 +94,6 @@ def test_valid_toolchain_parses(tmp_path: Path) -> None:
     assert tc.container["resources"]["limits"]["memory"] == "2Gi"
     assert tc.home_overlays == [".espressif"]
     assert tc.ports == [ServicePort(port=8080, type=PortType.tcp)]
-    assert not hasattr(tc, "subfolder")
     assert not hasattr(tc, "data_path")
 
 
@@ -108,7 +107,7 @@ def test_toolchains_default_empty_when_absent() -> None:
 
 
 def test_toolchain_rejects_unknown_key() -> None:
-    # extra=forbid still rejects an unknown sibling key inside a toolchain entry (no subfolder).
+    # extra=forbid still rejects an unknown sibling key inside a toolchain entry.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["toolchains"]["esp-idf"]["subfolder"] = "esp-idf"
     with pytest.raises(ValidationError):
@@ -389,6 +388,18 @@ def test_removed_d144_toolchain_key_refuses_start(tmp_path: Path, key: str, valu
     # tolerated key would compose a toolchain whose declared build shape no longer exists.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["toolchains"]["esp-idf"][key] = value
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_removed_subfolder_service_key_refuses_start(tmp_path: Path) -> None:
+    # Slice 159, the same shape as the D144 case above: `ServiceConfig` is extra=forbid, so a chart
+    # still declaring `subfolder` after the field is gone is a STARTUP FAILURE, not a tolerated
+    # key. That is what makes the chart half of this removal mandatory rather than deferrable.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["postgres"]["subfolder"] = "postgres"
     with pytest.raises(ValidationError):
         ControllerConfig.model_validate(data)
     with pytest.raises(ConfigError):

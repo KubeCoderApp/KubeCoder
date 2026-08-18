@@ -314,6 +314,31 @@ def test_create_makes_service_subfolders_under_sidecars(tmp_path: Path) -> None:
     assert env.env_id in h.core.services_named
 
 
+def test_provisioned_service_dir_is_named_by_the_catalog_key(tmp_path: Path) -> None:
+    # The provisioning half of the same derivation the composer's hostPath uses: the catalog KEY
+    # names the dir, the only name left once the `subfolder` property is gone (slice 159). The two
+    # must agree, or the env gets a sidecar mounting a dir nothing provisioned.
+    service = {
+        "container": {
+            "name": "edge-sidecar",  # deliberately NOT the catalog key
+            "image": "registry:5000/edge:latest",
+            "resources": {"limits": {"memory": "256Mi"}},
+        },
+        "dataPath": "/var/lib/edge",
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit({"cwd": "DesignAssistant", "services": ["edge"]}),
+        overrides={"services": {**SAMPLE_CONFIG["services"], "edge": service}},
+    )
+
+    env = h.service.create(REPO)
+    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
+
+    assert (sidecars / "edge").is_dir()
+    assert not (sidecars / "edge-sidecar").exists()
+
+
 def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
     # TS-05-01 (CT-06): with the REAL StorageManager, a create provisions <env-id>/home/.cache
     # (a system-list overlay), <env-id>/home/.gradle (a manifest overlay), and
@@ -621,10 +646,10 @@ def test_chown_warning_cleared_on_next_start(tmp_path: Path, monkeypatch) -> Non
 def test_an_unknown_service_refuses_before_a_data_directory_is_provisioned(
     tmp_path: Path,
 ) -> None:
-    # CT-12's sixth site, restored as a refusal. `_service_subfolders` runs BEFORE compose and used
-    # to carry the composer's drop through a tolerant `.get`; it now indexes the catalog directly,
-    # which is only safe because the validator refuses ahead of it in the same region. The
-    # assertion is the disk: a refused create mkdir's NO sidecars dir at all — not even for the
+    # CT-12's sixth site, restored as a refusal. `_service_subfolders` runs BEFORE compose, off
+    # the manifest's own service names, so nothing there re-checks the catalog — the validator
+    # refusing ahead of it in the same region is what keeps an unknown name from being provisioned.
+    # The assertion is the disk: a refused create mkdir's NO sidecars dir at all — not even for the
     # sibling service that would have resolved — because the floor declares none.
     manifest = {
         "cwd": "DesignAssistant",
@@ -860,7 +885,6 @@ def test_the_card_keeps_a_service_whose_container_declares_its_own_name(
             "image": "registry:5000/edge:latest",
             "resources": {"limits": {"memory": "256Mi"}},
         },
-        "subfolder": "edge",
         "ports": [{"port": 8080, "type": "http"}],
     }
     manifest = {

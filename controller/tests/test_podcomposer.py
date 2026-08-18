@@ -490,7 +490,6 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
                         "image": "registry:5000/edge:latest",
                         "resources": {"limits": {"memory": "256Mi"}},
                     },
-                    "subfolder": "edge",
                     "ports": [
                         {"port": 7100, "type": "udp"},
                         {"port": 7200, "type": "tcp/udp"},
@@ -596,6 +595,32 @@ def test_service_data_under_sidecars() -> None:
     # minio (no dataPath) — no persistent volume, no mount (ephemeral)
     assert "svc-minio" not in vols
     assert "volumeMounts" not in inits["minio"]
+
+
+def test_service_data_dir_is_named_by_the_catalog_key() -> None:
+    # The host-side dir is named by the catalog KEY, the only name left once the `subfolder`
+    # property is gone (slice 159). `edge` declares its own container name, so the key and the
+    # composed container name are distinguishable here.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": ["edge"]},
+        config_dict={
+            **SAMPLE_CONFIG,
+            "services": {
+                **SAMPLE_CONFIG["services"],
+                "edge": {
+                    "container": {
+                        "name": "edge-sidecar",
+                        "image": "registry:5000/edge:latest",
+                        "resources": {"limits": {"memory": "256Mi"}},
+                    },
+                    "dataPath": "/var/lib/edge",
+                },
+            },
+        },
+    )
+
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols["svc-edge"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/sidecars/edge"
 
 
 def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:

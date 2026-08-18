@@ -642,7 +642,6 @@ def test_service_exposed_port_url_matrix(
                         "image": "registry:5000/edge:latest",
                         "resources": {"limits": {"memory": "256Mi"}},
                     },
-                    "subfolder": "edge",
                     "ports": [
                         {"port": 8080, "type": "http"},
                         {"port": 8443, "type": "https"},

@@ -80,7 +80,6 @@ SAMPLE_CONFIG: dict[str, Any] = {
                 "image": "registry:5000/postgres:16",
                 "resources": {"limits": {"memory": "1Gi"}},
             },
-            "subfolder": "postgres",
             "dataPath": "/var/lib/postgresql/data",  # persisted on the env subfolder
             "ports": [{"port": 5432, "type": "tcp"}],
         },
@@ -94,7 +93,6 @@ SAMPLE_CONFIG: dict[str, Any] = {
                     "requests": {"memory": "256Mi"},
                 },
             },
-            "subfolder": "minio",
             "ports": [{"port": 9000, "type": "http"}],
         },
     },

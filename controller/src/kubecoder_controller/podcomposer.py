@@ -1593,17 +1593,19 @@ class PodComposer:
             volumes.append(
                 {"name": _exec_socket_volume(IMAGE_BUILDER_CONTAINER_NAME), "emptyDir": {}}
             )
-        # Each enabled service with a data path hostPath-mounts its env subfolder so the
-        # service's data outlives a pod restart/stop-start (R9 layout; D029). The host-side
-        # subfolder lives under the ``sidecars/`` level (D096); the in-container mount path
-        # (``service.data_path``, set in _service_sidecar) is unchanged.
+        # Each enabled service with a data path hostPath-mounts its env data dir so the
+        # service's data outlives a pod restart/stop-start (R9 layout; D029). That dir sits under
+        # the ``sidecars/`` level (D096) and is named by the service's CATALOG KEY — the same
+        # derivation ``environment_service._service_subfolders`` provisions from, so the two
+        # cannot drift. The in-container mount path (``service.data_path``, set in
+        # _service_sidecar) is unchanged.
         for name, _ in _normalized_services(manifest):
             service = self._config.services[name]
             if service.data_path:
                 volumes.append(
                     _host_path(
                         _svc_volume(name),
-                        f"{env_root}/{SIDECARS_SUBDIR}/{service.subfolder}",
+                        f"{env_root}/{SIDECARS_SUBDIR}/{name}",
                     )
                 )
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
