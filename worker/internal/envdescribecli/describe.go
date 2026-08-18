@@ -143,6 +143,9 @@ func Run(d Deps, jsonOutput bool) int {
 	case controllerclient.EnvReadUnauthenticated:
 		fmt.Fprintf(d.Err, "kc env describe: controller reachable but not authenticated (HTTP %d)\n", res.HTTPStatus)
 		return 1
+	case controllerclient.EnvReadUnavailable:
+		fmt.Fprintln(d.Err, "kc env describe: controller unreachable:", cliproblem.Unavailable)
+		return 1
 	case controllerclient.EnvReadTransport:
 		fmt.Fprintln(d.Err, "kc env describe: controller unreachable:", res.Err)
 		return 1

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
@@ -210,6 +211,23 @@ func TestControllerUnauthenticatedDistinctFromUnreachable(t *testing.T) {
 	}
 	if strings.Contains(s, "unreachable") {
 		t.Errorf("an authenticated-but-refused controller must NOT read as unreachable; got:\n%s", s)
+	}
+}
+
+// A 503 that carried no problem document puts the controller row on the SAME wording a dial failure
+// gets — unreachable — while the exit code stays the scriptable 0-iff-healthy 1.
+func TestControllerUnavailableReadsAsUnreachable(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadUnavailable, HTTPStatus: 503,
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	want := "controller:     FAILED (unreachable: " + cliproblem.Unavailable + ")\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("report missing:\n%s\ngot:\n%s", want, out.String())
 	}
 }
 

@@ -5,8 +5,9 @@
 // that text without leaving the pod.
 //
 // The status code is the LAST resort, never the first answer: it is printed only for an answer that
-// carried no problem document at all (a proxy's bare 503), where it is the only thing there is to
-// say.
+// carried no problem document at all, where it is the only thing there is to say. A document-less
+// 503 does not reach it — that answer is unreachable rather than refused, and Unavailable is what
+// every verb says for it.
 //
 // It renders the decoded controllerclient.Problem whole, so a refusal whose substance is in
 // extension members rather than in prose — the at-cap `admission-blocked`, which carries no detail
@@ -19,6 +20,12 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
+
+// Unavailable is the cause every controller-talking verb gives for a 503 that carried no problem
+// document: a bare 503 from in front of the controller rather than a refusal it composed. Nothing
+// considered the request, which is why the verbs with a 5 arm exit 5 and the read verbs name it as
+// unreachable instead of quoting a status.
+const Unavailable = "a bare 503 with no problem document — nothing considered the request"
 
 // Line is the one-line summary of a refused answer: the controller's title, or the bare status code
 // when the answer carried no problem document. A command that renders a table (`kc status`) places

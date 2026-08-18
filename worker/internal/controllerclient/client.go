@@ -31,12 +31,16 @@ const (
 	// with is not decoded (see lifecycle).
 	LifecycleOK LifecycleStatus = iota
 	// LifecycleRefused is a 409 (`conflict` not-running / `admission-blocked`), a 422
-	// (`validation-error`, whose detail IS the composition error) or a 503
-	// (`secret-catalog-unavailable`) — the three refusals these verbs are contracted to render.
-	// Problem carries the controller's own words.
+	// (`validation-error`, whose detail IS the composition error) or a 503 that carried a problem
+	// document (`secret-catalog-unavailable`) — the three refusals these verbs are contracted to
+	// render. Problem carries the controller's own words.
 	LifecycleRefused
 	// LifecycleForbidden is a 403 (cross-env / non-whitelisted self-action).
 	LifecycleForbidden
+	// LifecycleUnavailable is a 503 that carried no problem document (see unavailable): nothing
+	// considered the request, so it maps to exit 5 as a transport failure does, never to the exit 3
+	// that says the env said no.
+	LifecycleUnavailable
 	// LifecycleOther is any other non-2xx (401/404/500): Problem is still populated when the answer
 	// carried a problem document, and HTTPStatus is the fallback when it did not.
 	LifecycleOther
@@ -73,6 +77,9 @@ const (
 	RenameStatusRefused
 	// RenameStatusForbidden is a 403 (cross-env / non-whitelisted self-action).
 	RenameStatusForbidden
+	// RenameStatusUnavailable is a 503 that carried no problem document (see unavailable): it maps
+	// to exit 5, the same code the transport failure it is a variant of maps to.
+	RenameStatusUnavailable
 	// RenameStatusOther is any other non-2xx (401/404/500): Problem carries the controller's own
 	// words and HTTPStatus is the fallback for an answer that carried no problem document.
 	RenameStatusOther
@@ -148,6 +155,10 @@ const (
 	// CatalogOther is any non-2xx (or a malformed 200): Problem carries the controller's own words
 	// and HTTPStatus is the fallback for an answer that carried no problem document.
 	CatalogOther
+	// CatalogUnavailable is a 503 that carried no problem document (see unavailable). `kc catalog`
+	// keeps its exit 1 — it has no 5 arm — and names the answer as unreachable rather than quoting
+	// a status the controller never composed.
+	CatalogUnavailable
 	// CatalogTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	CatalogTransport
 )
@@ -205,6 +216,10 @@ const (
 	// controller's own words and HTTPStatus is the fallback for an answer that carried no problem
 	// document.
 	EnvReadOther
+	// EnvReadUnavailable is a 503 that carried no problem document (see unavailable). `kc status`
+	// and `kc env describe` keep their exit 1 — neither has a 5 arm — and name the answer as
+	// unreachable in their text.
+	EnvReadUnavailable
 	// EnvReadTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
 	EnvReadTransport
 )
@@ -387,6 +402,15 @@ func decodeProblem(resp *http.Response) Problem {
 	return p
 }
 
+// unavailable tells apart the two answers that share the 503 status: the controller's own
+// `secret-catalog-unavailable` refusal, which carries a problem document, and a bare 503 from in
+// front of it — an ingress answering while the controller rolls, with nothing behind it to consider
+// the request. Only the first is a refusal. Every controller-talking verb classifies the second as
+// unreachable, so the fleet agrees on what a document-less 503 means (worker/docs/cli-exit-codes.md).
+func unavailable(status int, p Problem) bool {
+	return status == http.StatusServiceUnavailable && !p.Document
+}
+
 // Restart and Stop are the two request-less lifecycle self-actions. They differ only in the route
 // segment, so they share one implementation.
 func (c *HTTPClient) Restart(envId string) LifecycleResponse { return c.lifecycle(envId, "restart") }
@@ -415,6 +439,10 @@ func (c *HTTPClient) lifecycle(envId, action string) LifecycleResponse {
 	}
 
 	out := LifecycleResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
+	if unavailable(resp.StatusCode, out.Problem) {
+		out.Status = LifecycleUnavailable
+		return out
+	}
 	switch resp.StatusCode {
 	case http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable:
 		out.Status = LifecycleRefused
@@ -458,6 +486,10 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 	}
 
 	out := RenameResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
+	if unavailable(resp.StatusCode, out.Problem) {
+		out.Status = RenameStatusUnavailable
+		return out
+	}
 	switch resp.StatusCode {
 	case http.StatusUnprocessableEntity, http.StatusConflict:
 		// The two-case fold: 422 (invalid name) AND 409 (name-conflict / env-deleting) are BOTH a
@@ -487,7 +519,11 @@ func (c *HTTPClient) Catalog() CatalogResponse {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return CatalogResponse{Status: CatalogOther, Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
+		res := CatalogResponse{Status: CatalogOther, Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
+		if unavailable(resp.StatusCode, res.Problem) {
+			res.Status = CatalogUnavailable
+		}
+		return res
 	}
 	var out CatalogView
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -524,9 +560,12 @@ func (c *HTTPClient) SelfRead(envId string) EnvResponse {
 	}
 
 	out := EnvResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		out.Status = EnvReadUnauthenticated
-	} else {
+	case unavailable(resp.StatusCode, out.Problem):
+		out.Status = EnvReadUnavailable
+	default:
 		out.Status = EnvReadOther
 	}
 	return out

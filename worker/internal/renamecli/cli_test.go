@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -245,6 +246,27 @@ func TestRenameRefusedWithoutAProblemDocumentNamesTheStatus(t *testing.T) {
 	}
 	if reads != 0 {
 		t.Errorf("no poll must run on a refusal, got %d reads", reads)
+	}
+}
+
+// A 503 that carried no problem document is the controller mid-roll: exit 5, the same code the
+// transport failure it is a variant of returns, and no poll runs.
+func TestRenameUnavailableExitsFive(t *testing.T) {
+	fc := &fakeClient{resp: controllerclient.RenameResponse{
+		Status: controllerclient.RenameStatusUnavailable, HTTPStatus: 503,
+	}}
+	clk := &fakeClock{}
+	var reads int
+	d, _, errb := deps(fc, clk, scriptedRead([]readResult{{present: false}}, &reads))
+
+	if code := Rename(d, "foo"); code != 5 {
+		t.Fatalf("exit = %d, want 5", code)
+	}
+	if got := errb.String(); got != "controller unreachable: "+cliproblem.Unavailable+"\n" {
+		t.Errorf("stderr = %q, want the unreachable line naming the bare 503", got)
+	}
+	if reads != 0 {
+		t.Errorf("no poll must run when the controller is unreachable, got %d reads", reads)
 	}
 }
 

@@ -10,7 +10,7 @@
 //   - 0 success (the rename applied; propagation observed OR "renamed, propagation unobserved"),
 //   - 3 a refusal: 422 invalid name OR 409 name-conflict / env-deleting,
 //   - 4 an authorization refusal: 403 (cross-env / non-whitelisted self-action),
-//   - 5 controller unreachable / transport failure,
+//   - 5 controller unreachable: a transport failure OR a 503 that carried no problem document,
 //   - 1 a fatal precondition (LoadErr) OR any other controller status (401/404/500).
 //
 // (The wrong-positional-count usage error — exit 2 — is raised by the cli.go cobra layer's
@@ -82,6 +82,9 @@ func Rename(d Deps, name string) int {
 	case controllerclient.RenameStatusForbidden:
 		fmt.Fprintln(d.Err, "rename forbidden: this env's self-action token is not authorized for the request")
 		return 4
+	case controllerclient.RenameStatusUnavailable:
+		fmt.Fprintln(d.Err, "controller unreachable:", cliproblem.Unavailable)
+		return 5
 	case controllerclient.RenameStatusTransport:
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5

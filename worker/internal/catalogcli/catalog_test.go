@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -188,6 +189,25 @@ func TestCatalogTransport(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "unreachable") || !strings.Contains(errb.String(), "connection refused") {
 		t.Errorf("transport message missing the cause; got:\n%s", errb.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("Out should be empty on a failure; got: %s", out.String())
+	}
+}
+
+// A 503 that carried no problem document keeps `kc catalog`'s exit 1 — the command has no 5 arm —
+// and names the answer as unreachable rather than quoting a status the controller never composed.
+func TestCatalogUnavailableReadsAsUnreachable(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{
+		Status: controllerclient.CatalogUnavailable, HTTPStatus: 503,
+	}}
+	d, out, errb := newDeps(fc)
+
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if got := errb.String(); got != "controller unreachable: "+cliproblem.Unavailable+"\n" {
+		t.Errorf("stderr = %q, want the unreachable line naming the bare 503", got)
 	}
 	if out.Len() != 0 {
 		t.Errorf("Out should be empty on a failure; got: %s", out.String())

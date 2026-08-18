@@ -63,6 +63,9 @@ func Run(d Deps, jsonOutput bool) int {
 		}
 		renderHuman(d.Out, res.View)
 		return 0
+	case controllerclient.CatalogUnavailable:
+		fmt.Fprintln(d.Err, "controller unreachable:", cliproblem.Unavailable)
+		return 1
 	case controllerclient.CatalogTransport:
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 1

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
@@ -342,6 +343,9 @@ func TestControllerFailureModes(t *testing.T) {
 	}{
 		{"transport", controllerclient.EnvResponse{Status: controllerclient.EnvReadTransport, Err: errors.New("dial tcp: refused")}, "unreachable"},
 		{"unauthenticated", controllerclient.EnvResponse{Status: controllerclient.EnvReadUnauthenticated, HTTPStatus: 403}, "not authenticated"},
+		// A document-less 503 reads as unreachable, the same as a dial failure — the exit stays 1.
+		{"unavailable", controllerclient.EnvResponse{Status: controllerclient.EnvReadUnavailable, HTTPStatus: 503},
+			"kc env describe: controller unreachable: " + cliproblem.Unavailable + "\n"},
 		// The controller's own words, not a status code (#478) — and the code only when it sent none.
 		{"other", controllerclient.EnvResponse{
 			Status: controllerclient.EnvReadOther,

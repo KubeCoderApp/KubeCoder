@@ -3,9 +3,12 @@ package lifecyclecli
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -156,20 +159,66 @@ func TestAtCapRefusalRendersTheCounts(t *testing.T) {
 	}
 }
 
-// An answer carrying no problem document at all (a proxy's bare 503) still says something
-// actionable: the status code is then the only signal there is.
-func TestRefusalWithoutAProblemDocumentNamesTheStatus(t *testing.T) {
-	fc := &fakeClient{resp: controllerclient.LifecycleResponse{
-		Status:     controllerclient.LifecycleRefused,
-		HTTPStatus: 503,
-	}}
-	d, _, errb := newDeps(fc)
+// A 503 that carried no problem document is the controller mid-roll, not the env saying no: exit 5
+// (unreachable, which reads as retry) rather than the exit 3 that claims the request was considered.
+// This is the successor to the pin that asserted exit 3 for it (#558).
+func TestDocumentlessUnavailableExitsFiveAsUnreachable(t *testing.T) {
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			fc := &fakeClient{resp: controllerclient.LifecycleResponse{
+				Status:     controllerclient.LifecycleUnavailable,
+				HTTPStatus: 503,
+			}}
+			d, out, errb := newDeps(fc)
 
-	if code := Restart(d); code != 3 {
-		t.Fatalf("exit = %d, want 3", code)
+			if code := v.run(d); code != 5 {
+				t.Fatalf("exit = %d, want 5", code)
+			}
+			if got := errb.String(); got != "controller unreachable: "+cliproblem.Unavailable+"\n" {
+				t.Errorf("stderr = %q, want the unreachable line naming the bare 503", got)
+			}
+			if out.Len() != 0 {
+				t.Errorf("Out should be empty on a failure; got: %s", out.String())
+			}
+		})
 	}
-	if !strings.Contains(errb.String(), "503") {
-		t.Errorf("a document-less refusal must name the status; got:\n%s", errb.String())
+}
+
+// The two 503s end at different exits, decided by the document and not by the status code: the
+// controller's own `secret-catalog-unavailable` refusal exits 3 with its words, and a bare ingress
+// 503 exits 5. Driven through the REAL client so the classification and the exit map are both under
+// test, not just the mapping half.
+func TestTheTwo503sEndAtDifferentExits(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantCode    int
+		wantErr     string
+	}{
+		{"the controller's own refusal", "application/problem+json",
+			`{"type":"secret-catalog-unavailable","status":503,"title":"the secret catalog is unavailable","detail":"try again shortly"}`,
+			3, "restart refused: the secret catalog is unavailable\ntry again shortly\n"},
+		{"a bare ingress 503", "text/html", `<html>no backend</html>`,
+			5, "controller unreachable: " + cliproblem.Unavailable + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			d, _, errb := newDeps(controllerclient.New(srv.URL, "tok"))
+			if code := Restart(d); code != tc.wantCode {
+				t.Fatalf("exit = %d, want %d", code, tc.wantCode)
+			}
+			if got := errb.String(); got != tc.wantErr {
+				t.Errorf("stderr = %q, want %q", got, tc.wantErr)
+			}
+		})
 	}
 }
 

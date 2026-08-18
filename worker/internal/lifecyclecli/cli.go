@@ -9,7 +9,8 @@
 // caller, so the contract is the answer, not the process surviving.
 //
 // Exit codes, the shape every controller-dialling `kc` command shares: 0 accepted, 3 a refusal
-// (409 / 422 / 503), 4 a 403, 5 transport, 1 a fatal precondition or any other status.
+// (409 / 422 / a 503 that carried a problem document), 4 a 403, 5 unreachable — a transport failure
+// or a document-less 503, which nothing considered — 1 a fatal precondition or any other status.
 package lifecyclecli
 
 import (
@@ -77,6 +78,9 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 	case controllerclient.LifecycleForbidden:
 		fmt.Fprintf(d.Err, "%s forbidden: this env's self-action token is not authorized for the request\n", verb)
 		return 4
+	case controllerclient.LifecycleUnavailable:
+		fmt.Fprintln(d.Err, "controller unreachable:", cliproblem.Unavailable)
+		return 5
 	case controllerclient.LifecycleTransport:
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5

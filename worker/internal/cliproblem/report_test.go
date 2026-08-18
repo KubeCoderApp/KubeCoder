@@ -37,14 +37,16 @@ func TestReportWithoutDetailPrintsTheTitleAlone(t *testing.T) {
 	}
 }
 
-// An answer carrying no problem document at all (a proxy's bare 503) falls back to the status code —
-// the only thing there is to say about such an answer.
+// An answer carrying no problem document at all — a 500 with an HTML page — falls back to the
+// status code, the only thing there is to say about it. A document-less 503 is deliberately not the
+// example: that one never reaches Report, since it classifies as unreachable rather than as a
+// refusal.
 func TestReportWithoutAProblemDocumentFallsBackToTheStatus(t *testing.T) {
 	var buf bytes.Buffer
 
-	cliproblem.Report(&buf, "kc catalog", controllerclient.Problem{}, 503)
+	cliproblem.Report(&buf, "kc catalog", controllerclient.Problem{}, 500)
 
-	if got := buf.String(); got != "kc catalog: the controller answered 503\n" {
+	if got := buf.String(); got != "kc catalog: the controller answered 500\n" {
 		t.Errorf("rendered %q, want the status fall-back", got)
 	}
 }

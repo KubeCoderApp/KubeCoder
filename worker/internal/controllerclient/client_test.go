@@ -157,9 +157,11 @@ func TestAtCapExtensionsAreAbsentWhenTheAnswerOmitsThem(t *testing.T) {
 	}
 }
 
-// A refusal whose body is not a problem document at all decodes to an empty document, leaving the
-// status code as the caller's only signal — the tolerant read, not a failure.
-func TestLifecycleRefusalWithoutAProblemDocument(t *testing.T) {
+// The controller mid-roll: the ingress answers a bare 503 with an HTML page and nothing behind it
+// considered the request. That is unreachable, not a refusal — folding it into LifecycleRefused on
+// the status code alone is what made `kc env restart` exit 3 where `env sync` exited 1 (#558). The
+// tolerant read stands: the body decodes to an empty document rather than failing the call.
+func TestDocumentlessServiceUnavailableIsUnavailable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`<html>no backend</html>`))
@@ -167,14 +169,66 @@ func TestLifecycleRefusalWithoutAProblemDocument(t *testing.T) {
 	defer srv.Close()
 
 	res := controllerclient.New(srv.URL, testToken).Restart(testEnvID)
-	if res.Status != controllerclient.LifecycleRefused {
-		t.Fatalf("status = %v, want LifecycleRefused", res.Status)
+	if res.Status != controllerclient.LifecycleUnavailable {
+		t.Fatalf("status = %v, want LifecycleUnavailable", res.Status)
 	}
 	if res.Problem.Document {
 		t.Error("an HTML error page must not be reported as carrying a problem document")
 	}
 	if res.Problem.Title != "" || res.HTTPStatus != http.StatusServiceUnavailable {
 		t.Errorf("decoded (%q, %d), want an empty title and the status preserved", res.Problem.Title, res.HTTPStatus)
+	}
+}
+
+// The other three verbs meet the same bare 503 and classify it the same way — the fleet agreeing on
+// what a document-less 503 means is the whole point of applying it uniformly.
+func TestDocumentlessServiceUnavailableIsUniformAcrossTheVerbs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`<html>no backend</html>`))
+	}))
+	defer srv.Close()
+
+	c := controllerclient.New(srv.URL, testToken)
+	if res := c.Stop(testEnvID); res.Status != controllerclient.LifecycleUnavailable {
+		t.Errorf("stop = %v, want LifecycleUnavailable", res.Status)
+	}
+	if res := c.Rename(testEnvID, "n"); res.Status != controllerclient.RenameStatusUnavailable {
+		t.Errorf("rename = %v, want RenameStatusUnavailable", res.Status)
+	}
+	if res := c.Catalog(); res.Status != controllerclient.CatalogUnavailable {
+		t.Errorf("catalog = %v, want CatalogUnavailable", res.Status)
+	}
+	if res := c.SelfRead(testEnvID); res.Status != controllerclient.EnvReadUnavailable {
+		t.Errorf("self-read = %v, want EnvReadUnavailable", res.Status)
+	}
+}
+
+// `secret-catalog-unavailable` is a real 503 the controller composes and sends as a problem
+// document: the env considered the request and said no. It keeps the class it already had at every
+// verb — a refusal at the two lifecycle verbs, the other-status bucket at the three that never
+// contracted to render it — because the document, not the status code, is what tells the two 503s
+// apart.
+func TestServiceUnavailableWithAProblemDocumentKeepsItsClass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"type":"secret-catalog-unavailable","status":503,"title":"the secret catalog is unavailable","detail":"try again shortly"}`))
+	}))
+	defer srv.Close()
+
+	c := controllerclient.New(srv.URL, testToken)
+	if res := c.Restart(testEnvID); res.Status != controllerclient.LifecycleRefused {
+		t.Errorf("restart = %v, want LifecycleRefused", res.Status)
+	}
+	if res := c.Rename(testEnvID, "n"); res.Status != controllerclient.RenameStatusOther {
+		t.Errorf("rename = %v, want RenameStatusOther", res.Status)
+	}
+	if res := c.Catalog(); res.Status != controllerclient.CatalogOther {
+		t.Errorf("catalog = %v, want CatalogOther", res.Status)
+	}
+	if res := c.SelfRead(testEnvID); res.Status != controllerclient.EnvReadOther {
+		t.Errorf("self-read = %v, want EnvReadOther", res.Status)
 	}
 }
 

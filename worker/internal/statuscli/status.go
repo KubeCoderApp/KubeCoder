@@ -77,6 +77,8 @@ func Run(d Deps) int {
 		printIssues(d.Out, res.Env.Issues)
 	case controllerclient.EnvReadUnauthenticated:
 		fmt.Fprintf(d.Out, "controller:     FAILED (reachable but not authenticated: HTTP %d)\n", res.HTTPStatus)
+	case controllerclient.EnvReadUnavailable:
+		fmt.Fprintf(d.Out, "controller:     FAILED (unreachable: %s)\n", cliproblem.Unavailable)
 	case controllerclient.EnvReadTransport:
 		fmt.Fprintf(d.Out, "controller:     FAILED (unreachable: %v)\n", res.Err)
 	default: // EnvReadOther
