@@ -1155,7 +1155,7 @@ class PodComposer:
         # Reject an unrealizable shared-repo url/slug (unparseable url, unsafe slug, duplicate
         # slug/path) at the same compose seam (D122), so the restart path surfaces it as a 422 and
         # the create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is
-        # read in _volumes/_dev_mounts/the annotation, so those never see an unparseable url.
+        # read in _volumes/_dev_mounts, so neither ever sees an unparseable url.
         validate_shared_repos(manifest, self._config)
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
@@ -1595,10 +1595,11 @@ class PodComposer:
             )
         # Each enabled service with a data path hostPath-mounts its env data dir so the
         # service's data outlives a pod restart/stop-start (R9 layout; D029). That dir sits under
-        # the ``sidecars/`` level (D096) and is named by the service's CATALOG KEY — the same
-        # derivation ``environment_service._service_subfolders`` provisions from, so the two
-        # cannot drift. The in-container mount path (``service.data_path``, set in
-        # _service_sidecar) is unchanged.
+        # the ``sidecars/`` level (D096) and is named by the service's CATALOG KEY — the same name
+        # ``environment_service._service_subfolders`` provisions the dir under. Nothing structural
+        # ties the two together since the shared ``subfolder`` field went (slice 159): each derives
+        # the name itself, and a test on each side pins it. The in-container mount path
+        # (``service.data_path``, set in _service_sidecar) is unchanged.
         for name, _ in _normalized_services(manifest):
             service = self._config.services[name]
             if service.data_path:
