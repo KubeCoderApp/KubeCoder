@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1982,11 +1983,23 @@ def test_a_stopped_recovery_env_is_still_in_recovery(
     ]
     assert _recovery_error(env).detail == (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
-        "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {_REFUSAL}. Fix what the refusal names — in .kubecoder/config.yaml, or in the "
-        "catalog it draws on — then restart the environment (or stop and start it again) to "
-        "return to normal mode."
+        "pod with the repository checkout and none of its services, ports or tools: "
+        f"{_REFUSAL}. Fix that in .kubecoder/config.yaml or in the catalog, then restart the "
+        "environment (or stop and start it again) to leave recovery mode."
     )
+
+
+def test_the_recovery_prose_leaves_the_refusal_room_under_the_bot_clamp() -> None:
+    # The consumer ceiling this prose is written against. The bot renders every issue detail
+    # through a keep-START clamp at 400 rendered chars (`_ISSUE_DETAIL_BUDGET`,
+    # bot/src/kubecoder_bot/render.py), so prose that spends the budget on itself loses its own
+    # tail — the sentence naming the remedy and how to leave recovery mode — cut mid-word. The
+    # fixed text HTML-escapes to 307, leaving 93 for the refusal, which is what the prose that
+    # named only the file left: the short single-fault refusals render whole and the long ones —
+    # the catalog-key miss, a joined multi-fault message — cut exactly where they always did.
+    assert len(html.escape(store_module._recovery_mode_detail(""))) <= 307
+    for refusal in (_REFUSAL, "profile 'ml' is not in the catalog"):
+        assert len(html.escape(store_module._recovery_mode_detail(refusal))) <= 400
 
 
 def test_the_two_broken_manifest_populations_read_differently(

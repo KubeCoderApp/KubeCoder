@@ -281,13 +281,17 @@ def _recovery_mode_detail(refusal: str) -> str:
     The remedy names the file AND the catalog because this prose cannot tell which is at fault:
     ``podcomposer.validate_catalog_names`` joins five checks into one refusal (D208), and the fifth
     — a key a selected service's own catalog entry declares — is the catalog's miss, not the
-    operator's file."""
+    operator's file.
+
+    The fixed text is held to 307 escaped characters, leaving 93 of the bot's keep-start 400-char
+    per-entry clamp (``render._ISSUE_DETAIL_BUDGET``) for the refusal, so a short one renders whole
+    instead of costing the remedy — pinned by
+    ``test_the_recovery_prose_leaves_the_refusal_room_under_the_bot_clamp``."""
     return (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
-        "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {refusal}. Fix what the refusal names — in .kubecoder/config.yaml, or in the "
-        "catalog it draws on — then restart the environment (or stop and start it again) to return "
-        "to normal mode."
+        "pod with the repository checkout and none of its services, ports or tools: "
+        f"{refusal}. Fix that in .kubecoder/config.yaml or in the catalog, then restart the "
+        "environment (or stop and start it again) to leave recovery mode."
     )
 
 
