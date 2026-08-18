@@ -276,12 +276,18 @@ def _recovery_mode_detail(refusal: str) -> str:
     The refusal — the YAML parse error, pydantic's per-field messages, a composition refusal or the
     catalog fault — is what names the offending key, so it belongs on the entry the operator reads
     (VS Code and the bot render the channel) rather than in the controller's log alone. Only a pod
-    recreate applies the fixed file: the running pod is the floor."""
+    recreate applies the fixed file: the running pod is the floor.
+
+    The remedy names the file AND the catalog because this prose cannot tell which is at fault:
+    ``podcomposer.validate_catalog_names`` joins five checks into one refusal (D208), and the fifth
+    — a key a selected service's own catalog entry declares — is the catalog's miss, not the
+    operator's file."""
     return (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
         "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {refusal}. Fix .kubecoder/config.yaml, then restart the environment (or stop and "
-        "start it again) to return to normal mode."
+        f"tools: {refusal}. Fix what the refusal names — in .kubecoder/config.yaml, or in the "
+        "catalog it draws on — then restart the environment (or stop and start it again) to return "
+        "to normal mode."
     )
 
 

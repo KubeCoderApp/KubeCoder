@@ -103,6 +103,14 @@ CONTROL_TOKEN_BYTES = 32
 # own named byte length — the two may diverge later (slice 039, D102).
 SELF_ACTION_TOKEN_BYTES = 32
 
+# The title both ``ManifestInvalid`` catches below carry. It asserts nothing about WHOSE fault the
+# refusal is, because it cannot: ``podcomposer.validate_catalog_names`` joins five checks into one
+# message (D208), and the fifth — a catalog key a selected service's own catalog ENTRY declares — is
+# a miss in the catalog rather than in the operator's file. The ``detail`` is the refusal itself,
+# which names what is wrong. The sibling ``.kubecoder/config.yaml is missing`` title stays as it is:
+# an absent file is a fact about that file.
+_CONFIG_REFUSED_TITLE = "the environment's configuration was refused"
+
 # The two bring-up chown-failure warnings (slice 110 T3). A stored ``warning``, never an error: the
 # pod comes up Ready, so by the D165 demarcation it is a warning — the prose, not the severity,
 # carries the weight, naming the Start/Reset remedy that re-runs the chown (qa_log Q2/Q4). Held as
@@ -338,7 +346,7 @@ class EnvironmentService:
             raise ProblemException(
                 422,
                 ProblemType.validation_error,
-                ".kubecoder/config.yaml is invalid",
+                _CONFIG_REFUSED_TITLE,
                 detail=str(exc),
             ) from exc
         if manifest.cwd is None:
@@ -361,7 +369,7 @@ class EnvironmentService:
             raise ProblemException(
                 422,
                 ProblemType.validation_error,
-                ".kubecoder/config.yaml is invalid",
+                _CONFIG_REFUSED_TITLE,
                 detail=str(exc),
             ) from exc
         except CatalogUnavailable as exc:

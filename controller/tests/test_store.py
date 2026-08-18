@@ -1950,7 +1950,10 @@ def test_a_recovery_env_errors_and_names_the_refusal(
     assert error.severity == IssueSeverity.error
     assert error.time is None  # live re-derived, so no timestamp
     assert _REFUSAL in error.detail  # the message itself, not a fixed prose stand-in
-    assert ".kubecoder/config.yaml" in error.detail  # names the file to fix
+    # The remedy names the file AND the catalog and asserts neither is wrong (slice 158, R7): one
+    # refusal joins five checks, and the fifth is a miss in the catalog rather than in the file.
+    assert ".kubecoder/config.yaml" in error.detail
+    assert "catalog" in error.detail
     # SAMPLE_MANIFEST parses perfectly and declares a ref, services and ports — NONE of which the
     # pod was built from, so the card describes the floor it actually has.
     assert env.services == []
@@ -1980,8 +1983,9 @@ def test_a_stopped_recovery_env_is_still_in_recovery(
     assert _recovery_error(env).detail == (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
         "pod with the repository checkout, and none of the environment's own services, ports or "
-        f"tools: {_REFUSAL}. Fix .kubecoder/config.yaml, then restart the environment (or stop "
-        "and start it again) to return to normal mode."
+        f"tools: {_REFUSAL}. Fix what the refusal names — in .kubecoder/config.yaml, or in the "
+        "catalog it draws on — then restart the environment (or stop and start it again) to "
+        "return to normal mode."
     )
 
 

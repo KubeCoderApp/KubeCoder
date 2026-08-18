@@ -28,6 +28,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.environment_service import (
     _BRING_UP_FAILED_DETAIL,
+    _CONFIG_REFUSED_TITLE,
     _TEARDOWN_FAILED_DETAIL,
     EnvironmentService,
 )
@@ -1453,7 +1454,10 @@ def test_restart_refuses_an_invalid_config_with_the_composition_error(tmp_path: 
 
     assert exc.value.problem.status == 422
     assert exc.value.problem.type == ProblemType.validation_error
-    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    # The title carries no blame (slice 158, R7): the same one wraps a catalog miss the operator's
+    # file cannot cause, so it names neither file nor catalog and leaves the fault to the detail.
+    assert exc.value.problem.title == _CONFIG_REFUSED_TITLE
+    assert "config.yaml" not in exc.value.problem.title
     assert "port" in exc.value.problem.detail
     assert ("pod", env_id) not in h.core.deleted
     assert h.meta.read(env_id).op == EnvOp.create  # untouched — no lifecycle op ran
@@ -1486,7 +1490,7 @@ def test_restart_refuses_a_dangling_catalog_name_before_the_stop(
 
     assert exc.value.problem.status == 422
     assert exc.value.problem.type == ProblemType.validation_error
-    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    assert exc.value.problem.title == _CONFIG_REFUSED_TITLE
     assert needle in exc.value.problem.detail
     # Nothing moved: the pod is the one it was running, the Service still stands, no clone ran, and
     # the refusal filed nothing on the issue list — restart composes a CANDIDATE and applies none of
@@ -1697,7 +1701,7 @@ def test_a_still_broken_file_is_refused_with_the_floor_pod_left_running(tmp_path
         h.service.restart(env_id)
 
     assert exc.value.problem.status == 422
-    assert ".kubecoder/config.yaml" in exc.value.problem.title
+    assert exc.value.problem.title == _CONFIG_REFUSED_TITLE
     assert ("pod", env_id) not in h.core.deleted  # the floor pod is untouched…
     assert env_id in h.core.pods_named
     assert h.meta.read(env_id).mode is EnvMode.recovery  # …and the env is still declared recovery
