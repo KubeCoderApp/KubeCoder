@@ -482,9 +482,11 @@ not a reason to restart the environment: run the next one.
 
 Two things have to be true for the builder to exist: this key, **and** your deployment carrying an
 image builder at all ([`kaniko`](controller-yaml.md#kaniko)). If the deployment has none, the key
-still parses and the command tells you the environment has no image builder. Turning the key on or
-off changes the pod's containers, so it takes effect on the environment's next
-[restart](../behavior/restart.md).
+still parses and the environment starts without a builder, carrying a **warning** that says this
+deployment has no image builder — on its card, in `kc status` and in `kc env describe`. Your file is
+right in that case, and nothing you change in it turns a builder on: take that one to whoever runs
+KubeCoder. Turning the key on or off changes the pod's containers, so it takes effect on the
+environment's next [restart](../behavior/restart.md).
 
 The builder is **not** a toolchain: it is not in the toolchain catalog, `kc catalog` does not list
 it, and `kc cexec` cannot reach it. `kaniko` is a command in the dev container, like `kc`.

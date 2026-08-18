@@ -48,7 +48,8 @@ Three children back a distinct durable tier, and one is not the controller's to 
   with the manifest's `homeOverlays` and every selected toolchain's (D115). The **shared** tier is the
   single `<zfs>/system/home`; the **per-pod** tier — an ImageVolume and an `emptyDir` — has no
   counterpart on the share at all, which is what keeps it out of every env's reach but its own.
-- **`sidecars/<subfolder>`** — one per catalog service, holding that service's persistent data.
+- **`sidecars/<service>`** — one per catalog service, named by the service's catalog key, holding
+  that service's persistent data.
 - **`state/`** — the worker daemon's **private** dir (D099). The controller provisions, chowns and
   lifecycle-manages it but never reads or writes its contents; the worker is the sole reader/writer.
 
@@ -56,7 +57,7 @@ A **restart** preserves `state/` so the worker can restore its sessions (D069). 
 clean re-provision: `StorageManager.reset_env` clears **every** child of the env folder but
 `metadata.json` — `work/`, `state/`, `home/` and `sidecars/` alike — and recreates nothing, so the
 bring-up's `ensure_env` re-provisions exactly what the freshly-read manifest asks for and a
-subfolder the manifest no longer declares does not come back. It names no child of the folder, so a
+directory the manifest no longer declares does not come back. It names no child of the folder, so a
 future tier is discarded without an edit there, and a child that cannot be removed **raises** rather
 than being swallowed: the reset runs inside `_bring_up`'s error-protected region, where the failure
 is recorded as a failed bring-up instead of the env coming back up over content the operator asked
@@ -67,7 +68,7 @@ remnant for the orphan sweep (D131, [recovery.md](../lifecycle/recovery.md)).
 ## `ensure_env` provisions; the chown policy differs by tier
 
 `StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the tree
-idempotently — `work/`, `state/`, one `home/<dir>` per persistent overlay, one `sidecars/<subfolder>`
+idempotently — `work/`, `state/`, one `home/<dir>` per persistent overlay, one `sidecars/<service>`
 per service — and never touches an existing checkout. Ownership is where the tiers part:
 
 - An overlay or sidecar dir is chowned **only when this call created it**. An already-present dir

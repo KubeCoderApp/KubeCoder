@@ -85,9 +85,10 @@ This section governs the *procedure* for an image change the operator has asked 
 toolchain-image contents KubeCoder's to maintain — those are the operator's, per
 [the manual's `toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains).
 
-An environment that sets `imageBuilder: true` in its `.kubecoder/config.yaml` has the `kaniko`
-client and a builder sidecar ([image-builder.md](../platform/image-builder.md)), so an image change
-is verified by **building** it:
+An environment that sets `imageBuilder: true` in its `.kubecoder/config.yaml`, on a deployment that
+carries an image builder, has the `kaniko` client and a builder sidecar
+([image-builder.md](../platform/image-builder.md)), so an image change is verified by **building**
+it:
 
 ```bash
 cd /work/DockerImages

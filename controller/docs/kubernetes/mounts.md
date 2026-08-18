@@ -61,9 +61,10 @@ and unwritable by the env uid.
 
 ## Service data
 
-An enabled catalog service that declares a `dataPath` hostPath-mounts its own subfolder at
-`<env root>/sidecars/<subfolder>` (D096) into its sidecar, at the in-container path the catalog names,
-so the service's data outlives a restart. Only that sidecar mounts it; the catalog shape is
+An enabled catalog service that declares a `dataPath` hostPath-mounts its own directory at
+`<env root>/sidecars/<service>` (D096) into its sidecar, at the in-container path the catalog names,
+so the service's data outlives a restart. The directory is named by the service's catalog key, the
+same name the bring-up provisions it under. Only that sidecar mounts it; the catalog shape is
 [catalogs.md](../config/catalogs.md).
 
 ## Shared-repo overmounts (D122)
@@ -99,12 +100,8 @@ env's own `.kubecoder/config.yaml`. `validate_primary_repo_path` refuses that co
 ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 A shared repo changes the pod's **mount set**, so an add, remove or toggle reaches an environment
-through the pod recreate a [restart](../lifecycle/restart.md) performs. The composer also stamps the
-sorted
-`"<mount path>=<repo-slug>"` pairs on the pod annotation `kubecoder.local/shared-repos` — the pod's
-own record of a mount set no volume-name prefix can state; it is written and read back by nothing.
-The clone, collection and dead-weight model behind the pool is
-[shared-repos.md](../state/shared-repos.md).
+through the pod recreate a [restart](../lifecycle/restart.md) performs. The clone, collection and
+dead-weight model behind the pool is [shared-repos.md](../state/shared-repos.md).
 
 ## No container holds a Kubernetes credential (D136)
 

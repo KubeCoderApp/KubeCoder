@@ -20,7 +20,7 @@ env-id. Under the project slug:
 - `envs/<hex>/metadata.json` — the env record.
 - `envs/<hex>/work/` — the checkout, mounted at `/work`.
 - `envs/<hex>/home/<dir>` — one directory per per-env persistent home overlay (D096).
-- `envs/<hex>/sidecars/<subfolder>` — each catalog service's persistent data.
+- `envs/<hex>/sidecars/<service>` — each catalog service's persistent data, under its catalog key.
 - `envs/<hex>/state/` — the worker's private per-env state (D099), mounted into the dev container at
   `/var/lib/kubecoder-worker`; the controller provisions and chowns it but never reads it.
 - `repos/<repo-slug>/` — a **sibling of `envs/`**, holding the env-*shared* clones (D122).
@@ -29,7 +29,7 @@ System state lives beside the project directories: the single shared home `/zfs/
 (mounted `/home/ubuntu` on every env pod, D061) and the repo MRU `/zfs/system/recents.json`. Full
 semantics: [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
 
-This is how you confirm an overlay was created or deduped, a sidecar subfolder was made, or a
+This is how you confirm an overlay was created or deduped, a sidecar data directory was made, or a
 lifecycle op wrote what it should have. Two facts make it the check for lifecycle work: **`reset`
 clears every child of `envs/<hex>/` but `metadata.json`** — so the overlays and sidecar folders you
 see afterwards are the ones the re-read manifest asked for, freshly empty — and **`delete` removes

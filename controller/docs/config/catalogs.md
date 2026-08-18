@@ -17,9 +17,10 @@ top-level manifest key rather than by a `tools:` selector
 - **`container`** — a raw `dict[str, Any]` k8s sidecar spec carrying the image, `resources`, `env`
   and command. One authoring format for everything in the pod, no invented Pydantic mirror of a k8s
   container; the composer copies it and adds only the mounts and env it owns.
-- **`subfolder`** and **`dataPath`** — the env's `sidecars/<subfolder>` directory is
+- **`dataPath`** — the env's `sidecars/<catalog key>` directory is
   hostPath-mounted into the sidecar at `dataPath`, so the service's data survives a pod restart or
-  a stop/start (D065). `dataPath` is optional, and omitting it is the deliberate way to declare an
+  a stop/start (D065). The directory is named by the entry's own catalog key; no field names it.
+  `dataPath` is optional, and omitting it is the deliberate way to declare an
   **ephemeral** service: its writes land in the container layer and are lost on restart. Layout:
   [storage-and-metadata.md](../state/storage-and-metadata.md); the mounts:
   [mounts.md](../kubernetes/mounts.md).
@@ -72,8 +73,8 @@ and a repo selects one from its manifest `tools` list with a `{use: <name>}` sel
 selector pattern as a service. The point of the catalog is curation: one entry, many repos, against
 an inline `ManifestTool`, which is a repo-private one-off.
 
-`ToolchainConfig` parallels `ServiceConfig` minus the service-data fields — a toolchain owns no
-`sidecars/<subfolder>`, so it has neither `subfolder` nor `dataPath`. In their place it may carry
+`ToolchainConfig` parallels `ServiceConfig` minus the service-data field — a toolchain owns no
+`sidecars/` directory, so it has no `dataPath`. In its place it may carry
 **`homeOverlays`**: env-wide persistent overlays that join the per-env persistent home tier, mounted
 per [home-and-overlays.md](../kubernetes/home-and-overlays.md). `ports` reuse `ServicePort`,
 resolved the same way, for the rare toolchain that listens.

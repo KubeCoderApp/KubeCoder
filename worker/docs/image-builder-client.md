@@ -52,8 +52,14 @@ deliberately not papered over with buffering.
 Three start failures have designed messages, because each is a thing an agent has to act on without
 reading any code:
 
-- **No socket variable in the environment** ⇒ this environment has no image builder, naming the
-  manifest key that would give it one. Presence is never inferred from a stat.
+- **No socket variable in the environment** ⇒ this environment's pod was composed with no image
+  builder. Presence is never inferred from a stat. The message states **no cause**: the variable is
+  projected at compose time, so its absence says nothing about whether the manifest asked — a pod
+  composed before the key was turned on lacks it too. What it names instead is the one action
+  correct under every cause — check `.kubecoder/config.yaml` for `imageBuilder: true`, then
+  `kc env restart` — and, for the case a restart cannot fix, `kc status`, which prints the
+  controller's warning that this deployment has no image builder
+  ([issues-channel.md](../../controller/docs/state/issues-channel.md)).
 - **`ECONNREFUSED` or a missing socket file** ⇒ the builder is starting or restarting; retry. The
   socket file lives in an `emptyDir` that outlives the container, so a restart leaves it behind.
 - **The queue deadline expiring** ⇒ another build is in progress, and the wait extends with

@@ -92,14 +92,10 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
   ([mounts.md](mounts.md)).
 - **`restartPolicy: Always`.**
 
-## The pod's three controller-internal annotations
+## The pod's one controller-internal annotation
 
-None is a wire contract, and all three go into **one** merged `annotations` dict assigned exactly
-once: a second whole-dict assignment would clobber a key. Two are conditional and belong to their own
-subjects — `kubecoder.local/tool-sidecars` ([sidecars.md](sidecars.md)) and
-`kubecoder.local/shared-repos` ([mounts.md](mounts.md)).
-
-The third, `kubecoder.local/deployment-id` (D156), is **unconditional** — every env pod, always. The
+`kubecoder.local/deployment-id` (D156) is the only annotation the composer writes, and it is not a
+wire contract. It is **unconditional** — every env pod, always. The
 composer takes the id at construction as a *required* parameter, so no composition root can ship an
 unstamped pod by omission, and it writes the value verbatim onto the Pod alone rather than through
 the shared per-env `_meta`, because the pod is the only object anything reads it back off. What the

@@ -40,7 +40,7 @@ one is debugged. The only pod-wide property it shares is `shareProcessNamespace`
 A manifest `tools` entry is either an inline `ManifestTool` or a `{use: <name>}` **toolchain
 selector**, and both compose to a native sidecar named by the tool's **effective** name — an inline
 tool's `name`, a selector's `use`. Every walk over tools uses that effective name: the reserved-name
-check, the annotation, the Service ports, the activation map, the instruction sections.
+check, the Service ports, the activation map, the instruction sections.
 
 - An **inline tool** is built from the typed contract model: image, resources, and `workingDir` only
   when present. Its required `resources.limits.memory` is enforced at the contract layer, so it
@@ -67,11 +67,6 @@ A selector naming a toolchain **absent from the catalog refuses the composition*
 composed around, ahead of both refusals above and of the overlay and port checks the entry would
 otherwise reach ([manifest-guards.md](../lifecycle/manifest-guards.md)). So every walk over `tools`
 below reads the manifest's own entries and each one resolves.
-
-The `kubecoder.local/tool-sidecars` annotation is the pod's own record of which of its non-fixed init
-containers are tools rather than catalog services, built from the effective names (a selector's
-`use`); a manifest declaring no `tools` omits the key entirely rather than announcing nothing. The
-composer writes it and nothing in the controller reads it back.
 
 ## Tool-container parity (D117)
 

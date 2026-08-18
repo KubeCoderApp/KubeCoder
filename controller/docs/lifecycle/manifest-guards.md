@@ -164,20 +164,22 @@ than reaching a pod that wedges `Pending` on `CreateContainerConfigError`
 
 **`compose()` alone would be too late for the create path**, which is why the validator has a second
 call site rather than one. `_bring_up` reaches `compose()` only after `storage.ensure_env` has
-mkdir'd a `sidecars/<subfolder>` per selected service and the extra repos have been cloned, so a
+mkdir'd a `sidecars/<service>` dir per selected service and the extra repos have been cloned, so a
 refusal landing only there would provision storage for an env that then goes to the floor. It is
 therefore also the **first** of the four pre-provision validators — ahead of `validate_home_overlays`,
 so a manifest carrying both faults refuses on the catalog name — and being pure, the create path's
 second call costs nothing.
 
-That placement is what lets `environment_service._service_subfolders` index `config.services`
-directly instead of walking tolerantly: a manifest naming a service the catalog lacks never reaches
-it, because a refused attempt composes the floor, which declares no services — so a refused cold
-attempt mkdirs no service subfolder at all, not even for a resolvable sibling. What is still only
-pinned by test is that walk's own re-implementation of the `ServiceSelector` unwrap. Diverge, and the
-env gets either an orphan `sidecars/<subfolder>` for a sidecar that was never composed, or a composed
-sidecar whose data directory the kubelet then creates root-owned, since the hostPath mount is
-`DirectoryOrCreate` and no later bring-up repairs it.
+That placement is also what keeps a refused cold attempt from mkdir'ing any service directory at
+all, not even for a resolvable sibling: the refusal composes the floor, which declares no services,
+and the provisioning walk reads that manifest. The walk itself,
+`environment_service._service_subfolders`, dereferences the catalog nowhere — it unwraps the
+manifest's own `ServiceSelector` entries and hands `ensure_env` the effective service names, which
+are the directory names the composer hostPath-mounts. Nothing structural ties the two derivations
+together; a test on each side pins them. Diverge, and the env gets either an orphan
+`sidecars/<service>` dir for a sidecar that was never composed, or a composed sidecar whose data
+directory the kubelet then creates root-owned, since the hostPath mount is `DirectoryOrCreate` and
+no later bring-up repairs it.
 
 ## The controller's own catalog keys are a deployment invariant
 

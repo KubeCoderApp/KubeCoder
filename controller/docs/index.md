@@ -172,7 +172,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
   the profile's raw spec (D030), every container running as the configured home uid (D056) and the
   three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,
-  `enableServiceLinks: false` D105, D136), the three internal annotations, and the memory-request
+  `enableServiceLinks: false` D105, D136), the deployment-stamp annotation, and the memory-request
   zeroing that makes the count cap the only scheduling gate (D124).
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, the per-in-use instruction

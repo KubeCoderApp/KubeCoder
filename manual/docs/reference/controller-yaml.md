@@ -208,7 +208,6 @@ services:
         - { name: POSTGRES_PASSWORD, value: postgres }
       resources:
         limits: { memory: 512Mi }     # REQUIRED
-    subfolder: postgres               # REQUIRED — the environment's data folder for it
     dataPath: /var/lib/postgresql/data   # omit and the sidecar is ephemeral
     ports:
       - { port: 5432, type: tcp }
@@ -456,8 +455,7 @@ none to select.
 | Key | Meaning |
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
-| `subfolder` | the name of this service's data folder inside an environment's own storage. **Required** |
-| `dataPath` | the in-container path that folder is mounted at. Absent = the sidecar is **ephemeral** |
+| `dataPath` | the in-container path this service's data folder is mounted at. Absent = the sidecar is **ephemeral** |
 | `ports` | a list of `{port, type}` records. Default: empty |
 | `secrets` | `ENV_VAR: <catalog key>` pairs handed to this sidecar as environment variables. Default: empty |
 | `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
@@ -501,10 +499,10 @@ Four things to know before writing one:
 [`kc env describe`](cli/kc-env-describe.md). An entry with no `description` shows up blank in the
 catalog listing, which is the one thing making a curated catalog hard to shop from.
 
-**`subfolder` and `dataPath` work as a pair.** `subfolder` is always required and the folder is
-always created in the environment's storage, but it is only mounted into the sidecar when `dataPath`
-says where. A service with no `dataPath` writes into its container layer, so its data is lost on
-every pod restart.
+**`dataPath` is what makes a service's data survive.** Every service in a repository's list gets a
+data folder in that environment's storage, named after the service's own catalog name, but the
+folder is only mounted into the sidecar when `dataPath` says where. A service with no `dataPath`
+writes into its container layer, so its data is lost on every pod restart.
 
 **`ports` supplies types, not permissions.** A repository decides which of a service's ports are
 published outside the pod, with `expose:` in its own `services:` entry. This list only tells the
@@ -701,7 +699,10 @@ by name and passes `resources` through verbatim.
 
 **Optional.** The deployment half of the container-image builder. Present, a repository may ask for a
 builder with [`imageBuilder: true`](config-yaml.md#imagebuilder); absent, no environment gets one
-whatever its manifest says, and the `kaniko` command in those environments says so.
+whatever its manifest says. An environment that asked for one anyway still starts, and it says what
+happened on both surfaces: a **warning** on its list of [errors and
+warnings](../behavior/lifecycle.md#errors-and-warnings) naming this deployment as the half that has
+no builder, and the `kaniko` command in that environment refusing to build.
 
 Unlike [`samba`](#samba), the block's presence is **not** the whole switch — it says the deployment
 *can* build, and the repository's key says that environment *does*. An environment that never builds

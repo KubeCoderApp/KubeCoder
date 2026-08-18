@@ -71,6 +71,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | [dead-weight repo copies](shared-repos.md) | `warning` | any status |
 | an env in [recovery mode](../lifecycle/recovery-mode.md), carrying the refusal that put it there as its `detail` | `error` | any status |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
+| a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
@@ -105,6 +106,17 @@ The output stays where it already is: the bot card's setup section and the pod l
 varies with the failed set is what keeps it safe under the D166 detail comparison
 ([../surfaces/events.md](../surfaces/events.md)) — it moves only when a step's outcome does, so it
 adds no re-render of its own.
+
+**The image-builder-gap entry takes no status gate either**, and for the plainest reason yet:
+neither half it reads is pod state. The manifest is a file in the env's checkout, which a stop leaves
+standing, and this deployment's own configuration is not the env's at all — so a stopped env still
+asks for a builder this deployment cannot give it, and the entry's prose asserts nothing about a
+pod. That prose names the **deployment** as the half that is missing and sends nobody to the env's
+`.kubecoder/config.yaml`, which is right as written; the same fault reaches an agent inside the pod
+as the `kaniko` client's refusal, which names no cause and points at `kc status`
+([image-builder-client.md](../../../worker/docs/image-builder-client.md)). It cannot coincide with
+the broken-manifest warning above: reading the key off requires a parsed manifest, and an invalid
+one projects as no manifest at all — as does a recovery env's, whose file is not read.
 
 **A transient fact does not file here.** An entry on this channel stands until something clears it —
 a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that

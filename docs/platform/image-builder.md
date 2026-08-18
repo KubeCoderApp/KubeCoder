@@ -12,7 +12,10 @@ The switch has a deployment half and an environment half, and either alone compo
 
 - **`controllerConfig.kaniko`** — the chart block carrying the builder's `image`, its `resources`
   and the executor flag list. Present ⇒ this deployment *can* build; absent ⇒ no environment gets a
-  builder whatever its manifest says.
+  builder whatever its manifest says, and an environment that asked for one carries a `warning` on
+  its issues channel naming the deployment as the half that cannot provide it
+  ([issues-channel.md](../../controller/docs/state/issues-channel.md)) — the repo's file is right,
+  so the entry does not send anyone to it.
 - **`.kubecoder/config.yaml`'s `imageBuilder: true`** — the repo's opt-in. Present ⇒ this
   environment *does* build.
 

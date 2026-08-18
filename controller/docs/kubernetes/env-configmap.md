@@ -75,7 +75,7 @@ rather than a `WorkerEnvConfig` field (D117) — deliberately, so it stays off t
 closure and the CI contracts drift gate.
 
 It is keyed by the exact Kubernetes container name `cexec` targets: an inline tool by its `.name`, a
-toolchain by its selector's `.use` — the same effective-name convention the tool-sidecars annotation
+toolchain by its selector's `.use` — the same effective-name convention every walk over `tools`
 uses ([sidecars.md](sidecars.md)). Each value is an **object**, written for **every** inline tool and
 selected toolchain rather than only for wrapper-declaring ones:
 
