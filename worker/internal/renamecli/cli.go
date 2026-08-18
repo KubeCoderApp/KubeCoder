@@ -77,7 +77,7 @@ func Rename(d Deps, name string) int {
 		}
 		return 0
 	case controllerclient.RenameStatusRefused:
-		cliproblem.Report(d.Err, "rename refused", res.Problem, res.HTTPStatus)
+		cliproblem.Report(d.Err, "rename refused", res.Problem, res.HTTPStatus, res.Err)
 		return 3
 	case controllerclient.RenameStatusForbidden:
 		fmt.Fprintln(d.Err, "rename forbidden: this env's self-action token is not authorized for the request")
@@ -89,7 +89,7 @@ func Rename(d Deps, name string) int {
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5
 	default: // RenameStatusOther
-		cliproblem.Report(d.Err, "rename failed", res.Problem, res.HTTPStatus)
+		cliproblem.Report(d.Err, "rename failed", res.Problem, res.HTTPStatus, res.Err)
 		return 1
 	}
 }

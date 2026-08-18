@@ -312,7 +312,8 @@ func TestRenameTransportExitsFive(t *testing.T) {
 }
 
 // TS-06-09: StatusOther → exit 1 and no poll, with the controller's own words on stderr when it sent
-// a problem document and the bare status when it did not.
+// a problem document, the bare status when it did not, and the decode error when its 200 body could
+// not be read.
 func TestRenameOtherStatusExitsOne(t *testing.T) {
 	cases := []struct {
 		name string
@@ -327,6 +328,10 @@ func TestRenameOtherStatusExitsOne(t *testing.T) {
 		{"no problem document", controllerclient.RenameResponse{
 			Status: controllerclient.RenameStatusOther, HTTPStatus: 500,
 		}, "rename failed: the controller answered 500\n"},
+		{"malformed 200", controllerclient.RenameResponse{
+			Status: controllerclient.RenameStatusOther, HTTPStatus: 200,
+			Err: errors.New("decode rename result: unexpected EOF"),
+		}, "rename failed: the controller's answer could not be read: decode rename result: unexpected EOF\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

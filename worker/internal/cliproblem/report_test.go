@@ -2,6 +2,8 @@ package cliproblem_test
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
@@ -16,7 +18,7 @@ func TestReportRendersTitleAndDetail(t *testing.T) {
 
 	cliproblem.Report(&buf, "restart refused", controllerclient.Problem{
 		Document: true, Type: "validation-error", Title: ".kubecoder/config.yaml is invalid", Detail: detail,
-	}, 422)
+	}, 422, nil)
 
 	want := "restart refused: .kubecoder/config.yaml is invalid\n" + detail + "\n"
 	if buf.String() != want {
@@ -30,7 +32,7 @@ func TestReportWithoutDetailPrintsTheTitleAlone(t *testing.T) {
 
 	cliproblem.Report(&buf, "rename refused", controllerclient.Problem{
 		Document: true, Type: "name-conflict", Title: "that display name is already taken",
-	}, 409)
+	}, 409, nil)
 
 	if got := buf.String(); got != "rename refused: that display name is already taken\n" {
 		t.Errorf("rendered %q, want the title line alone", got)
@@ -44,20 +46,56 @@ func TestReportWithoutDetailPrintsTheTitleAlone(t *testing.T) {
 func TestReportWithoutAProblemDocumentFallsBackToTheStatus(t *testing.T) {
 	var buf bytes.Buffer
 
-	cliproblem.Report(&buf, "kc catalog", controllerclient.Problem{}, 500)
+	cliproblem.Report(&buf, "kc catalog", controllerclient.Problem{}, 500, nil)
 
 	if got := buf.String(); got != "kc catalog: the controller answered 500\n" {
 		t.Errorf("rendered %q, want the status fall-back", got)
 	}
 }
 
-// Line is the same two-arm choice for a caller that places the summary itself (`kc status`'s table).
-func TestLineIsTheTitleOrTheStatus(t *testing.T) {
-	if got := cliproblem.Line("the environment was deleted", 404); got != "the environment was deleted" {
+// Line is the same choice for a caller that places the summary itself (`kc status`'s table), and it
+// takes the arms in the order that explains the failure: the controller's title first, then the
+// decode error, then the status.
+func TestLineTakesTheTitleThenTheErrorThenTheStatus(t *testing.T) {
+	decodeErr := errors.New("decode environment: unexpected EOF")
+
+	if got := cliproblem.Line("the environment was deleted", 404, nil); got != "the environment was deleted" {
 		t.Errorf("Line with a title = %q, want the title verbatim", got)
 	}
-	if got := cliproblem.Line("", 500); got != "the controller answered 500" {
+	if got := cliproblem.Line("the environment was deleted", 404, decodeErr); got != "the environment was deleted" {
+		t.Errorf("Line = %q, want the controller's own title to outrank the error", got)
+	}
+	if got := cliproblem.Line("", 200, decodeErr); got != "the controller's answer could not be read: decode environment: unexpected EOF" {
+		t.Errorf("Line with a decode error = %q, want the error that actually occurred", got)
+	}
+	if got := cliproblem.Line("", 500, nil); got != "the controller answered 500" {
 		t.Errorf("Line without a title = %q, want the status fall-back", got)
+	}
+}
+
+// The status fall-back is gated on a non-2xx AT THE SEAM, so no caller — not even one that passes a
+// success status with nothing else — can offer "the controller answered 200" as why a command
+// failed.
+func TestLineNeverOffersASuccessStatus(t *testing.T) {
+	for _, status := range []int{200, 204} {
+		if got := cliproblem.Line("", status, nil); strings.Contains(got, "answered") {
+			t.Errorf("Line with status %d = %q, want no success status offered as an explanation", status, got)
+		}
+	}
+}
+
+// A body `kc` could not decode is explained by the decode error sitting in the response, never by
+// the 200 the body arrived with — a success code says nothing about why the command failed.
+func TestReportExplainsAFailedDecodeWithTheDecodeError(t *testing.T) {
+	var buf bytes.Buffer
+
+	cliproblem.Report(&buf, "kc catalog", controllerclient.Problem{}, 200,
+		errors.New("decode catalog: invalid character 'n' looking for beginning of value"))
+
+	want := "kc catalog: the controller's answer could not be read: " +
+		"decode catalog: invalid character 'n' looking for beginning of value\n"
+	if buf.String() != want {
+		t.Errorf("rendered:\n%s\nwant:\n%s", buf.String(), want)
 	}
 }
 
@@ -75,7 +113,7 @@ func TestReportRendersTheAtCapCounts(t *testing.T) {
 		Node:                "srvk8s4",
 		RunningEnvironments: &running,
 		MaxEnvironments:     &cap_,
-	}, 409)
+	}, 409, nil)
 
 	want := "restart refused: node srvk8s4 is at its environment limit\nNode srvk8s4 is at capacity (5/5).\n"
 	if buf.String() != want {
@@ -94,7 +132,7 @@ func TestReportOmitsTheCapacityLineWithoutTheCounts(t *testing.T) {
 		Title:    "node srvk8s4 has no environment limit configured",
 		Detail:   "Add controllerConfig.nodes.srvk8s4.maxEnvironments to the chart values and redeploy.",
 		Node:     "srvk8s4",
-	}, 409)
+	}, 409, nil)
 
 	want := "restart refused: node srvk8s4 has no environment limit configured\n" +
 		"Add controllerConfig.nodes.srvk8s4.maxEnvironments to the chart values and redeploy.\n"

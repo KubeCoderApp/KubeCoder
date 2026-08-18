@@ -233,7 +233,8 @@ func TestControllerUnavailableReadsAsUnreachable(t *testing.T) {
 
 // Any other non-2xx (404/500) puts the controller's own title on the controller row and its detail
 // indented beneath it — the same shape the issues block uses — instead of a status code (#478). An
-// answer that carried no problem document falls back to that code, which is then all there is.
+// answer that carried no problem document falls back to that code, which is then all there is; a
+// 200 whose body would not decode falls back to the decode error instead, never to the 200.
 func TestControllerOtherStatusQuotesTheController(t *testing.T) {
 	cases := []struct {
 		name string
@@ -253,6 +254,10 @@ func TestControllerOtherStatusQuotesTheController(t *testing.T) {
 		{"no problem document", controllerclient.EnvResponse{
 			Status: controllerclient.EnvReadOther, HTTPStatus: 500,
 		}, "controller:     FAILED (the controller answered 500)\n"},
+		{"malformed 200", controllerclient.EnvResponse{
+			Status: controllerclient.EnvReadOther, HTTPStatus: 200,
+			Err: errors.New("decode environment: unexpected EOF"),
+		}, "controller:     FAILED (the controller's answer could not be read: decode environment: unexpected EOF)\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -70,7 +70,7 @@ func Run(d Deps, jsonOutput bool) int {
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 1
 	default: // CatalogOther
-		cliproblem.Report(d.Err, "kc catalog", res.Problem, res.HTTPStatus)
+		cliproblem.Report(d.Err, "kc catalog", res.Problem, res.HTTPStatus, res.Err)
 		return 1
 	}
 }

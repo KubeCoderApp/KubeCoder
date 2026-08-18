@@ -73,7 +73,7 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 		fmt.Fprintln(d.Out, accepted)
 		return 0
 	case controllerclient.LifecycleRefused:
-		cliproblem.Report(d.Err, verb+" refused", res.Problem, res.HTTPStatus)
+		cliproblem.Report(d.Err, verb+" refused", res.Problem, res.HTTPStatus, res.Err)
 		return 3
 	case controllerclient.LifecycleForbidden:
 		fmt.Fprintf(d.Err, "%s forbidden: this env's self-action token is not authorized for the request\n", verb)
@@ -85,7 +85,7 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
 		return 5
 	default: // LifecycleOther
-		cliproblem.Report(d.Err, verb+" failed", res.Problem, res.HTTPStatus)
+		cliproblem.Report(d.Err, verb+" failed", res.Problem, res.HTTPStatus, res.Err)
 		return 1
 	}
 }

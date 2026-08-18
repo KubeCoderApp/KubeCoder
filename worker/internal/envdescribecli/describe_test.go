@@ -359,6 +359,8 @@ func TestControllerFailureModes(t *testing.T) {
 		}, "kc env describe: this environment no longer exists\nit was deleted; nothing here will come back\n"},
 		{"other without a problem document", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 500},
 			"kc env describe: the controller answered 500\n"},
+		{"malformed 200", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 200, Err: errors.New("decode environment: unexpected EOF")},
+			"kc env describe: the controller's answer could not be read: decode environment: unexpected EOF\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

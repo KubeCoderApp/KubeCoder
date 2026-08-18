@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -214,8 +216,9 @@ func TestCatalogUnavailableReadsAsUnreachable(t *testing.T) {
 	}
 }
 
-// A non-2xx (CatalogOther) returns 1, printing the controller's own words when it sent a problem
-// document (#478) and the bare status when it did not.
+// A non-2xx or a malformed 200 (both CatalogOther) returns 1, printing the controller's own words
+// when it sent a problem document (#478), the bare status when it did not, and the decode error
+// when its body could not be read.
 func TestCatalogOtherStatus(t *testing.T) {
 	cases := []struct {
 		name string
@@ -235,6 +238,12 @@ func TestCatalogOtherStatus(t *testing.T) {
 		{"no problem document", controllerclient.CatalogResponse{
 			Status: controllerclient.CatalogOther, HTTPStatus: 500,
 		}, "kc catalog: the controller answered 500\n"},
+		// A malformed 200 is explained by the decode error that actually occurred; the 200 it
+		// arrived with is a success code and explains nothing.
+		{"malformed 200", controllerclient.CatalogResponse{
+			Status: controllerclient.CatalogOther, HTTPStatus: 200,
+			Err: errors.New("decode catalog: invalid character 'n' looking for beginning of value"),
+		}, "kc catalog: the controller's answer could not be read: decode catalog: invalid character 'n' looking for beginning of value\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +257,31 @@ func TestCatalogOtherStatus(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", errb.String(), tc.want)
 			}
 		})
+	}
+}
+
+// The whole path from the wire to the operator's screen: a controller answering 200 with a body the
+// client cannot decode ends with the decode error on stderr and the 200 nowhere in it. The client's
+// own coverage stops at "Err is non-nil"; this is the half that says what the operator reads.
+func TestMalformed200IsExplainedByTheDecodeErrorNotTheStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`not json`))
+	}))
+	defer srv.Close()
+
+	d, out, errb := newDeps(controllerclient.New(srv.URL, ""))
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if got := errb.String(); !strings.HasPrefix(got, "kc catalog: the controller's answer could not be read: decode catalog: ") {
+		t.Errorf("stderr = %q, want the decode error as the explanation", got)
+	}
+	if strings.Contains(errb.String(), "200") {
+		t.Errorf("stderr = %q, want the success status offered as no part of the failure", errb.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("Out should be empty on a failure; got: %s", out.String())
 	}
 }
 

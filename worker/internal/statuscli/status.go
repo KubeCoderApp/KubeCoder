@@ -82,7 +82,7 @@ func Run(d Deps) int {
 	case controllerclient.EnvReadTransport:
 		fmt.Fprintf(d.Out, "controller:     FAILED (unreachable: %v)\n", res.Err)
 	default: // EnvReadOther
-		fmt.Fprintf(d.Out, "controller:     FAILED (%s)\n", cliproblem.Line(res.Problem.Title, res.HTTPStatus))
+		fmt.Fprintf(d.Out, "controller:     FAILED (%s)\n", cliproblem.Line(res.Problem.Title, res.HTTPStatus, res.Err))
 		printDetail(d.Out, res.Problem.Detail)
 	}
 
