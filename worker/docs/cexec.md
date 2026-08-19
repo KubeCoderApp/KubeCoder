@@ -15,20 +15,54 @@ activation wrapper and preflight ([cexec-tool-activation.md](cexec-tool-activati
 server. It reads one file to find it: the controller-projected activation channel, whose per-container
 entry carries the socket path along with the run properties.
 
-That path **is** reachability, and the two ways it can fail to produce a socket are told apart,
-because they put the blame in different places.
+That path **is** reachability, and the ways it can fail to produce a socket are told apart, because
+they put the blame in different places — and, within the environment's half, because they call for
+different repairs.
 
-An activation channel `cexec` cannot read **at all** — absent, unreadable, or malformed — says
-nothing about the name that was typed, so the environment is at fault and the tool ought to be
-there:
+An activation channel `cexec` cannot read says nothing about the name that was typed, so the
+environment is at fault and the tool ought to be there. **Which** fault it is, is the part the
+operator can act on, so that case is three messages, split on whether the file read at all and — for
+one that did not — on whether this env's config still loads.
+
+**Read but unparseable** — malformed, a 0-byte file, or an old array-form value: the environment
+wrote a tool list `cexec` cannot read. `env.json` is untouched by that fault, so the restart hint
+stands.
+
+```
+cexec: this environment wrote a list of its tools that cannot be read, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
+```
+
+**Unreadable while `env.json` still loads** — a partial projection. `kc env restart` resolves its env
+id through that same loader, so the hint is live here too.
 
 ```
 cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
 ```
 
-A channel that reads but does not carry the name is the other case: this environment does not have
-that tool. It names the tools it **does** have, off the same map and the same read, and carries the
-restart hint unconditionally, which is what answers the caller who added a tool to
+**Neither loading** — `kc env restart` would answer `cannot load env config`, so the message offers
+no command and names no replacement surface. It asserts no physical cause either: the loader rejects
+unknown fields, so a present, healthy `env.json` carrying a key this worker binary does not know
+fails it too. What is left is what the operator can and cannot do from inside the environment, which
+stays true under that skew.
+
+```
+cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — and this environment cannot be restarted from inside itself, so the fault has to be repaired from outside it
+```
+
+The probe is `env.json` **loading**, through the worker's own config loader — a false is exactly the
+state in which `kc env restart` answers `cannot load env config` — and it is an injected seam like
+every other external effect here. It separates those two arms and nothing else: a file that read is
+diagnosed without consulting it.
+
+None of the three names an internal noun: `container`, `socket`, `pod`, `JSON`, `sidecar` and
+`activation` are barred from `cexec`'s user-facing text, because the mechanism is nothing the person
+at the prompt can act on. That is also why the unparseable arm describes the fault in `cexec`'s own
+words instead of carrying the decoder's error, which would smuggle one back in. A test asserts the
+bar on every message.
+
+A channel that reads and parses but does not carry the name is the other case: this environment does
+not have that tool. It names the tools it **does** have, off the same map and the same read, and
+carries the restart hint unconditionally, which is what answers the caller who added a tool to
 `.kubecoder/config.yaml` and has not applied it yet:
 
 ```
@@ -39,15 +73,16 @@ An entry carrying no socket is that case too — a name `cexec` will not run is 
 nowhere. On an empty map (recovery mode) the middle clause reads *it has no tools at all*. Neither
 message explains how to *add* a tool: the likely cause is a typo.
 
-Both are setup errors (255), raised before anything is dialed, so a wrong name fails as a usage
-error rather than as an opaque transport failure. A socket that resolves but will not connect is the
-first case one step later and says so, as a transport failure (125) rather than a setup error
-([cli-exit-codes.md](cli-exit-codes.md)).
+All of them are setup errors (255), raised before anything is dialed, so a wrong name fails as a
+usage error rather than as an opaque transport failure. A socket that resolves but will not connect
+is an environment fault one step later and says so, as a transport failure (125) rather than a setup
+error ([cli-exit-codes.md](cli-exit-codes.md)).
 
-`cexec` reads no `.kubecoder/config.yaml`, makes no controller call and no Kubernetes call, so both
-cases are decided from the activation map alone. A **service** sidecar has no entry in that map, so
-its name lands in the second case like any other name this environment does not have: `cexec` cannot
-tell a service from a typo, and does not try. The pod is never chosen — it is always this pod.
+`cexec` reads no `.kubecoder/config.yaml`, makes no controller call and no Kubernetes call, so every
+one of these is decided from the activation map and this env's own config alone. A **service**
+sidecar has no entry in that map, so its name lands in the not-available case like any other name
+this environment does not have: `cexec` cannot tell a service from a typo, and does not try. The pod
+is never chosen — it is always this pod.
 
 All decision logic — parsing the grammar, building the request, mapping the result — is pure and
 fakeable. The socket round-trip, the pty master copy, local raw mode and the SIGWINCH wiring live
@@ -66,6 +101,12 @@ named `-`.
 **any other dash-leading token is a remote-command word, not an error**, so `cexec c idf.py --clean`
 works. A `--` consumes itself and ends flag parsing, letting a remote command begin with a dash.
 Everything from the first remote-command word on is captured verbatim.
+
+**With no command at all**, the command form defaults the remote argv to the [login
+shell](cexec-tool-activation.md#the-login-shell-is-always-bash), so a bare `cexec <container>` opens
+a shell the way `ssh host` does. The default is applied after validation, so it can never manufacture
+the `-s`-plus-command usage error, and everything downstream sees an ordinary one-word command — the
+activation wrapper composes with it, so a tool declaring one runs the wrapper **around** the shell.
 
 `-s` reads the script body from stdin and is mutually exclusive with a remote command and with `-t`;
 `-T` plus `-s` is legal. PTY is forced on by `-t` and off by `-T` and by `-s`; otherwise it defaults on

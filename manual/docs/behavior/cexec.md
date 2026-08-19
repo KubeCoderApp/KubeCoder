@@ -27,8 +27,8 @@ The names it accepts are the ones the **running** pod carries, not the ones the 
 added to the file is reachable once [`kc env restart`](../reference/cli/kc-env-restart.md) has built
 the pod that has it. [Tab completion](../using/shell-completion.md) offers the names that are there.
 
-Naming anything else fails with **255**, before your command goes anywhere, in one of two ways — and
-which one you get says where the fault is.
+Naming anything else fails with **255**, before your command goes anywhere, and the message you get
+says where the fault is.
 
 **The environment answered, and does not have that name:**
 
@@ -41,16 +41,38 @@ The list is the whole of what this pod carries, so a typo is usually answered in
 not try. In [recovery mode](recovery-mode.md) no tool exists at all, and the middle clause reads *it
 has no tools at all*.
 
-**The environment could not say what it has:**
+**The environment could not say what it has.** Nothing is wrong with the name here — what tells `kc
+cexec` which tools this pod has is broken. Which of three messages comes back says how, and that is
+what decides how it is repaired.
+
+**A tool list that is there but garbled:**
+
+```
+cexec: this environment wrote a list of its tools that cannot be read, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
+```
+
+**No readable tool list at all, with the environment's own configuration still intact:**
 
 ```
 cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`
 ```
 
-Nothing is wrong with the name here. The pod is missing what tells `kc cexec` which tools it has, and
-the restart is what rebuilds it.
+Neither is a fault in your `.kubecoder/config.yaml`, and
+[`kc env restart`](../reference/cli/kc-env-restart.md) clears both: the new pod is written a fresh
+tool list along with everything else it is composed from.
 
-A name that resolves to a container that will not answer is a third case, one step further on: exit
+**Neither the tool list nor the environment's own configuration can be read.** That message offers no
+command, because `kc env restart` reads that configuration to know which environment it is — asked
+from inside this pod it answers `cannot load env config` and stops there:
+
+```
+cexec: this environment cannot report which tools it has, so "esp-idf" cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — and this environment cannot be restarted from inside itself, so the fault has to be repaired from outside it
+```
+
+Restart it from outside instead — **Restart** on the environment's Telegram card, or any other
+[route that rebuilds the pod](restart.md).
+
+A name that resolves to a container that will not answer fails one step further on instead: exit
 **125**, with a line naming the tool and saying the environment is at fault — a restart again. Two
 lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
 could not reach the container either; the second one is the failure.
@@ -74,8 +96,12 @@ A dash-leading word is already part of the remote command, so `kc cexec go idf.p
 nothing special. `--` is for the three words that are `kc cexec`'s own flags: `kc cexec go -- -s` runs
 a command named `-s` in the tool.
 
-**A container with no command runs nothing.** `kc cexec go` exits **0** having done nothing at all; it
-is not a way into a shell. Ask for the shell — `kc cexec -t go bash`.
+**A container with no command opens a shell in it.** `kc cexec go` runs `bash` in the tool the way
+`ssh host` opens a shell: with a terminal it is an interactive shell, and with stdin coming from
+somewhere else it runs what it reads — `echo ls | kc cexec go` lists the directory you are in. Both
+your streams have to be terminals for the interactive form, as [the table
+below](#when-you-get-a-terminal) says: `kc cexec go | less` takes the no-terminal path, where no
+prompt comes back and the shell reads your keyboard line by line.
 
 ### A whole script instead of a command
 

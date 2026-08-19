@@ -413,7 +413,7 @@ container's own entrypoint.
 | `KUBECODER_CONTROL_PORT` | the port KubeCoder's in-pod agent listens on |
 | `KUBECODER_CONTROL_TOKEN`, `KUBECODER_ENV_TOKEN` | the platform's own credentials, delivered as Kubernetes secret references — no value is written into your repository or into the pod's spec. The first is the one that reaches that agent; the second travels the other way, to the controller |
 
-`KUBECODER_TOOL_NAME` is the one to reach for. A shell you open with `kc cexec -t frontend bash`
+`KUBECODER_TOOL_NAME` is the one to reach for. A shell you open with `kc cexec frontend`
 otherwise looks just like a shell in the dev container; putting the name in the prompt, from the tool
 image's own login profile, is what tells the two apart:
 

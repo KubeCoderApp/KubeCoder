@@ -30,13 +30,15 @@ The socket path is **opaque to the client** — the controller picks it and deli
 never guesses one and a change to where sockets live is a controller-side change alone.
 
 The entry is written for exactly the containers the controller gives a daemon, and for no other, so
-its presence **is** reachability. Two setup errors (255) come out of it, both raised before anything
-is dialed, and which one fires turns on whether the channel answered at all ([cexec.md](cexec.md)):
+its presence **is** reachability. Setup errors (255) come out of it, all raised before anything is
+dialed, and where the blame lands turns on whether the channel answered at all ([cexec.md](cexec.md)
+carries the messages):
 
 - **absent, unreadable, or present but malformed** — a 0-byte file or an old array-form value
   included — → the environment cannot say which tools it has, so it is the environment that is
   blamed and not the name. The controller always writes at least `{}`, so this is only ever a
-  controller or mount bug: fail loud;
+  controller or mount bug: fail loud. A file that read but would not parse is diagnosed apart from
+  one that could not be read at all, because the two call for different repairs;
 - **an absent container key**, or an entry carrying **no `execSocket`** → the channel answered and
   this environment does not have that tool.
 
