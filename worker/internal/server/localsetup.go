@@ -26,9 +26,9 @@ type setupPhaseFrame struct {
 // connection, so a client that connects after the transition learns it just the same — nothing
 // sequences VS Code's activation against the setup goroutines, so late is the ordinary case. The
 // transition itself then arrives as a second frame, at most once. The phase the hub reports flips
-// only once a /status response carrying the sequence's final status has been written to the
-// controller, which puts a consumer's read behind a delivery already in flight rather than behind
-// the controller's own caching of it.
+// only once the controller has ACKNOWLEDGED holding the sequence's final status, on surface-③
+// POST /setup/final-ack — which orders a consumer's read behind the controller genuinely holding
+// the data rather than behind a response already written to the wire.
 //
 // It mirrors openEventsHandler (flusher check, text/event-stream headers, Subscribe/defer
 // Unsubscribe, a 20s keepalive ticker, ctx.Done and shutdown-drain arms) and is UNAUTHENTICATED the

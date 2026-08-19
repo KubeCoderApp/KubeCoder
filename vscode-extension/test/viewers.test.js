@@ -282,9 +282,9 @@ test('stop() halts the heartbeat and makes a later report a no-op', async () => 
     assert.strictEqual(collects, atStopCollects);
     assert.strictEqual(reports.length, atStop);
 
-    // A timeout armed now, three heartbeat periods out, is due strictly later than the
-    // interval's next three expiries, and Node fires timers in due order — so a heartbeat
-    // still armed would have collected before this resolves.
+    // Nothing more posts once stop() has landed, however long this waits. It does not pin
+    // clearInterval: report() returns on `stopped` before collect(), so a heartbeat still
+    // armed would leave both counts exactly here too.
     await sleep(intervalMs * 3);
     assert.strictEqual(collects, atStopCollects);
     assert.strictEqual(reports.length, atStop);
