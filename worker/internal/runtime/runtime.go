@@ -279,9 +279,9 @@ type Runtime struct {
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 	// SetupProgress is the in-pod setup-progress level (slice 155) the localhost
-	// GET /local/setup/events stream publishes and the surface-③ GET /status handler flips: a
-	// concrete hub like SetupStatus rather than an injected seam, since it touches nothing outside
-	// its own mutex and every test drives the real one.
+	// GET /local/setup/events stream publishes and the surface-③ POST /setup/final-ack handler
+	// flips: a concrete hub like SetupStatus rather than an injected seam, since it touches nothing
+	// outside its own mutex and every test drives the real one.
 	SetupProgress *setupprogress.Hub
 }
 
@@ -314,8 +314,8 @@ func (r *Runtime) SetupReport() contracts.ReadyzReport {
 
 // SetupSnapshot returns a deep copy of the advisory setup status — nil until the background setup
 // goroutine has published one — together with whether that status is the sequence's FINAL one. Read
-// by the server for GET /status, which serves the copy and, having served it, reports the pair's
-// second half to SetupProgress.
+// by the server for GET /status, which serves both halves: the copy as the response's `setup` block
+// and the flag as its `setupFinal`.
 func (r *Runtime) SetupSnapshot() (*contracts.SetupStatus, bool) {
 	if r.SetupStatus == nil {
 		return nil, false

@@ -30,8 +30,8 @@ func SeedSetupStatus(rt *runtime.Runtime, status *contracts.SetupStatus) {
 }
 
 // SeedFinalSetupStatus publishes status as the advisory sequence's FINAL one (holder.Finish), the
-// way RunAdvisorySetup's last publish does — the state in which serving GET /status flips the in-pod
-// setup-progress level.
+// way RunAdvisorySetup's last publish does — the state in which GET /status reports `setupFinal`
+// true, which is what the controller acknowledges.
 func SeedFinalSetupStatus(rt *runtime.Runtime, status *contracts.SetupStatus) {
 	rt.SetupStatus.Finish(status)
 }

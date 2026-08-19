@@ -34,27 +34,35 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, status, report)
 	})
 
-	// This route is the controller's alone — the per-env bearer token is the controller's, and an
-	// in-pod client reaches its own env through surface ① (D101/D182). Answering it is therefore the
-	// point at which the advisory setup status is handed to the controller, so a response carrying
-	// the sequence's FINAL status is what flips the in-pod setup-progress level (slice 155): that
-	// level's subscriber takes one controller read and no retry, so it must not be told before the
-	// controller was told. An unfinished write is not a status the controller could read, so it flips
-	// nothing. What this orders the subscriber behind is the WRITTEN response, not the controller's
-	// own caching of it — that leg is one delivery already in flight, and a pull that fails there
-	// still evicts (`notifications.py`), which is the residual the flip does not cover.
+	// SetupFinal carries the second half of the snapshot the handler already reads under one lock:
+	// the worker's claim that the `setup` block in THIS response is the advisory sequence's last one.
+	// The controller cannot derive it from setup.overall, which reads `succeeded` in every gap
+	// between one step's outcome and the next step being appended. Serving the status flips nothing
+	// in the pod — POST /setup/final-ack is what moves the setup-progress level.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
-		err := writeJSON(w, http.StatusOK, contracts.WorkerStatus{
+		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
 			EnvId:      rt.Config.Env.EnvId,
 			Phase:      rt.SetupReport().Phase,
 			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Setup:      setup,
+			SetupFinal: final,
 		})
-		if err == nil && final {
-			rt.SetupProgress.FinalStatusServed()
-		}
+	}))
+
+	// The controller's acknowledgement that it is HOLDING a setup status the worker marked final —
+	// cached, not merely written to a socket — and the only caller of FinalStatusServed, so the
+	// in-pod setup-progress level flips here and nowhere else. That level's subscriber takes one
+	// controller read and never retries, so it must not be told before the controller can answer that
+	// read. The route is the controller's alone: the per-env bearer token, never the localhost mux,
+	// which is what keeps an in-pod client from flipping the level for itself (an in-pod client
+	// reaches its own env through surface ①, D101/D182). Acking again on every later pull of a final
+	// status is deliberate — the flip is idempotent, and the repetition is what recovers an ack lost
+	// to a failed call.
+	mux.HandleFunc("POST /setup/final-ack", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		rt.SetupProgress.FinalStatusServed()
+		w.WriteHeader(http.StatusNoContent)
 	}))
 
 	mux.HandleFunc("GET /capabilities/code-tunnel", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
@@ -225,12 +233,10 @@ func requireTunnelEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
 	return false
 }
 
-// writeJSON writes body as the JSON response. It returns the encode error for the one caller that
-// acts on it — GET /status, where a body that never reached the controller must not flip the
-// setup-progress level; every other route has nothing to do about a write that failed mid-body and
-// ignores it.
-func writeJSON(w http.ResponseWriter, status int, body any) error {
+// writeJSON writes body as the JSON response. A write that fails mid-body leaves no route with
+// anything to do about it — the status line is already out — so the encode error is dropped.
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	return json.NewEncoder(w).Encode(body)
+	_ = json.NewEncoder(w).Encode(body)
 }

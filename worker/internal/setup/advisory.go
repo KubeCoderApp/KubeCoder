@@ -28,8 +28,8 @@ const aptBin = "/usr/bin/apt-get"
 // exit is advisory and never gates /readyz. The per-step status (Name/Command/OutputTail/Status)
 // and the computed overall are published to the holder on every transition so GET /status observes
 // the in-progress and completed states; the last publish goes through holder.Finish, which is what
-// tells the in-pod setup-progress level (slice 155) that the sequence is over. It never returns an
-// error.
+// puts `setupFinal` on the GET /status response the controller acknowledges (slice 155/160). It
+// never returns an error.
 //
 // Cancellation: between steps it checks ctx; on cancellation it stops without launching further
 // subprocesses (the holder mutex makes any teardown-time overlap safe regardless).

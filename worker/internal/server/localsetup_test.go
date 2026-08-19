@@ -17,7 +17,11 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/setupprogress"
 )
 
-const setupEventsPath = "/local/setup/events"
+const (
+	setupEventsPath = "/local/setup/events"
+	// finalAckPath is the surface-③ route the controller acknowledges a cached final setup status on.
+	finalAckPath = "/setup/final-ack"
+)
 
 // failedSetup is the advisory sequence's terminal status for an env whose setup: command failed.
 func failedSetup() *contracts.SetupStatus {
@@ -113,10 +117,10 @@ func TestLocalSetupEventsOpensWithRunning(t *testing.T) {
 	}
 }
 
-// TS-155-02 (V22): the connected subscriber learns setup is over only once the controller has been
-// served the sequence's final status — the /status pull is what flips the level, so the read this
-// frame triggers finds the failure already in the controller's projection.
-func TestLocalSetupEventsFinishesWhenControllerServed(t *testing.T) {
+// TS-160-04 (V22, successor to TS-155-02): the connected subscriber learns setup is over only once
+// the controller has ACKNOWLEDGED holding the sequence's final status — the ack is what flips the
+// level, so the read this frame triggers finds the failure already in the controller's projection.
+func TestLocalSetupEventsFinishesWhenControllerAcks(t *testing.T) {
 	rt := readyRuntime(defaultOpts())
 	internaltest.SeedFinalSetupStatus(rt, failedSetup())
 	srv := httptest.NewServer(server.NewLocal(rt))
@@ -127,29 +131,30 @@ func TestLocalSetupEventsFinishesWhenControllerServed(t *testing.T) {
 	resp, reader := connectSetupStream(t, srv.URL, ctx)
 	defer resp.Body.Close()
 
-	// The sequence has finished, but the controller has not pulled yet: still running.
+	// The sequence has finished, but the controller has not acknowledged yet: still running.
 	// Reading that frame is also the settle point: the subscriber is registered.
 	if got := readPhaseFrame(t, reader); got != setupprogress.PhaseRunning {
-		t.Fatalf("first frame phase = %q, want running (the controller has not been served yet)", got)
+		t.Fatalf("first frame phase = %q, want running (the controller has not acked yet)", got)
 	}
 
-	// The controller's pull of surface-③ GET /status is the moment.
-	if rec := do(t, server.New(rt), "GET", "/status", authToken); rec.Code != http.StatusOK {
-		t.Fatalf("GET /status = %d, want 200", rec.Code)
+	// The controller's POST /setup/final-ack is the moment.
+	if rec := do(t, server.New(rt), "POST", finalAckPath, authToken); rec.Code != http.StatusNoContent {
+		t.Fatalf("POST %s = %d, want 204", finalAckPath, rec.Code)
 	}
 
 	if got := readPhaseFrame(t, reader); got != setupprogress.PhaseFinished {
-		t.Errorf("frame after the controller's pull = %q, want finished", got)
+		t.Errorf("frame after the controller's ack = %q, want finished", got)
 	}
 }
 
-// TS-155-03 (V21): a client that connects AFTER all of that already happened still learns it — the
-// stream opens on `finished`, so nothing sequences VS Code's activation against the setup goroutines.
+// TS-160-05 (V21, successor to TS-155-03): a client that connects AFTER all of that already happened
+// still learns it — the stream opens on `finished`, so nothing sequences VS Code's activation
+// against the setup goroutines.
 func TestLocalSetupEventsLateSubscriberOpensWithFinished(t *testing.T) {
 	rt := readyRuntime(defaultOpts())
 	internaltest.SeedFinalSetupStatus(rt, failedSetup())
-	if rec := do(t, server.New(rt), "GET", "/status", authToken); rec.Code != http.StatusOK {
-		t.Fatalf("GET /status = %d, want 200", rec.Code)
+	if rec := do(t, server.New(rt), "POST", finalAckPath, authToken); rec.Code != http.StatusNoContent {
+		t.Fatalf("POST %s = %d, want 204", finalAckPath, rec.Code)
 	}
 	srv := httptest.NewServer(server.NewLocal(rt))
 	defer srv.Close()
@@ -164,10 +169,10 @@ func TestLocalSetupEventsLateSubscriberOpensWithFinished(t *testing.T) {
 	}
 }
 
-// TS-155-04: a /status pull carrying a NON-final status leaves the level running — an env whose
-// setup is still working through its steps must not tell an in-pod client it has stopped, however
-// `overall` reads in the gaps between steps.
-func TestStatusWithUnfinishedSetupLeavesLevelRunning(t *testing.T) {
+// TS-160-06 (successor to TS-155-04): a /status pull leaves the level running whatever it carries —
+// the handler flips nothing at all now — and reports `setupFinal` false for a sequence still
+// working through its steps, however `overall` reads in the gaps between them.
+func TestStatusWithUnfinishedSetupReportsNotFinalAndLeavesLevelRunning(t *testing.T) {
 	for _, overall := range []contracts.SetupStepStatus{
 		contracts.SetupStepStatusRunning,
 		contracts.SetupStepStatusSucceeded,
@@ -175,8 +180,14 @@ func TestStatusWithUnfinishedSetupLeavesLevelRunning(t *testing.T) {
 	} {
 		rt := readyRuntime(defaultOpts())
 		internaltest.SeedSetupStatus(rt, &contracts.SetupStatus{Overall: overall})
-		if rec := do(t, server.New(rt), "GET", "/status", authToken); rec.Code != http.StatusOK {
+		rec := do(t, server.New(rt), "GET", "/status", authToken)
+		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /status = %d, want 200", rec.Code)
+		}
+		var body contracts.WorkerStatus
+		decode(t, rec, &body)
+		if body.SetupFinal {
+			t.Errorf("setupFinal for an unfinished %q status = true, want false", overall)
 		}
 		if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseRunning {
 			t.Errorf("phase after serving an unfinished %q status = %q, want running", overall, got)
@@ -184,18 +195,31 @@ func TestStatusWithUnfinishedSetupLeavesLevelRunning(t *testing.T) {
 	}
 }
 
-// TS-155-05: with the sequence finished but no /status pull, the level stays running — the gate is
-// the controller having been handed the status, not the sequence having ended.
-func TestUnservedFinalSetupLeavesLevelRunning(t *testing.T) {
+// TS-160-07 (successor to TS-155-05): with the sequence finished and the controller having pulled
+// the final status, the level still stays running until the ack lands — the gate is the controller
+// holding the status, not the sequence having ended and not the response having been written.
+func TestUnackedFinalSetupLeavesLevelRunning(t *testing.T) {
 	rt := readyRuntime(defaultOpts())
 	internaltest.SeedFinalSetupStatus(rt, failedSetup())
 	if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseRunning {
-		t.Errorf("phase with no /status pull = %q, want running", got)
+		t.Errorf("phase with no pull at all = %q, want running", got)
+	}
+	rec := do(t, server.New(rt), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /status = %d, want 200", rec.Code)
+	}
+	var body contracts.WorkerStatus
+	decode(t, rec, &body)
+	if !body.SetupFinal {
+		t.Errorf("setupFinal for the sequence's last status = false, want true")
+	}
+	if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseRunning {
+		t.Errorf("phase after an unacknowledged pull = %q, want running", got)
 	}
 }
 
-// TS-155-06: the /status response still carries the setup block it always did — serving it flips
-// the level, it does not change what is served.
+// TS-155-06: the /status response still carries the setup block it always did — one of the
+// invariants this slice leaves untouched.
 func TestStatusStillCarriesFinalSetupBlock(t *testing.T) {
 	rt := readyRuntime(defaultOpts())
 	internaltest.SeedFinalSetupStatus(rt, failedSetup())
@@ -208,8 +232,39 @@ func TestStatusStillCarriesFinalSetupBlock(t *testing.T) {
 	if body.Setup == nil || body.Setup.Overall != contracts.SetupStepStatusFailed || len(body.Setup.Steps) != 2 {
 		t.Fatalf("setup block = %+v, want the failed two-step status", body.Setup)
 	}
-	if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseFinished {
-		t.Errorf("phase after the pull = %q, want finished", got)
+}
+
+// TS-160-08: the ack route is the controller's alone — 401 without the per-env control token, and
+// absent from the localhost mux with or without one, so an in-pod client cannot flip the level for
+// itself (the shape TS-155-07 pins for the stream, from the other side).
+func TestFinalAckIsControllerOnly(t *testing.T) {
+	rt := readyRuntime(defaultOpts())
+	if rec := do(t, server.New(rt), "POST", finalAckPath, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("POST %s with no token = %d, want 401", finalAckPath, rec.Code)
+	}
+	for _, token := range []string{authToken, ""} {
+		if rec := do(t, server.NewLocal(rt), "POST", finalAckPath, token); rec.Code != http.StatusNotFound {
+			t.Errorf("POST %s on the localhost mux (token %q) = %d, want 404 (not mounted)", finalAckPath, token, rec.Code)
+		}
+	}
+	if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseRunning {
+		t.Errorf("phase after only rejected acks = %q, want running", got)
+	}
+}
+
+// TS-160-09: the ack is idempotent — the controller re-acks on every later pull of a final status,
+// and each repeat answers 204 without a second transition.
+func TestFinalAckIsIdempotent(t *testing.T) {
+	rt := readyRuntime(defaultOpts())
+	internaltest.SeedFinalSetupStatus(rt, failedSetup())
+	h := server.New(rt)
+	for i := 0; i < 3; i++ {
+		if rec := do(t, h, "POST", finalAckPath, authToken); rec.Code != http.StatusNoContent {
+			t.Fatalf("ack %d = %d, want 204", i, rec.Code)
+		}
+		if got := rt.SetupProgress.Phase(); got != setupprogress.PhaseFinished {
+			t.Fatalf("phase after ack %d = %q, want finished", i, got)
+		}
 	}
 }
 

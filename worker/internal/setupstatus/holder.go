@@ -22,7 +22,7 @@ type Holder struct {
 	status *contracts.SetupStatus
 	// final records that the advisory sequence has published its LAST status (Finish). It is written
 	// under the same lock as the status it belongs to, so a reader that observes it holds that status
-	// and not an earlier one — the ordering the localhost setup-progress level rests on (slice 155).
+	// and not an earlier one — the ordering GET /status's `setupFinal` claim rests on.
 	final bool
 	// signal is the worker-status freshness poke (status-changed) fired from inside Replace — the
 	// setup half of the whole-/status signal (D097/D126). Coupling it to the sole writer means every
@@ -82,8 +82,8 @@ func (h *Holder) Snapshot() *contracts.SetupStatus {
 }
 
 // SnapshotFinal returns Snapshot's copy together with whether the advisory sequence has finished
-// publishing (Finish stored it). Reading the pair under one lock is what lets GET /status state
-// exactly which status it served the controller: a caller that sees true has the sequence's terminal
+// publishing (Finish stored it). Reading the pair under one lock is what lets GET /status state on
+// the wire exactly which status it served: a caller that sees true has the sequence's terminal
 // status in hand.
 func (h *Holder) SnapshotFinal() (*contracts.SetupStatus, bool) {
 	h.mu.Lock()
