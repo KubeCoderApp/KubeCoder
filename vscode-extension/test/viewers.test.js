@@ -222,22 +222,71 @@ test('report() posts immediately, off the heartbeat', async () => {
 // stop() ends the heartbeat and every later report, and is idempotent. The
 // silence after it is the signal the worker reaps on, so a reporter that only looked
 // stopped would keep a dead window's clients claimed.
+//
+// The report already in flight when stop() lands is ordered, not waited out: a collect()
+// the test controls parks every report at its first async leg, so none can post unless the
+// test releases it. Releasing after stop() drives the parked report into report()'s
+// post-read `stopped` check, which is where a straggler has to be swallowed.
 test('stop() halts the heartbeat and makes a later report a no-op', async () => {
   const reports = [];
   const srv = await startViewerServer(reports, []);
+  const intervalMs = 20;
+  let collects = 0;
+  let parking = true;
+  const parked = [];
+  const collect = () => {
+    collects++;
+    return new Promise((resolve) => {
+      const release = () => resolve([pidPanel(4102)]);
+      if (parking) {
+        parked.push(release);
+      } else {
+        release();
+      }
+    });
+  };
   const reporter = startViewerReporter({
     host: '127.0.0.1',
     port: srv.port,
-    intervalMs: 20,
-    collect: () => Promise.resolve([pidPanel(4102)]),
+    intervalMs,
+    collect,
   });
   try {
-    await waitFor(() => reports.length >= 2);
+    // The heartbeat is beating: the immediate report plus at least one tick. What was
+    // released bounds what can post, so the count below is exact rather than a floor.
+    await waitFor(() => parked.length >= 2);
+    const beats = parked.splice(0);
+    beats.forEach((release) => release());
+    await waitFor(() => reports.length >= beats.length);
+    assert.strictEqual(reports.length, beats.length);
+
+    // One report held mid-chain across stop() — the straggler that used to decide this
+    // test by arriving late.
+    const inFlight = reporter.report();
+    await waitFor(() => parked.length >= 1);
     reporter.stop();
     reporter.stop();
     const atStop = reports.length;
+
+    // Every parked report resumes after stop() and posts nothing. Parking ends with the
+    // release, so a report that reaches collect() afterwards cannot strand its promise;
+    // inFlight's own promise settles once its chain has run the check.
+    parking = false;
+    parked.splice(0).forEach((release) => release());
+    await inFlight;
+    assert.strictEqual(reports.length, atStop);
+
+    // A report started after stop() returns before collect() — the gate's early half.
+    const atStopCollects = collects;
     await reporter.report();
-    await sleep(80);
+    assert.strictEqual(collects, atStopCollects);
+    assert.strictEqual(reports.length, atStop);
+
+    // A timeout armed now, three heartbeat periods out, is due strictly later than the
+    // interval's next three expiries, and Node fires timers in due order — so a heartbeat
+    // still armed would have collected before this resolves.
+    await sleep(intervalMs * 3);
+    assert.strictEqual(collects, atStopCollects);
     assert.strictEqual(reports.length, atStop);
   } finally {
     await srv.close();
