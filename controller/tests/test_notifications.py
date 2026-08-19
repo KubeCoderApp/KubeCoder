@@ -52,6 +52,7 @@ def _worker_status(env_id: str, *, session_state: str = "running") -> WorkerStat
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
+        setup_final=False,
     )
 
 # --- fakes -----------------------------------------------------------------------------

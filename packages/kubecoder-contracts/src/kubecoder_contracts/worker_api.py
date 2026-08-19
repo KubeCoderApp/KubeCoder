@@ -71,3 +71,7 @@ class WorkerStatus(CamelModel):
     claude_code: ClaudeCodeStatus
     code_tunnel: TunnelStatus
     setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it
+    # whether `setup` is the advisory sequence's LAST status. The controller cannot derive this
+    # from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and
+    # the next step being appended.
+    setup_final: bool

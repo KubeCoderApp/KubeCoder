@@ -287,6 +287,7 @@ def seed_worker_status(
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
     setup: dict[str, Any] | None = None,
+    setup_final: bool = False,
 ) -> WorkerStatus:
     """Seed the in-memory worker-status cache with a hand-built ``WorkerStatus`` for ``env_id``
     (slice 044): the projection reads session/tunnel/setup from cache-entry presence, so this
@@ -297,6 +298,7 @@ def seed_worker_status(
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
+        setup_final=setup_final,
     )
     cache.set(env_id, status)
     return status

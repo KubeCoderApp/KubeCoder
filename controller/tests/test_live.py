@@ -35,6 +35,7 @@ def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
+        setup_final=False,
     )
 
 

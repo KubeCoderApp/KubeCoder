@@ -659,4 +659,7 @@ type WorkerStatus struct {
 
 	// Setup corresponds to the JSON schema field "setup".
 	Setup *SetupStatus `json:"setup,omitempty"`
+
+	// SetupFinal corresponds to the JSON schema field "setupFinal".
+	SetupFinal bool `json:"setupFinal"`
 }

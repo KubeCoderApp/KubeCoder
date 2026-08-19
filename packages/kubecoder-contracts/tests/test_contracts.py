@@ -2211,7 +2211,9 @@ def test_setup_step_rejects_readiness_status_value() -> None:
         SetupStep.model_validate(payload)
 
 
-def _sample_worker_status(*, setup: SetupStatus | None = None) -> WorkerStatus:
+def _sample_worker_status(
+    *, setup: SetupStatus | None = None, setup_final: bool = False
+) -> WorkerStatus:
     return WorkerStatus(
         env_id="pvginkel-designassistant-a3efb1",
         phase="ready",
@@ -2221,6 +2223,7 @@ def _sample_worker_status(*, setup: SetupStatus | None = None) -> WorkerStatus:
             url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
         ),
         setup=setup,
+        setup_final=setup_final,
     )
 
 
@@ -2238,6 +2241,26 @@ def test_worker_status_setup_absent_by_default() -> None:
     status = _sample_worker_status()
     assert status.setup is None
     assert status.model_dump(by_alias=True)["setup"] is None
+
+
+def test_worker_status_setup_final_rides_the_status_and_is_required() -> None:
+    # TS-160-02: the finality claim is a WorkerStatus field of its own (`setupFinal` on the
+    # wire), it round-trips, and it is required — a payload omitting it is rejected rather
+    # than silently defaulted.
+    status = _sample_worker_status(setup=_sample_setup_status(), setup_final=True)
+    wire = status.model_dump(by_alias=True)
+    assert wire["setupFinal"] is True
+    assert WorkerStatus.model_validate(wire) == status
+    del wire["setupFinal"]
+    with pytest.raises(ValidationError):
+        WorkerStatus.model_validate(wire)
+
+
+def test_setup_final_stays_off_the_multi_surface_setup_status() -> None:
+    # TS-160-03: the claim is worker->controller only, so it stays off SetupStatus, which
+    # Environment.setup carries verbatim onto surfaces (1) and (2).
+    assert "setup_final" not in SetupStatus.model_fields
+    assert "setup_final" not in Environment.model_fields
 
 
 def test_environment_setup_round_trips() -> None:

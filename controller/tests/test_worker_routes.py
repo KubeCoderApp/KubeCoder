@@ -29,6 +29,7 @@ _WORKER_STATUS_BODY = {
     "phase": "ready",
     "claudeCode": {"enabled": True, "sessionState": "running"},
     "codeTunnel": {"state": "inactive"},
+    "setupFinal": False,
 }
 _SESSION_LIST_BODY = {
     "sessions": [

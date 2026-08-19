@@ -914,13 +914,18 @@
         },
         "setup": {
           "$ref": "#/$defs/SetupStatus"
+        },
+        "setupFinal": {
+          "title": "Setupfinal",
+          "type": "boolean"
         }
       },
       "required": [
         "envId",
         "phase",
         "claudeCode",
-        "codeTunnel"
+        "codeTunnel",
+        "setupFinal"
       ],
       "title": "WorkerStatus",
       "type": "object"
