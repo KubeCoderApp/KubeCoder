@@ -89,6 +89,12 @@ class WorkerClient:
         resp = await self._request("GET", pod_ip, "/status", token)
         return WorkerStatus.model_validate(resp.json())
 
+    async def ack_setup_final(self, pod_ip: str, token: str) -> None:
+        # Slice 160: "I am holding the setup status you marked final" — the only thing that flips
+        # the worker's in-pod setup-progress level. No body (the worker holds exactly one final
+        # status); the worker answers 204 and repeats are idempotent.
+        await self._request("POST", pod_ip, "/setup/final-ack", token)
+
     async def list_sessions(self, pod_ip: str, token: str) -> SessionListResponse:
         resp = await self._request("GET", pod_ip, "/sessions", token)
         return SessionListResponse.model_validate(resp.json())

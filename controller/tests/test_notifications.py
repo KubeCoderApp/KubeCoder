@@ -46,13 +46,15 @@ from kubecoder_controller.worker_client import WorkerUnreachable
 from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_context, write_env
 
 
-def _worker_status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
+def _worker_status(
+    env_id: str, *, session_state: str = "running", setup_final: bool = False
+) -> WorkerStatus:
     return WorkerStatus(
         env_id=env_id,
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
-        setup_final=False,
+        setup_final=setup_final,
     )
 
 # --- fakes -----------------------------------------------------------------------------
@@ -166,18 +168,37 @@ class RecordingEvict:
 
 class FakeWorkerClient:
     """A worker-client double for the manager's refresh sink: returns a scripted WorkerStatus or
-    raises a scripted exception from ``get_status``. Records each (pod_ip, token) pull."""
+    raises a scripted exception from ``get_status``. Records each (pod_ip, token) pull, and each
+    setup final-ack — ``on_ack`` runs at ack time, so a test can observe the state the ack was
+    ordered behind."""
 
-    def __init__(self, *, status: Any = None, raises: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        status: Any = None,
+        raises: BaseException | None = None,
+        ack_raises: BaseException | None = None,
+        on_ack: Callable[[], None] | None = None,
+    ) -> None:
         self._status = status
         self._raises = raises
+        self._ack_raises = ack_raises
+        self._on_ack = on_ack
         self.calls: list[tuple[str, str]] = []
+        self.acks: list[tuple[str, str]] = []
 
     async def get_status(self, pod_ip: str, token: str) -> Any:
         self.calls.append((pod_ip, token))
         if self._raises is not None:
             raise self._raises
         return self._status
+
+    async def ack_setup_final(self, pod_ip: str, token: str) -> None:
+        self.acks.append((pod_ip, token))
+        if self._on_ack is not None:
+            self._on_ack()
+        if self._ack_raises is not None:
+            raise self._ack_raises
 
 
 async def _instant_sleep(_delay: float) -> None:
@@ -1110,5 +1131,121 @@ def test_unreadable_control_secret_evicts_without_pull(
         assert worker_client.calls == []  # no pull attempted
         assert manager._worker_status_cache.get("e-1") is None  # evicted
         assert reconcile.calls == []
+
+    asyncio.run(scenario())
+
+
+# --- TS-160: the setup final-ack (slice 160) --------------------------------------------
+
+
+def test_final_status_is_acked_after_the_cache_write(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-160-13 (V08): a successfully cached status the worker marked final is acknowledged back
+    # to the worker exactly once, on the resolved (pod IP, control token), AFTER the cache write —
+    # the ack observes the entry already in the cache, which is the ordering the extension's
+    # one-shot read depends on. The reconcile still runs.
+    async def scenario() -> None:
+        seen_at_ack: list[Any] = []
+        manager_box: list[NotificationSubscriptionManager] = []
+        worker_client = FakeWorkerClient(
+            status=_worker_status("e-f", setup_final=True),
+            on_ack=lambda: seen_at_ack.append(manager_box[0]._worker_status_cache.get("e-f")),
+        )
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        manager_box.append(manager)
+        _seed_running(metadata_store, manager, "e-f")
+
+        await manager._refresh("e-f")
+
+        assert worker_client.acks == [("10.0.0.7", "tok")]  # acked once, on the resolved target
+        assert seen_at_ack == [worker_client._status]  # the cache already held it at ack time
+        assert reconcile.calls == ["e-f"]
+
+    asyncio.run(scenario())
+
+
+def test_non_final_status_is_not_acked(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-160-14 (V08): a cached status whose setup is not the sequence's last one acknowledges
+    # nothing — the worker's level stays running.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(status=_worker_status("e-n"))
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-n")
+
+        await manager._refresh("e-n")
+
+        assert worker_client.acks == []
+        assert reconcile.calls == ["e-n"]
+
+    asyncio.run(scenario())
+
+
+def test_failed_pull_acks_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-160-15 (V04, V08): a pull that fails caches nothing, so it acknowledges nothing — the
+    # in-pod level stays running and the operator's warning is still owed. The stale entry is
+    # still popped (the fail-closed pop is untouched).
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(raises=WorkerUnreachable("connect refused"))
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-1")
+        manager._worker_status_cache.set("e-1", _worker_status("e-1", setup_final=True))
+
+        await manager._refresh("e-1")  # must not raise
+
+        assert worker_client.acks == []
+        assert manager._worker_status_cache.get("e-1") is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        WorkerUnreachable("connect refused"),  # transport
+        httpx.ConnectError("refused"),  # httpx transport
+        httpx.HTTPStatusError(  # a worker non-2xx
+            "500",
+            request=httpx.Request("POST", "http://x/setup/final-ack"),
+            response=httpx.Response(500),
+        ),
+    ],
+)
+def test_failed_ack_is_dropped_and_the_pull_still_reconciles(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    failure: BaseException,
+) -> None:
+    # TS-160-16 (V08): a failed acknowledgement is logged and dropped — _refresh still never
+    # raises, the cached status stays (the failure is the worker's, not the pull's) and the
+    # reconcile that follows still runs. The next successful pull acks again, which is what
+    # recovers the lost ack.
+    async def scenario() -> None:
+        status = _worker_status("e-1", setup_final=True)
+        worker_client = FakeWorkerClient(status=status, ack_raises=failure)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-1")
+
+        await manager._refresh("e-1")  # must not raise
+
+        assert worker_client.acks  # the ack WAS attempted
+        assert manager._worker_status_cache.get("e-1") is status  # the cached status survives
+        assert reconcile.calls == ["e-1"]
+
+        await manager._refresh("e-1")  # a later pull acks again
+        assert len(worker_client.acks) == 2
 
     asyncio.run(scenario())

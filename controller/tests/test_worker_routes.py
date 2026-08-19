@@ -92,6 +92,8 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(200, json=_OP_RESULT_BODY)
     if path == "/env-name":
         return httpx.Response(204)
+    if path == "/setup/final-ack":
+        return httpx.Response(204)
     if path == "/projects" and method == "GET":
         return httpx.Response(200, json=_PROJECT_LIST_BODY)
     if path.startswith("/projects/") and method == "POST":  # POST /projects/{verb}
@@ -131,6 +133,8 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.stop_session(_POD_IP, _TOKEN, _NAME)
         await client.set_env_name(_POD_IP, _TOKEN, _NAME)
         await client.clear_session(_POD_IP, _TOKEN, _NAME)
+        # 160 setup finality — the controller's acknowledgement of a cached final setup status.
+        await client.ack_setup_final(_POD_IP, _TOKEN)
         # 075 headless drive — the buffered ops (the response SSE is streamed separately).
         await client.create_headless(_POD_IP, _TOKEN, None)
         await client.send_headless(_POD_IP, _TOKEN, _NAME, "hello")
