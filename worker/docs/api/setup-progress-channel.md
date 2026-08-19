@@ -26,30 +26,34 @@ can reach a `/notifications` one ([notifications.md](notifications.md)). A per-s
 Nothing is durable. The level lives in the worker process, starts at `running` in every fresh pod, and
 a sequence cut short by shutdown never moves it off `running`.
 
-## `finished` means the controller has been told
+## `finished` means the controller is holding the final status (D213)
 
-The level flips when a `/status` response carrying the sequence's **final** status has been written —
-not when the sequence ends. Two facts force that.
+The level flips when the controller **acknowledges holding** the sequence's final status, on
+surface-③ `POST /setup/final-ack` — not when the sequence ends, and not when the worker wrote a
+`/status` response carrying it. Three facts force that.
 
 **`overall` cannot carry "the sequence is over."** It reduces to `succeeded` in every gap between one
 step's outcome and the next step being appended, so the fact needs its own bit:
 `setupstatus.Holder.Finish` stores the status and marks it terminal under one lock, `SnapshotFinal`
 hands the reader both, and the advisory sequence's last publish is the one call to it (a cancelled
 sequence returns earlier and never marks). The freshness poke still fires last inside the holder, so
-the pull it provokes observes the flag as well as the status.
+the pull it provokes observes the flag as well as the status. `GET /status` then serves both halves —
+the status as `setup`, the mark as the required `setupFinal` — and flips nothing itself.
 
 **The controller learns a setup status only by pulling for it.** It re-reads ③'s `GET /status` after
 the worker's `status-changed` poke ([notifications.md](notifications.md)), so a level flipped at the
 end of the sequence would let the consumer's single read beat the controller's own copy of the failure
-and find nothing. That route is the controller's alone (D101/D182), which is what makes *serving* it
-the honest moment: the handler calls `Hub.FinalStatusServed` only after `writeJSON` returned no error,
-because a body that never reached the controller is not a status it could read. `writeJSON` returns
-its encode error for that one caller and no other; every other route has nothing to do about a write
-that failed mid-body.
+and find nothing.
 
-`FinalStatusServed` is idempotent, so a controller pulling `/status` repeatedly announces the
-transition once per worker.
+**A written response is no evidence the controller kept it.** That pull is fail-closed: a transport
+error, a timeout, a wrong-shape body or a non-JSON 2xx evicts the cache entry
+([the controller's half](../../../controller/docs/surfaces/notifications.md)), so bytes that reached
+the socket can still leave the controller with nothing to answer the consumer's read with. The
+acknowledgement is the evidence: the controller sends it only after caching the status, and the route
+it lands on is the one caller of `Hub.FinalStatusServed`. Like `GET /status`, that route is the
+controller's alone — the per-env bearer, never the localhost mux (D101/D182) — which is what keeps an
+in-pod client from flipping the level for itself.
 
-What the flip orders the consumer behind is the **written response**, not the controller's caching of
-it — a leg the worker cannot observe. That leg is one delivery already in flight, and a pull that
-fails on it still evicts the cache entry, which is the residual this ordering does not cover.
+The ordering **self-heals**: an acknowledgement that never arrives leaves the level `running`, and the
+controller acknowledges again on every later pull of a final status. `FinalStatusServed` is
+idempotent, so the transition is still announced exactly once per worker.

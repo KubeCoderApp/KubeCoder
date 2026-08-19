@@ -44,8 +44,9 @@ agent, where nothing does. Two fixed paths need explicit redirection:
 
 The SessionStart-hook report fold is staged through `StageReport`. The advisory setup status is staged
 through `SeedSetupStatus` — or `SeedFinalSetupStatus`, which publishes it as the sequence's *terminal*
-status the way the real last publish does, and is what a test needs to reach the state where serving
-`GET /status` flips the [setup-progress level](api/setup-progress-channel.md).
+status the way the real last publish does, and is what a test needs to reach the state where
+`GET /status` reports `setupFinal` and the controller's acknowledgement flips the
+[setup-progress level](api/setup-progress-channel.md).
 
 ## API tests — `httptest`
 

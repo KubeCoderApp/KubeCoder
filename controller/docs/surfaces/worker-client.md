@@ -11,9 +11,10 @@ Everything the controller sends *south* into a per-env worker goes through `Work
 The worker serves a small control API on a dedicated in-pod port (`44555` — high and reserved, so it
 never collides with a catalog or app port) on the pod IP, and every request carries the env's control
 token as a bearer (D004, D063 — [auth.md](../architecture/auth.md)). The controller reaches it
-**only** for things that must happen while the pod runs and return a result: the code-tunnel proxy,
-the session proxy, the project-command proxy, the live display-name push, and a `/status` read. It
-never polls the worker for env state — that comes from the [watch](../state/watch.md).
+**only** for things that must happen while the pod runs: the code-tunnel proxy, the session proxy,
+the project-command proxy, the live display-name push, a `/status` read, and the acknowledgement
+that it is holding a final setup status ([notifications.md](notifications.md)). It never polls the
+worker for env state — that comes from the [watch](../state/watch.md).
 
 The reverse direction does not exist: there is **no worker→controller surface** (D002). The one
 server-push channel is still a stream the *controller* dials ([notifications.md](notifications.md)),

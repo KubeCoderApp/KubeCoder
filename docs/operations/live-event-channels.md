@@ -47,8 +47,8 @@ curl -sN http://127.0.0.1:44556/local/setup/events
 It frames a **level**, not a stream of events, and that is the property to check: the first frame of
 every connection carries the current phase, so a fresh connect long after setup ended answers
 `data: {"phase":"finished"}` straight away, and reconnecting repeatedly after completion answers
-`finished` every time without re-announcing a transition. `finished` also means the controller has
-already been served the sequence's final status, so `GET /environments/{envId}` on surface ① carries
+`finished` every time without re-announcing a transition. `finished` also means the controller is
+already holding the sequence's final status, so `GET /environments/{envId}` on surface ① carries
 whatever setup produced by the time that frame arrives — the two are worth checking as a pair.
 Semantics: [setup-progress-channel.md](../../worker/docs/api/setup-progress-channel.md).
 

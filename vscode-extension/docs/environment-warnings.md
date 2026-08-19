@@ -52,10 +52,10 @@ once and stops itself, because a reconnect re-delivers that level and must not t
 sequence that never leaves `running` fires nothing and changes nothing on screen.
 
 **No wait, retry or delay belongs on this side.** The worker flips the level only once the controller
-has been served the sequence's final status, so the read finds whatever that sequence produced already
-projected onto the environment's issue list — which is the whole reason the moment is defined where it
-is. An unconfigured pod reads nothing here either: the three variables are baked into the pod, so the
-state that stopped the activation read is the state this read would find.
+has acknowledged holding the sequence's final status, so the read finds whatever that sequence
+produced already projected onto the environment's issue list — which is the whole reason the moment
+is defined where it is. An unconfigured pod reads nothing here either: the three variables are baked
+into the pod, so the state that stopped the activation read is the state this read would find.
 
 ## One presentation path
 

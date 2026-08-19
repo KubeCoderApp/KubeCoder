@@ -35,6 +35,11 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
 - Every turn resolution increments a **monotonic turn counter** and buffers the terminal **result
   event** (turn + text + `isError` + `interrupted`), retained until the next `send` or `end` so a
   late/reconnecting reader still gets it.
+- **A turn's context dies with the turn.** Resolution cancels it, and the paths that end a turn from
+  outside — `Interrupt`, `End`, the idle reaper — cancel it themselves, so the spawn's
+  cancel-kills-the-process watcher goroutine returns with the turn rather than parking on
+  `<-ctx.Done()` for the daemon's lifetime, holding its process object. By resolution the process is
+  already killed and drained and the kill is once-guarded, so waking the watcher costs a no-op.
 
 `--agent`, `--model`, and reasoning-effort are first-class on `Create` and reach the spawned argv.
 Reasoning-effort maps to the installed binary's **`--effort <level>`** flag (the `claude` binary has

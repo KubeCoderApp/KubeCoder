@@ -82,8 +82,8 @@ the root [`docs/`](../../docs/index.md).
   channel with its window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/setup-progress-channel.md](api/setup-progress-channel.md) — the in-pod advisory
   setup-progress level: why it is a level and not an edge, the third typed hub behind it, and why
-  `finished` means a `/status` response carrying the sequence's final status has been written rather
-  than that the sequence stopped.
+  `finished` means the controller has acknowledged holding the sequence's final status rather than
+  that the sequence stopped (D213).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two

@@ -62,9 +62,9 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
   half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
   from, or bytes that do not.
-- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=)`** is
-  that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes
-  worker-derived detail appear in the projection.
+- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=,
+  setup_final=)`** is that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`,
+  which is what makes worker-derived detail appear in the projection.
 - **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=)`** puts a pod in
   the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after
   the env — so it is visible to **both** the watch's list and an imperative read. Use it whenever a
