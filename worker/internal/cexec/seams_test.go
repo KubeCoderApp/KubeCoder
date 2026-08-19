@@ -104,16 +104,17 @@ func realDeps(t *testing.T, socket string, exec func(ExecPlan) (execsock.Status,
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	return Deps{
-		Stdin:      strings.NewReader(""),
-		Out:        io.Discard,
-		Err:        &errb,
-		Term:       func() TermState { return TermState{} },
-		Env:        map[string]string{},
-		Pwd:        dir,
-		Home:       dir,
-		Activation: activation(map[string]activationEntry{"tool": {ExecSocket: socket, SkipParityChecks: true}}),
-		Probe:      probeExec,
-		Exec:       exec,
+		Stdin:          strings.NewReader(""),
+		Out:            io.Discard,
+		Err:            &errb,
+		Term:           func() TermState { return TermState{} },
+		Env:            map[string]string{},
+		Pwd:            dir,
+		Home:           dir,
+		Activation:     activation(map[string]activationEntry{"tool": {ExecSocket: socket, SkipParityChecks: true}}),
+		EnvConfigLoads: func() bool { return true },
+		Probe:          probeExec,
+		Exec:           exec,
 	}, &errb
 }
 

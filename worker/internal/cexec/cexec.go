@@ -128,9 +128,17 @@ type Deps struct {
 	// {execSocket, skipParityChecks, activationWrapper} the controller writes for every tool.
 	// ok=false => the file is absent or unreadable, so the environment can say nothing about which
 	// tools it has (255). ok=true => return the raw JSON bytes to parse; a parse failure (including
-	// an empty/0-byte file, or an old array-form value) means the same and maps the same way. It is
-	// a seam so the pure resolveActivation/parseActivation logic is fakeable with no filesystem.
+	// an empty/0-byte file, or an old array-form value) is also a 255, under its own message — the
+	// environment wrote something cexec cannot read. It is a seam so the pure
+	// resolveActivation/parseActivation logic is fakeable with no filesystem.
 	Activation func() (data []byte, ok bool)
+
+	// EnvConfigLoads reports whether this env's mounted env.json loads through the worker's own
+	// strict config loader. It is the probe that separates the two unreadable-activation arms, and it
+	// is exactly the precondition `kc env restart` resolves before it can act — false means that
+	// advice is dead, so the message must not carry it. A file that READS but does not parse never
+	// consults it: that arm is the environment writing something cexec cannot read.
+	EnvConfigLoads func() bool
 
 	// Probe runs the on-connect preflight body as ONE non-TTY, no-stdin round-trip in the target
 	// container and returns captured stdout. A non-nil err is a probe failure, treated as advisory
@@ -344,20 +352,27 @@ type toolActivation struct {
 
 // resolveActivation reads the activation seam and resolves the target tool's activation into a
 // toolActivation (D117/IC-02). Every failure is a non-nil error the caller maps to a setup exit
-// (255), in one of the two shapes R1 rules cexec must tell apart.
+// (255).
 //
-// An activation channel that cannot be read AT ALL — absent, unreadable, or malformed — says nothing
-// about the name the caller typed, so it is the environment's fault and not a wrong name. A channel
-// that reads but does not carry the name is the other case: this environment does not have that
-// tool. The socket IS reachability, so an entry carrying no socket is the same answer as no entry.
+// An activation channel that cannot be read says nothing about the name the caller typed, so it is
+// the environment's fault and not a wrong name — but WHICH fault is what the operator needs, so the
+// three shapes get three messages: read-but-unparseable (the environment wrote something cexec
+// cannot read), unreadable while env.json still loads (a partial projection), and unreadable with
+// env.json not loading either (nothing in here can repair it, so no in-env command is offered). A
+// channel that reads and parses but does not carry the name is the other answer: this environment
+// does not have that tool. The socket IS reachability, so an entry carrying no socket is the same
+// answer as no entry.
 func resolveActivation(d Deps, container string) (toolActivation, error) {
 	data, ok := d.Activation()
 	if !ok {
+		if !d.EnvConfigLoads() {
+			return toolActivation{}, environmentCannotAnswerOrRepairItself(container)
+		}
 		return toolActivation{}, environmentCannotAnswer(container)
 	}
 	m, err := parseActivation(data)
 	if err != nil {
-		return toolActivation{}, environmentCannotAnswer(container)
+		return toolActivation{}, environmentWroteUnreadableTools(container)
 	}
 	e := m[container]
 	if e.ExecSocket == "" {
@@ -405,12 +420,34 @@ func toolNames(m map[string]activationEntry) []string {
 	return out
 }
 
-// environmentCannotAnswer is the message every way the activation channel fails to answer shares —
-// an absent, unreadable or malformed file. The controller writes that channel for every tool it
-// composes, so a channel cexec cannot read tells it nothing about the name it was given: the honest
-// reading is a broken environment holding a tool that ought to be there, not a name that is wrong.
+// environmentCannotAnswer is the arm where cexec could not read the environment's tool list at all
+// while env.json still loads — a partial projection. The controller writes that channel for every
+// tool it composes, so a channel cexec cannot read tells it nothing about the name it was given: the
+// honest reading is a broken environment holding a tool that ought to be there, not a name that is
+// wrong. `kc env restart` resolves its env id through the same loader the probe just ran, so here the
+// advice runs.
 func environmentCannotAnswer(tool string) error {
 	return fmt.Errorf("this environment cannot report which tools it has, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`", tool)
+}
+
+// environmentWroteUnreadableTools is the arm where the tool list was READ but could not be parsed —
+// malformed, 0-byte, or an old array-form value. It is the distinction #592 asks for: the operator
+// can tell the environment writing garbage from the list not being there at all, in cexec's own
+// vocabulary. The decoder's own error is deliberately NOT carried: it would name the internals the
+// slice-143 bar (assertNoInternalNouns) keeps out of cexec's user-facing text. env.json is unaffected
+// by this fault, so `kc env restart` runs.
+func environmentWroteUnreadableTools(tool string) error {
+	return fmt.Errorf("this environment wrote a list of its tools that cannot be read, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`", tool)
+}
+
+// environmentCannotAnswerOrRepairItself is the arm where neither the tool list nor env.json can be
+// read, so `kc env restart` would answer `cannot load env config` and the advice is dead (#591). It
+// therefore offers no command and names no replacement surface — the operator works out the route.
+// It also asserts NO physical cause: a present, healthy env.json carrying a key this worker binary
+// does not know fails the strict decode too, and the message stays true under that skew because it
+// claims only what can and cannot be done from inside this environment.
+func environmentCannotAnswerOrRepairItself(tool string) error {
+	return fmt.Errorf("this environment cannot report which tools it has, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — and this environment cannot be restarted from inside itself, so the fault has to be repaired from outside it", tool)
 }
 
 // toolNotAvailable is R1's second case: the environment answered and this name is not among its

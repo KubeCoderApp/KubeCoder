@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 )
 
@@ -28,16 +29,17 @@ const DefaultToolActivationJSON = "/etc/kubecoder/tool-activation.json"
 // is validation-only except the paths that touch this process's own terminal.
 func NewDeps() Deps {
 	return Deps{
-		Stdin:      os.Stdin,
-		Out:        os.Stdout,
-		Err:        os.Stderr,
-		Term:       detectTerm,
-		Env:        environMap(),
-		Pwd:        getwd(),
-		Home:       os.Getenv("HOME"),
-		Activation: readActivation,
-		Probe:      probeExec,
-		Exec:       attachExec,
+		Stdin:          os.Stdin,
+		Out:            os.Stdout,
+		Err:            os.Stderr,
+		Term:           detectTerm,
+		Env:            environMap(),
+		Pwd:            getwd(),
+		Home:           os.Getenv("HOME"),
+		Activation:     readActivation,
+		EnvConfigLoads: envConfigLoads,
+		Probe:          probeExec,
+		Exec:           attachExec,
 	}
 }
 
@@ -55,6 +57,15 @@ func readActivation() ([]byte, bool) {
 		return nil, false
 	}
 	return b, true
+}
+
+// envConfigLoads is the production EnvConfigLoads seam: it reports whether this env's config loads
+// through the worker's own loader — the same config.Load the lifecycle CLI resolves its env id
+// through, so a false here is exactly the state in which `kc env restart` answers `cannot load env
+// config` and cexec must not advise it.
+func envConfigLoads() bool {
+	_, err := config.Load(config.Environ())
+	return err == nil
 }
 
 // detectTerm reports whether the local stdin AND stdout are TTYs (the WK-03 default needs both —

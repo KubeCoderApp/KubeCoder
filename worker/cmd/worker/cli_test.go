@@ -1681,7 +1681,8 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 			Term: func() cexec.TermState { return cexec.TermState{} },
 			Env:  map[string]string{},
 			// No activation file → no container has an exec socket → 255 if the run is reached.
-			Activation: func() ([]byte, bool) { return nil, false },
+			Activation:     func() ([]byte, bool) { return nil, false },
+			EnvConfigLoads: func() bool { return true },
 		}
 	}
 

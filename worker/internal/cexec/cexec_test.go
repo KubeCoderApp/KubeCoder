@@ -85,8 +85,11 @@ func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 		Pwd:        "/work/proj",
 		Home:       "/home/coder",
 		Activation: defaultActivation,
-		Probe:      healthyProbe,
-		Exec:       rec.run,
+		// The healthy default: env.json loads, so the unreadable-activation arm that drops the restart
+		// advice is reached only by a test that says so.
+		EnvConfigLoads: func() bool { return true },
+		Probe:          healthyProbe,
+		Exec:           rec.run,
 	}
 	return d, &out, &errb
 }
@@ -703,26 +706,84 @@ func TestExitMapping(t *testing.T) {
 	}
 }
 
-// R1 case 1: an activation channel cexec cannot read AT ALL says nothing about the name it was
-// given, so all four shapes of that failure refuse as an environment fault — the tool should be
-// available — rather than as an unknown name. Still 255, still before anything dials; this is the
-// successor to the per-shape setup-error tests (TS-03-04 malformed, Minor-5 0-byte, TS-02-07 the
-// old array form), which asserted the exit class and the same shapes against the retired wording.
-func TestUnreadableActivationChannelIsAnEnvironmentFault(t *testing.T) {
-	cases := []struct {
+// R1/R2: an activation channel cexec cannot read says nothing about the name it was given, so every
+// shape of that failure refuses as an environment fault — the tool should be available — rather than
+// as an unknown name. But WHICH fault is the diagnosis the operator needs, so the three shapes the
+// rulings name are told apart in cexec's own vocabulary, and `kc env restart` is advised only where
+// it can actually run. Successor to the single-message test and to the per-shape setup-error tests
+// (TS-03-04 malformed, Minor-5 0-byte, TS-02-07 the old array form).
+func TestActivationFaultsAreToldApart(t *testing.T) {
+	type faultCase struct {
 		name       string
 		activation func() ([]byte, bool)
-	}{
-		{"absent or unreadable file", absentActivation},
-		{"malformed JSON", func() ([]byte, bool) { return []byte(`{bad`), true }},
-		{"present but 0-byte file", func() ([]byte, bool) { return []byte(``), true }},
-		{"old array-form value", func() ([]byte, bool) { return []byte(`{"esp-idf":["/opt/esp/entrypoint.sh"]}`), true }},
+		envLoads   bool
+		wantSaid   []string
+		wantUnsaid []string
+		// wantProbes is how many times the env.json probe may be consulted: the read-vs-parse split is
+		// decided without it, so a file that read is diagnosed on its own.
+		wantProbes int
 	}
+
+	var cases []faultCase
+	// A file that READS but does not parse — malformed, 0-byte, or the retired array form — is the
+	// same fault whatever env.json does: the environment wrote something cexec cannot read, and
+	// env.json is untouched by that, so the restart advice survives.
+	for _, g := range []struct {
+		name string
+		data string
+	}{
+		{"malformed JSON", `{bad`},
+		{"present but 0-byte file", ``},
+		{"old array-form value", `{"esp-idf":["/opt/esp/entrypoint.sh"]}`},
+	} {
+		data := []byte(g.data)
+		act := func() ([]byte, bool) { return data, true }
+		for _, envLoads := range []bool{true, false} {
+			name := g.name
+			if !envLoads {
+				name += ", env config also broken"
+			}
+			cases = append(cases, faultCase{
+				name:       name,
+				activation: act,
+				envLoads:   envLoads,
+				wantSaid:   []string{"wrote a list of its tools that cannot be read", "kc env restart"},
+				wantUnsaid: []string{"cannot report which tools"},
+			})
+		}
+	}
+	cases = append(cases,
+		// Unreadable file, env.json still loads: a partial projection. `kc env restart` resolves its env
+		// id through that same loader, so the advice runs and stays.
+		faultCase{
+			name:       "unreadable file, env config loads",
+			activation: absentActivation,
+			envLoads:   true,
+			wantSaid:   []string{"cannot report which tools it has", "kc env restart"},
+			wantUnsaid: []string{"wrote a list of its tools", "repaired from outside"},
+			wantProbes: 1,
+		},
+		// Neither loads: `kc env restart` would answer `cannot load env config`, so the advice is dead
+		// and no command is offered. The message claims no physical cause — not that the file, the mount
+		// or the projection is missing — only what can and cannot be done from inside this environment,
+		// which stays true under controller/worker key skew.
+		faultCase{
+			name:       "unreadable file, env config does not load",
+			activation: absentActivation,
+			envLoads:   false,
+			wantSaid:   []string{"cannot report which tools it has", "cannot be restarted from inside itself", "repaired from outside"},
+			wantUnsaid: []string{"kc env restart", "wrote a list of its tools", "missing", "not there"},
+			wantProbes: 1,
+		},
+	)
+
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			rec := &recordedExec{}
 			d, _, errb := baseDeps(rec)
 			d.Activation = c.activation
+			var probes int
+			d.EnvConfigLoads = func() bool { probes++; return c.envLoads }
 			var probed bool
 			d.Probe = func(context.Context, ProbeRequest) (string, error) { probed = true; return "", nil }
 			if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
@@ -731,10 +792,23 @@ func TestUnreadableActivationChannelIsAnEnvironmentFault(t *testing.T) {
 			if rec.called || probed {
 				t.Error("an unreadable activation channel must fail before anything dials a socket")
 			}
+			if probes != c.wantProbes {
+				t.Errorf("env-config probe consulted %d times, want %d", probes, c.wantProbes)
+			}
 			got := errb.String()
 			if !strings.Contains(got, `"esp-idf"`) || !strings.Contains(got, "should be available") ||
-				!strings.Contains(got, "fault in the environment") || !strings.Contains(got, "kc env restart") {
-				t.Errorf("stderr = %q, want it to name the tool, say it should be available, blame the environment and name the restart", got)
+				!strings.Contains(got, "fault in the environment") {
+				t.Errorf("stderr = %q, want it to name the tool, say it should be available and blame the environment", got)
+			}
+			for _, want := range c.wantSaid {
+				if !strings.Contains(got, want) {
+					t.Errorf("stderr = %q, want it to contain %q", got, want)
+				}
+			}
+			for _, unwanted := range c.wantUnsaid {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("stderr = %q, must not contain %q", got, unwanted)
+				}
 			}
 			assertNoInternalNouns(t, got)
 		})
@@ -1007,10 +1081,11 @@ func TestResolveActivation(t *testing.T) {
 		t.Errorf("resolveActivation(absent) err = %v, want the environment-fault error", err)
 	}
 
-	// malformed present file → the same case-1 answer: an unreadable channel names no tool.
+	// malformed present file → an environment fault too, under its own wording: the environment wrote
+	// a tool list it cannot read, which is a different diagnosis from the list not being there.
 	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
-	if _, err := resolveActivation(d, "kaniko"); err == nil || !strings.Contains(err.Error(), "cannot report which tools") {
-		t.Errorf("resolveActivation(malformed) err = %v, want the environment-fault error", err)
+	if _, err := resolveActivation(d, "kaniko"); err == nil || !strings.Contains(err.Error(), "wrote a list of its tools") {
+		t.Errorf("resolveActivation(malformed) err = %v, want the unreadable-list error", err)
 	}
 
 	// TS-02-07: an old array-form value → error (clean break, no dual-format tolerance).
