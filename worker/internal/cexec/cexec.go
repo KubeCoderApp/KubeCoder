@@ -134,10 +134,10 @@ type Deps struct {
 	Activation func() (data []byte, ok bool)
 
 	// EnvConfigLoads reports whether this env's mounted env.json loads through the worker's own
-	// strict config loader. It is the probe that separates the two unreadable-activation arms, and it
-	// is exactly the precondition `kc env restart` resolves before it can act — false means that
-	// advice is dead, so the message must not carry it. A file that READS but does not parse never
-	// consults it: that arm is the environment writing something cexec cannot read.
+	// strict config loader. It is the probe that separates the two unreadable-activation arms: false
+	// means `kc env restart` answers `cannot load env config`, so that advice is dead and the message
+	// must not carry it. A file that READS but does not parse never consults it: that arm is the
+	// environment writing something cexec cannot read.
 	EnvConfigLoads func() bool
 
 	// Probe runs the on-connect preflight body as ONE non-TTY, no-stdin round-trip in the target
@@ -424,8 +424,8 @@ func toolNames(m map[string]activationEntry) []string {
 // while env.json still loads — a partial projection. The controller writes that channel for every
 // tool it composes, so a channel cexec cannot read tells it nothing about the name it was given: the
 // honest reading is a broken environment holding a tool that ought to be there, not a name that is
-// wrong. `kc env restart` resolves its env id through the same loader the probe just ran, so here the
-// advice runs.
+// wrong. `kc env restart` resolves its env id through the same loader the probe just ran, so it is
+// not the dead advice #591 names.
 func environmentCannotAnswer(tool string) error {
 	return fmt.Errorf("this environment cannot report which tools it has, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`", tool)
 }
@@ -435,7 +435,7 @@ func environmentCannotAnswer(tool string) error {
 // can tell the environment writing garbage from the list not being there at all, in cexec's own
 // vocabulary. The decoder's own error is deliberately NOT carried: it would name the internals the
 // slice-143 bar (assertNoInternalNouns) keeps out of cexec's user-facing text. env.json is unaffected
-// by this fault, so `kc env restart` runs.
+// by this fault, so the advice is not dead here.
 func environmentWroteUnreadableTools(tool string) error {
 	return fmt.Errorf("this environment wrote a list of its tools that cannot be read, so %q cannot be started; the tool should be available and this is a fault in the environment, not a wrong name — run `kc env restart`", tool)
 }
