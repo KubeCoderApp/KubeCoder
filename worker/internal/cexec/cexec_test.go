@@ -1145,6 +1145,55 @@ func TestBodyWrapperCommandForm(t *testing.T) {
 	}
 }
 
+// A bare `cexec <container>` opens the login shell (the ssh reading): the body is the quoted shell
+// and nothing else, the caller's stdin is attached, and the PTY decision is the unchanged default —
+// no PTY with piped streams, a PTY at a terminal.
+func TestBareContainerOpensTheLoginShell(t *testing.T) {
+	rec := &recordedExec{}
+	d, out, errb := baseDeps(rec)
+	if code := Run(d, []string{"esp-idf"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if body := bodyOf(t, rec.plan); body != "'bash'" {
+		t.Errorf("body = %q, want the quoted login shell", body)
+	}
+	if !rec.plan.Stdin {
+		t.Error("plan.Stdin = false, want the caller's stdin attached to the shell")
+	}
+	if rec.plan.TTY {
+		t.Error("plan.TTY = true with piped streams, want the unchanged default")
+	}
+	if out.Len() != 0 || errb.Len() != 0 {
+		t.Errorf("out = %q, err = %q, want no cexec output of its own", out.String(), errb.String())
+	}
+
+	// At a terminal the same invocation gets a PTY — decidePTY is untouched.
+	rec2 := &recordedExec{}
+	d2, _, _ := baseDeps(rec2)
+	d2.Term = func() TermState { return TermState{StdinTTY: true, StdoutTTY: true} }
+	if code := Run(d2, []string{"esp-idf"}); code != 0 {
+		t.Fatalf("interactive Run = %d, want 0", code)
+	}
+	if !rec2.plan.TTY {
+		t.Error("interactive bare invocation: plan.TTY = false, want a PTY")
+	}
+}
+
+// A declared activation wrapper composes with the defaulted shell, so a bare invocation runs the
+// wrapper AROUND the shell instead of the wrapper alone.
+func TestBareContainerWithWrapperWrapsTheShell(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
+	if code := Run(d, []string{"esp-idf"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	want := "'/opt/esp/entrypoint.sh' 'bash'"
+	if body := bodyOf(t, rec.plan); body != want {
+		t.Errorf("body = %q\nwant %q", body, want)
+	}
+}
+
 // TS-04-02: each wrapper argv element is shellSingleQuote'd THEN space-joined THEN prepended (A5),
 // so an element with a space and a single quote keeps its argv boundary.
 func TestBodyWrapperPerElementQuoting(t *testing.T) {

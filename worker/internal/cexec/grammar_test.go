@@ -42,6 +42,17 @@ func TestParseGrammar(t *testing.T) {
 			want: Invocation{Container: "esp-idf", ScriptStdin: true},
 		},
 		{
+			// A bare container is the ssh reading: the remote command defaults to the login shell.
+			name: "bare container defaults to the login shell",
+			argv: []string{"esp-idf"},
+			want: Invocation{Container: "esp-idf", RemoteArgv: []string{"bash"}},
+		},
+		{
+			name: "bare container with -T still defaults to the login shell",
+			argv: []string{"esp-idf", "-T"},
+			want: Invocation{Container: "esp-idf", PTYForce: boolPtr(false), RemoteArgv: []string{"bash"}},
+		},
+		{
 			// TS-01-04: flag before the container.
 			name: "-t before container",
 			argv: []string{"-t", "esp-idf", "bash"},

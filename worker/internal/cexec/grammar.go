@@ -20,6 +20,10 @@ Flags:
   -s  read the script body from stdin (mutually exclusive with a command).
   --  terminate cexec's flags so a remote command may start with a dash.
 
+With no command, cexec opens a shell in the tool the way ssh host does: the remote command defaults
+to bash and the PTY rule is unchanged, so at a terminal you get an interactive shell and with stdin
+piped (echo ls | cexec go) that shell runs what it reads.
+
 Everything after the container is passed to the tool EXACTLY as given, like kubectl exec: each
 argument is preserved verbatim (quoting survives), so sh -c 'cd web && npm run build' does what it
 says. Expansion of ~, $VARS and globs happens in YOUR shell before cexec runs; for remote shell
@@ -55,7 +59,8 @@ type Invocation struct {
 	// Container is the first non-flag token — the target sibling container (required).
 	Container string
 	// RemoteArgv is everything from the first remote-command word on, captured VERBATIM
-	// (never re-interpreted as a cexec flag). Empty for the -s form.
+	// (never re-interpreted as a cexec flag). Empty for the -s form; defaulted to the login
+	// shell when the command form carries no command at all.
 	RemoteArgv []string
 	// ScriptStdin is the -s flag: read the script body from stdin instead of a remote command.
 	ScriptStdin bool
@@ -75,6 +80,8 @@ type Invocation struct {
 //   - a `--` token after the container terminates flag parsing: every subsequent token (incl. a
 //     dash-leading one) is the remote command verbatim (the documented escape for a remote command
 //     whose first word begins with a dash).
+//   - the command form with no command at all defaults RemoteArgv to the login shell, so
+//     `cexec <container>` opens a shell the way `ssh host` does.
 //
 // Usage errors (the caller maps them to exit 255): no container token; -s with a non-empty remote
 // command (A3 mutual-exclusion); -t together with -s (A3); an unknown flag before the command.
@@ -134,6 +141,12 @@ func parse(argv []string) (Invocation, error) {
 
 	if err := validate(inv); err != nil {
 		return Invocation{}, err
+	}
+
+	// A bare `cexec <container>` is the ssh reading — it opens the login shell. The default is
+	// applied AFTER validate so it can never manufacture the `-s`-plus-command usage error.
+	if !inv.ScriptStdin && len(inv.RemoteArgv) == 0 {
+		inv.RemoteArgv = []string{loginShell}
 	}
 	return inv, nil
 }

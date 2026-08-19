@@ -16,6 +16,10 @@ Flags:
   -s  read the script body from stdin (mutually exclusive with a command).
   --  terminate cexec's flags so a remote command may start with a dash.
 
+With no command, cexec opens a shell in the tool the way ssh host does: the remote command defaults
+to bash and the PTY rule is unchanged, so at a terminal you get an interactive shell and with stdin
+piped (echo ls | cexec go) that shell runs what it reads.
+
 Everything after the container is passed to the tool EXACTLY as given, like kubectl exec: each
 argument is preserved verbatim (quoting survives), so sh -c 'cd web && npm run build' does what it
 says. Expansion of ~, $VARS and globs happens in YOUR shell before cexec runs; for remote shell
