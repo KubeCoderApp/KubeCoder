@@ -41,9 +41,12 @@ overlay value, which degrades to its default. A port the controller injected wro
 Secrets arrive only as projected env vars; the worker has no secret-store client of any kind.
 
 Not every mode loads this config. The daemon does, and so do the five controller-facing CLI verbs.
-`kc project`, the session CLI and `cexec` never call `Load` at all — they read the few env vars they
-need directly (`KUBECODER_PROJECT_YAML`, `KUBECODER_VSCODE_WINDOW_ID`,
-`KUBECODER_TOOL_ACTIVATION_JSON`), and `setup` reads `GIT_USER_NAME` / `GIT_USER_EMAIL` the same way.
+`kc project` and the session CLI never call `Load` at all — they read the few env vars they need
+directly (`KUBECODER_PROJECT_YAML`, `KUBECODER_VSCODE_WINDOW_ID`), and `setup` reads `GIT_USER_NAME`
+/ `GIT_USER_EMAIL` the same way. `cexec` takes no *value* from it either — it finds its activation
+channel through `KUBECODER_TOOL_ACTIVATION_JSON` — but it does call `Load` as a **probe** on one
+path: when that channel is unreadable, whether `Load` succeeds is what tells `cexec` whether
+`kc env restart` can still run, and only the error is looked at ([cexec.md](cexec.md)).
 The `cexecd` exec daemon loads nothing at all: its socket path is its single argument
 ([exec-socket.md](exec-socket.md)).
 
