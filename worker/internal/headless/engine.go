@@ -298,8 +298,8 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 }
 
 // finishTurn resolves a turn under the lock: increment the monotonic turn, buffer the result event
-// (interrupted overrides isError), flip status to idle/error, and wake streams. Caller must NOT hold
-// mu.
+// (interrupted overrides isError), flip status to idle/error, cancel the turn ctx, and wake streams.
+// Caller must NOT hold mu.
 func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -329,6 +329,12 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	s.result = &ev
 	s.terminal = true
 	s.proc = nil
+	// End the turn ctx so osSpawn's watcher goroutine returns with the turn instead of parking on
+	// <-ctx.Done() for the daemon's lifetime. The process is already killed and drained on both
+	// paths that have one, and Kill is killOnce-guarded, so the woken watcher kills nothing twice.
+	if s.turnCancel != nil {
+		s.turnCancel()
+	}
 	s.turnCancel = nil
 	s.interruptRequested = false
 	s.lastRequest = e.now()

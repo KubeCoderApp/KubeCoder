@@ -69,6 +69,7 @@ func (f *fakeProcess) waitKilled(t *testing.T) {
 }
 
 type spawnCall struct {
+	ctx    context.Context
 	argv   []string
 	cwd    string
 	env    []string
@@ -90,7 +91,7 @@ func newFakeSpawner() *fakeSpawner { return &fakeSpawner{procs: make(chan *fakeP
 
 func (s *fakeSpawner) fn(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
 	s.mu.Lock()
-	s.calls = append(s.calls, spawnCall{argv: argv, cwd: cwd, env: env, prompt: prompt})
+	s.calls = append(s.calls, spawnCall{ctx: ctx, argv: argv, cwd: cwd, env: env, prompt: prompt})
 	err := s.err
 	hold := s.hold
 	s.mu.Unlock()
@@ -276,6 +277,20 @@ func TestTurnIncrementsTurnAndCapturesSessionID(t *testing.T) {
 	}
 	if s.SessionId == nil || *s.SessionId != "sess-9" {
 		t.Errorf("sessionId = %v, want sess-9", s.SessionId)
+	}
+}
+
+// TS-160-01 (V01, V02): a turn that ends with a terminal result cancels its turn ctx, so osSpawn's
+// watcher goroutine ends with the turn instead of parking on <-ctx.Done() for the daemon's lifetime.
+// waitKilled cannot witness this — runTurn kills the process directly on every terminal path — so the
+// assertion reads the spawned ctx itself.
+func TestTerminalTurnCancelsTurnCtx(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	runOneTurn(t, e, sp, snap.Name, "sess-1", "done")
+
+	if err := sp.lastCall(t).ctx.Err(); err == nil {
+		t.Fatal("the spawned turn ctx is still live after a resolved turn: its watcher goroutine parks for the daemon's lifetime")
 	}
 }
 
