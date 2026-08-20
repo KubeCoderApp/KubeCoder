@@ -441,7 +441,7 @@ func TestProbeExecDeadlineKillsTheProbe(t *testing.T) {
 // heredoc grammar are the class of bug a string comparison cannot catch: an expectation and the
 // builder can agree on a body no shell reads the way either of them meant.
 
-// D191, against a real login shell: an argument carrying a space, a single quote, shell
+// D214, against a real login shell: an argument carrying a space, a single quote, shell
 // metacharacters and a `$VAR` reference is re-parsed back into ONE literal argv word — no
 // re-splitting, no expansion. `printf %s` echoes its argument, so what lands on stdout IS the argv
 // word the remote command received.

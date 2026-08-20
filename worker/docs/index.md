@@ -34,7 +34,7 @@ the root [`docs/`](../../docs/index.md).
 ## The tools it runs
 
 - [cexec.md](cexec.md) — run a command in a sibling container: the two-phase grammar and the shell a
-  bare invocation opens, the argv-exact remote command (D191), how the activation channel's socket
+  bare invocation opens, the argv-exact remote command (D214), how the activation channel's socket
   path decides which containers are reachable at all and how its three failures are told apart, the
   cwd mirror, and terminal/signal handling (D079).
 - [exec-socket.md](exec-socket.md) — the transport under it (D192): the `cexecd` daemon as the tool

@@ -112,7 +112,7 @@ activation wrapper composes with it, so a tool declaring one runs the wrapper **
 `-T` plus `-s` is legal. PTY is forced on by `-t` and off by `-T` and by `-s`; otherwise it defaults on
 iff **both** stdin and stdout are TTYs — the ssh default.
 
-### The remote command is argv-exact (D191)
+### The remote command is argv-exact (D214)
 
 Each captured argv element is **single-quote-escaped and then joined** into the `-lc` body, so the
 remote login shell re-parses the clause back to exactly the argv the caller passed — boundaries,
