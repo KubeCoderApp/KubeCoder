@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -69,7 +70,7 @@ func Report(w io.Writer, lead string, p controllerclient.Problem, httpStatus int
 // already in service on the bot. The OTHER `admission-blocked` refusal — a node with no configured
 // cap — carries a detail and only `node`, and renders through that detail instead.
 func capacityLine(p controllerclient.Problem) string {
-	if p.Type != "admission-blocked" || p.Node == "" || p.RunningEnvironments == nil || p.MaxEnvironments == nil {
+	if p.Type != string(contracts.ProblemTypeAdmissionBlocked) || p.Node == "" || p.RunningEnvironments == nil || p.MaxEnvironments == nil {
 		return ""
 	}
 	return fmt.Sprintf("Node %s is at capacity (%d/%d).", p.Node, *p.RunningEnvironments, *p.MaxEnvironments)

@@ -557,8 +557,8 @@ class CatalogUnavailable(Exception):
     failed), or it read fine but omits one of the controller's own :data:`REQUIRED_CATALOG_KEYS`.
 
     Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
-    must not reach the ``validation_error`` / ``.kubecoder/config.yaml is invalid`` mapping that
-    exception carries on restart, and the two are titled apart wherever they surface. At bring-up
+    must not reach the ``validation_error`` mapping that exception carries on restart, and the two
+    are titled apart wherever they surface. At bring-up
     they share ONE outcome — the environment enters recovery mode (D205) rather than dying, because
     a catalog nobody can read leaves nothing to compose with and the floor needs none of it. It is
     an upstream dependency failure, which is why the restart seam answers ``503`` rather than
