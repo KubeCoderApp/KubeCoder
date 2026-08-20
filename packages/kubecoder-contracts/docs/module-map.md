@@ -34,7 +34,7 @@ module rather than being filed under whichever surface came first.
   running `kc project <verb>` in the env pod, proxied on ①. Deliberately flat, so unlike
   `project.py` these shapes join the worker Go closure.
 - **`setup_status.py`** — the advisory setup progress the worker publishes, surfaced verbatim on
-  `WorkerStatus.setup`, on `Environment.setup`, and in the persisted `worker-status.json`.
+  `WorkerStatus.setup` and on `Environment.setup`.
 
 ## Non-HTTP contracts
 

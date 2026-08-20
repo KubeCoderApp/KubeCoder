@@ -2,9 +2,9 @@
 
 Surfaced on the worker `/status` response (surface ③ — `WorkerStatus.setup`) and,
 **verbatim**, on the controller's `Environment` (surface ① + the surface ② event
-payload — `Environment.setup`), and serialized into the worker-owned persisted
-`worker-status.json`. Like `session.py`, it spans more than one surface by design, so it
-is its own module rather than living in `worker_api.py` or `environment.py`.
+payload — `Environment.setup`). Like `session.py`, it spans more than one surface by
+design, so it is its own module rather than living in `worker_api.py` or
+`environment.py`.
 
 It is **observability only** — it does **not** gate readiness. `SetupStepStatus` is a
 **new** enum, deliberately separate from the readiness `StepStatus` (`worker_api.py`):
