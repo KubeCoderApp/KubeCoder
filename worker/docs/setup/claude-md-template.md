@@ -35,6 +35,7 @@ see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` ow
 | `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; the fixed lead-in (below) and the default read-only `~/.kube/config` are always present, and each write grant adds its own entry — `~/.kube/config-dev-write` under `KubeDevWrite`, `~/.kube/config-prd-write` under `KubePrdWrite` — explicitly **not** merged into `KUBECONFIG` and shown with the `cexec iac` prefix |
 | `## Commits & notifications` | nothing — fixed text |
 | `## Sub-agents` | nothing — fixed text |
+| `## Waiting on work` | nothing — fixed text |
 | `## Tooling` | `ImageBuilder` — the `kaniko` bullet is present only in an environment that has a builder; the rest is fixed text |
 
 The Kubernetes-access lead-in is fixed text: the dev container ships none of `kubectl`, `helm`,
@@ -65,7 +66,7 @@ Agent Skill in the shared home (D162), which loads only when its description tri
 over every context in the capability matrix. The goldens cannot express the intent — `-update` would
 silently bless a return.
 
-Three fixed sections survive that rule because all three are unprompted behaviour, which must not
+Four fixed sections survive that rule because all four are unprompted behaviour, which must not
 depend on a skill's description happening to trigger:
 
 - **`## Commits & notifications`** — the commit strategy, plus how and when to reach the operator. The
@@ -76,6 +77,15 @@ depend on a skill's description happening to trigger:
   to spawn an agent unasked, plus the one agent that needs a prompt shape (`kubecoder:file-editor`) and
   the review-the-diff pass that closes it. It reaches every session in every repo from here, which no
   per-repo or per-role file does.
+- **`## Waiting on work`** — how to wait for work that reports back: a backgrounded command and a
+  dispatched sub-agent both re-invoke the session when they finish, so ending the turn *is* the wait.
+  Unprompted again, and unprompted at the worst moment — the choice is made the instant work is
+  launched, with nothing to trigger a skill. The second paragraph names the hand-waited cases
+  (`track_build.py`, `kill -0` on a captured pid) and is what keeps the ban from being improvised
+  around: a prohibition with no legitimate wait beside it is how the `pgrep -f` self-match spin got
+  written. This is the **single** copy of a rule that used to be restated in four places across this
+  repo and the dev plugin, none of which covered sub-agents — `render_test.go`'s `TestWaitingOnWork`
+  is what those out-of-repo readers now lean on.
 - **`## Tooling`** (D187) — a few fixed lines naming the commands that wrap the environment (`kc`,
   `kc project`, `kc env describe`, `cexec`) and pointing at the lazily-loaded `/kubecoder:kubecoder-env`
   skill for everything past them. It also names `track_build.py`, which ships in the worker binaries

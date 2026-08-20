@@ -223,6 +223,46 @@ func TestCommitAndNotificationNote(t *testing.T) {
 	}
 }
 
+// TestWaitingOnWork holds the anti-polling rule, which is UNPROMPTED behaviour: an agent decides how
+// to wait the moment it backgrounds a command or dispatches a sub-agent, long before any skill
+// description could trigger. This section is also the ONE copy — the four near-identical
+// restatements it replaced (the run-slice and plan-slice skills, the test-agent's rule 7, the
+// slice-test-plan's waiting-mechanics paragraph) were deleted in its favour, and none of them
+// covered sub-agents. The goldens cannot say that: `-update` would silently bless a deletion.
+//
+// Both halves are asserted, because the second is what makes the first safe. A ban on polling with
+// no legitimate wait named leaves the agent to improvise one — which is how the pgrep spin got
+// written in the first place.
+func TestWaitingOnWork(t *testing.T) {
+	for _, ctx := range matrixCases() {
+		out := render(t, ctx)
+		if !strings.Contains(out, "## Waiting on work") {
+			t.Errorf("waiting-on-work header missing (ctx %+v)", ctx)
+		}
+		// The rule, over BOTH kinds of work that report back: the notification is the wait.
+		for _, want := range []string{
+			"run_in_background: true",
+			"dispatched sub-agent",
+			"that notification *is* the wait",
+			"Never tail its log",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("anti-polling rule missing %q (ctx %+v)", want, ctx)
+			}
+		}
+		// The hand-waited case: without it the ban stands alone and the agent invents a waiter.
+		for _, want := range []string{"track_build.py", "kill -0 <pid>"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("hand-waiting guidance missing %q (ctx %+v)", want, ctx)
+			}
+		}
+		// The failure mode that earned the rule.
+		if !strings.Contains(out, "pgrep -f") {
+			t.Errorf("pgrep self-match warning missing (ctx %+v)", ctx)
+		}
+	}
+}
+
 // TestGoldenByteEqual asserts the Go render is byte-stable across the GithubLevel axis. The Go worker
 // owns the render; the goldens are regenerated from the template with both kube write-flags false
 // (base kubeconfig only). The write-flag dimension is independent and covered by Contains-style
