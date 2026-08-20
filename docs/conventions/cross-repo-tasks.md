@@ -13,10 +13,15 @@ image change costs once it *is* deployed is
   repo, ff-merges it into that repo's base branch, and bails on an uncommitted sibling tree at an
   agent boundary — the sibling is a first-class target.
 - **The gate follows the sibling's own conventions.** A sibling with a `.kubecoder/project.yaml`
-  gates through `kc project test` from its own root. **HelmCharts, DockerImages and Ansible carry
-  no manifest**, so there is no deterministic gate: the reviewer is told the test state is
-  unverified, and the *phase's verification recipe below is the gate* — the executor runs it, the
-  reviewer re-runs it.
+  gates through `kc project test` from its own root. **HelmCharts carries one**: a `root` project
+  whose `test` is `cexec iac poetry run pytest` — hermetic unit tests over `tools/`, no cluster and
+  no `helm` subprocess — so the driver runs a real gate on a chart phase and the reviewer is told a
+  real test state. That suite's dependency group is optional, so a rebuilt environment needs the
+  manifest's own `setup:` (`cexec iac poetry install --with test --no-interaction`) run by hand once
+  before it is green; without it the phase reports red for a reason unrelated to its diff.
+  **DockerImages and Ansible carry no manifest**, so there is no deterministic gate for them: the
+  reviewer is told the test state is unverified, and the *phase's verification recipe below is the
+  gate* — the executor runs it, the reviewer re-runs it.
 - **The session still spawns in KubeCoder.** Agent definitions resolve from the invoking repo, so
   the executor's session cwd is the KubeCoder root and the dispatch names the sibling path. The
   sibling's `CLAUDE.md` is not auto-loaded — the phase's plan section points at it when its rules
@@ -38,9 +43,10 @@ image change costs once it *is* deployed is
 
 ## HelmCharts: render → extract → load
 
-There is no `helm unittest` harness for this chart, and **no KubeCoder test reads the real
-`values.yaml`** — the repos are checked out independently and the suite has deliberately never
-carried that dependency. Do not add one. The verification is:
+The manifest's gate covers `tools/`, not the chart: there is no `helm unittest` harness here, and
+**no KubeCoder test reads the real `values.yaml`** — the repos are checked out independently and the
+suite has deliberately never carried that dependency. Do not add one. A chart edit's own
+verification is the recipe below, which the phase runs on top of `kc project test`:
 
 ```bash
 cd /work/HelmCharts
