@@ -126,8 +126,12 @@ def test_a_change_after_connect_is_pushed_whole() -> None:
 
 
 def test_a_field_outside_the_reconcilers_tracked_tuple_is_still_pushed() -> None:
-    # The hub compares the WHOLE projection it was handed, so a display-name rename — which moves
-    # no surface-② envelope (D166) — still reaches the window.
+    # The hub compares the WHOLE projection it was handed, so a field outside the reconciler's
+    # tracked tuple (D166) — a display name, a port, a service — rides a frame whenever anything
+    # drives a reconcile, while moving no surface-② envelope. What the gate cannot reach is a
+    # change that drives no reconcile at all: `POST /environments/{envId}/rename` persists the name
+    # and pushes it to the worker without reconciling (app.py), so a rename produces no frame of its
+    # own until some other event re-derives the env.
     async def scenario() -> None:
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env(name="alpha"))
