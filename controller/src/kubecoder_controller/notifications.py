@@ -426,13 +426,7 @@ class NotificationSubscriptionManager:
         (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
         or a non-JSON 2xx body (``json.JSONDecodeError`` ⊂ ``ValueError`` from ``resp.json()``) —
         evicts the entry, so no stale data survives a failed pull. Never raises (the subscriber
-        must keep running).
-
-        A cached status the worker marked final is acknowledged back to the worker (slice 160),
-        which is what releases its in-pod setup-progress level: the acknowledgement follows the
-        cache write, so the extension's one-shot read of ``Environment.issues`` is ordered behind
-        the controller genuinely holding the status. A failed pull acknowledges nothing and a
-        failed acknowledgement is dropped; the next successful pull acknowledges again."""
+        must keep running)."""
         target = await anyio.to_thread.run_sync(self._resolve, env_id)
         if target is None:
             self._worker_status_cache.pop(env_id)
@@ -448,11 +442,6 @@ class NotificationSubscriptionManager:
             return
         self._worker_status_cache.set(env_id, status)
         logger.debug("seeded worker status env=%s", env_id)
-        if status.setup_final:
-            try:
-                await self._worker_client.ack_setup_final(pod_ip, token)
-            except (WorkerUnreachable, httpx.HTTPError) as exc:
-                logger.warning("worker setup final-ack failed env=%s: %s", env_id, exc)
         await anyio.to_thread.run_sync(self._reconcile, env_id)
 
     # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
