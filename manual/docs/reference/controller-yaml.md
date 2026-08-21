@@ -223,14 +223,14 @@ services:
 toolchains:
   frontend:
     container:
-      image: registry:5000/kube-coder-frontend-toolchain:node-24
+      image: ghcr.io/acme/frontend-toolchain:1.4
       imagePullPolicy: Always
       resources:
         limits: { memory: 3Gi }       # REQUIRED
-    description: Node 24 + pnpm + Playwright.   # the one-line `kc catalog` blurb
+    description: Front-end build and test tooling.   # the one-line `kc catalog` blurb
     instructions: >-
       The frontend toolchain. Reach it with `kc cexec frontend <command>`.
-    homeOverlays: [.corepack]         # persistent home dirs this toolchain needs
+    homeOverlays: [.pkg-cache]        # persistent home dirs this toolchain needs
     ports:
       - { port: 9323, type: http }    # only supplies the TYPE of an exposed port
     activationWrapper: [/opt/tools/activate]   # argv prefix for every cexec command

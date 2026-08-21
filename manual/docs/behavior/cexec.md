@@ -2,8 +2,8 @@
 
 `kc cexec <container> <command…>` runs a command in one of the environment's **tool sidecars** — a
 container in the same pod as the dev container, sharing the same `/work` and the same home directory.
-It is installed as a bare `cexec` too, so `cexec go go build ./...` and `kc cexec go go build ./...`
-are the same command.
+It is installed as a bare `cexec` too, so `cexec <container> go build ./...` and
+`kc cexec <container> go build ./...` are the same command.
 
 The flags it takes are on [its reference page](../reference/cli/kc-cexec.md). This page is the rest:
 which containers it reaches, how your command crosses, what directory and environment it lands in,
@@ -85,30 +85,30 @@ survive.
 
 - **`~`, `$VARS` and globs are expanded by your own shell**, before `kc cexec` runs. The directory and
   the environment are mirrored anyway, so that is normally the value you meant.
-- **Remote shell features take an explicit `sh -c '…'`** — `kc cexec frontend sh -c 'cd web && npm run
-  build'`. The `sh -c` and its single argument arrive intact, so the tool's own shell runs the compound
-  command.
-- **A bare compound string is one argument.** `kc cexec frontend 'cd web && npm run build'` asks the
-  tool for a command literally named `cd web && npm run build`, and fails with *command not found*
-  rather than quietly running something else. Add the `sh -c`.
+- **Remote shell features take an explicit `sh -c '…'`** — `kc cexec <container> sh -c 'cd web && npm
+  run build'`. The `sh -c` and its single argument arrive intact, so the tool's own shell runs the
+  compound command.
+- **A bare compound string is one argument.** `kc cexec <container> 'cd web && npm run build'` asks
+  the tool for a command literally named `cd web && npm run build`, and fails with *command not
+  found* rather than quietly running something else. Add the `sh -c`.
 
-A dash-leading word is already part of the remote command, so `kc cexec go idf.py --clean` needs
-nothing special. `--` is for the three words that are `kc cexec`'s own flags: `kc cexec go -- -s` runs
-a command named `-s` in the tool.
+A dash-leading word is already part of the remote command, so `kc cexec <container> idf.py --clean`
+needs nothing special. `--` is for the three words that are `kc cexec`'s own flags:
+`kc cexec <container> -- -s` runs a command named `-s` in the tool.
 
-**A container with no command opens a shell in it.** `kc cexec go` runs `bash` in the tool the way
-`ssh host` opens a shell: with a terminal it is an interactive shell, and with stdin coming from
-somewhere else it runs what it reads — `echo ls | kc cexec go` lists the directory you are in. Both
-your streams have to be terminals for the interactive form, as [the table
-below](#when-you-get-a-terminal) says: `kc cexec go | less` takes the no-terminal path, where no
-prompt comes back and the shell reads your keyboard line by line.
+**A container with no command opens a shell in it.** `kc cexec <container>` runs `bash` in the tool
+the way `ssh host` opens a shell: with a terminal it is an interactive shell, and with stdin coming
+from somewhere else it runs what it reads — `echo ls | kc cexec <container>` lists the directory you
+are in. Both your streams have to be terminals for the interactive form, as [the table
+below](#when-you-get-a-terminal) says: `kc cexec <container> | less` takes the no-terminal path,
+where no prompt comes back and the shell reads your keyboard line by line.
 
 ### A whole script instead of a command
 
 `-s` reads the script body from stdin and runs that:
 
 ```sh
-kc cexec go -s <<'EOF'
+kc cexec <container> -s <<'EOF'
 cd /work/MyRepo
 go build ./...
 EOF
@@ -206,7 +206,7 @@ after it is the command's, not a wrapper the probe cleared.
 | `-s` | never — a script reads no terminal |
 | neither | on exactly when **both** stdin and stdout of `kc cexec` are terminals |
 
-The last rule is ssh's: `kc cexec frontend bash` typed at your own terminal gets one, the same
+The last rule is ssh's: `kc cexec <container> bash` typed at your own terminal gets one, the same
 command in a script or on either side of a pipe does not. `-t` and `-s` are mutually exclusive; `-T`
 with `-s` is fine.
 
@@ -219,8 +219,9 @@ with carriage returns in it the way a terminal writes them. In a script or a pip
 resizing your window resizes the tool's. A terminal that will not go raw is reported on stderr and the command runs regardless, with
 keystroke handling left to your own terminal.
 
-**Off a terminal** the two streams stay separate, so `kc cexec go go build ./... 2>build.err` splits
-them, and the command reads **your** stdin: `kc cexec python python - < script.py` feeds it the file.
+**Off a terminal** the two streams stay separate, so
+`kc cexec <container> go build ./... 2>build.err` splits them, and the command reads **your** stdin:
+`kc cexec <container> python - < script.py` feeds it the file.
 
 ## When the command ends
 
@@ -236,9 +237,9 @@ ignores the hangup survives, and even then it cannot hold `kc cexec` open beyond
 
 **Off a terminal there is no such bound**, because the command is handed your own stdout and stderr: a
 background process it leaves behind holds those open for as long as it lives, so
-`kc cexec go sh -c 'mydaemon &' | cat` sits there until the daemon exits even though `kc cexec` is
-gone. Redirect what you background — `>/dev/null 2>&1` inside the remote command — or do not background
-it there.
+`kc cexec <container> sh -c 'mydaemon &' | cat` sits there until the daemon exits even though
+`kc cexec` is gone. Redirect what you background — `>/dev/null 2>&1` inside the remote command — or
+do not background it there.
 
 **Ctrl-C on a terminal reaches the tool.** Your own terminal is raw, so `^C` crosses as a keystroke and
 the tool's terminal raises the interrupt there, in your remote command: a `trap … INT` inside it runs,
@@ -265,4 +266,4 @@ mode, and `reset` is what gets your shell back. Use Ctrl-C.
 | **128+N** | a terminating signal reached `kc cexec` itself |
 
 `kc cexec -h` prints usage on stdout and exits **0**. After a container name `-h` belongs to the
-remote command, so `kc cexec go -h` asks the tool to run `-h`.
+remote command, so `kc cexec <container> -h` asks the tool to run `-h`.
