@@ -145,6 +145,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
   `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the repo MRU.
+- [state/shared-home-provisioning.md](state/shared-home-provisioning.md) — what the controller
+  creates and owns in `<zfs>/system/home`: the reconciling top-directory chown, the per-env overlay
+  mountpoints pre-created there, the empty-root-owned stub sweep, and why a mountpoint that cannot
+  be created is logged rather than raised.
 - [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
   how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name, and
   per-env serialization of mutations (D129).

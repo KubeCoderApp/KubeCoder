@@ -734,6 +734,10 @@ every environment mounts, or one of the two directories rebuilt with the pod —
 image content, and `~/.kube`. The whole picture — and what a Reset keeps — is
 [what survives, and what does not](../behavior/persistence.md).
 
+A directory you name here also exists in the shared home, so **every other environment has it too** —
+as an ordinary shared directory it can write in, not as a view of your environment's copy. Only this
+environment gets the per-environment directory mounted over it.
+
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
 `..`. Anything else is rejected. Naming one of the five **verbatim** is harmless — the lists are
 merged, not duplicated — but naming one with different dotting (`cache` for the built-in `.cache`,

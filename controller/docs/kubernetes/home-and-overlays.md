@@ -20,7 +20,10 @@ stack ([sidecars.md](sidecars.md), D117), so the composition below is consumed t
   [below](#kube-is-fresh-every-start-so-the-kubeconfigs-land-in-a-clean-dir).
 - **Per-env persistent** — one hostPath volume per overlay dir, backed by `home/<dir>` under the
   env's nested storage root ([mounts.md](mounts.md)) and mounted at `$HOME/<dir>`. Each starts empty
-  — never image-seeded — and survives a restart or a stop→start.
+  — never image-seeded — and survives a restart or a stop→start. The mountpoint it lands on is a
+  directory *in the shared home*, which the controller creates and owns ahead of the pod so the
+  kubelet never materialises it `root:root` for every other env to meet
+  ([shared-home-provisioning.md](../state/shared-home-provisioning.md)).
 
 An overlay **masks** whatever the image baked at that path, so a dir that is overlaid must not also
 be a dir the image ships content in.

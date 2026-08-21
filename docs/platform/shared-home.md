@@ -31,7 +31,7 @@ environment at once: `~/.claude`, `~/.claude.json`, `.vscode-cli-shared`, `.vsco
 the shell dotfiles, and the git identity and credentials. Which paths are overlaid away from it, and
 how that list is derived, is [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md).
 
-Three consequences are load-bearing:
+These consequences are load-bearing:
 
 - **`~/.gitconfig` and `~/.git-credentials` are shared across every env by intent.** One identity is
   configured once and every environment has it. The accepted cost is cross-env credential visibility
@@ -46,6 +46,12 @@ Three consequences are load-bearing:
   points at, because the dirs the tools would otherwise write them into are per-env overlays. Doing
   it once means doing it for every environment there will ever be —
   [vscode-machine-settings.md](../../worker/docs/vscode-machine-settings.md).
+- **An overlay's mountpoint is itself a shared directory.** A per-env overlay is mounted at
+  `$HOME/<dir>` *over* this home, so the directory it mounts onto lives here and every env sees it —
+  the controller provisions it ahead of the pod
+  ([shared-home-provisioning.md](../../controller/docs/state/shared-home-provisioning.md)). An env
+  that does not declare that overlay finds an ordinary writable directory at the path, backed by the
+  share rather than by anyone's overlay: writing into it there writes into the shared home.
 - **Fall-through is the default.** A path that no tier claims is shared, not per-env. A tool cache
   that no toolchain declares as an overlay silently becomes cross-env state, which is why the
   toolchain that owns a tool declares that tool's cache rather than leaving it to fall through.

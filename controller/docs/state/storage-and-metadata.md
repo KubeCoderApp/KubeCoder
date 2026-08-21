@@ -69,7 +69,9 @@ remnant for the orphan sweep (D131, [stuck-env.md](../lifecycle/stuck-env.md)).
 
 `StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the tree
 idempotently — `work/`, `state/`, one `home/<dir>` per persistent overlay, one `sidecars/<service>`
-per service — and never touches an existing checkout. Ownership is where the tiers part:
+per service, plus each persistent overlay's **mountpoint** in the shared home
+([shared-home-provisioning.md](shared-home-provisioning.md)) — and never touches an existing
+checkout. Ownership is where the tiers part:
 
 - An overlay or sidecar dir is chowned **only when this call created it**. An already-present dir
   keeps its ownership and contents, so a service that re-owned its data dir as its own uid survives a
@@ -81,12 +83,12 @@ per service — and never touches an existing checkout. Ownership is where the t
   root-owned `state/` makes the worker's registry write fail `EACCES` and every session create 500,
   with neither Start nor Reset healing it — which is what a create-once chown cannot repair. Only the
   ownership is reconciled, so a restart still preserves the worker's sessions.
-- The shared home gets the same reconciling treatment for the same `DirectoryOrCreate` reason, but
-  **top-directory-only** (`ensure_system_home`): it must not recurse into the operator-seeded content
-  the home holds — the claude.ai credential, `~/.claude.json`, the tunnel login, dotfiles.
+- The shared home is a tier of its own — reconciled for the same `DirectoryOrCreate` reason, but
+  top-directory-only, plus one level down for the overlay mountpoints:
+  [shared-home-provisioning.md](shared-home-provisioning.md).
 
-A non-root controller (the tests) logs a failed chown instead of raising. The two reconciling chowns
-also **report** their outcome: each returns whether it succeeded, and the bring-up files a stored
+A non-root controller (the tests) logs a failed chown instead of raising. The `state/` and `work/`
+chowns also **report** their outcome: each returns whether it succeeded, and the bring-up files a stored
 `warning` naming the Start/Reset remedy when one fails ([issues-channel.md](issues-channel.md)) — the
 pod still comes up, so it is a warning, not an error.
 

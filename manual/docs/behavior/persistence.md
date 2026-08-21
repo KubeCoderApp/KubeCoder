@@ -78,6 +78,13 @@ global-install directory or a package manager's store: if a toolchain needs one,
 declares it; if *your* repository needs one, you declare it. Nothing is persisted by accident, and
 nothing you have not asked for is masking your home.
 
+**A directory another environment overlays still shows up in yours.** An overlay is mounted *over*
+the shared home, so the directory it mounts onto is part of that shared home, and every environment
+has it. In an environment that does not declare it, it is an ordinary directory of the shared home —
+yours to write in, empty until something writes to it, and seen by every other environment that does
+not overlay it. It is not a window into the environment that declared the overlay: that environment
+sees its own directory mounted over this one.
+
 ### Per-pod: `~/.local` and `~/.kube`
 
 Two directories in the home are rebuilt with the pod and belong to nothing outside it.
