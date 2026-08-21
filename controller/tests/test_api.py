@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import json
@@ -45,6 +46,7 @@ from .conftest import (
     FakeCoreV1,
     FakeMetricsV1,
     _api_exception,
+    drive_sse,
     fake_secret_catalog,
     make_context,
     parked_watch,
@@ -775,7 +777,7 @@ def test_headless_response_route_streams_worker_sse_through(
 ) -> None:
     # End-to-end at the route level: a running env with an injected mock worker SSE → the ①
     # response endpoint returns a text/event-stream StreamingResponse whose body is the worker's
-    # frames verbatim (the controller's first streaming ① surface, CT-30).
+    # frames verbatim (surface ①'s one passthrough stream, CT-30).
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     built = build_controller_app(
@@ -812,6 +814,64 @@ def test_headless_response_route_streams_worker_sse_through(
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.content == sse
+
+
+def test_state_stream_pushes_the_snapshot_then_the_next_projection(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level (slice 164): the pushed-state stream answers with the env's
+    # whole state on connect and again on the next projection the hub is handed — the second frame
+    # is a full Environment, not a poke and not a delta.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+
+    def bring_the_env_up(_index: int) -> None:
+        # Exactly what the reconciler hands the hub when the pod lands: the re-derived projection.
+        built.context.cache.set_pod(
+            env_id,
+            LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7"),
+        )
+        env = built.context.store.get(env_id)
+        assert env is not None
+        built.context.env_state_hub.publish(env_id, env)
+
+    status, headers, frames = asyncio.run(
+        drive_sse(
+            built.app,
+            f"/environments/{env_id}/state",
+            headers=AUTH,
+            want=2,
+            on_frame=bring_the_env_up,
+        )
+    )
+
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    snapshot, change = (json.loads(f.removeprefix(b"data: ")) for f in frames)
+    assert (snapshot["envId"], snapshot["status"]) == (env_id, "provisioning")
+    assert (change["envId"], change["status"]) == (env_id, "running")
+    assert change["repo"] == "pvginkel/DesignAssistant"
+    # The window departed (http.disconnect), so the hub holds nothing for it.
+    assert built.context.env_state_hub._subs == {}
+
+
+def test_state_stream_unknown_env_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An env the controller cannot project is a problem+json 404, never a 200 with an empty stream.
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    status, headers, frames = asyncio.run(
+        drive_sse(built.app, "/environments/ghost-000000/state", headers=AUTH)
+    )
+    assert status == 404
+    assert headers["content-type"].startswith("application/problem+json")
+    assert json.loads(frames[0])["type"] == "not-found"
+    assert built.context.env_state_hub._subs == {}
 
 
 def test_start_session_body_is_optional(

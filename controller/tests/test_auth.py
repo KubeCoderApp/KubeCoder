@@ -10,7 +10,9 @@ charset-invalid / unknown-env / wrong-body — CT-08).
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 from typing import Any
 
 import pytest
@@ -24,6 +26,7 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
+    drive_sse,
     fake_secret_catalog,
     make_context,
     write_env,
@@ -617,3 +620,56 @@ def test_operator_self_read_unrestricted_and_unknown_env_404(
     client = TestClient(create_app(context))
     assert client.get(f"/environments/{ENV_ID}", headers=OPERATOR).status_code == 200
     assert client.get("/environments/ghost-000000", headers=OPERATOR).status_code == 404
+
+
+# --- slice 164: the pushed state stream rides the same `read` self-action ----------------
+
+
+def test_env_token_own_state_stream_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pod's own self-action token opens its own env's pushed-state stream — the same `read`
+    # whitelist entry as the self-read, since it is the same resource by another delivery.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    status, headers, frames = asyncio.run(
+        drive_sse(
+            create_app(context),
+            f"/environments/{ENV_ID}/state",
+            headers=_bearer(_env_token(ENV_ID)),
+        )
+    )
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    assert json.loads(frames[0].removeprefix(b"data: "))["envId"] == ENV_ID
+
+
+def test_env_token_cross_env_state_stream_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Env B's token on env A's stream → 403, and nothing is streamed.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, OTHER_ENV_ID, _env_token(OTHER_ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(
+        f"/environments/{ENV_ID}/state", headers=_bearer(_env_token(OTHER_ENV_ID))
+    )
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
+def test_state_stream_absent_or_garbage_bearer_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    assert client.get(f"/environments/{ENV_ID}/state").status_code == 401
+    garbage = client.get(f"/environments/{ENV_ID}/state", headers=_bearer("no-dot-here"))
+    assert garbage.status_code == 401

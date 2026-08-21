@@ -10,7 +10,7 @@ Slice 075 extends the proxy with the **headless drive** ops — create / send / 
 log / interrupt / unified status — still a **stateless** proxy (no per-session state; the pod IP
 + control token are re-resolved per call). Headless-only ops live under ``.../sessions/headless/…``;
 status/end/list stay unified. ``send`` is a **202 passthrough** (no body); ``response`` **STREAMS**
-the worker SSE straight through — the controller's one streaming ① surface (see
+the worker SSE straight through — surface ①'s one *passthrough* stream (see
 :func:`open_response_stream` + :meth:`SessionService.response`).
 
 Resolving the target (env status, pod IP, control token) touches disk + k8s, so it runs off
@@ -185,7 +185,8 @@ class SessionService:
     async def response(
         self, env_id: str, name: str, wait_ms: int | None, offset: int | None
     ) -> AsyncIterator[bytes]:
-        """The response-SSE passthrough (CT-30) — the controller's one streaming ① surface.
+        """The response-SSE passthrough (CT-30) — surface ①'s one *passthrough* stream, as
+        against the server-originated env-state stream (``env_state_stream.py``).
 
         Resolve + open the worker stream + verify the upstream status BEFORE the first byte,
         then yield the worker's raw SSE frames straight through (a dumb passthrough — the

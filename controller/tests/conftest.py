@@ -10,6 +10,7 @@ import …`` relies on, and keeps the three pytest fixtures (``config``/``settin
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -78,6 +79,7 @@ __all__ = [
     "UnreadableSecretCoreV1",
     "_api_exception",
     "build_controller_app",
+    "drive_sse",
     "fake_secret_catalog",
     "make_context",
     "make_store",
@@ -342,3 +344,66 @@ def settings(tmp_path: Path) -> Settings:
 @pytest.fixture
 def metadata_store(tmp_path: Path) -> MetadataStore:
     return MetadataStore(tmp_path / "zfs")
+
+
+# --- the SSE-route harness (slice 164) --------------------------------------------------
+# ONE copy, shared by every test that reads a route which never ends. Neither httpx's
+# ``ASGITransport`` nor Starlette's ``TestClient`` can: both buffer a response by awaiting the ASGI
+# app to completion, so a stream with no last frame hangs them. This drives the app's ASGI
+# interface directly, collects ``want`` body chunks, and then delivers ``http.disconnect`` — the
+# real departure path, so a route's teardown runs exactly as it does behind uvicorn.
+
+
+async def drive_sse(
+    app: Any,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    want: int = 1,
+    on_frame: Callable[[int], None] | None = None,
+) -> tuple[int, dict[str, str], list[bytes]]:
+    """Drive ``app``'s ``GET path`` and return ``(status, headers, frames)``. ``on_frame`` is called
+    with each frame's 1-based index as it arrives (publish the next change from it). A non-streaming
+    answer — a problem+json refusal — comes back through the same call, one frame long."""
+    disconnected = asyncio.Event()
+    status: list[int] = []
+    out_headers: dict[str, str] = {}
+    frames: list[bytes] = []
+
+    async def receive() -> dict[str, Any]:
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+            out_headers.update({k.decode(): v.decode() for k, v in message["headers"]})
+        elif message["type"] == "http.response.body":
+            body = message.get("body", b"")
+            if not body:
+                return
+            frames.append(body)
+            if len(frames) >= want:
+                disconnected.set()
+            elif on_frame is not None:
+                on_frame(len(frames))
+
+    await app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 123),
+            "root_path": "",
+        },
+        receive,
+        send,
+    )
+    return status[0], out_headers, frames

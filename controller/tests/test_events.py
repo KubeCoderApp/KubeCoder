@@ -23,9 +23,11 @@ from kubecoder_contracts import (
     TunnelState,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.events import EventEmitter, EventReconciler, _detail_for
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
+from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
@@ -57,7 +59,8 @@ def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStor
     worker_status_cache = WorkerStatusCache()
     store = make_store(config, settings, meta, cache, worker_status_cache)
     emitter = CaptureEmitter()
-    return EventReconciler(store, meta, emitter), cache, worker_status_cache, emitter
+    hub = EnvStateHub(store.get)
+    return EventReconciler(store, meta, emitter, hub), cache, worker_status_cache, emitter
 
 
 def _ready_pod() -> LivePod:
@@ -1180,6 +1183,84 @@ def test_restart_with_detail_change_emits_only_restarted(
     assert [e.type for e in emitter.events] == [EventType.restarted]
 
 
+# --- the pushed env state's feed (slice 164) --------------------------------------------
+
+
+class RecordingHub(EnvStateHub):
+    """The real hub, plus the call log — the feed is what these tests assert on."""
+
+    def __init__(self, store: EnvironmentStore) -> None:
+        super().__init__(store.get)
+        self.published: list[tuple[str, EnvStatus, str | None]] = []
+        self.forgotten: list[str] = []
+
+    def publish(self, env_id: str, env: Environment) -> None:
+        self.published.append((env_id, env.status, env.name))
+        super().publish(env_id, env)
+
+    def forget(self, env_id: str) -> None:
+        self.forgotten.append(env_id)
+        super().forget(env_id)
+
+
+def _reconciler_with_hub(
+    config: ControllerConfig, settings: Settings, meta: MetadataStore
+) -> tuple[EventReconciler, LiveCache, RecordingHub]:
+    cache = LiveCache()
+    store = make_store(config, settings, meta, cache, WorkerStatusCache())
+    hub = RecordingHub(store)
+    return EventReconciler(store, meta, CaptureEmitter(), hub), cache, hub
+
+
+def test_every_projection_the_reconciler_derives_reaches_the_state_hub(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The stream is fed from the ONE change-detection point, and unconditionally: the hub sees the
+    # projection on every reconcile, including the passes the D166 detail gate keeps quiet, so it
+    # never needs a second observation of the cluster to decide what to push.
+    rec, cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "e-1", "pvginkel/DA", op=EnvOp.create)
+
+    rec.reconcile("e-1")
+    cache.set_pod("e-1", _ready_pod())
+    rec.reconcile("e-1")
+    rec.reconcile("e-1")  # nothing moved — still handed over, and the hub's own gate suppresses it
+
+    assert [(s, n) for _e, s, n in hub.published] == [
+        (EnvStatus.provisioning, None),
+        (EnvStatus.running, None),
+        (EnvStatus.running, None),
+    ]
+
+
+def test_the_baseline_gives_the_hub_a_snapshot_for_every_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # baseline() is emit-free for surface ② but NOT for the pushed state: a window attached before
+    # the watch's first sync gets its snapshot from this pass.
+    rec, cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "b-1", "pvginkel/DA", op=EnvOp.create)
+    write_env(metadata_store, "b-2", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("b-1", _ready_pod())
+
+    rec.baseline()
+
+    assert sorted(e for e, _s, _n in hub.published) == ["b-1", "b-2"]
+
+
+def test_an_env_that_is_gone_is_forgotten_by_the_hub(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Both routes out: a reconcile that can no longer project the env, and the delete emit.
+    rec, _cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+
+    rec.reconcile("gone-1")
+    rec.emit_deleted("gone-2", "pvginkel/DA", None)
+
+    assert hub.forgotten == ["gone-1", "gone-2"]
+    assert hub.published == []
+
+
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------
 
 
@@ -1464,7 +1545,7 @@ def test_a_stale_snapshot_can_never_emit_after_a_newer_one(
 
     emitter = CaptureEmitter()
     store = ParkingStore(provisioning, running)
-    rec = EventReconciler(store, metadata_store, emitter)  # type: ignore[arg-type]
+    rec = EventReconciler(store, metadata_store, emitter, EnvStateHub(store.get))  # type: ignore[arg-type]
     fresh_done = threading.Event()
 
     def _fresh_reconcile() -> None:

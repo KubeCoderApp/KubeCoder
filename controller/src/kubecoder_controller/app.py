@@ -218,6 +218,17 @@ def create_app(context: ControllerContext) -> FastAPI:
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         return env
 
+    @app.get("/environments/{env_id}/state", dependencies=read_auth)
+    async def stream_environment_state(env_id: str) -> StreamingResponse:
+        # 164 — the pushed env state: the whole `Environment` as an SSE frame on connect and again
+        # on every change, so an in-pod client holds one connection instead of re-reading. Same
+        # resource and same `read` self-action as `GET /environments/{env_id}` above; the frames
+        # come from the reconciler's chokepoint via the hub, so this route observes nothing itself.
+        frames = await context.env_state_hub.open(env_id)
+        if frames is None:
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+        return StreamingResponse(frames, media_type="text/event-stream")
+
     @app.post(
         "/environments",
         response_model=Environment,
@@ -481,7 +492,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         wait_ms: int | None = Query(None, alias="waitMs"),
         offset: int | None = Query(None),
     ) -> StreamingResponse:
-        # The controller's one streaming ① surface (CT-30): the worker SSE is streamed straight
+        # Surface ①'s one *passthrough* stream (CT-30): the worker SSE is streamed straight
         # through a FastAPI StreamingResponse over an httpx streaming GET on a dedicated client
         # (read timeout > worker heartbeat). The upstream status is verified before the first
         # byte, so a non-200 raises a problem+json here (no partial stream) rather than leaking a

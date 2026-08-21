@@ -26,6 +26,7 @@ from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_gate import JobKind, SafePoint
+from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.environment_service import (
     _BRING_UP_FAILED_DETAIL,
     _CONFIG_REFUSED_TITLE,
@@ -173,7 +174,9 @@ class Harness:
             config, settings, self.meta, self.cache, self.worker_status_cache
         )
         self.emitter = FakeEmitter()
-        self.reconciler = EventReconciler(self.store, self.meta, self.emitter)
+        self.reconciler = EventReconciler(
+            self.store, self.meta, self.emitter, EnvStateHub(self.store.get)
+        )
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).
         self.executor = executor or InlineExecutor()

@@ -15,6 +15,7 @@ from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
+from .env_state_stream import EnvStateHub
 from .environment_service import EnvironmentService
 from .events import EventEmitter, EventReconciler
 from .gitclient import GitClient
@@ -65,6 +66,7 @@ class ControllerContext:
     cache: LiveCache
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
+    env_state_hub: EnvStateHub
     repo_service: RepoService
     capacity: CapacityService
     watch: WatchLoop
@@ -138,7 +140,10 @@ def build_context(
 
     # 3c — events: the reconciler turns watch/lifecycle status transitions into emissions.
     emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
-    reconciler = EventReconciler(store, metadata_store, emitter)
+    # 164 — surface ①'s pushed env state, fed from the reconciler (the one change-detection point)
+    # and reading the same projection for its connect snapshot.
+    env_state_hub = EnvStateHub(store.get)
+    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what emits: the
     # startup baseline that most often meets one is emit-free, so nothing else ever would. Wired
     # after the reconciler exists (the store is composed above it); the testing.py composition
@@ -293,6 +298,7 @@ def build_context(
         cache=cache,
         worker_status_cache=worker_status_cache,
         store=store,
+        env_state_hub=env_state_hub,
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
