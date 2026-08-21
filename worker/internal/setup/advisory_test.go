@@ -438,14 +438,14 @@ func TestAdvisoryHonoursCancelledContext(t *testing.T) {
 		t.Errorf("cancelled ctx should launch no subprocesses; got %v", rec.lines())
 	}
 	// TS-155-04: a sequence that stopped on cancellation never ran to the end, so it never marks the
-	// holder final — the in-pod level stays running for the rest of this (shutting-down) pod's life.
+	// holder final.
 	if _, final := holder.SnapshotFinal(); final {
 		t.Error("a cancelled sequence marked the holder final, want not final")
 	}
 }
 
-// TS-155-05: the sequence marks the holder final on its last publish — the fact the in-pod
-// setup-progress level is gated on, and one `overall` alone cannot carry.
+// TS-155-05: the sequence marks the holder final on its last publish — the fact `setupFinal`
+// carries and one `overall` alone cannot.
 func TestAdvisoryMarksHolderFinalWhenDone(t *testing.T) {
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, []string{"make build"}))
 	cfg.Env.Cwd = "proj"

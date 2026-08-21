@@ -210,6 +210,52 @@ func TestStatusCarriesSetupBlock(t *testing.T) { // TS-04-01
 	}
 }
 
+// CT-P6-01 (successor to TS-155-06 + the surviving halves of TS-160-06/07): `setupFinal` claims the
+// sequence's LAST status and nothing earlier — false for every unfinished `overall`, including
+// `succeeded`, which reads that way in every gap between one step's outcome and the next being
+// appended. The terminal publish flips it, and the response still carries the advisory `setup` block
+// alongside it (both halves read under one lock).
+func TestStatusReportsSetupFinalOnlyForTheTerminalPublish(t *testing.T) {
+	for _, overall := range []contracts.SetupStepStatus{
+		contracts.SetupStepStatusRunning,
+		contracts.SetupStepStatusSucceeded,
+		contracts.SetupStepStatusFailed,
+	} {
+		rt := readyRuntime(defaultOpts())
+		internaltest.SeedSetupStatus(rt, &contracts.SetupStatus{Overall: overall})
+		rec := do(t, server.New(rt), "GET", "/status", authToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /status = %d, want 200", rec.Code)
+		}
+		var ws contracts.WorkerStatus
+		decode(t, rec, &ws)
+		if ws.SetupFinal {
+			t.Errorf("setupFinal for an unfinished %q status = true, want false", overall)
+		}
+	}
+
+	rt := readyRuntime(defaultOpts())
+	internaltest.SeedFinalSetupStatus(rt, &contracts.SetupStatus{
+		Overall: contracts.SetupStepStatusFailed,
+		Steps: []contracts.SetupStep{
+			{Name: "apt-update", Command: "apt-get update", Status: contracts.SetupStepStatusSucceeded},
+			{Name: "setup-1", Command: "make build", Status: contracts.SetupStepStatusFailed, OutputTail: "boom"},
+		},
+	})
+	rec := do(t, server.New(rt), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /status = %d, want 200", rec.Code)
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if !ws.SetupFinal {
+		t.Errorf("setupFinal for the sequence's last status = false, want true")
+	}
+	if ws.Setup == nil || ws.Setup.Overall != contracts.SetupStepStatusFailed || len(ws.Setup.Steps) != 2 {
+		t.Fatalf("setup block alongside the final claim = %+v, want the failed two-step status", ws.Setup)
+	}
+}
+
 func TestStatusOmitsSetupWhenEmpty(t *testing.T) { // TS-04-02
 	rt := readyRuntime(defaultOpts()) // empty holder, nothing published
 	h := server.New(rt)

@@ -12,7 +12,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupprogress"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
@@ -278,28 +277,21 @@ type Runtime struct {
 	Viewers     Viewers
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
-	// SetupProgress is the in-pod setup-progress level (slice 155) the localhost
-	// GET /local/setup/events stream publishes and the surface-③ POST /setup/final-ack handler
-	// flips: a concrete hub like SetupStatus rather than an injected seam, since it touches nothing
-	// outside its own mutex and every test drives the real one.
-	SetupProgress *setupprogress.Hub
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known; SetupStatus is initialised to an empty holder
-// (Snapshot returns nil until the background setup goroutine publishes) and SetupProgress to a
-// fresh hub at phase running.
+// (Snapshot returns nil until the background setup goroutine publishes).
 func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
 	return &Runtime{
-		Config:        cfg,
-		ClaudeCode:    claudeCode,
-		CodeTunnel:    codeTunnel,
-		Sessions:      sessions,
-		Notifier:      notifier,
-		OpenSession:   openSession,
-		Cwds:          cwds,
-		SetupStatus:   setupstatus.New(),
-		SetupProgress: setupprogress.New(),
+		Config:      cfg,
+		ClaudeCode:  claudeCode,
+		CodeTunnel:  codeTunnel,
+		Sessions:    sessions,
+		Notifier:    notifier,
+		OpenSession: openSession,
+		Cwds:        cwds,
+		SetupStatus: setupstatus.New(),
 	}
 }
 

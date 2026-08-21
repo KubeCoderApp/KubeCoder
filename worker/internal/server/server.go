@@ -37,8 +37,8 @@ func New(rt *runtime.Runtime) http.Handler {
 	// SetupFinal carries the second half of the snapshot the handler already reads under one lock:
 	// the worker's claim that the `setup` block in THIS response is the advisory sequence's last one.
 	// The controller cannot derive it from setup.overall, which reads `succeeded` in every gap
-	// between one step's outcome and the next step being appended. Serving the status flips nothing
-	// in the pod — POST /setup/final-ack is what moves the setup-progress level.
+	// between one step's outcome and the next step being appended; it is the sole input to the
+	// environment's `setupRunning` flag.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
 		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
@@ -49,20 +49,6 @@ func New(rt *runtime.Runtime) http.Handler {
 			Setup:      setup,
 			SetupFinal: final,
 		})
-	}))
-
-	// The controller's acknowledgement that it is HOLDING a setup status the worker marked final —
-	// cached, not merely written to a socket — and the only caller of FinalStatusServed, so the
-	// in-pod setup-progress level flips here and nowhere else. That level's subscriber takes one
-	// controller read and never retries, so it must not be told before the controller can answer that
-	// read. The route is the controller's alone: the per-env bearer token, never the localhost mux,
-	// which is what keeps an in-pod client from flipping the level for itself (an in-pod client
-	// reaches its own env through surface ①, D101/D182). Acking again on every later pull of a final
-	// status is deliberate — the flip is idempotent, and the repetition is what recovers an ack lost
-	// to a failed call.
-	mux.HandleFunc("POST /setup/final-ack", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		rt.SetupProgress.FinalStatusServed()
-		w.WriteHeader(http.StatusNoContent)
 	}))
 
 	mux.HandleFunc("GET /capabilities/code-tunnel", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
