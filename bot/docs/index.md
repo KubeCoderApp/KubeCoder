@@ -49,11 +49,13 @@ How messages and buttons read to the operator.
   sent before the controller call, and the consume-vs-keep-navigation rule for the message it
   supersedes, including why the tracking must move first.
 - [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards, the two row-shaping
-  rules and who is exempt, no-Refresh-on-detail, the other keyboards — including the env list's
-  visible-name ordering and the Sessions list's collision suffix — and the minimal-emoji rule.
+  rules and who is exempt, no-Refresh-on-detail, the other keyboards — including the visible-name
+  ordering the env list and `/capacity`'s rows share, and the Sessions list's collision suffix — and
+  the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
-  line, the warning triangle that displaces a running env's ✅, event-driven word overrides, the
-  display-label fallback and where it is resolved, and the value formatters (the session title and its
+  line, the warning triangle that displaces a running env's ✅ on its card and its list row alike,
+  event-driven word overrides, the display-label fallback and where it is resolved, and the value
+  formatters (the session title and its
   no-fallback rule, relative age, `/work`-relative cwd D087, capacity `Gi`, the capacity view's
   admission pair and its uncapped case, and the render-side capacity percentage with the cases that
   drop it entirely).

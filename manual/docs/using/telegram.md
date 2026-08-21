@@ -78,6 +78,11 @@ deployment change rather than anything you can do from the chat.
 environment is in [recovery mode](../behavior/recovery-mode.md) — plus a **Create** button at the
 bottom. Tap one to open its **card**.
 
+The icon on a row is the one that environment's card carries at the top, so a **running**
+environment reporting a warning lists as ⚠️ rather than with the green tick — a problem you would
+otherwise only find by opening the card is visible from the list. The status word beside it is
+unchanged, so the row tells you both.
+
 The list is ordered by the **name on the button** — the one you gave the environment where you have
 [renamed](#rename) it, its id otherwise — ignoring case, and reading digits as numbers so `env2`
 comes before `env10` rather than after it. Renaming an environment therefore moves it in the list.
@@ -253,8 +258,11 @@ environment is a line on this screen that costs the node nothing. Where the node
 configured, the line gives the count alone: there is no limit to state, and every create there is
 refused until one is added.
 
-Then one line per environment — name, status, and memory. Where KubeCoder has a usage reading for an
-environment, the line shows that usage **against its limit**; where it has none, the limit **alone**.
+Then one line per environment — name, status, and memory — in the same order the
+[environment list](#the-environment-list-and-the-card) uses: by the name on the line, ignoring case
+and reading digits as numbers. The two screens therefore list environments the same way round.
+Where KubeCoder has a usage reading for an environment, the line shows that usage **against its
+limit**; where it has none, the limit **alone**.
 Which of the two you get follows the reading rather than the status: a stopped environment has no
 reading, and a running environment KubeCoder has no reading for looks exactly the same.
 

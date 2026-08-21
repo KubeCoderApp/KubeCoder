@@ -26,8 +26,11 @@ Transient words carry a trailing `…`. An unknown status falls back to `•` an
 `running` env carrying a warning-severity entry heads ⚠️ instead of ✅, so the icon cannot read
 healthy while the body reports a problem. That substitution is the *only* one — every other status
 keeps its own icon, and a `running` env whose channel holds errors alone still heads ✅, the error
-having its own ❌ on the line that explains it ([env-card.md](env-card.md)). The **env-list row**'s
-icon is the plain status one either way. The **word** comes from
+having its own ❌ on the line that explains it ([env-card.md](env-card.md)). The **env-list row**
+takes its icon from the same `_env_icon`, so the warning is visible from the list rather than only
+once the operator opens the card, and the two never disagree about one env; the row's ` · {status}`
+word beside it still names the plain status, so the row says both. `_env_icon` has exactly those two
+callers, and the per-status map is reached through it and nowhere else. The **word** comes from
 the caller when one is passed, else from `_STATUS_WORD`. Two things pass one: a surface-② event
 supplies a more specific word than the status alone via `_EVENT_HEADER_WORD`
 ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — `provisioning` → `Creating…`,

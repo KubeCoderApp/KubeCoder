@@ -76,12 +76,19 @@ what a confirmed Stop or Clear already does on its own.
 ## The other keyboards
 
 - **Env list** (`env_list`): one button per env labelled `{icon} {display label} · {status}`, then a
-  trailing `[Create]` row. With no envs at all, the text says so over a single `[Create]` button.
+  trailing `[Create]` row — the icon being `_env_icon`, the same one that env's card header carries
+  ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over a single
+  `[Create]` button.
   The rows are ordered by the **visible name** — the display label the row itself shows, so a rename
   moves the env — compared case-insensitively and with runs of digits read as numbers (`env2` before
   `env10`, `aRepo` before `Zed`), ties broken on the raw label so the order is total. The sort is in
-  `render.py` and therefore covers `/ls` and the `Envs` tap alike; the controller's own list order is
-  what it replaces, and `/capacity`'s per-env rows still follow that.
+  `render.py` and therefore covers `/ls` and the `Envs` tap alike, and it replaces the controller's
+  own list order. `_visible_name_key` takes the **rendered label** rather than an `Environment`,
+  which is what lets `/capacity`'s per-env rows sort by the same comparison: those rows hold a
+  `CapacityEnvironment` joined to the handler's label map
+  ([status-formatting.md](status-formatting.md)) — the handler builds it with the same
+  `display_label`, so both screens compare the same strings — and a row missing from that map sorts
+  as the `env_id` it falls back to. So the two screens read the same way round.
 - **Repo picker** (`repo_picker`): one single-button row per candidate repo, then `[« Back]` to the
   intro. An empty result set drops the rows and says "No matches — type a repo name to search."
 - **Sessions list** (`sessions_view`): one single-button row per session — labelled with that
@@ -111,7 +118,11 @@ what a confirmed Stop or Clear already does on its own.
 
 ## Minimal emoji on buttons
 
-The only glyphs allowed on a button label are the per-status status icons
-([status-formatting.md](status-formatting.md)) and the `«` in the back control. Every other label is
-plain text — buttons read as words, not icon soup. A glyph allow-list test pins it, and the rule
-**extends to the reply-keyboard action-bar labels**, which are pinned alongside the inline ones.
+The only glyphs allowed on a button label are the icon an env is shown with — the per-status
+icons plus the warning triangle `_env_icon` raises in their place
+([status-formatting.md](status-formatting.md)) — and the `«` in the back control. Every other label is
+plain text — buttons read as words, not icon soup. A glyph allow-list test pins it, scanning a label
+**character by character** against the characters of those icons, since an icon can be a base glyph
+plus a variation selector and a whole-string allow-list would let the multi-code-point ones through
+unchecked. The rule **extends to the reply-keyboard action-bar labels**, which are pinned alongside
+the inline ones.

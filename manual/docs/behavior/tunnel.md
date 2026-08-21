@@ -29,7 +29,9 @@ state:
   own, so a tunnel that comes up during a start-up flips the button by itself.
 
 The link opens the environment's working directory — or, when the project root holds exactly one
-`*.code-workspace` file, that workspace file.
+`*.code-workspace` file, that workspace file — in a **new** VS Code window, leaving whatever you
+already had open where it was. There is no `window.openFoldersInNewWindow` to set on your machine
+for that, and nothing to configure per environment.
 
 ## The device login — once, ever
 
