@@ -44,7 +44,8 @@ The navigation on the left is the complete list of what exists today. It is orga
   the difference between resetting and deleting,
   [what survives a restart and what does not](behavior/persistence.md),
   [what happens when your `config.yaml` is refused](behavior/recovery-mode.md), how sessions live and
-  die, how the tunnel comes and goes, and
+  die, how the tunnel comes and goes,
+  [what a node reboot does to your environments](behavior/node-reboot.md), and
   [how a command reaches a tool container](behavior/cexec.md).
 - **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,
   completing `kc` in a pod shell, and automation.

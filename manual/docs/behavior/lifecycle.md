@@ -281,8 +281,8 @@ carrying *that* attempt's explanation — if it does not.
 
 **An environment whose pod went missing while KubeCoder was down comes back on its own.** That is
 the other half of the same rule, and it is what happens when the node is drained and rebooted for an
-OS update: everything on it goes at once, KubeCoder included, so nothing is awake to watch the
-environments' pods go. When KubeCoder comes back it finds environments that were up with no pod left
+OS update ([what a reboot does to your environments](node-reboot.md)): everything on it goes at
+once, KubeCoder included, so nothing is awake to watch the environments' pods go. When KubeCoder comes back it finds environments that were up with no pod left
 under them, and **starts them again** — no Retry, nothing for you to press. There is nothing to
 recognise a *planned* reboot by, and nothing needs to be: the distinction KubeCoder draws is whether
 it saw the pod go, and it never saw these.
