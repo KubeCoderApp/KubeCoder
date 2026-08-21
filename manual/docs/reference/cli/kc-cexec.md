@@ -18,14 +18,14 @@ Flags:
 
 With no command, cexec opens a shell in the tool the way ssh host does: the remote command defaults
 to bash and the PTY rule is unchanged, so at a terminal you get an interactive shell and with stdin
-piped (echo ls | cexec go) that shell runs what it reads.
+piped (echo ls | cexec <container>) that shell runs what it reads.
 
 Everything after the container is passed to the tool EXACTLY as given, like kubectl exec: each
 argument is preserved verbatim (quoting survives), so sh -c 'cd web && npm run build' does what it
 says. Expansion of ~, $VARS and globs happens in YOUR shell before cexec runs; for remote shell
 features (compound commands, remote-side globs) use sh -c '…', or -s to feed a whole script on
-stdin. A bare compound string without sh -c (cexec frontend 'cd web && npm run build') is a single
-argument — the tool will look for a command literally named that, and fail.
+stdin. A bare compound string without sh -c (cexec <container> 'cd web && npm run build') is a
+single argument — the tool will look for a command literally named that, and fail.
 
 The command travels over the target container's exec socket, so the containers you can reach are
 exactly the tool sidecars that run the exec daemon; naming any other container fails as a usage

@@ -251,6 +251,47 @@ func TestUsageIsSingleSource(t *testing.T) {
 	}
 }
 
+// TestUsageNamesNoToolchain pins the D217 rule (docs/conventions/toolchain-scope.md) on this text:
+// it prints in EVERY environment, whatever that environment declares, so every command example takes
+// a placeholder container. `cexec <name> …` asserts both that a toolchain called <name> exists and
+// that it carries that command, and is false wherever the environment does not declare it. The
+// manual's generated CLI reference is this text verbatim, so a name reintroduced here reaches the
+// manual with it.
+func TestUsageNamesNoToolchain(t *testing.T) {
+	text := Usage()
+	for i := 0; ; {
+		at := strings.Index(text[i:], "cexec ")
+		if at < 0 {
+			break
+		}
+		at += i
+		i = at + len("cexec ")
+		if !startsACommand(text[:at]) {
+			continue
+		}
+		rest := text[i:]
+		for {
+			tok, tail, _ := strings.Cut(rest, " ")
+			if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "[-") {
+				break
+			}
+			rest = tail
+		}
+		if !strings.HasPrefix(rest, "<") {
+			t.Errorf("cexec example names a container instead of a placeholder: %q",
+				text[at:min(len(text), i+40)])
+		}
+	}
+}
+
+// startsACommand reports whether the `cexec ` occurrence following head opens a command example — an
+// indented usage line, or one inside parentheses or a pipeline — rather than a prose mention of the
+// command's name.
+func startsACommand(head string) bool {
+	head = strings.TrimSuffix(head, "kc ")
+	return strings.HasSuffix(head, "\n  ") || strings.HasSuffix(head, "(") || strings.HasSuffix(head, "| ")
+}
+
 func ptrEq(a, b *bool) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
