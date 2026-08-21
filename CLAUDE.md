@@ -16,11 +16,6 @@ The MVP is done; the repo runs in maintenance mode.
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`. Do not edit application code ad
 hoc unless the operator explicitly tells you to.
 
-- Spec repo: ../KubeCoderSpecs
-- Slice testing strategy: docs/operations/slice-test-plan.md
-- Slice doc plan: docs/operations/slice-doc-plan.md
-- Design philosophy: docs/conventions/change-discipline.md
-
 ## Specs + layout
 
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_slug/`

@@ -1,0 +1,17 @@
+# What the dev pipeline reads about this project. Schema:
+# <AIWorkflow>/plugins/dev/docs/project-contract.md
+
+spec_repo = "../KubeCoderSpecs"
+design_philosophy = "docs/conventions/change-discipline.md"
+
+[test_phase]
+strategy = "docs/operations/slice-test-plan.md"
+
+[doc_phase]
+plan = "docs/operations/slice-doc-plan.md"
+
+# The cooperative occupancy lease over the single kubecoder@dev instance —
+# the same inode KubeCoderSpecs' scripts/devlock.sh flocks. Relative to the
+# spec repo, the shared mount every contending repo can see.
+[devlock]
+lease = "scripts/.devlock.lock"
