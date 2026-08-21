@@ -2264,7 +2264,7 @@ def test_bringup_superseded_after_pod_issues_compensating_delete(tmp_path: Path)
     assert h.store.get(env_id).status == EnvStatus.stopped
 
 
-def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
+def test_bringup_clears_a_stuck_env_error_on_success(tmp_path: Path) -> None:
     # TS-02-07 (CT-A12): a stuck-env-recorded error landing DURING an in-flight bring-up (set at
     # after_pod, still current — NO supersede) is dropped by the bring-up's clear-on-success, so
     # the env converges running, not error. This cannot arise on a plain path (start() clears the

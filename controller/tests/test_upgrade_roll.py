@@ -1018,7 +1018,7 @@ def _roll_only_write_fails(store: MetadataStore) -> Any:
     return unwritable
 
 
-def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_not_abandoned(
+def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_stuck_env_not_abandoned(
     settings: Settings,
     metadata_store: MetadataStore,
     caplog: Any,
@@ -1131,7 +1131,7 @@ def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
     assert metadata_store.read("env-corpse").issues == []  # nothing recorded it after all
 
 
-def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
+def test_the_stuck_env_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     settings: Settings,
     metadata_store: MetadataStore,
     caplog: Any,
@@ -1142,7 +1142,7 @@ def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     # bring-up op, no recorded error, no live pod, no bring-up in flight) and flags it with its OWN
     # generic no-pod error. That is a promise about another module, so it is driven, not asserted in
     # prose: roll with a failing store, deliver the pod's DELETED, run the real stuck-env pass on a
-    # past-grace clock. The env ends `error` + the loud event — minutes late, and in recovery's
+    # past-grace clock. The env ends `error` + the loud event — minutes late, and in the pass's
     # words rather than the roll's.
     capped = _capped_config(1)  # env-a's start is refused, its pod already gone
     core = FakeCoreV1()
@@ -1362,7 +1362,7 @@ def test_a_k8s_status_message_rides_the_cause_and_a_bodyless_failure_still_words
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------
 
 
-def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
+def test_the_roll_runs_after_the_warm_and_the_stuck_env_kick(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-13, the two guards that are CORRECTNESS:
@@ -1617,7 +1617,7 @@ def test_a_warning_only_env_reads_as_healthy_to_the_unrecorded_state_line(
     assert "stuck-env pass will flag it" in line  # …and the pass's predicate still matches it
 
 
-def test_an_error_env_is_promised_no_recovery_rescue(tmp_path: Path) -> None:
+def test_an_error_env_is_promised_no_stuck_env_rescue(tmp_path: Path) -> None:
     # The same three gates, with a real error — the reading that must NOT change. Paired with the
     # test above, this is what makes it a gate test rather than a snapshot of one branch.
     store = MetadataStore(tmp_path)
