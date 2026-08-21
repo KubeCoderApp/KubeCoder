@@ -9,7 +9,7 @@ had a pod. This module records the missing fact **durably**, on the env's ``meta
 **What it records.** Evidence of *observation*, not of creation: the stamp fires on seeing an
 **alive** pod (:func:`~kubecoder_controller.live.pod_liveness`) under a bring-up op — no bring-up
 need have run in this process. That is what reaches envs that were already running before the field
-existed (a controller deploy does not restart env pods), and it is why the recovery pass — which
+existed (a controller deploy does not restart env pods), and it is why the stuck-env pass — which
 runs its startup kick *after* the watch warms the cache — is the backfill for every running env.
 
 **The cache is the trigger; the confirming read is the evidence.** The cache is lossy and stale by
@@ -50,7 +50,7 @@ same instance across the same window, for the same reason.
 ``set_op`` racing it either lands first (this stamp then sees a new instance and declines) or waits
 (and then clears the marker this stamp just wrote) — the record can never end up carrying another
 op's evidence. The re-check's *other* decline is a different event and says so: a **concurrent
-observation** of the same op instance (the watch hook and the recovery backfill are both live at
+observation** of the same op instance (the watch hook and the stuck-env backfill are both live at
 controller start, on the same unstamped envs) may have stamped first, in which case the marker *is*
 set, this attempt's evidence is redundant — it is the same evidence — and it simply declines. The
 k8s read is deliberately taken **outside** the lock (the lock is held across the
@@ -118,7 +118,7 @@ class PodAliveObserver:
     apiserver.
 
     Wired into the composed watch change hook (ahead of the reconciler, in both composition roots)
-    and into the recovery pass, which backfills every already-running env at controller start."""
+    and into the stuck-env pass, which backfills every already-running env at controller start."""
 
     def __init__(self, metadata_store: MetadataStore, cache: LiveCache, k8s: K8sClient) -> None:
         self._meta = metadata_store
@@ -129,7 +129,7 @@ class PodAliveObserver:
         """Record that ``env_id``'s pod is alive, if the cluster says it is and the record is an
         unstamped bring-up. A no-op otherwise.
 
-        Never raises: it runs on the watch thread (and on the recovery pass), where one env's
+        Never raises: it runs on the watch thread (and on the stuck-env pass), where one env's
         failure — a store error, an apiserver blip on the confirming read — must not take the caller
         down. A failed confirmation simply does not stamp; the next hook entry retries."""
         # Gate 1 — the cache (free). A pod-less or dying-looking env stops here on every event.
@@ -201,7 +201,7 @@ class PodAliveObserver:
                 # the op is still the bring-up gate 2 saw), which leaves exactly one way for the
                 # record to have become unstampable — a CONCURRENT observer stamped it. Both of
                 # observe()'s production callers run at controller start (the watch hook warms the
-                # cache and fires; the recovery pass backfills every already-running env), so two
+                # cache and fires; the stuck-env pass backfills every already-running env), so two
                 # observations of one unstamped, alive env routinely clear gate 2 together and both
                 # confirm. The loser's evidence is redundant — it is the same evidence — so it
                 # declines, and the marker IS set. Saying "not set", or blaming a /stop → /start

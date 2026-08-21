@@ -6,7 +6,7 @@ That one fact, made durable on the env's [`metadata.json`](metadata-record.md). 
 only in the in-memory `LiveCache`, so a controller restart erases it — and an env whose pod was
 evicted then looks exactly like a bring-up that never had a pod. The marker is what tells those two
 apart. It is the precondition every [departure and failed-pod verdict](../lifecycle/departure.md)
-rests on, and the one thing that tells the [recovery pass](../lifecycle/recovery.md) to start a
+rests on, and the one thing that tells the [stuck-env pass](../lifecycle/stuck-env.md) to start a
 pod-less env again rather than record an error against it. Absent (`null`, or the field missing)
 means *no pod has been observed alive under the current op*, so a pod-less env is not by itself
 evidence that anything departed.
@@ -25,7 +25,7 @@ pod evicted before it ever went Ready still existed.
 ## Who stamps it, and from what evidence
 
 Two observation points feed the observer: the watch's composed change hook (ahead of the event
-reconciler) and the recovery pass, whose startup kick runs *after* the watch has warmed the cache and
+reconciler) and the stuck-env pass, whose startup kick runs *after* the watch has warmed the cache and
 so **backfills** every already-running env. It records *observation*, not creation — no bring-up need
 have run in this process, and a controller deploy does not restart env pods.
 
@@ -63,7 +63,7 @@ the pod is. A create writes a brand-new record, unstamped by construction.
 under this op"; their confirming read says "it is not alive now"; the difference between those two
 facts *is* the incident, and nothing else in the system is.
 
-The same clearing is what bounds the [recovery pass](../lifecycle/recovery.md) to a **single**
+The same clearing is what bounds the [stuck-env pass](../lifecycle/stuck-env.md) to a **single**
 automatic bring-back: the start it issues records an op, so the evidence that selected the env is
 gone before any later pass reads it. Nothing else holds that rule, so a path that brought an env up
 *without* recording an op first would silently un-bound it.

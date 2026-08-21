@@ -37,7 +37,7 @@ its explanation.
 ## `opSetAt` makes an op *instance*
 
 `opSetAt` is refreshed on every `set_op`, so a legitimate `/start` resets the grace window the
-recovery pass measures against ([recovery.md](../lifecycle/recovery.md)). `createdAt` cannot serve:
+stuck-env pass measures against ([stuck-env.md](../lifecycle/stuck-env.md)). `createdAt` cannot serve:
 it is set once, so it is the wrong anchor for a long-lived env that is later started.
 
 The pair `(op, opSetAt)` is `EnvMetadata.op_instance` — **which recording** of `start` this env is
@@ -71,10 +71,10 @@ Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`
 atomic write, where `model_copy` carries the writer's *whole* snapshot of the record. The atomic
 write makes each **write** atomic; it does not serialise the **pair**, so two interleaved mutators
 lose an update. Four kinds of thread mutate
-this store concurrently — the API thread, the bring-up/teardown pool threads, the recovery thread and
+this store concurrently — the API thread, the bring-up/teardown pool threads, the stuck-env thread and
 the watch thread — and the losses are not cosmetic: an `append_issue` that read before a concurrent
 `set_op(stop)` landed writes the old op straight back, and the env then never derives `stopped`; a
-lost `set_op(delete)` defeats the recovery pass's delete-resume.
+lost `set_op(delete)` defeats the stuck-env pass's delete-resume.
 
 So each read-modify-write is held under the **env's own lock** (`MetadataStore.locked`), making it one
 indivisible unit against that record:

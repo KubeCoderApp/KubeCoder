@@ -46,7 +46,7 @@ from kubecoder_controller.errors import (
 )
 from kubecoder_controller.live import live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.recovery import GRACE
+from kubecoder_controller.stuck_env import GRACE
 from kubecoder_controller.testing import pod_key
 from kubecoder_controller.upgrade_roll import (
     _undeletable_pod_error,
@@ -283,7 +283,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     seed_pod(core, "env-current", deployment_id=SAMPLE_DEPLOYMENT_ID)
     context = make_context(ROOMY, settings, metadata_store, core_v1=core, emitter=emitter)
 
-    # Entering the lifespan: watch.start() warms the cache → the recovery kick → the roll, which is
+    # Entering the lifespan: watch.start() warms the cache → the stuck-env kick → the roll, which is
     # spawned as a BACKGROUND pass behind the socket bind. Leaving the lifespan joins that pass, so
     # the assertions below read a completed roll with no sleep and no poll.
     with parked_watch(context.watch), TestClient(create_app(context)) as client:
@@ -362,8 +362,8 @@ def test_the_predicate_rolls_exactly_the_stale_running_envs(
     _seed_running(core, cache, "env-stopping", deployment_id=OLD)
     write_env(metadata_store, "env-deleting", REPO, op=EnvOp.delete)
     _seed_running(core, cache, "env-deleting", deployment_id=OLD)
-    # gate 1 — a bring-up with no pod (its bring-up died with the previous controller): recovery's,
-    # not ours. Nothing stale to roll, and this pass records nothing on it.
+    # gate 1 — a bring-up with no pod (its bring-up died with the previous controller): the
+    # stuck-env pass's, not ours. Nothing stale to roll, and this pass records nothing on it.
     write_env(metadata_store, "env-podless", REPO, op=EnvOp.start)
     # gate 1 — a terminating pod (already going) and a failed corpse (runs no worker).
     write_env(metadata_store, "env-terminating", REPO, op=EnvOp.start)
@@ -534,7 +534,7 @@ def test_a_failed_graceful_delete_escalates_to_the_force_kill_path(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-19, first half: the graceful delete fails. Rather than wedging the env in `stopping` with
-    # the stale worker still alive (a state recovery deliberately never re-drives), the roll
+    # the stale worker still alive (a state the stuck-env pass never re-drives), the roll
     # escalates to the zero-grace Kill — and then completes normally.
     core = WedgedCore(wedged={"env-wedged"})
     context = make_context(config, settings, metadata_store, core_v1=core)
@@ -790,7 +790,7 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     # asserted-about. `set_op` landed and `append_issue` did not (the lock serialises the pair, it
     # not make it atomic), so the env sits at op=start with no error. Its pod is gone and the watch
     # has said so, and the env derives `starting` — NOT `stopped`, and not `error` — and keeps
-    # counting against admission until the recovery pass flags it past GRACE.
+    # counting against admission until the stuck-env pass flags it past GRACE.
     assert metadata_store.read("env-a").op is EnvOp.start
     context.cache.set_pod("env-a", None)
     assert context.store.get("env-a").status is EnvStatus.starting
@@ -825,9 +825,9 @@ def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_
     # The OTHER write. `_record_failure` writes op-then-error and the broad guard catches a failure
     # of EITHER — and which one failed decides what the env is left reading. When `set_op` is the
     # one that raises, NEITHER write landed: the env keeps the `op=stop` that stop() recorded before
-    # it deleted the pod, so it reads `stopped` (never `starting`), and `recovery._is_stuck` — which
-    # requires a BRING-UP op — will never look at it again. The loud line must say THAT, not the
-    # `starting`-plus-rescue story that is true only of the other write.
+    # it deleted the pod, so it reads `stopped` (never `starting`), and `stuck_env._is_stuck` —
+    # which requires a BRING-UP op — will never look at it again. The loud line must say THAT,
+    # not the `starting`-plus-rescue story that is true only of the other write.
     capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
     core = FakeCoreV1()
     context = make_context(capped, settings, metadata_store, core_v1=core)
@@ -854,8 +854,8 @@ def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_
     assert meta.issues == []
     assert context.store.get("env-a").status is EnvStatus.stopped  # NOT `starting`
 
-    # Nothing in the system will ever revisit it — recovery skips a stuck stop, by design.
-    context.recovery.recover_stuck()
+    # Nothing in the system will ever revisit it — the pass skips a stuck stop, by design.
+    context.stuck_env.run_pass()
     assert metadata_store.read("env-a").issues == []
     assert context.store.get("env-a").status is EnvStatus.stopped
 
@@ -865,7 +865,7 @@ def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_
     assert "`stopped`" in message  # the state it is REALLY in…
     assert "NOTHING in the system will revisit it" in message  # …and the truth about its rescue
     assert "`starting`" not in message  # …never the other write's story
-    assert "recovery pass will flag it" not in message
+    assert "stuck-env pass will flag it" not in message
     assert "Kill it and then Start it" in message  # the operator is the only way out
 
 
@@ -919,7 +919,7 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
     # hands the roll this shape). Since slice 111 the roll's own `stop` drops that error — a
     # commanded stop clears — so when the roll's record-write then fails, the wreckage carries NO
     # error rather than an older incident's. The loud line is a read-back, not a narration, so it
-    # must follow: `starting`, no stale-card caveat, and the recovery rescue promised — a promise
+    # must follow: `starting`, no stale-card caveat, and the stuck-env rescue promised — a promise
     # the real pass keeps at the bottom of this test.
     capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
     core = FakeCoreV1()
@@ -960,13 +960,13 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
     message = loud[0].getMessage()
     assert "`starting`" in message  # the status it REALLY derives…
     assert "OLDER one, from an earlier incident" not in message  # …with no older card to distrust
-    assert "recovery pass will flag it" in message  # …and the rescue really is coming
+    assert "stuck-env pass will flag it" in message  # …and the rescue really is coming
     assert "NOTHING in the system will revisit it" not in message
 
     # …which is not rhetoric: the REAL pass rescues it — read the record, do not model the
     # predicate. Two things stand between the promise and the rescue, and both are the test's to
     # clear rather than to assert around: the store has to be writable again (what lost the record
-    # was this roll's write, not a permanent fault), and recovery's grace window runs from
+    # was this roll's write, not a permanent fault), and the stuck-env grace window runs from
     # `op_set_at`, which `_record_failure`'s own `set_op` just refreshed — so the rescue is minutes
     # out, not immediate, and the record is aged to wait that window out.
     monkeypatch.undo()
@@ -974,7 +974,7 @@ def test_an_env_that_arrives_already_in_error_is_cleared_by_the_rolls_own_stop(
         left.model_copy(update={"op_set_at": left.op_set_at - timedelta(seconds=GRACE + 60)})
     )
 
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     assert metadata_store.read("env-a").has_error  # flagged — and with it, the operator's Retry
     assert context.store.get("env-a").status is EnvStatus.error
@@ -1006,7 +1006,7 @@ def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: 
 def _roll_only_write_fails(store: MetadataStore) -> Any:
     """``append_issue`` that fails **only** the roll's own record-write (recognised by its
     detail), so
-    the store is healthy again for anything that writes later — e.g. the recovery pass. Without
+    the store is healthy again for anything that writes later — e.g. the stuck-env pass. Without
     that, a test could never tell "nothing revisits this env" from "the store was still broken"."""
     writable = store.append_issue
 
@@ -1028,11 +1028,11 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     # failed. The pod is therefore TERMINATING, not alive: it is on its way out, so (a) the line
     # must not tell the operator the pod "was not removed" and is "still serving the PREVIOUS
     # deployment's worker", and (b) — the half that matters most — it must NOT say that nothing will
-    # revisit the env. A terminating pod settles POD-LESS, which is exactly recovery's predicate
+    # revisit the env. A terminating pod settles POD-LESS, which is exactly the pass's predicate
     # (pod-less + bring-up op + no recorded error), so this env DOES heal itself. Saying "nothing
     # but you will bring it back" of an env that self-heals is the same false record as promising a
     # rescue that never comes — pointing the other way. Both halves are driven, the rescue against
-    # the REAL recovery pass.
+    # the REAL stuck-env pass.
     past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
     core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
     emitter = CaptureEmitter()
@@ -1042,7 +1042,7 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
         metadata_store,
         core_v1=core,
         emitter=emitter,
-        recovery_clock=lambda: past_grace,
+        stuck_env_clock=lambda: past_grace,
     )
     write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
     obj = _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
@@ -1072,16 +1072,16 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     assert "TERMINATING" in message  # what the pod REALLY is…
     assert "settle POD-LESS on its own" in message
     assert "STILL UP" not in message  # …not the live-stale-worker story
-    assert "recovery pass will flag it" in message  # …and it DOES get rescued…
+    assert "stuck-env pass will flag it" in message  # …and it DOES get rescued…
     assert "NOTHING in the system will revisit it" not in message  # …so never "only you can"
     assert "It reads" not in message  # …and this cell names no status at all
     assert "`running`" not in message
 
     # And the promise is kept: the pod finishes going (the watch delivers the DELETED) and the REAL
-    # recovery pass flags the env — its own generic error, and the loud event the roll could not
+    # stuck-env pass flags the env — its own generic error, and the loud event the roll could not
     # fire.
     context.cache.set_pod("env-wedged", None)
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     assert metadata_store.read("env-wedged").latest_error.title == "the environment has no pod"
     assert context.store.get("env-wedged").status is EnvStatus.error
@@ -1098,13 +1098,13 @@ def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
     # The other side of the same coin, and why the rescue clause asks where the env is SETTLING
     # rather than whether a pod exists right now: the pod the deletes could not remove has gone to a
     # Failed phase — a corpse. It runs no worker, but it does NOT go away on its own, so the cache
-    # keeps showing a pod and `recovery._is_stuck` (which requires no live pod) never looks at the
+    # keeps showing a pod and `stuck_env._is_stuck` (which requires no live pod) never looks at the
     # env. This one really is "nothing but you", and the line must say so — the exact opposite of
     # the terminating cell it would otherwise be lumped in with.
     past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
     core = WedgedCore(wedged={"env-corpse"}, force_wedged={"env-corpse"})
     context = make_context(
-        config, settings, metadata_store, core_v1=core, recovery_clock=lambda: past_grace
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=lambda: past_grace
     )
     write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start)
     obj = _seed_running(core, context.cache, "env-corpse", deployment_id=OLD)
@@ -1124,9 +1124,9 @@ def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
     assert "FAILED corpse" in message
     assert "nothing removes it on its own" in message
     assert "NOTHING in the system will revisit it" in message  # …and this time that is TRUE:
-    assert "recovery pass will flag it" not in message
+    assert "stuck-env pass will flag it" not in message
 
-    context.recovery.recover_stuck()  # the real pass, past grace — and it declines the env
+    context.stuck_env.run_pass()  # the real pass, past grace — and it declines the env
 
     assert metadata_store.read("env-corpse").issues == []  # nothing recorded it after all
 
@@ -1138,10 +1138,10 @@ def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The other half of the same claim: the docstring and `upgrade-roll.md` say the pod-less,
-    # UNRECORDED env does not stay `starting` forever — the recovery pass picks it up past GRACE (a
+    # UNRECORDED env does not stay `starting` forever — the stuck-env pass picks it up past GRACE (a
     # bring-up op, no recorded error, no live pod, no bring-up in flight) and flags it with its OWN
     # generic no-pod error. That is a promise about another module, so it is driven, not asserted in
-    # prose: roll with a failing store, deliver the pod's DELETED, run the real recovery pass on a
+    # prose: roll with a failing store, deliver the pod's DELETED, run the real stuck-env pass on a
     # past-grace clock. The env ends `error` + the loud event — minutes late, and in recovery's
     # words rather than the roll's.
     capped = _capped_config(1)  # env-a's start is refused, its pod already gone
@@ -1154,7 +1154,7 @@ def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
         metadata_store,
         core_v1=core,
         emitter=emitter,
-        recovery_clock=lambda: past_grace,
+        stuck_env_clock=lambda: past_grace,
     )
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
@@ -1175,11 +1175,11 @@ def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     assert metadata_store.read("env-a").issues == []  # the roll recorded nothing…
     assert context.store.get("env-a").status is EnvStatus.starting  # …and it reads `starting`
 
-    context.recovery.recover_stuck()  # …until the backstop runs (the store is healthy again)
+    context.stuck_env.run_pass()  # …until the backstop runs (the store is healthy again)
 
     error = metadata_store.read("env-a").latest_error
     assert error is not None
-    assert error.title == "the environment has no pod"  # recovery's generic text, not the roll's
+    assert error.title == "the environment has no pod"  # the pass's generic text, not the roll's
     assert context.store.get("env-a").status is EnvStatus.error  # loud at last…
     assert EventType.error in _types(emitter)  # …and the operator is finally told
 
@@ -1369,7 +1369,7 @@ def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
     #   - the pass runs AFTER watch.start() warmed the cache — hoist it above and every env reads
     #     pod-less, so the stale env below would NOT be rolled (a missed roll, the exact hole the
     #     slice closes). The delete + recreate assertion fails on a swapped order.
-    #   - the recovery kick's own ordering guard still holds: a healthy running env past grace is
+    #   - the stuck-env kick's own ordering guard still holds: a healthy running env past grace is
     #     not mass-errored, and the roll does not error it either.
     # The pass carries no ordering against the notification dial: the subscriber set converges
     # through on_env_changed.
@@ -1386,7 +1386,7 @@ def test_the_roll_runs_after_the_warm_and_the_recovery_kick(
 
     assert _pod_deletes(core) == ["env-stale"]  # the warm cache is what makes the roll see it
     assert _stamp(core, "env-stale") == SAMPLE_DEPLOYMENT_ID
-    # the recovery kick left the healthy running env alone (it ran after the warm too)…
+    # the stuck-env kick left the healthy running env alone (it ran after the warm too)…
     assert metadata_store.read("env-healthy").issues == []
     assert context.store.get("env-healthy").status is not EnvStatus.error
 
@@ -1600,10 +1600,10 @@ def test_a_warning_only_env_reads_as_healthy_to_the_unrecorded_state_line(
 ) -> None:
     # `_unrecorded_state` holds THREE of the nine gates: the `errored=` it derives the status from,
     # and the two that decide what the loud line promises — whether the env is showing an OLDER
-    # error the operator should distrust, and whether the recovery pass will ever revisit it.
+    # error the operator should distrust, and whether the stuck-env pass will ever revisit it.
     # Read as "the list is non-empty" all three flip on a stored warning: a pod-less warning-only
     # env would be described as reading `error`, as showing a stale error card, and as one NOTHING
-    # will revisit — when in fact recovery's own predicate still matches it.
+    # will revisit — when in fact the stuck-env predicate still matches it.
     store = MetadataStore(tmp_path)
     write_env(store, "env-warned", REPO, op=EnvOp.start)
     store.append_issue(
@@ -1614,7 +1614,7 @@ def test_a_warning_only_env_reads_as_healthy_to_the_unrecorded_state_line(
 
     assert "`starting`" in line  # not `error` — a warning is not a recorded failure
     assert "OLDER one" not in line  # no stale-error caveat: there is no error to distrust
-    assert "recovery pass will flag it" in line  # …and recovery's predicate still matches it
+    assert "stuck-env pass will flag it" in line  # …and the pass's predicate still matches it
 
 
 def test_an_error_env_is_promised_no_recovery_rescue(tmp_path: Path) -> None:

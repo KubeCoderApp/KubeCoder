@@ -18,9 +18,9 @@ between the two halves (Option D of ``design_lifecycle_serialization.md``):
   work, so §6.6 does not apply to it; stop/kill never touch it (I4 — they never wait on the
   pool, preserving the D111 escape hatch).
 
-The gate is **in-memory and private to** ``EnvironmentService`` (not a DI'd singleton). Recovery is
-handed only the read-only :meth:`in_flight` query. Entries are created lazily and pruned on a
-successful teardown (:meth:`discard`).
+The gate is **in-memory and private to** ``EnvironmentService`` (not a DI'd singleton). The
+stuck-env pass is handed only the read-only :meth:`in_flight` query. Entries are created lazily
+and pruned on a successful teardown (:meth:`discard`).
 
 **Registry-lock scope (implementation pitfall).** ``_registry_lock`` guards only the dict
 operations (find-or-create, prune). Each method takes it, looks up (or lazily creates) the
@@ -138,8 +138,8 @@ class EnvGate:
 
     def in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the job currently holding the env's slot, or ``None``. Read-only — the
-        query recovery consults (via ``EnvironmentService.job_in_flight``) to skip an env with a
-        live bring-up and to make delete-resume idempotent."""
+        query the stuck-env pass consults (via ``EnvironmentService.job_in_flight``) to skip an
+        env with a live bring-up and to make delete-resume idempotent."""
         entry = self._entry(env_id)
         with entry.lock:
             return entry.in_flight[0] if entry.in_flight is not None else None

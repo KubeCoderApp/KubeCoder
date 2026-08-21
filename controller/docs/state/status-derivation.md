@@ -53,7 +53,7 @@ reaches the cluster as `CreateContainerConfigError`.
   what the projection branches on to file the explaining entry
   ([issues-channel.md](issues-channel.md)), so status and explanation cannot disagree. The rider stays
   null for a wedge — it is gated on the pending statuses — making this case issue-only.
-- **Recovery never fires on it.** The stuck-env pass requires the env to have *no* pod, so the two
+- **The stuck-env pass never fires on it.** It requires the env to have *no* pod, so the two
   mechanisms are complementary. `pod_liveness` still reads a Pending pod as `alive` — it answers "is
   the pod present and not failed", not "can it become ready" — so the pod-alive marker and the
   departure detector are untouched.

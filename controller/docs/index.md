@@ -41,7 +41,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   only place collaborators are constructed, the request → service → infrastructure layering with the
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
-  startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, recovery,
+  startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, stuck-env,
   notifications, then the upgrade roll spawned behind the socket bind), the three kinds of
   concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown order.
 
@@ -99,7 +99,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   config (D206): the request-less route and its always-`202`, the step order that puts every refusal
   ahead of the stop, the hoisted admission pre-check, and the start refusal that is recorded rather
   than left as a silent `stopped`.
-- [lifecycle/recovery.md](lifecycle/recovery.md) — an env with no pod long past grace: the pod-alive
+- [lifecycle/stuck-env.md](lifecycle/stuck-env.md) — an env with no pod long past grace: the pod-alive
   marker splits it into the env that was up, which is **started again, once** (D215), and the one
   nothing ever saw, which is recorded with no cause claimed; why a slow bring-up is not fought and an
   error never goes sticky; interrupted deletes resumed, durable teardown and the orphan-folder sweep
@@ -154,8 +154,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `environment.error`, and the `quarantinedAt` marker that keeps the boot roll off it.
 - [state/pod-alive-marker.md](state/pod-alive-marker.md) — `podAliveAt`: what counts as alive, who
   stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
-  and nothing else does, and its binding to the op instance — the invariant recovery and departure
-  both rest on.
+  and nothing else does, and its binding to the op instance — the invariant the stuck-env pass and
+  the departure detector both rest on.
 - [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
   into `repos/<repo-slug>/`, what makes a copy dead weight, why the primary checkout never is (D197)
   and why a recovery env's copies are neither reported nor deleted, the project-wide index built once

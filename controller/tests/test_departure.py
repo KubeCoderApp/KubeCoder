@@ -20,7 +20,7 @@ Two rules this file is written to obey, both from ``INVARIANT.md``:
   :class:`DeferredExecutor` and assert ``job_in_flight`` is ``None`` at the moment the events are
   fed, so what they prove is the marker, not the slot.
 
-All fake-only: no cluster, no network, no clock advance, no recovery pass.
+All fake-only: no cluster, no network, no clock advance, no stuck-env pass.
 """
 
 from __future__ import annotations
@@ -268,7 +268,7 @@ def test_a_terminating_pod_records_the_error_on_that_very_event(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-12: the strong signal — the departure is caught while the pod is still THERE to prove it
-    # existed. No clock is advanced and no recovery pass runs anywhere in this test: the env is in
+    # existed. No clock is advanced and no stuck-env pass runs anywhere in this test: the env is in
     # `error` on the terminating MODIFIED itself, seconds after the eviction, not 300 s later.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
@@ -1260,7 +1260,7 @@ def test_a_departure_is_detected_from_a_resync_replay(
     # CT-24: and from the resync replay, which walks EVERY cached env-id on each stream reconnect —
     # the routine 300 s server timeout of both streams. This is the backstop for a departure whose
     # events were lost in the stream gap (for an env with a Service; a port-less env drops out of
-    # the cache and is caught only by the recovery pass).
+    # the cache and is caught only by the stuck-env pass).
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)

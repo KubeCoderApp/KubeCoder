@@ -57,11 +57,11 @@ logger = logging.getLogger(__name__)
 # How long a stopped env keeps its tunnel reservation before the reaper reclaims it (R2) — the
 # window in which a restart reuses the same tunnel id with no client popup churn. Deliberately NOT
 # a controller-config field (operator ruling 2026-07-21, design §10a): the delay shapes the user
-# experience, so it is a considered, baked-in default — the ``recovery.GRACE`` posture. Measured
+# experience, so it is a considered, baked-in default — the ``stuck_env.GRACE`` posture. Measured
 # from ``op_set_at``, which every ``set_op`` re-stamps.
 RECLAIM_DELAY = 600.0
 # How often the periodic loop runs the pass. Module-level constant in the style of
-# ``recovery.TICK`` — deliberately not a controller-config field.
+# ``stuck_env.TICK`` — deliberately not a controller-config field.
 TICK = 60.0
 
 # The reclaim sidecar (the kube-coder-tunnel-reclaim container in the controller pod): pod-loopback
@@ -133,7 +133,7 @@ class TunnelReservationService:
         self._sidecar = sidecar
         self._max_tunnels = max_tunnels
         # Wall-clock seam (injected for tests): the R2 age compare is ``clock() - op_set_at``,
-        # both wall-clock datetimes on one timebase — the ``recovery`` shape.
+        # both wall-clock datetimes on one timebase — the ``stuck_env`` shape.
         self._clock = clock
 
     def reservation_path(self, env_id: str) -> Path:
@@ -169,9 +169,10 @@ class TunnelReservationService:
     def _sweep_orphans(self) -> None:
         """Reclaim any reservation left in a metadata-less env dir — a remnant whose env can never
         be started, stopped, or deleted again, so no other path will ever free its slot. Runs
-        with no age gate: recovery's orphan-*folder* sweep removes such a remnant once it is past
-        the recovery grace, and this file must be reclaimed before that removal deletes its only
-        copy of the identity (the lifespan orders the two startup kicks accordingly)."""
+        with no age gate: the stuck-env pass's orphan-*folder* sweep removes such a remnant once
+        it is past the stuck-env grace, and this file must be reclaimed before that removal
+        deletes its only copy of the identity (the lifespan orders the two startup kicks
+        accordingly)."""
         for env_dir in self._meta.orphan_env_dirs():
             try:
                 path = env_dir / CODE_TUNNEL_RELPATH
@@ -295,7 +296,7 @@ class TunnelReservationService:
 
 
 class TunnelReservationLoop:
-    """Periodic daemon running :meth:`TunnelReservationService.run_reaper_pass` (the recovery-loop
+    """Periodic daemon running :meth:`TunnelReservationService.run_reaper_pass` (the stuck-env-loop
     shape): a ``_stop`` Event, a daemon thread, a ``_stop.wait(tick)`` loop, and a
     directly-callable ``_tick_once`` for deterministic tests. A one-shot startup kick is wired in
     the app lifespan."""

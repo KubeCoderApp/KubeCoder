@@ -25,7 +25,7 @@ The cap is the `maxTunnels` config key (`ControllerConfig.max_tunnels`, default 
 [config-model.md](../config/config-model.md)). It bounds what **KubeCoder** allocates; the operator
 may spend the account's remaining slots elsewhere, so it is never a claim about the account's true
 total. The reclaim **delay** (`RECLAIM_DELAY`, 10 minutes) and the loop **tick** (`TICK`, 60 s) are
-module constants rather than config keys, on the same reasoning as `recovery.GRACE`: the delay
+module constants rather than config keys, on the same reasoning as `stuck_env.GRACE`: the delay
 shapes the user experience, so it is a considered, baked-in default.
 
 ## The actuator: the reclaim sidecar
@@ -47,8 +47,8 @@ a dead reservation costs one redundant unregister on a later pass.
 ## The reaper owns the timing
 
 `TunnelReservationLoop` is the standard periodic daemon (injected clock, daemon thread on
-`Event.wait`, a directly-callable tick, per-item fault isolation — the [recovery](recovery.md)
-shape). Where its startup kick sits in the lifespan is
+`Event.wait`, a directly-callable tick, per-item fault isolation — the
+[stuck-env](stuck-env.md) shape). Where its startup kick sits in the lifespan is
 [startup-and-daemons.md](../architecture/startup-and-daemons.md). Each pass does two things:
 
 - **the delayed delete** — every env with `op == stop` whose `op_set_at` is older than the delay is
@@ -61,9 +61,9 @@ shape). Where its startup kick sits in the lifespan is
   remnants, not the primary drain: a killed or grace-0 env stamps `op = stop` and is the delayed
   delete's, and a live env still has its `metadata.json` and is never swept.
 
-**The sweep must precede recovery's orphan-folder sweep**, which removes a metadata-less remnant
-outright and with it the only copy of the identity inside — [recovery.md](recovery.md). That is why
-the sweep carries no age gate of its own, and why the lifespan orders the two startup kicks.
+**The sweep must precede the stuck-env pass's orphan-folder sweep**, which removes a metadata-less
+remnant outright and with it the only copy of the identity inside — [stuck-env.md](stuck-env.md).
+That is why the sweep carries no age gate of its own, and why the lifespan orders the two startup kicks.
 
 ## Recycle on start, and the degrade
 

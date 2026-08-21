@@ -7,7 +7,7 @@ departure it was not awake to see — so an env caught *here* is down for good a
 about*. `departure.py` catches it the moment the pod starts terminating and records an honest error.
 The durable evidence it rests on is the [pod-alive marker](../state/pod-alive-marker.md); the pass
 that picks up the departures this detector structurally cannot see — and starts those envs again —
-is [recovery.md](recovery.md).
+is [stuck-env.md](stuck-env.md).
 
 ## Fast, honest, never re-driven
 
@@ -28,7 +28,7 @@ the error already recorded, and a recorded error wins over the pod
 Every verdict here is the difference between what the [marker](../state/pod-alive-marker.md) records
 and what a confirming read finds now, so an env holding **no** marker gets no verdict at all: the
 detector cannot tell a pod that went away from one that never existed, and says nothing rather than
-guess. (Where that same absence reaches the recovery pass, its text asserts no cause for the same
+guess. (Where that same absence reaches the stuck-env pass, its text asserts no cause for the same
 reason.) The gates, cheapest and most decisive first:
 
 1. **the cache** — no alive pod in `LiveCache`. A healthy env stops here on every event at zero IO

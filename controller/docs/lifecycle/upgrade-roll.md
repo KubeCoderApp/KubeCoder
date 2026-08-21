@@ -49,7 +49,7 @@ An env is rolled **iff all five** gates hold (`UpgradeRollService._roll_one`):
 1. **Its pod is alive** — present, not terminating, not a failed corpse, via the one
    `live.pod_liveness` predicate, read off the warmed cache.
 2. **Its recorded op is a bring-up op** (`create` | `start` — `BRINGUP_OPS`, the same set the
-   recovery pass uses).
+   stuck-env pass uses).
 3. **No async job is in flight for it** (`EnvironmentService.job_in_flight`).
 4. **Its pod's stamped id differs from the controller's own.** A **missing** stamp counts as
    **stale**, so an unstamped pod is rolled and the log says `unstamped` rather than printing an
@@ -61,9 +61,9 @@ What falls out of them:
 
 - **Nothing pod-less, terminating or dead is rolled** (gate 1): there is no stale worker in any of
   those, and whatever replaces the pod later is composed under the current id — an env whose
-  bring-up died with the previous controller process belongs to [recovery](recovery.md). **And an
-  env converging down is never re-driven** (gate 2), because a roll that "restarted" an `op=stop` or
-  `op=delete` env would fight the very teardown it is under.
+  bring-up died with the previous controller process belongs to the [stuck-env
+  pass](stuck-env.md). **And an env converging down is never re-driven** (gate 2), because a roll
+  that "restarted" an `op=stop` or `op=delete` env would fight the very teardown it is under.
 - **An env in `error` whose pod is still alive IS rolled** (gates 1 and 2 both hold — `error` is a
   recorded error under a bring-up op, not an op of its own). Its status is `error`
   ([status-derivation.md](../state/status-derivation.md)) but a live pod means a live, **stale**

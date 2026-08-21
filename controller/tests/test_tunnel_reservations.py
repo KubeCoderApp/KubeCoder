@@ -158,7 +158,7 @@ def test_reaper_is_fault_isolated_per_env(tmp_path: Path) -> None:
 
 def test_reaper_sweeps_an_orphan_reservation(tmp_path: Path) -> None:
     # A code_tunnel.json with no metadata.json left beside it has no owner to ever free its slot:
-    # the sweep unregisters it (no age gate — recovery's folder sweep would otherwise remove the
+    # the sweep unregisters it (no age gate — the stuck-env folder sweep would otherwise remove the
     # remnant, and with it the only copy of the identity).
     _meta, service, client = _service(tmp_path)
     orphan = _orphan_reservation(tmp_path)
@@ -284,7 +284,7 @@ def test_client_maps_every_non_confirmation_to_false() -> None:
 
 
 def test_loop_tick_runs_the_pass_and_stop_halts(tmp_path: Path) -> None:
-    # The recovery-loop shape: a directly-callable _tick_once for deterministic tests; start()/
+    # The stuck-env-loop shape: a directly-callable _tick_once for deterministic tests; start()/
     # stop() manage the daemon.
     meta, service, _client_ = _service(tmp_path)
     path = _holder(meta, service, "pvginkel-enva-aaaaaa", op=EnvOp.stop, op_set_at=PAST_DELAY)

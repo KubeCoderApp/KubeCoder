@@ -18,7 +18,7 @@ a controller that had no id), so the first deploy after the slice rolls everythi
 
 **The roll goes through the normal ``stop`` → ``start`` op path** — the same pod-recreate
 ``EnvironmentService.restart`` uses, never a raw pod delete. That is not a convenience, it is
-D154's pod-delete rule (``lifecycle/recovery.md``, "The pod deletes"), which
+D154's pod-delete rule (``lifecycle/stuck-env.md``, "The pod deletes"), which
 names this slice: ``stop()`` records ``op=stop`` **before** it deletes the pod, and ``set_op`` is
 the pod-alive marker's one clearer — so by the time the pod goes away the env holds no evidence, and
 the departure detector reads a rolled pod as a **commanded** departure rather than an eviction.
@@ -33,8 +33,8 @@ failure between the two steps must leave the env neither *quietly running a stal
 
 - a **failed graceful delete escalates to the force-Kill path** (``EnvironmentService.kill`` —
   D111's zero-grace escape hatch, which exists for exactly this wedge) rather than wedging the env
-  in ``stopping`` with the stale worker alive, a state the automatic recovery pass deliberately
-  never re-drives (``recovery.py``);
+  in ``stopping`` with the stale worker alive, a state the automatic stuck-env pass deliberately
+  never re-drives (``stuck_env.py``);
 - **any env the roll leaves not-running is left under a bring-up op with a recorded error**, so it
   derives ``error`` and fires the existing loud ``environment.error`` event.
 
@@ -175,7 +175,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     """What an env whose failure could **not** be recorded is actually left reading — the half of
     the loud line the operator acts on, so every state it names must be one that still holds when
     they get to it, or one the same sentence says is about to change (the pod-less bring-up cell
-    names ``starting`` and promises recovery's own error in the next clause).
+    names ``starting`` and promises the stuck-env pass's own error in the next clause).
 
     **Nothing here is inferred from what the roll tried to do.** ``meta`` is the env's record *read
     back off the share after the failed write*, and the status is then derived from it through the
@@ -200,14 +200,15 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     leaves a **terminating** pod, which is on its way out and must not be reported as a stale worker
     still serving traffic.
 
-    Who, if anyone, will clean this up is read off the same record and against recovery's own
-    predicate, ``recovery._is_stuck``. Two consequences the line must get right, because they pull
-    in opposite directions: an env still holding an **older** error is one *nothing* in the system
-    will ever revisit (saying "recovery will flag it" of it is the false promise this function
-    exists to stop making) — while an env whose pod is merely **terminating** *does* self-heal,
-    because that pod finishes going and the env then satisfies recovery's predicate exactly like a
+    Who, if anyone, will clean this up is read off the same record and against the stuck-env
+    pass's own predicate, ``stuck_env._is_stuck``. Two consequences the line must get right,
+    because they pull in opposite directions: an env still holding an **older** error is one
+    *nothing* in the system will ever revisit (saying "the pass will flag it" of it is the false
+    promise this function exists to stop making) — while an env whose pod is merely **terminating**
+    *does* self-heal,
+    because that pod finishes going and the env then satisfies that predicate exactly like a
     pod-less one. So the question is not "is there a pod right now" but **"where is this env
-    settling"**; a corpse settles nowhere (it stays in the cluster, and recovery never looks at an
+    settling"**; a corpse settles nowhere (it stays in the cluster, and the pass never looks at an
     env that has a pod)."""
     liveness = pod_liveness(pod)
     if liveness is PodLiveness.alive:
@@ -238,7 +239,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
         if meta.has_error
         else ""
     )
-    # Mirrors ``recovery._is_stuck`` (``recovery.py``), which is the predicate that decides.
+    # Mirrors ``stuck_env._is_stuck`` (``stuck_env.py``), which is the predicate that decides.
     settles_pod_less = liveness in {PodLiveness.absent, PodLiveness.terminating}
     if settles_pod_less and meta.op in BRINGUP_OPS and not meta.has_error:
         when = (
@@ -247,13 +248,14 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
             else "once the grace window elapses"
         )
         rescue = (
-            f"The recovery pass will flag it with its own generic no-pod error {when}: a pod-less "
+            f"The stuck-env pass will flag it with its own generic no-pod error {when}: a pod-less "
             "bring-up env carrying no recorded error is precisely what it looks for. So this one "
-            "does heal — in recovery's words rather than the roll's."
+            "does heal — in the stuck-env pass's words rather than the roll's."
         )
     else:
         rescue = (
-            "NOTHING in the system will revisit it — recovery only ever touches an env that "
+            "NOTHING in the system will revisit it — the stuck-env pass only ever touches an "
+            "env that "
             "settles POD-LESS, under a bring-up op AND carrying no error. Nothing but you will "
             "bring it back."
         )
@@ -274,9 +276,9 @@ class UpgradeRollService:
 
     Wired into the app lifespan **after the watch has warmed the cache** (mandatory — the pass reads
     pod state from the live cache, and an unwarmed cache shows every env pod-less, so the pass would
-    silently roll **nothing**) and **after the one-shot recovery kick** (so recovery judges "stuck"
-    against the pre-roll world). It is the lifespan's one **background** pass: O(fleet) work runs
-    behind uvicorn's socket bind, so the controller answers probes while it rolls, and the
+    silently roll **nothing**) and **after the one-shot stuck-env kick** (so that pass judges
+    "stuck" against the pre-roll world). It is the lifespan's one **background** pass: O(fleet) work
+    runs behind uvicorn's socket bind, so the controller answers probes while it rolls, and the
     subscriber set converges through ``on_env_changed``. See ``architecture/wiring.md``.
 
     It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
@@ -383,8 +385,9 @@ class UpgradeRollService:
         # never a second hand-rolled one. So: a **stopped** env has no pod and is not rolled; an env
         # whose bring-up died with the previous controller process has no pod either (there is
         # nothing stale to roll — the next pod created for it carries the current id, and it belongs
-        # to recovery); a **terminating** pod is already going; and a **failed** corpse runs no
-        # worker at all (082's Retry / recovery paths replace it, composed under the current id).
+        # to the stuck-env pass); a **terminating** pod is already going; and a **failed** corpse
+        # runs no worker at all (082's Retry / stuck-env paths replace it, composed under the
+        # current id).
         pod = self._cache.get_pod(env_id)
         if pod is None or pod_liveness(pod) is not PodLiveness.alive:
             return _Outcome.not_running
@@ -394,7 +397,7 @@ class UpgradeRollService:
         # Gate 2 — its recorded op is a BRING-UP op (create | start). This is what excludes every
         # env **converging down** — ``op=stop`` (stopping) and ``op=delete`` (being torn down) — and
         # an env converging down is NEVER re-driven: a roll that "restarted" it would fight the very
-        # teardown it is under. Same set as the recovery pass's (``BRINGUP_OPS``), one definition.
+        # teardown it is under. Same set as the stuck-env pass's (``BRINGUP_OPS``), one definition.
         #
         # Note what this gate does NOT exclude: an env in **error** whose pod is still ALIVE. Its
         # status is ``error`` (a recorded error wins over the pod) but a live pod means a live,
@@ -519,8 +522,8 @@ class UpgradeRollService:
         Both ops record ``op=stop`` **before** they touch the pod, so both are **commanded**
         departures — the escalation preserves D154's rule exactly as the plain stop does. Without
         the escalation a failed delete would leave the env wedged in ``stopping`` **with the stale
-        worker still running** (recovery deliberately never re-drives a stuck stop; only the
-        operator's Kill clears it) — the precise state this slice exists to eliminate."""
+        worker still running** (the stuck-env pass deliberately never re-drives a stuck stop; only
+        the operator's Kill clears it) — the precise state this slice exists to eliminate."""
         try:
             self._env_service.stop(env_id)
             return True
@@ -586,18 +589,18 @@ class UpgradeRollService:
 
         - **``set_op`` landed, ``append_issue`` did not** → ``op=start`` with **no error**. Pod gone
           (the refused-``start()`` leg): the env derives ``starting`` — *not* ``stopped`` — and goes
-          on counting against admission until the **recovery pass** picks it up: a pod-less bring-up
-          env past ``GRACE`` with no recorded error is flagged there with recovery's own *generic*
-          no-pod error (``recovery.py``), so it does land in ``error`` with the loud event — minutes
-          late, and in recovery's words rather than this module's. Pod still **alive** (the
+          on counting against admission until the **stuck-env pass** picks it up: a pod-less
+          bring-up env past ``GRACE`` with no recorded error is flagged there with that pass's own
+          *generic* no-pod error (``stuck_env.py``), so it lands in ``error`` with the loud event —
+          minutes late, and in its words rather than this module's. Pod still **alive** (the
           un-deletable-pod leg): the env derives ``running`` if that stale pod is Ready and
           ``starting`` if it is not — either way a quiet, live stale worker, the thing this module
           exists to prevent. It takes a triple fault to get there (graceful delete failed,
           force-Kill failed, store write failed), nothing else will catch it, and the log below is
           the only thing that says so.
         - **``set_op`` did not land** → ``op=stop`` with no error → ``stopped`` (pod gone) or
-          ``stopping`` (pod alive), and neither is ever revisited — recovery deliberately never
-          re-drives a stuck stop.
+          ``stopping`` (pod alive), and neither is ever revisited — the stuck-env pass deliberately
+          never re-drives a stuck stop.
 
         (An env that arrived **already carrying an error** — CT-10's live-stale-pod-in-``error``,
         which the roll rolls — does **not** carry it past the roll's own ``stop``/``kill``: both
@@ -608,15 +611,15 @@ class UpgradeRollService:
         stands rather than replacing it; ``status_reason`` then shows the newest.)
 
         Which is why the **op is written first**: a landed ``op=start`` is the only thing that lets
-        the recovery backstop rescue the common (pod-gone, error-free) leg at all, where an env left
-        at ``op=stop`` would be inert and unlooked-at forever. What no ordering can buy is a
+        the stuck-env backstop rescue the common (pod-gone, error-free) leg at all, where an env
+        left at ``op=stop`` would be inert and unlooked-at forever. What no ordering can buy is a
         *recorded* error — a metadata store that cannot be written can hold no posture at all
         (``EnvironmentService._record_error`` guards exactly the same way, and this module does not
         invent a retry or a rollback for a failing store). So the one thing this leg must never be
         is **quiet** — and the loud line does not *narrate* the table above, it **reads the record
         back** and derives the state from it (:meth:`_left_reading` → :func:`_unrecorded_state`).
         The table says what each failed write leaves; the line says what this env is really left in.
-        Telling an operator "it reads ``starting``, recovery will flag it" about an env that really
+        Telling an operator "it reads ``starting``, the pass will flag it" about an env that really
         reads ``stopped`` — or ``error`` — and that nothing will ever revisit is worse than saying
         nothing.
 

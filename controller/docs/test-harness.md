@@ -34,7 +34,7 @@ to `make_context`.
   subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
-  `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `recovery_clock`, `executor`,
+  `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
   `emitter`, `reclaim_client` — falls through to the production default when omitted, so a test
   overrides one
   seam without opting out of the real composition.

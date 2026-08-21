@@ -173,13 +173,13 @@ class EnvironmentService:
         self._events = events
         self._executor = executor
         self._reservations = reservations
-        # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). Recovery
-        # is handed only the read-only in-flight query via :meth:`job_in_flight`.
+        # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). The
+        # stuck-env pass is handed only the read-only in-flight query via :meth:`job_in_flight`.
         self._gate = EnvGate()
 
     @property
     def gate(self) -> EnvGate:
-        """Read-only accessor for the lifecycle gate (the recovery wiring + the test seams)."""
+        """Read-only accessor for the lifecycle gate (the stuck-env wiring + the test seams)."""
         return self._gate
 
     # --- create ------------------------------------------------------------------------
@@ -526,8 +526,8 @@ class EnvironmentService:
                 # CLEAR RULE 2 — the attempt clears the list again as its FIRST act of execution,
                 # inside the job slot. The entry-point clear (rule 1) fires before the attempt is
                 # even queued, and the slot is taken on the worker thread: between the two there is
-                # an UNBOUNDED queued window in which an out-of-band recorder can append (recovery's
-                # stuck detector explicitly can — ``job_in_flight`` reports nothing for a merely
+                # an UNBOUNDED queued window in which an out-of-band recorder can append (the
+                # stuck-env detector explicitly can — ``job_in_flight`` reports nothing for a merely
                 # queued bring-up; departure's epoch guard confines its write to this same window).
                 # Without this, such an entry outlives the attempt that disproved it and latches a
                 # permanent `error` on an env that came up healthy.
@@ -803,15 +803,15 @@ class EnvironmentService:
 
     def _clear_error_on_success(self, env_id: str) -> None:
         """CLEAR RULE 3 — on a successful bring-up, drop the ``error``-severity entries **and only
-        those**, so a recovery-recorded error can't outlive a now-Ready pod (R-005 → status
+        those**, so a stuck-env-recorded error can't outlive a now-Ready pod (R-005 → status
         converges ``running``, not ``error``). Gated on the read so the happy path (no prior error)
         adds no metadata write — RE-A1 byte-for-byte.
 
         Clearing errors is safe *because* the attempt succeeded: a fatal problem fails the attempt,
         so any error still standing here is a stale out-of-band one — the class this has always
-        cleared. It closes the window rule 2 cannot: recovery's stuck detector decides and then
+        cleared. It closes the window rule 2 cannot: the stuck-env detector decides and then
         writes with no lock and no re-check, so a bring-up picked up in that gap runs rule 2's clear
-        and *then* takes recovery's append.
+        and *then* takes that append.
 
         **The severity scoping is a decision, not an oversight — do not "tidy" it into an
         unconditional clear.** A warning is recorded by an attempt that goes on to SUCCEED (a failed
@@ -847,8 +847,8 @@ class EnvironmentService:
 
     def job_in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the async job (bring-up | teardown) currently running for ``env_id``, or
-        ``None``. The read-only in-flight query recovery consults (skip a stuck-bring-up env whose
-        bring-up is live; make delete-resume idempotent)."""
+        ``None``. The read-only in-flight query the stuck-env pass consults (skip a stuck-bring-up
+        env whose bring-up is live; make delete-resume idempotent)."""
         return self._gate.in_flight(env_id)
 
     def job_epoch(self, env_id: str) -> int:
@@ -866,7 +866,7 @@ class EnvironmentService:
 
     def resume_delete(self, env_id: str) -> None:
         """Re-submit a teardown for an env found ``op=delete`` on disk (startup delete-resume,
-        R-004 — wired into ``recover_stuck``). Idempotent: a no-op when the env is gone / not
+        R-004 — wired into ``run_pass``). Idempotent: a no-op when the env is gone / not
         ``op=delete``, or when any job is already in flight for it (the job slot serialises any
         slip-through; a rare double ``environment.deleted`` is at-least-once-tolerated, D025)."""
         meta = self._meta.read(env_id)
@@ -892,7 +892,7 @@ class EnvironmentService:
         Like a bring-up, a teardown **owns the stored issue list for its run**: it clears the list
         as its first act (clear rule 2) and appends its own failure. That is what bounds the list on
         the one path that retries itself — a teardown that cannot finish (a pod wedged Terminating,
-        R-003) is re-submitted by the recovery pass's delete-resume every tick, forever, and an
+        R-003) is re-submitted by the stuck-env pass's delete-resume every tick, forever, and an
         `op=delete` env can reach **no other clear**: `/start` refuses it, `/reset` refuses anything
         not `stopped`, and stop/kill — whose own clear rule 4 would otherwise reach it — refuse it
         `409`. Without the clear each retry appended another identical entry to a durable record no

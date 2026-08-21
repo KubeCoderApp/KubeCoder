@@ -175,9 +175,10 @@ class MovingStore(MetadataStore):
 
 class CaptureEmitter:
     """An ``EventEmitter``-shaped stub that records every emitted envelope. ONE copy, shared by
-    every test that asserts on surface-② emissions (recovery, the departure detector). Pass it to
-    ``make_context(emitter=…)`` to capture what the *composed* hook emits — the context's real
-    ``EventEmitter`` is disabled in tests (no callback URLs) and drops everything."""
+    every test that asserts on surface-② emissions (the stuck-env pass, the departure detector).
+    Pass it to ``make_context(emitter=…)`` to capture what the *composed* hook emits — the
+    context's real ``EventEmitter`` is disabled in tests (no callback URLs) and drops
+    everything."""
 
     def __init__(self) -> None:
         self.events: list[Any] = []

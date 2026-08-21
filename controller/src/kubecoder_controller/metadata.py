@@ -92,7 +92,7 @@ class EnvOp(StrEnum):
 
 
 # The ops that bring an env *up* — the only ops under which a pod-alive observation is recorded
-# (pod_alive.py) and the only ops a bring-up can be stuck in (recovery.py). One definition, shared.
+# (pod_alive.py) and the only ops a bring-up can be stuck in (stuck_env.py). One definition, shared.
 BRINGUP_OPS = {EnvOp.create, EnvOp.start}
 
 
@@ -105,7 +105,7 @@ class EnvMetadata(BaseModel):
     repo: str  # owner/Name — the create reference
     op: EnvOp
     created_at: datetime
-    # When the current ``op`` was last recorded — the grace anchor the recovery pass measures
+    # When the current ``op`` was last recorded — the grace anchor the stuck-env pass measures
     # against (slice 023, D1). Stamped in ``new_metadata`` and refreshed on every ``set_op`` so a
     # legitimate ``/start`` resets the grace window. ``created_at`` is set once and never
     # re-stamped, so it is the wrong anchor for a long-lived env that is later ``/start``ed.
@@ -113,21 +113,22 @@ class EnvMetadata(BaseModel):
     # THE STARTUP-ISSUES LIST (slice 103, D165): what the env's LAST ATTEMPT has to say about
     # itself. Cleared at the start of an attempt and appended to during it — an `error` entry
     # when a step fails fatally (clone/compose/apply, and the out-of-band runtime verdicts from
-    # recovery/departure/upgrade_roll), a `warning` entry for a problem the attempt carried on past.
+    # stuck_env/departure/upgrade_roll), a `warning` entry for a problem the attempt carried on
+    # past.
     # With no live pod to read a Failed phase from, a recorded `error` is what makes status derive
     # `error` and the env be retained for inspection (controller-api.md state machine).
     #
     # It is a LIST, not a single slot: a fatal step can follow an out-of-band verdict with no clear
     # in between (``upgrade_roll._record_failure``, which is explicitly not gated on the absence of
     # an error), and an attempt appends warnings alongside. **No dedup and no cap** — the existing
-    # no-error gates (``departure._suspect``, ``recovery._is_stuck``) already deliver
+    # no-error gates (``departure._suspect``, ``stuck_env._is_stuck``) already deliver
     # one-incident-one-message, so a cap would trade a real behaviour (keeping every failure of the
     # current attempt) for a hypothetical one.
     #
     # What makes that safe is that **every async attempt clears the list as its first act** — a
     # bring-up AND a teardown alike (``EnvironmentService``, clear rule 2). The teardown half is
     # load-bearing rather than symmetric-for-its-own-sake: a teardown that cannot finish is
-    # re-submitted by the recovery pass every tick and an ``op=delete`` env can reach no other
+    # re-submitted by the stuck-env pass every tick and an ``op=delete`` env can reach no other
     # clear, so it is the one path where an un-cleared append would grow without bound.
     #
     # An old record's ``lastError`` object migrates into a one-element `error` list on read
@@ -141,7 +142,7 @@ class EnvMetadata(BaseModel):
     # THE POD-ALIVE MARKER (slice 082): *under the current ``op``, the controller has observed this
     # env's pod ALIVE* — present, not terminating, not failed (``live.pod_liveness``). It is
     # evidence of OBSERVATION, not of creation: it is stamped from a live-cache observation on the
-    # watch's change hook and on the recovery pass (pod_alive.py), so it reaches envs that were
+    # watch's change hook and on the stuck-env pass (pod_alive.py), so it reaches envs that were
     # already running before this field existed (a controller deploy does not restart env pods).
     # A **timestamp**, not a bool: same field, same write cost, and it records *when* the evidence
     # was taken — which is what makes a later "the pod went away" decision legible in the log.
@@ -292,7 +293,7 @@ class EnvMetadata(BaseModel):
     def _default_op_set_at(self) -> EnvMetadata:
         # Pre-slice-023 ``metadata.json`` files carry no ``opSetAt`` (``extra="ignore"`` drops
         # unknowns and absent fields default to None here); fall back to ``created_at`` so they
-        # validate cleanly. Those envs are healthy / have pods, so the recovery pass never fires
+        # validate cleanly. Those envs are healthy / have pods, so the stuck-env pass never fires
         # on them and the fallback is never load-bearing (D1).
         if self.op_set_at is None:
             object.__setattr__(self, "op_set_at", self.created_at)
@@ -324,7 +325,7 @@ class MetadataStore:
     pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
     back, and the env then never derives ``stopped``. Four threads mutate this store — the API
     thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
-    (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the recovery thread
+    (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the stuck-env thread
     (``append_issue``) and the watch thread (the pod-alive
     marker) — so each read-modify-write is held under the env's own lock and is one indivisible
     unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
@@ -584,7 +585,7 @@ class MetadataStore:
         the other side: that marker says the record is the repair's stand-in and no automatic pass
         may re-drive the env off it, and recording an op is exactly the operator decision it was
         waiting for. Every automatic re-drive declines a marked record before it gets here: the
-        boot upgrade roll on its gate 5, and the recovery pass's bring-back on the stand-in's own
+        boot upgrade roll on its gate 5, and the stuck-env pass's bring-back on the stand-in's own
         recorded error and absent pod-alive marker, either of which excludes it.
 
         It does **not** touch the mode (slice 151, R2). The mode is not a statement about the
@@ -596,7 +597,7 @@ class MetadataStore:
             if meta is None:
                 raise KeyError(env_id)
             # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
-            # resets the recovery grace window (D1).
+            # resets the stuck-env grace window (D1).
             updated = meta.model_copy(
                 update={
                     "op": op,

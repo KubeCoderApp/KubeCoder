@@ -2265,7 +2265,7 @@ def test_bringup_superseded_after_pod_issues_compensating_delete(tmp_path: Path)
 
 
 def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
-    # TS-02-07 (CT-A12): a recovery-recorded error landing DURING an in-flight bring-up (set at
+    # TS-02-07 (CT-A12): a stuck-env-recorded error landing DURING an in-flight bring-up (set at
     # after_pod, still current — NO supersede) is dropped by the bring-up's clear-on-success, so
     # the env converges running, not error. This cannot arise on a plain path (start() clears the
     # error synchronously BEFORE the bring-up), so it needs the seam-1 injection.
@@ -2275,7 +2275,7 @@ def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
         if safe_point == SafePoint.after_pod:  # still current — no supersede
             h.meta.append_issue(
                 env_id,
-                EnvIssue(severity=IssueSeverity.error, title="recovery boom", detail="x",
+                EnvIssue(severity=IssueSeverity.error, title="stuck-env boom", detail="x",
                           time=datetime.now(UTC)),
             )
 
@@ -2805,7 +2805,7 @@ def test_an_entry_appended_while_the_bringup_is_queued_does_not_survive_it(
 ) -> None:
     # CT-30 RULE 2, in isolation. The entry-point clear fires before the attempt is queued, and the
     # job slot is acquired on the worker thread — so `job_in_flight` reports nothing for an
-    # unbounded window in which recovery's stuck detector (or departure) can append. Without the
+    # unbounded window in which the stuck-env detector (or departure) can append. Without the
     # clear at the top of the attempt's own execution, that entry outlives the attempt that
     # disproved it and latches a permanent `error` on an env that came up healthy.
     executor = DeferredExecutor()
@@ -2950,7 +2950,7 @@ def test_a_recorded_error_reaches_the_wire_through_the_channel_and_the_rider(
     # recorded error actually surfaces: the channel, and the curated `status_reason` rider that was
     # re-sourced onto the stored list rather than removed with the field (CT-33).
     #
-    # Driven through an OUT-OF-BAND recorder (the shape recovery.py, departure.py and the upgrade
+    # Driven through an OUT-OF-BAND recorder (the shape stuck_env.py, departure.py and the upgrade
     # roll file), because the bring-up's own catch-all records no detail at all — against it the
     # rider assertion below would hold vacuously, None == None. That withholding is per exception
     # class: a curated detail is exactly the kind that stays on both surfaces. (The two arms this
@@ -2981,7 +2981,7 @@ def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
     tmp_path: Path,
 ) -> None:
     # RULE 2's TEARDOWN HALF. A teardown that cannot finish (a pod wedged Terminating — the R-003
-    # case the system is designed to survive) is re-submitted by the recovery pass's delete-resume
+    # case the system is designed to survive) is re-submitted by the stuck-env pass's delete-resume
     # on EVERY tick, indefinitely. An `op=delete` env reaches no other clear: /start refuses it 409
     # before its clear, /reset refuses anything not `stopped`, and stop/kill refuse it 409 too. So
     # without the teardown's own clear each retry appended another identical entry to a durable
@@ -2993,7 +2993,7 @@ def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
 
     h.service.delete(env_id)
     for _ in range(4):
-        h.service.resume_delete(env_id)  # four recovery ticks
+        h.service.resume_delete(env_id)  # four stuck-env ticks
 
     issues = h.meta.read(env_id).issues
     assert [issue.title for issue in issues] == ["environment teardown failed"]

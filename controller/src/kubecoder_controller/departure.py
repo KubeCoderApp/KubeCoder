@@ -10,7 +10,7 @@ replaces the corpse), so a second, unguarded write path for the corpse would hav
 suppression this one already has, and would get one of them wrong.
 
 Env pods are imperative — nothing recreates one. Before this module, a departed env flickered to
-``starting`` (a pod-less bring-up op is a *pending* status, status.py), sat there for the recovery
+``starting`` (a pod-less bring-up op is a *pending* status, status.py), sat there for the stuck-env
 pass's 300 s grace, and was then handed an error claiming *"the controller restarted
 mid-bring-up"* — which was untrue. This detector catches the departure **the moment the pod starts
 terminating**, while the pod is still there to prove it existed, and records an **honest** error.
@@ -25,7 +25,7 @@ no new EventType, no contract change, no bot change. An API eviction and a manua
 pod`` are indistinguishable at the watch, so no policy branches on which one it was. **This module
 creates no pod and submits no bring-up. Ever.**
 
-**The invariant it rests on** (``recovery.md``, "the pod-alive marker"): the marker means *under
+**The invariant it rests on** (``stuck-env.md``, "the pod-alive marker"): the marker means *under
 the current op, the controller observed this env's pod alive*, and ``MetadataStore.set_op`` is its
 one clearer. So every branch here fires only when the marker is **present** and only after an
 authoritative read confirms the pod is **not alive now**. The marker says "it was alive under this
@@ -105,7 +105,7 @@ is recorded. Two ways in: a pod created and evicted between two observations, an
 whose corpse already existed when this controller first started. Such an env still derives ``error``
 from the phase and still emits exactly one loud ``environment.error`` — no worse than before the
 slice — but its card carries no explanation. That is the documented price of the marker
-(``recovery.md``); the fix is *not* to let a failed pod count as evidence.
+(``stuck-env.md``); the fix is *not* to let a failed pod count as evidence.
 
 **The write half is serialised, and the verdict is bound to the op *instance* it was decided
 from.** The gates above run **outside** the store lock — they must, because gate 4 is a network
@@ -140,7 +140,7 @@ event, and from the resync-replay for every cached env-id on each stream reconne
 300 s server timeout of *both* streams). So the detector runs at moments when no pod event happened
 at all — which is exactly what gives a departure lost in a stream gap a second chance. **Port-less
 envs** (no Service) are the exception: they drop out of ``LiveCache.env_ids()`` once their pod is
-gone, so the replay never revisits them, and for them the recovery pass is the only backstop.
+gone, so the replay never revisits them, and for them the stuck-env pass is the only backstop.
 """
 
 from __future__ import annotations

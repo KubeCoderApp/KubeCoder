@@ -104,4 +104,4 @@ folder, leaving the env resumable. The env's tunnel reservation is reclaimed bef
 since the wipe destroys the identity file the reclaim needs
 ([tunnel-reservations.md](tunnel-reservations.md)). `metadata.json` goes **last**, so an interrupted
 teardown always leaves either a resumable `deleting` env or a metadata-less remnant the orphan sweep
-reaps ([recovery.md](recovery.md)). The shared home is untouched.
+reaps ([stuck-env.md](stuck-env.md)). The shared home is untouched.

@@ -5,13 +5,13 @@ An env's status is a pure function of its recorded op plus its live pod
 the object-apply and the pod-create ([operations.md](operations.md)) leaves an env with **no pod and
 no recorded error**, re-deriving `provisioning`/`starting` forever with nothing to rescue it. An env
 whose pod went away while the controller was down settles into the same shape, from the other
-direction: nothing was watching, so nothing was recorded. `recovery.py` is the periodic backstop
+direction: nothing was watching, so nothing was recorded. `stuck_env.py` is the periodic backstop
 that ends both. A pod that goes away while the controller *is* watching never reaches here:
 [departure.md](departure.md).
 
 ## Which envs the pass picks up
 
-`RecoveryService.recover_stuck` walks **every env folder on the share**, not only cached envs — a
+`StuckEnvService.run_pass` walks **every env folder on the share**, not only cached envs — a
 create interrupted before its Service existed is on disk but was never seen by the watch. An env is
 **stuck** iff all of: its op is a bring-up op (`BRINGUP_OPS` — `create`/`start`), it holds no
 `error`-severity issue (`has_error`, never "the list is non-empty" — a warning is not a failure),
@@ -148,7 +148,7 @@ the only copy of a tunnel identity — [tunnel-reservations.md](tunnel-reservati
 
 ## The loop
 
-`RecoveryLoop` is the standard periodic daemon: a stop Event, a daemon thread on `_stop.wait(TICK)`
+`StuckEnvLoop` is the standard periodic daemon: a stop Event, a daemon thread on `_stop.wait(TICK)`
 (60 s), an injected clock, and a directly-callable tick for tests; a pass that raises never kills
 the loop. Where its one-shot startup kick sits in the lifespan — and why it must run after the watch
 has warmed the cache, or a pre-warm pass would mass-error every healthy running env — is

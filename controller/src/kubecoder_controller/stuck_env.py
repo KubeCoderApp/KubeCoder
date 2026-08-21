@@ -1,4 +1,4 @@
-"""Stuck-environment recovery — the periodic backstop for an env left with **no pod**, long past
+"""The stuck-env pass — the periodic backstop for an env left with **no pod**, long past
 the ``create``/``start`` it is under (slice 023, #60; slice 082).
 
 A bring-up runs fire-and-forget on a worker thread (``EnvironmentService._bring_up``): it
@@ -6,11 +6,11 @@ applies the ConfigMap/Secret/Service then creates the pod. If the process dies b
 the object-apply and the pod-create, the env is left with objects applied, **no pod**, and —
 because the failure was a process death, not an exception — **no recorded error**. Status is
 a pure function of the op + live pod (status.py), so such an env re-derives
-``provisioning``/``starting`` forever and nothing ever recovers it.
+``provisioning``/``starting`` forever and nothing ever rescues it.
 
-:class:`RecoveryService` detects that shape and **records an error** (``append_issue``) so the
+:class:`StuckEnvService` detects that shape and **records an error** (``append_issue``) so the
 env derives ``error`` and is retained for the operator to Retry — which re-runs the existing
-``_bring_up``, safe to repeat because of the D7/D8 idempotency fixes. :class:`RecoveryLoop` is the
+``_bring_up``, safe to repeat because of the D7/D8 idempotency fixes. :class:`StuckEnvLoop` is the
 periodic daemon that runs the pass (plus a one-shot startup kick wired in the app lifespan),
 mirroring the slice-007 watch watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
 
@@ -21,7 +21,7 @@ it, so no ``DELETED`` is ever delivered), and a **port-less env** (no Service �
 ``LiveCache.env_ids()`` once its pod is gone, so the resync replay never revisits it). Both land
 here as *"no pod, past the grace window"* — the same shape as an interrupted bring-up.
 
-So the pass reads the **pod-alive marker** (``metadata.py``, ``recovery.md``) to know **which
+So the pass reads the **pod-alive marker** (``metadata.py``, ``stuck-env.md``) to know **which
 incident it is looking at**, and does what is true of it.
 
 Marker **present** ⇒ the controller observed this env's pod alive under this very op and it is gone
@@ -88,12 +88,12 @@ def _no_pod_error(time: datetime) -> EnvIssue:
        pod-create (slice 023; and every deploy restarts the controller);
     2. the pod departed (or was already terminating/failed) **before this controller ever observed
        it alive**, so nothing could stamp the marker — the one-off first-start window the invariant
-       deliberately costs (``recovery.md``, "the one thing the invariant costs");
+       deliberately costs (``stuck-env.md``, "the one thing the invariant costs");
     3. the bring-up simply **has not run yet** — submitted, but still queued behind the four
        bring-up workers past the grace window (the third bullet below; CT-26b pins it). Nothing was
        interrupted and no pod ever went away: there is not yet anything to see;
     4. the pass itself **already started this env once** — the marker-present branch
-       (:meth:`RecoveryService._bring_back`) issued a start, whose ``set_op`` cleared the marker,
+       (:meth:`StuckEnvService._bring_back`) issued a start, whose ``set_op`` cleared the marker,
        and that bring-up was then lost. Nothing records the attempt (slice 163 keeps no counter and
        no attempted-at field), so from here it is indistinguishable from 1.
 
@@ -133,7 +133,7 @@ def _no_pod_error(time: datetime) -> EnvIssue:
         title="the environment has no pod",
         detail=(
             "the environment has no pod, and the create or start it is under was issued more "
-            "than the recovery grace window ago. Its bring-up may have been interrupted before "
+            "than the grace window ago. Its bring-up may have been interrupted before "
             "the pod was created, its pod may have gone away while KubeCoder was not watching, "
             "or its bring-up may not have run yet — KubeCoder cannot tell which from here. Retry "
             "to bring the environment back up."
@@ -167,8 +167,8 @@ def _bring_back_failed_error(cause: str, time: datetime) -> EnvIssue:
     )
 
 
-class RecoveryService:
-    """The pure recovery pass: walk every env folder, start the envs whose pod went away while
+class StuckEnvService:
+    """The pure stuck-env pass: walk every env folder, start the envs whose pod went away while
     nothing was watching, and record an error on the rest (D3).
 
     It is also the **pod-alive backfill** (slice 082): it already walks every env folder and reads
@@ -202,7 +202,7 @@ class RecoveryService:
         # timebase (D1). NOT monotonic — that is the watch's staleness seam, a different shape.
         self._clock = clock
 
-    def recover_stuck(self) -> None:
+    def run_pass(self) -> None:
         """Scan every env folder; stamp the pod-alive marker on each env whose pod the cache shows
         alive, and record an error on each genuinely stuck bring-up.
 
@@ -216,12 +216,12 @@ class RecoveryService:
                 # only observation point a never-changing, already-running pod ever reaches — it
                 # fires no watch events), and is by definition not stuck.
                 self._pod_alive.observe(env_id)
-                self._recover_one(env_id, now)
+                self._check_one(env_id, now)
             except Exception:  # noqa: BLE001 — one env's failure must not abort the pass
-                logger.exception("recovery pass failed for env %s", env_id)
+                logger.exception("stuck-env pass failed for env %s", env_id)
         self._sweep_orphans(now)
 
-    def _recover_one(self, env_id: str, now: datetime) -> None:
+    def _check_one(self, env_id: str, now: datetime) -> None:
         meta = self._meta.read(env_id)
         if meta is None:
             return  # raced a delete
@@ -248,7 +248,7 @@ class RecoveryService:
         #     :func:`_no_pod_error`), so it claims no cause and records that.
         #
         # The marker is read as it stood BEFORE this pass for any env with no live pod: the backfill
-        # at the top of ``recover_stuck`` only ever stamps an env whose pod the warmed cache shows
+        # at the top of ``run_pass`` only ever stamps an env whose pod the warmed cache shows
         # alive — and such an env is not stuck (``_is_stuck`` requires no live pod), so it never
         # reaches here. No second observation point, and no reorder.
         if meta.pod_alive_at is not None:
@@ -330,7 +330,7 @@ class RecoveryService:
 
         Only bring-up ops: a **stop** CAN stick too (a pod wedged Terminating leaves the env in
         ``stopping``), but that is cleared by the operator-triggered Kill escape hatch (slice 051) —
-        auto-recovery of a stuck stop is deliberately out of this pass's scope.
+        automatic rescue of a stuck stop is deliberately out of this pass's scope.
 
         The in-flight guard (RD-2) is *additional* to the 300s grace — and it is **defence-in-depth,
         not a guarantee**. The job slot is acquired on the **worker** thread (``env_gate.job``), so
@@ -382,13 +382,13 @@ class RecoveryService:
                 logger.exception("orphan sweep failed for %s", path)
 
 
-class RecoveryLoop:
-    """Periodic daemon running :meth:`RecoveryService.recover_stuck` (slice-007 watch-watchdog
+class StuckEnvLoop:
+    """Periodic daemon running :meth:`StuckEnvService.run_pass` (slice-007 watch-watchdog
     shape): a ``_stop`` Event, a daemon thread, a ``_stop.wait(tick)`` loop, and a
     directly-callable ``_tick_once`` for deterministic tests."""
 
-    def __init__(self, recovery: RecoveryService, *, tick: float = TICK) -> None:
-        self._recovery = recovery
+    def __init__(self, service: StuckEnvService, *, tick: float = TICK) -> None:
+        self._service = service
         self._tick = tick
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -396,12 +396,12 @@ class RecoveryLoop:
     def start(self) -> None:
         if self._thread is not None:
             return
-        logger.info("recovery loop starting (tick=%.0fs, grace=%.0fs)", self._tick, GRACE)
-        self._thread = threading.Thread(target=self._loop, name="recovery", daemon=True)
+        logger.info("stuck-env loop starting (tick=%.0fs, grace=%.0fs)", self._tick, GRACE)
+        self._thread = threading.Thread(target=self._loop, name="stuck-env", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
-        logger.info("recovery loop stopping")
+        logger.info("stuck-env loop stopping")
         self._stop.set()
 
     def _loop(self) -> None:
@@ -410,6 +410,6 @@ class RecoveryLoop:
 
     def _tick_once(self) -> None:
         try:
-            self._recovery.recover_stuck()
+            self._service.run_pass()
         except Exception:  # noqa: BLE001 — a pass failure must never kill the loop
-            logger.exception("recovery pass raised")
+            logger.exception("stuck-env pass raised")

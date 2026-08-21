@@ -305,7 +305,7 @@ class SlowRecentsStore(MetadataStore):
 def test_concurrent_append_issue_does_not_roll_back_a_set_op(tmp_path: Path, op: EnvOp) -> None:
     # CT-01/CT-02: a bring-up pool thread's append_issue racing the API thread's set_op(stop|del)
     # must not write its stale snapshot back over the op — the env must still derive `stopped`, and
-    # the recovery pass's delete-resume (which keys on op == delete) must still fire. This fails
+    # the stuck-env pass's delete-resume (which keys on op == delete) must still fire. This fails
     # against the unserialised store: append_issue read the pre-op record and clobbers it.
     store = SlowReadStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))

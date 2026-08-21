@@ -13,7 +13,7 @@ neither of those things.
 
 | Failure | What it would leave behind | What the roll does |
 | --- | --- | --- |
-| **The graceful delete fails** (a non-404 error out of `stop()`) | `op=stop` recorded and the live pod still there → the env wedges in `stopping` with the stale worker running, and recovery deliberately never re-drives a stuck stop ([recovery.md](recovery.md)) | **Escalate to the force-Kill path** — `EnvironmentService.kill()`, D111's zero-grace escape hatch, which exists for exactly this wedge ([operations.md](operations.md)). If it clears the pod the roll continues to `start()`. If it **also** fails, record the failure |
+| **The graceful delete fails** (a non-404 error out of `stop()`) | `op=stop` recorded and the live pod still there → the env wedges in `stopping` with the stale worker running, and the stuck-env pass deliberately never re-drives a stuck stop ([stuck-env.md](stuck-env.md)) | **Escalate to the force-Kill path** — `EnvironmentService.kill()`, D111's zero-grace escape hatch, which exists for exactly this wedge ([operations.md](operations.md)). If it clears the pod the roll continues to `start()`. If it **also** fails, record the failure |
 | **`start()` is refused or raises** — most plausibly the admission 409, and *the deploy that lowers `maxEnvironments` is exactly the deploy that fires the roll* ([admission.md](admission.md)) | the pod is **gone** and `op=stop` stands → the env derives a silent `stopped`, indistinguishable from an operator `/stop`, with no notification at all | **Record the failure** — never a silent `stopped` |
 
 Both ops record their op before touching the pod, so the escalation is a **commanded** departure
@@ -71,8 +71,8 @@ else contributes no text at all** — an internal fault's `str` is an implementa
 nothing the operator can act on, so the card gets one fixed clause pointing at the controller log,
 and the arms that swallow their exception log the traceback there with `exc_info`.
 
-Recovery and the departure detector stay quiet on all of it: a recorded error latches the detector's
-error gate, and recovery's stuck predicate requires that the env hold no `error`-severity entry.
+The stuck-env pass and the departure detector stay quiet on all of it: a recorded error latches the
+detector's error gate, and the stuck predicate requires that the env hold no `error`-severity entry.
 
 ## The bounded conditions, all loud when they fail
 
@@ -99,7 +99,7 @@ env derives `error` ([issues-channel.md](../state/issues-channel.md)).
 **3 — the metadata store is writable.** The invariant is bought with a *recorded* error, and a store
 that cannot be written records nothing, for this pass or any other. Where such a write fails decides
 what is left, because the per-env lock makes the two writes serialised, not atomic: `set_op` landed
-but `append_issue` did not leaves `op=start` with no new error, which the recovery pass rescues if
+but `append_issue` did not leaves `op=start` with no new error, which the stuck-env pass rescues if
 the env settles pod-less and holds no older error; `set_op` did not land leaves `op=stop`, which
 nothing ever revisits. The worst cell is the triple fault — graceful delete failed, force-Kill
 failed, store write failed — leaving an env reading `running` on the previous deployment's worker.
@@ -119,11 +119,11 @@ line quotes for as long as the operator takes to get to the card. A *terminating
 is still a present pod to `derive_status`, so a status word there would name what the dying pod
 projects for the time it takes to go, inside a sentence whose every other clause is about where the
 env settles. That cell names the pod and the settling instead, and no status at all. *Who* will
-revisit the env is answered against recovery's actual predicate
+revisit the env is answered against the stuck-env pass's actual predicate
 and on where the env **settles** rather than what it holds this instant: a terminating pod settles
 pod-less and that env self-heals; a corpse does not, and neither does an env holding an older error.
 Both directions are lies worth avoiding — promising a rescue that never comes, and telling an
-operator "nothing but you will bring it back" about an env recovery flags minutes later.
+operator "nothing but you will bring it back" about an env the stuck-env pass flags minutes later.
 
 ## Containment means contained *and* recorded
 

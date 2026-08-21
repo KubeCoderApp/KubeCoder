@@ -1,4 +1,4 @@
-"""Stuck-environment recovery pass + loop (slice 023, #60; CT-01/02/04/05/06) — and, since slice
+"""The stuck-env pass + loop (slice 023, #60; CT-01/02/04/05/06) — and, since slice
 082, the pod-alive backfill (CT-08) plus the pass's marker-aware split (CT-25/CT-26) of the same
 "no pod, past grace" shape.
 
@@ -10,7 +10,7 @@ operator action. The marker-absent half is unchanged, text and all.
 All fake-only: env folders seeded via ``write_env`` with a crafted ``op_set_at``, pod presence
 driven directly on the ``LiveCache``, and a DATETIME-returning fake clock for the grace seam.
 
-CLOCK TIMEBASE: the recovery grace compare is ``clock() - op_set_at`` where ``op_set_at`` is a
+CLOCK TIMEBASE: the stuck-env grace compare is ``clock() - op_set_at`` where ``op_set_at`` is a
 wall-clock ``datetime``, so the injected clock returns a ``datetime`` — NOT ``test_watch.py``'s
 ``FakeClock`` (a float for the watch's monotonic staleness seam). ``test_watch.py`` is a
 reference for the daemon-loop SHAPE only.
@@ -38,9 +38,9 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import PodAliveObserver
-from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
+from kubecoder_controller.stuck_env import GRACE, StuckEnvLoop, StuckEnvService
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
@@ -60,7 +60,7 @@ BASE = datetime(2026, 6, 21, 12, 0, 0, tzinfo=UTC)
 
 
 class FakeClock:
-    """A DATETIME-returning clock for the recovery grace seam (distinct from test_watch.py's
+    """A DATETIME-returning clock for the stuck-env grace seam (distinct from test_watch.py's
     float FakeClock — see the module docstring)."""
 
     def __init__(self, now: datetime = BASE) -> None:
@@ -71,7 +71,7 @@ class FakeClock:
 
 
 class _StubEnvService:
-    """A light stand-in for ``EnvironmentService`` exposing only the three surfaces recovery uses:
+    """A light stand-in for ``EnvironmentService`` exposing only the three surfaces the pass uses:
     the read-only in-flight query, the delete-resume action and the bring-back start.
     ``job_in_flight`` returns whatever the test seeds in ``in_flight`` (default None → not in
     flight); ``resume_delete`` and ``start`` record the dispatched env-ids so a unit test can assert
@@ -101,9 +101,9 @@ def _build(
     metadata_store: MetadataStore,
     core: FakeCoreV1 | None = None,
 ) -> tuple[
-    RecoveryService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock, _StubEnvService
+    StuckEnvService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock, _StubEnvService
 ]:
-    """A RecoveryService over real metadata store + cache + reconciler + storage with a capturing
+    """A StuckEnvService over real metadata store + cache + reconciler + storage with a capturing
     emitter, a light env-service stub (records resume-delete dispatches), an injected datetime clock
     (defaults to BASE), and a fake apiserver the pod-alive backfill confirms against (seed pods into
     it with ``seed_pod``)."""
@@ -117,7 +117,7 @@ def _build(
     env_service = _StubEnvService()
     # The pod-alive backfill confirms an observation against the apiserver, so the pass carries a
     # (fake) k8s client too. ``core`` is the same fake the caller seeds pods into via ``seed_pod``.
-    recovery = RecoveryService(
+    service = StuckEnvService(
         metadata_store,
         cache,
         reconciler,
@@ -128,7 +128,7 @@ def _build(
         ),
         clock=clock,
     )
-    return recovery, cache, store, emitter, clock, env_service
+    return service, cache, store, emitter, clock, env_service
 
 
 def _stamp_marker(store: MetadataStore, env_id: str, when: datetime) -> None:
@@ -148,8 +148,8 @@ def _cluster_pod(env_id: str) -> dict:
     ``watch.start()`` warms it into the cache.
 
     It carries THIS deployment's stamp (slice 083): the boot upgrade roll shares the lifespan with
-    the recovery kick, and an unstamped pod reads as stale to it — so a pod-less stamp would have
-    these recovery tests silently exercising a mass roll instead of recovery."""
+    the stuck-env kick, and an unstamped pod reads as stale to it — so a pod-less stamp would have
+    these stuck-env tests silently exercising a mass roll instead of the pass."""
     return {
         "metadata": {
             "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
@@ -174,7 +174,7 @@ def test_within_grace_is_not_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-01: op=start, no pod, no error, op_set_at exactly GRACE-1s old → NOT stuck.
-    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-grace",
@@ -183,7 +183,7 @@ def test_within_grace_is_not_stuck(
         op_set_at=BASE - timedelta(seconds=GRACE - 1),
     )
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert metadata_store.read("env-grace").issues == []
     assert store.get("env-grace").status == EnvStatus.starting
@@ -194,7 +194,7 @@ def test_at_grace_boundary_is_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-02: op=start, no pod, no error, op_set_at exactly GRACE old (boundary) → stuck.
-    recovery, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-boundary",
@@ -204,7 +204,7 @@ def test_at_grace_boundary_is_stuck(
     )
 
     assert store.get("env-boundary").status == EnvStatus.starting  # before the pass
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert metadata_store.read("env-boundary").has_error
     assert store.get("env-boundary").status == EnvStatus.error  # after the pass
@@ -224,7 +224,7 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     # pod cache — nothing else — so it may claim nothing about the env's OBJECTS, and (see CT-26b)
     # nothing about whether a BRING-UP IS RUNNING for the env. The assertions are on the claims the
     # operator would read, not on the prose.
-    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-create",
@@ -234,7 +234,7 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     )
     assert metadata_store.read("env-create").pod_alive_at is None  # never observed alive
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     meta = metadata_store.read("env-create")
     assert meta.has_error
@@ -283,7 +283,7 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
         metadata_store,
         core_v1=FakeCoreV1(),
         executor=executor,
-        recovery_clock=clock,
+        stuck_env_clock=clock,
     )
     # a stopped env (no pod, no error) — its Start proceeds and is merely QUEUED behind the executor
     write_env(metadata_store, env_id, REPO, op=EnvOp.stop, manifest={"cwd": "DesignAssistant"})
@@ -297,7 +297,7 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
     # …and the bring-up is still sitting in the queue when the grace window elapses.
     clock.now = queued.op_set_at + timedelta(seconds=GRACE + 60)
 
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     error = metadata_store.read(env_id).latest_error
     assert error is not None  # the error IS recorded — that behaviour is unchanged
@@ -332,7 +332,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     # backfill cannot clear or re-stamp it (there is no live pod in the cache for this env), so the
     # judgement branch reads the marker exactly as the restart left it on disk.
     core = FakeCoreV1()
-    recovery, cache, store, emitter, _clock, env_service = _build(
+    service, cache, store, emitter, _clock, env_service = _build(
         config, settings, metadata_store, core
     )
     write_env(metadata_store, "env-gone", REPO, op=EnvOp.start,
@@ -340,7 +340,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     seed_pod(core, "env-gone")  # the pod the controller saw alive under this very op
     cache.set_pod("env-gone", _ready_pod())
 
-    recovery.recover_stuck()  # observed alive → marker stamped; a running env is not stuck
+    service.run_pass()  # observed alive → marker stamped; a running env is not stuck
     assert metadata_store.read("env-gone").pod_alive_at is not None
     assert metadata_store.read("env-gone").issues == []
     assert env_service.started == []
@@ -351,7 +351,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     cache.set_pod("env-gone", None)
     emitter.events.clear()
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert env_service.started == ["env-gone"]  # brought back, with no operator action
     meta = metadata_store.read("env-gone")
@@ -368,7 +368,7 @@ def test_a_marked_env_the_pass_may_not_touch_is_not_started(
     # environments come back. Two markered envs the pass must leave alone: one that already carries
     # a recorded error (the operator's judgement, not the pass's — and the shape that keeps the
     # re-drive from thrashing), and one whose pod is alive right now (nothing departed).
-    recovery, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
+    service, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
     for env_id in ("env-errored", "env-alive"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start,
                   op_set_at=BASE - timedelta(seconds=GRACE + 600))
@@ -378,7 +378,7 @@ def test_a_marked_env_the_pass_may_not_touch_is_not_started(
     )
     cache.set_pod("env-alive", _ready_pod())
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert env_service.started == []
     assert store.get("env-alive").status != EnvStatus.error
@@ -406,13 +406,13 @@ def test_the_bring_back_is_one_attempt_and_the_next_pass_errors_it(
         metadata_store,
         core_v1=FakeCoreV1(),
         executor=executor,
-        recovery_clock=clock,
+        stuck_env_clock=clock,
     )
     write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
               op_set_at=BASE - timedelta(seconds=GRACE + 600))
     _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
 
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     assert len(executor.pending) == 1  # submitted, NOT awaited — and no pod exists yet
     assert context.cache.get_pod(env_id) is None
@@ -425,7 +425,7 @@ def test_the_bring_back_is_one_attempt_and_the_next_pass_errors_it(
     executor.pending.clear()
     clock.now = attempted.op_set_at + timedelta(seconds=GRACE + 60)
 
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     assert executor.pending == []  # NOT started a second time
     error = metadata_store.read(env_id).latest_error
@@ -458,7 +458,7 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
         metadata_store,
         core_v1=FakeCoreV1(),
         emitter=emitter,
-        recovery_clock=FakeClock(),
+        stuck_env_clock=FakeClock(),
     )
     for i in range(2):  # SAMPLE_CONFIG caps srvk8s4 at 2 environments, and both are taken
         other = f"pvginkel-other{i}-aaaaaa"
@@ -469,7 +469,7 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
     _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
     emitter.events.clear()
 
-    context.recovery.recover_stuck()
+    context.stuck_env.run_pass()
 
     meta = metadata_store.read(env_id)
     assert meta.op is EnvOp.start  # a bring-up op, or derive_status never reads the error at all
@@ -488,9 +488,9 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
 def test_already_errored_env_is_skipped_no_thrash(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-04: an env recovered on a prior pass (an error entry stored) is already error →
+    # TS-01-04: an env flagged on a prior pass (an error entry stored) is already error →
     # skipped on every subsequent pass, with no second append and no re-emit (D2 no anti-thrash).
-    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-errored",
@@ -498,13 +498,13 @@ def test_already_errored_env_is_skipped_no_thrash(
         op=EnvOp.create,
         op_set_at=BASE - timedelta(seconds=GRACE + 600),
     )
-    recovery.recover_stuck()  # first pass records the error
+    service.run_pass()  # first pass records the error
     error_meta = metadata_store.read("env-errored")
     assert error_meta.has_error
     first_error_time = error_meta.latest_error.time
     emitter.events.clear()
 
-    recovery.recover_stuck()  # second pass
+    service.run_pass()  # second pass
 
     again = metadata_store.read("env-errored")
     assert again.latest_error.time == first_error_time  # not re-stamped
@@ -514,13 +514,13 @@ def test_already_errored_env_is_skipped_no_thrash(
     assert emitter.events == []  # no second emission
 
 
-def test_representative_mix_only_stuck_env_recovered(
+def test_representative_mix_only_stuck_env_flagged(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-05 / TS-04-04: a mix of envs — only the genuinely stuck one gets an entry; the
     # op=delete env is dispatched to delete-resume (not left untouched, slice 062); all others
     # untouched.
-    recovery, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
+    service, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
 
     # running env (op=start/create with a ready pod)
     write_env(metadata_store, "env-running", REPO, op=EnvOp.create,
@@ -543,7 +543,7 @@ def test_representative_mix_only_stuck_env_recovered(
     write_env(metadata_store, "env-stuck", REPO, op=EnvOp.start,
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert store.get("env-stuck").status == EnvStatus.error
     for env_id in ("env-running", "env-stopped", "env-create-pod", "env-young", "env-deleting"):
@@ -560,8 +560,8 @@ def test_iterates_uncached_env_folders(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-06: an env never seen by the watch (no cache entry at all — the #60 create-before-
-    # Service case) is iterated via list_env_ids() and recovered.
-    recovery, cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    # Service case) is iterated via list_env_ids() and flagged.
+    service, cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(metadata_store, "env-uncached", REPO, op=EnvOp.create,
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
     # a cached, healthy env coexists so the pass is not trivially single-env
@@ -570,7 +570,7 @@ def test_iterates_uncached_env_folders(
     cache.set_pod("env-cached", _ready_pod())
 
     assert cache.get_pod("env-uncached") is None  # never seen by the watch
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert store.get("env-uncached").status == EnvStatus.error
     assert metadata_store.read("env-cached").issues == []
@@ -579,14 +579,14 @@ def test_iterates_uncached_env_folders(
 # --- TS-02: loop + startup-kick wiring -------------------------------------------------
 
 
-def test_loop_tick_reaches_recover_stuck(
+def test_loop_tick_reaches_run_pass(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-02-01: the directly-callable _tick_once reaches recover_stuck and recovers a stuck env.
-    recovery, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    # TS-02-01: the directly-callable _tick_once reaches run_pass and flags a stuck env.
+    service, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(metadata_store, "env-loop", REPO, op=EnvOp.create,
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
-    loop = RecoveryLoop(recovery)
+    loop = StuckEnvLoop(service)
 
     loop._tick_once()
 
@@ -596,18 +596,18 @@ def test_loop_tick_reaches_recover_stuck(
 def test_loop_tick_swallows_pass_exception() -> None:
     # The loop's _tick_once never propagates a pass failure (so a bad pass can't kill the loop).
     class Boom:
-        def recover_stuck(self) -> None:
+        def run_pass(self) -> None:
             raise RuntimeError("boom")
 
-    loop = RecoveryLoop(Boom())  # type: ignore[arg-type]
+    loop = StuckEnvLoop(Boom())  # type: ignore[arg-type]
     loop._tick_once()  # must not raise
 
 
-def test_lifespan_startup_kick_recovers_stuck_env(
+def test_lifespan_startup_kick_flags_stuck_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-02-02: the wired lifespan (watch.start warms the cache, then the startup recovery kick)
-    # recovers a stuck env on startup — through the wired path, not a direct call (CT-05).
+    # TS-02-02: the wired lifespan (watch.start warms the cache, then the startup stuck-env kick)
+    # flags a stuck env on startup — through the wired path, not a direct call (CT-05).
     #
     # ORDERING GUARD: a healthy running env (folder past grace, op=create, BUT a live pod the
     # cluster already runs) sits alongside the stuck env. The watch resync warms that pod into
@@ -624,17 +624,17 @@ def test_lifespan_startup_kick_recovers_stuck_env(
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
     core = FakeCoreV1(pods=[_cluster_pod("env-healthy")])
     context = make_context(
-        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
     )
 
-    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + stuck-env kick
         assert context.store.get("env-startup").status == EnvStatus.error
         # warmed cache → the healthy running env is NOT mass-errored by a pre-warm kick
         assert context.cache.get_pod("env-healthy") is not None
         assert metadata_store.read("env-healthy").issues == []
         assert context.store.get("env-healthy").status != EnvStatus.error
     # the loop was stopped cleanly on lifespan exit
-    assert context.recovery_loop._stop.is_set()
+    assert context.stuck_env_loop._stop.is_set()
 
 
 def test_lifespan_startup_kick_brings_the_fleet_back_after_a_node_roll(
@@ -662,10 +662,10 @@ def test_lifespan_startup_kick_brings_the_fleet_back_after_a_node_roll(
               op_set_at=BASE - timedelta(seconds=GRACE + 600))
     core = FakeCoreV1()  # the --force eviction left no pod object behind for either env
     context = make_context(
-        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
     )
 
-    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + stuck-env kick
         assert "env-rolled" in core.pods_named  # it is running again, with no operator action
         assert metadata_store.read("env-rolled").issues == []  # and no error on its card
         assert context.store.get("env-rolled").status != EnvStatus.error
@@ -679,7 +679,7 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
 ) -> None:
     # CT-08 (slice 082): the backfill, through the WIRED lifespan. An env that has been running
     # since long before the marker existed (op=start, healthy pod in the cluster, no pod event will
-    # ever fire for it) is stamped by the startup recovery kick — which runs after watch.start()
+    # ever fire for it) is stamped by the startup stuck-env kick — which runs after watch.start()
     # warmed the cache. And the pass touches nothing else: no op change (op_set_at unchanged) and
     # no pod created.
     from fastapi.testclient import TestClient
@@ -697,10 +697,10 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
     seed_pod(core, "env-running", deployment_id=SAMPLE_DEPLOYMENT_ID)
     pods_before = dict(core.pods_named)
     context = make_context(
-        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
     )
 
-    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + stuck-env kick
         after = metadata_store.read("env-running")
         assert after.pod_alive_at is not None  # backfilled from the observation
         assert after.op is EnvOp.start and after.op_set_at == before.op_set_at  # no op change
@@ -708,37 +708,37 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
         assert core.pods_named == pods_before  # the pass creates (and deletes) no pod
 
 
-def test_the_recovery_pass_does_not_stamp_a_pod_less_or_dead_env(
+def test_the_stuck_env_pass_does_not_stamp_a_pod_less_or_dead_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The backfill observes; it does not invent. A pod-less env (the stuck bring-up the pass errors)
     # and an env whose pod is a corpse both stay marker-absent — the one thing the invariant costs.
     core = FakeCoreV1()
-    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
+    service, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
     write_env(metadata_store, "env-podless", REPO, op=EnvOp.start, op_set_at=BASE)
     write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start, op_set_at=BASE)
     seed_pod(core, "env-corpse", phase="Failed", ready=False)
     cache.set_pod("env-corpse", LivePod(phase="Failed", ready=False))
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert metadata_store.read("env-podless").pod_alive_at is None
     assert metadata_store.read("env-corpse").pod_alive_at is None
 
 
-def test_the_recovery_backfill_does_not_stamp_from_a_stale_alive_cache_entry(
+def test_the_stuck_env_backfill_does_not_stamp_from_a_stale_alive_cache_entry(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # M1 (round 1), on the pass's own observation point: the periodic pass reads the same lossy
     # cache, which can still hold a pre-deletion snapshot of a pod the cluster already marked
     # Terminating. The confirming read is what keeps the backfill honest too.
     core = FakeCoreV1()
-    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
+    service, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
     write_env(metadata_store, "env-dying", REPO, op=EnvOp.start, op_set_at=BASE)
     seed_pod(core, "env-dying", deleting=True)  # the cluster: Terminating
     cache.set_pod("env-dying", LivePod(phase="Running", ready=True))  # the cache: stale
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     assert metadata_store.read("env-dying").pod_alive_at is None
 
@@ -748,8 +748,8 @@ def test_loop_stop_exits_thread_cleanly(
 ) -> None:
     # TS-02-03: stop() sets the _stop Event so the daemon thread exits cleanly (no lingering
     # thread), mirroring the watch shutdown contract.
-    recovery, _cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store)
-    loop = RecoveryLoop(recovery, tick=0.01)
+    service, _cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    loop = StuckEnvLoop(service, tick=0.01)
     loop.start()
     loop.stop()
     loop._thread.join(timeout=2.0)
@@ -765,23 +765,23 @@ def _set_mtime(path: Any, when: datetime) -> None:
     os.utime(path, (ts, ts))
 
 
-def test_recovery_skips_env_with_bringup_in_flight(
+def test_the_pass_skips_env_with_bringup_in_flight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-01 (CT-A11): recovery + env_service share the gate (make_context). A create past grace
+    # TS-04-01 (CT-A11): the pass + env_service share the gate (make_context). A create past grace
     # with no pod is NOT flagged error while the test holds the env's bring-up job slot (seam 3);
     # once the slot is released, a second pass DOES record the error — proving the skip was the
     # in-flight guard, additional to the 300s grace (RD-2).
     write_env(metadata_store, "env-inflight", REPO, op=EnvOp.create,
               op_set_at=BASE - timedelta(seconds=GRACE + 60))
-    context = make_context(config, settings, metadata_store, recovery_clock=FakeClock())
+    context = make_context(config, settings, metadata_store, stuck_env_clock=FakeClock())
 
     with context.env_service.gate.job("env-inflight", JobKind.bringup):
-        context.recovery.recover_stuck()
+        context.stuck_env.run_pass()
         assert metadata_store.read("env-inflight").issues == []  # skipped (in flight)
         assert context.store.get("env-inflight").status != EnvStatus.error
 
-    context.recovery.recover_stuck()  # no longer in flight → the guard no longer skips it
+    context.stuck_env.run_pass()  # no longer in flight → the guard no longer skips it
     assert metadata_store.read("env-inflight").has_error
     assert context.store.get("env-inflight").status == EnvStatus.error
 
@@ -790,7 +790,7 @@ def test_delete_resume_completes_interrupted_teardown(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-04-02 (CT-A10): an op=delete on disk (an interrupted teardown) plus its per-env objects
-    # present in the fake, no teardown in flight → recover_stuck resumes the teardown: the objects
+    # present in the fake, no teardown in flight → run_pass resumes the teardown: the objects
     # + LB Service are deleted, the folder removed, and environment.deleted emitted. Idempotent.
     env_id = "env-resume"
     write_env(metadata_store, env_id, REPO, op=EnvOp.delete,
@@ -802,13 +802,13 @@ def test_delete_resume_completes_interrupted_teardown(
     core.secrets[f"{env_id}-control"] = SimpleNamespace(data={})
     core.config_maps[f"{env_id}-env"] = {"metadata": {"name": f"{env_id}-env"}}
     context = make_context(
-        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
     )
     emitted: list[Any] = []
     context.emitter.emit = lambda envelope: emitted.append(envelope)  # type: ignore[method-assign]
     assert metadata_store.env_dir(env_id).exists()
 
-    context.recovery.recover_stuck()  # the startup-kick path resumes the teardown (InlineExecutor)
+    context.stuck_env.run_pass()  # the startup-kick path resumes the teardown (InlineExecutor)
 
     # Name-exact reap proof: each seeded object is gone from its own store, so the teardown
     # deleted it by its real name — not merely "some object of that kind" (FakeCoreV1 records the
@@ -821,14 +821,14 @@ def test_delete_resume_completes_interrupted_teardown(
     assert not metadata_store.env_dir(env_id).exists()  # the folder was removed
     assert EventType.deleted in [e.type for e in emitted]
 
-    context.recovery.recover_stuck()  # idempotent: no op=delete left on disk → nothing to resume
+    context.stuck_env.run_pass()  # idempotent: no op=delete left on disk → nothing to resume
 
 
 def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-11-01/02/03 (CT-A13, Q1): under the nested layout (D122) a candidate is a metadata-less
-    # <slug>/envs/<hash> subtree — with an injected recovery clock at T, only one older than GRACE
+    # <slug>/envs/<hash> subtree — with an injected stuck-env clock at T, only one older than GRACE
     # (off the directory mtime, RD-3) is swept, reconstructing the env-id from the nested path; the
     # <slug>/ parent, a repos/ sibling, a fresh nested orphan, a metadata-bearing env, and system/
     # all survive, and an empty <slug>/ shell is left in place (Q1b).
@@ -852,8 +852,8 @@ def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
     system.mkdir()
     _set_mtime(system, BASE - timedelta(seconds=GRACE + 600))
 
-    context = make_context(config, settings, metadata_store, recovery_clock=FakeClock(BASE))
-    context.recovery.recover_stuck()
+    context = make_context(config, settings, metadata_store, stuck_env_clock=FakeClock(BASE))
+    context.stuck_env.run_pass()
 
     assert not old.exists()  # aged metadata-less nested env dir reaped (env-id proj-old-aaaaaa)
     assert (root / "proj-old").is_dir()  # the <slug>/ parent shell is LEFT in place (Q1b)
@@ -873,7 +873,7 @@ def test_a_warning_only_env_is_still_judged_stuck(
     # empty" it would STOP FIRING on an env whose only stored entry is a warning — a genuinely
     # stuck bring-up would then sit pod-less and unflagged forever because composition once noted
     # something it carried on past. A warning is not a recorded failure; the pass must still fire.
-    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-warned",
@@ -886,7 +886,7 @@ def test_a_warning_only_env_is_still_judged_stuck(
         EnvIssue(severity=IssueSeverity.warning, title="a service was dropped"),
     )
 
-    recovery.recover_stuck()
+    service.run_pass()
 
     meta = metadata_store.read("env-warned")
     assert meta.has_error  # the pass fired and recorded its no-pod error…

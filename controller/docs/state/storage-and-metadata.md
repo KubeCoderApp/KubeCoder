@@ -63,7 +63,7 @@ than being swallowed: the reset runs inside `_bring_up`'s error-protected region
 is recorded as a failed bring-up instead of the env coming back up over content the operator asked
 to have discarded. A **delete** removes the env folder through the same iteration, then takes
 `metadata.json` last so an interrupted removal leaves either a resumable record or a metadata-less
-remnant for the orphan sweep (D131, [recovery.md](../lifecycle/recovery.md)).
+remnant for the orphan sweep (D131, [stuck-env.md](../lifecycle/stuck-env.md)).
 
 ## `ensure_env` provisions; the chown policy differs by tier
 
@@ -99,7 +99,7 @@ pool-root `<slug>/` dir that has an `envs/` child, then every `envs/<hash>/` hol
 
 `orphan_env_dirs()` is the exact inverse at the env leaf — an `envs/<hash>/` with **no**
 `metadata.json` — and likewise never yields a `<slug>/` parent or a `repos/` sibling. It is the
-candidate set for the orphan sweep ([recovery.md](../lifecycle/recovery.md)), which reconstructs the
+candidate set for the orphan sweep ([stuck-env.md](../lifecycle/stuck-env.md)), which reconstructs the
 env-id through `layout.env_id_from_env_path`: the leaf name alone is just `<hash>`.
 
 ## The repo MRU

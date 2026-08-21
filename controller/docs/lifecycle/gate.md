@@ -75,12 +75,13 @@ reintroduce a metadata write under the gate lock.
 The gate exposes two read-only queries, both through `EnvironmentService` — nothing outside it touches
 `EnvGate` directly:
 
-- **`job_in_flight`** — "is a job (and which kind) in flight for env X?" [Recovery](recovery.md) uses
-  it to skip an env whose bring-up is *actually running* (a slow clone a pool thread has picked up
-  holds the slot for its whole run, so it is not flagged `error`) and to make delete-resume
-  idempotent across its loop. Note what it does **not** answer: the slot is taken on the **worker**
-  thread, so a bring-up that has been *submitted* but is still queued reports nothing in flight, for
-  an unbounded time. It is defence in depth, never a suppression argument on its own.
+- **`job_in_flight`** — "is a job (and which kind) in flight for env X?" [The stuck-env
+  pass](stuck-env.md) uses it to skip an env whose bring-up is *actually running* (a slow clone a
+  pool thread has picked up holds the slot for its whole run, so it is not flagged `error`) and to
+  make delete-resume idempotent across its loop. Note what it does **not** answer: the slot is taken
+  on the **worker** thread, so a bring-up that has been *submitted* but is still queued reports
+  nothing in flight, for an unbounded time. It is defence in depth, never a suppression argument on
+  its own.
 - **`job_epoch`** — "how many jobs have **started** for env X?", monotonic and bumped on every slot
   acquire. The same question asked so that it survives *time passing*, which is what a caller
   deciding across slow work actually needs. `in_flight` is a **point-in-time** fact: a job can take

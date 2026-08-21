@@ -99,18 +99,18 @@ def create_app(context: ControllerContext) -> FastAPI:
         await anyio.to_thread.run_sync(context.watch.start)
         # 105 — the tunnel-reservation reaper: a one-shot startup kick (R2 delayed delete + the
         # orphan sweep over the persisted code_tunnel.json ledger) then the periodic daemon,
-        # mirroring recovery. It runs BEFORE the recovery kick on purpose: recovery's
+        # mirroring the stuck-env pass. It runs BEFORE the stuck-env kick on purpose: that pass's
         # orphan-FOLDER sweep removes a metadata-less env remnant past its grace, and a
         # reservation file inside such a remnant must be reclaimed before that removal deletes
         # the only copy of its tunnel identity. Disk-only, so it needs nothing warmed.
         await anyio.to_thread.run_sync(context.tunnel_reservations.run_reaper_pass)
         context.tunnel_reservation_loop.start()
         # The cache is now warm, so a stuck bring-up (objects applied, no pod, no error) reads
-        # pod-less correctly: run the one-shot recovery kick (disk + cache → off-thread) before
+        # pod-less correctly: run the one-shot stuck-env kick (disk + cache → off-thread) before
         # the periodic loop takes over (slice 023, D3). It MUST run after watch.start() so a
         # pre-warm pass can't mass-error healthy running envs.
-        await anyio.to_thread.run_sync(context.recovery.recover_stuck)
-        context.recovery_loop.start()
+        await anyio.to_thread.run_sync(context.stuck_env.run_pass)
+        context.stuck_env_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
@@ -126,8 +126,9 @@ def create_app(context: ControllerContext) -> FastAPI:
         # k8s + disk, so it runs off-thread like its neighbours):
         #   - AFTER watch.start() — mandatory. The pass reads pod state from the live cache; run
         #     before the warm and every env reads pod-less, so it would silently roll NOTHING — a
-        #     missed roll, the exact hole slice 083 closes. (Same guard as the recovery kick above.)
-        #   - AFTER the recovery kick — so recovery judges "stuck" against the PRE-roll world (the
+        #     missed roll, the exact hole slice 083 closes. (Same guard as the stuck-env kick
+        #     above.)
+        #   - AFTER the stuck-env kick — so that pass judges "stuck" against the PRE-roll world (the
         #     roll refreshes op_set_at via set_op).
         # Its position relative to notifications.start() carries nothing: the subscriber set
         # converges through on_env_changed. The open socket does reach the pass, though — a mutating
@@ -141,7 +142,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             # executor and emit through the emitter, both of which the lines below shut down.
             await roll
             context.watch.stop()
-            context.recovery_loop.stop()
+            context.stuck_env_loop.stop()
             context.tunnel_reservation_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()

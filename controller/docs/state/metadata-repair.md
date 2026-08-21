@@ -37,7 +37,7 @@ straight through), re-reads the record inside it, and then
 `metadata.json` is **never vacated, not even briefly**. `list_env_ids` and `orphan_env_dirs` key on
 the file existing and take no lock at all ([storage-and-metadata.md](storage-and-metadata.md)), so a
 window with the path empty would drop the env out of `list`, the capacity view and the admission
-count, and offer it to the orphan-folder sweep ([recovery.md](../lifecycle/recovery.md)) as a
+count, and offer it to the orphan-folder sweep ([stuck-env.md](../lifecycle/stuck-env.md)) as a
 remnant.
 
 The re-read inside the lock is what makes the repair idempotent: two readers meeting the same poison

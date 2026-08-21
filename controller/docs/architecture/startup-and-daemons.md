@@ -16,13 +16,13 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    Everything after this point may assume the cache reflects the cluster
    ([watch.md](../state/watch.md)).
 3. **The tunnel-reservation reaper** runs a one-shot pass, then its loop starts. It runs *before*
-   recovery on purpose: recovery's orphan-folder sweep removes a metadata-less env remnant past its
-   grace, and a reservation file inside such a remnant must be reclaimed before that removal deletes
-   the only copy of its tunnel identity. The pass is disk-only, so it needs nothing warmed
-   ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)).
-4. **The recovery kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
+   the stuck-env kick on purpose: that pass's orphan-folder sweep removes a metadata-less env
+   remnant past its grace, and a reservation file inside such a remnant must be reclaimed before
+   that removal deletes the only copy of its tunnel identity. The pass is disk-only, so it needs
+   nothing warmed ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)).
+4. **The stuck-env kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
    warms: a pre-warm pass reads every environment as pod-less and would mass-error healthy running
-   ones ([recovery.md](../lifecycle/recovery.md)).
+   ones ([stuck-env.md](../lifecycle/stuck-env.md)).
 5. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
@@ -34,7 +34,7 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 
 Two correctness predecessors are what keep the roll after steps 2 and 4 rather than at the top of
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
-miss it exists to prevent. Run before the recovery kick, recovery would judge "stuck" against a
+miss it exists to prevent. Run before the stuck-env kick, that pass would judge "stuck" against a
 post-roll world. An env the kick has itself started is never rolled on top of: while its bring-up
 runs it is pod-less or holds the job slot, and the pod it ends with carries this controller's own
 stamp — three of the roll's five gates, in that order. Its position relative to the notification
@@ -61,7 +61,7 @@ wrong one is how the event loop stalls:
   per-env worker proxies resolve their target off-thread and then `await` the async `httpx` call.
   Never call a blocking function directly from an `async def` route.
 - **The periodic subsystems run on plain daemon threads** — the event emitter, the watch (one thread
-  per watched kind plus a staleness watchdog), and the two periodic `*Loop` classes, recovery and
+  per watched kind plus a staleness watchdog), and the two periodic `*Loop` classes, stuck-env and
   tunnel reservations. Both share one shape: a `threading.Event`, a `_stop.wait(tick)` loop, a
   `_tick_once` that swallows and logs any exception so a bad pass can never kill the loop, and a
   directly-callable pass for deterministic tests. Both tick every minute.
@@ -87,7 +87,7 @@ issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor and emit through the emitter, both of which the lines below shut
-down. The watch stops next, then the recovery and tunnel-reservation loops. The notification
+down. The watch stops next, then the stuck-env and tunnel-reservation loops. The notification
 subscribers are then cancelled and joined under a bounded wait. The emitter stops next
 — after every producer, so a final envelope still drains — by queueing a sentinel and joining its
 thread for up to its post timeout. The bring-up executor is then shut down **without waiting**: a

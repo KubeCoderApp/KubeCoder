@@ -88,4 +88,4 @@ controller refuses nor an unusable secret catalog reaches here at all: both take
 teardown failure. The env is retained for the operator to
 inspect and Retry, which re-runs the idempotent bring-up — see
 [imperative-client.md](../kubernetes/imperative-client.md) and
-[recovery.md](recovery.md).
+[stuck-env.md](stuck-env.md).

@@ -607,7 +607,7 @@ def test_a_concurrent_observation_that_stamped_first_declines_with_its_own_line(
 ) -> None:
     # CT-35a: the SECOND cause of the same decline, and it is not a race the record lost — nothing
     # moved. Both of `observe()`'s production callers are live at controller start (the watch hook
-    # fires as the cache warms; the recovery pass backfills every already-running env — CT-08), so
+    # fires as the cache warms; the stuck-env pass backfills every already-running env — CT-08), so
     # two observations of one unstamped, alive env routinely clear gate 2 together, both take the
     # confirming read, and the loser's in-lock re-check finds the winner's stamp — under the SAME op
     # instance. The marker IS set, the evidence is the same evidence, and the decline costs nothing.
@@ -635,7 +635,7 @@ def test_a_concurrent_observation_that_stamped_first_declines_with_its_own_line(
         watch.start()
         assert in_read.wait(5), "the confirming read never started"
 
-        observer.observe(ENV)  # the recovery backfill — same env, same instance: it stamps first
+        observer.observe(ENV)  # the stuck-env backfill — same env, same instance: it stamps first
 
         release.set()
         watch.join(timeout=5)

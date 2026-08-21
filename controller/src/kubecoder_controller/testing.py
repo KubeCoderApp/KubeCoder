@@ -798,7 +798,7 @@ def make_context(
     clock: Any | None = None,
     exit_fn: Any | None = None,
     notifications_stream: Any | None = None,
-    recovery_clock: Any | None = None,
+    stuck_env_clock: Any | None = None,
     executor: Any | None = None,
     emitter: Any | None = None,
     reclaim_client: Any | None = None,
@@ -812,11 +812,11 @@ def make_context(
     from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
     from kubecoder_controller.projects import ProjectService
-    from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService, open_response_stream
     from kubecoder_controller.storage import StorageManager
+    from kubecoder_controller.stuck_env import StuckEnvLoop, StuckEnvService
     from kubecoder_controller.tunnel import TunnelService
     from kubecoder_controller.tunnel_reservations import (
         TunnelReservationLoop,
@@ -944,23 +944,23 @@ def make_context(
         **watch_kwargs,
     )
 
-    # 023 — the stuck-env recovery backstop. ``recovery_clock`` is an optional DATETIME-returning
+    # 023 — the stuck-env backstop. ``stuck_env_clock`` is an optional DATETIME-returning
     # fake for the grace seam (the grace compare is ``clock() - op_set_at`` where op_set_at is a
     # datetime, so a float clock — like WatchLoop's monotonic ``clock`` seam — would TypeError);
     # None falls through to the production ``datetime.now(UTC)`` default.
-    recovery_kwargs: dict[str, Any] = {}
-    if recovery_clock is not None:
-        recovery_kwargs["clock"] = recovery_clock
-    recovery = RecoveryService(
+    stuck_env_kwargs: dict[str, Any] = {}
+    if stuck_env_clock is not None:
+        stuck_env_kwargs["clock"] = stuck_env_clock
+    stuck_env = StuckEnvService(
         metadata_store,
         cache,
         reconciler,
         storage=storage,
         env_service=env_service,
         pod_alive=pod_alive,
-        **recovery_kwargs,
+        **stuck_env_kwargs,
     )
-    recovery_loop = RecoveryLoop(recovery)
+    stuck_env_loop = StuckEnvLoop(stuck_env)
 
     # 083 — the boot upgrade roll (D156), IDENTICAL to the production root (context.py): it reads
     # the controller's own deployment id off the settings and drives the normal stop→start ops.
@@ -993,8 +993,8 @@ def make_context(
         watch=watch,
         pod_alive=pod_alive,
         departure=departure,
-        recovery=recovery,
-        recovery_loop=recovery_loop,
+        stuck_env=stuck_env,
+        stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
         tunnel_reservations=tunnel_reservations,
