@@ -56,7 +56,7 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   stage whose overlay left the node uncapped would refuse every create and start
   ([admission.md](../../controller/docs/lifecycle/admission.md)).
 - **Every image the DockerImages pipeline builds** — the dev/env image
-  `registry:5000/kube-coder-dev:latest`, all six toolchain images, the local-home ImageVolume, the
+  `registry:5000/kube-coder-dev:latest`, the toolchain images, the local-home ImageVolume, the
   samba image, and the controller pod's `kube-coder-tunnel-reclaim` sidecar. None of them is
   stage-split: both stages name the same floating tag, and the DockerImages job builds `:latest`
   (or a matrix tag) and then triggers the same target-state deploy. **A DockerImages build reaches

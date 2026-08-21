@@ -65,10 +65,9 @@ dirname is not already present, in the order **system → manifest → toolchain
    catalog, in selector-declaration order (D115).
 
 The system list holds only what every env benefits from. A tool-specific cache belongs to the
-toolchain that owns the tool and is declared on that catalog entry — the frontend and modern-app
-toolchains declare `.npm`, `.corepack` and `.pnpm` — so a repo need not know what a toolchain
-requires ([catalogs.md](../config/catalogs.md)). There is no inheritance between catalog entries: an
-image built from another toolchain's image declares the same overlays again.
+toolchain that owns the tool and is declared on that catalog entry, so a repo need not know what a
+toolchain requires ([catalogs.md](../config/catalogs.md)). There is no inheritance between catalog
+entries: an image built from another toolchain's image declares the same overlays again.
 
 `.vscode-cli-data` earns its system slot: it holds the VS Code CLI's `code_tunnel.json` tunnel
 identity, so persisting it per env means the identity survives the pod, and rooting it at the per-env

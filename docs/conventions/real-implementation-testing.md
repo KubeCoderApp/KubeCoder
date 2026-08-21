@@ -78,12 +78,12 @@ tracked:
   is where the behaviour a fake cannot prove — scheduling, deletion timing, admission — is verified.
   This is a settled operator ruling; do not stall controller work on it or re-litigate it per slice.
 - **worker** ([testing.md](../../worker/docs/testing.md)) — the seams that spawn tmux and git drive
-  the real binaries, in both of the suite's homes (CI's Go stage installs tmux; the sandbox's Go
-  toolchain image ships it), and a missing binary fails the suite rather than skipping it. What is
-  still faked sits above them: the launcher's own resume/survival interface, the advisory steps'
-  subprocess runner, and the `code` CLI behind the tunnel. For those the interim floor holds — a
-  change that composes or parses one of their CLIs must probe the real binary ad hoc and shape its
-  fixtures from captured output.
+  the real binaries, in both of the suite's homes (CI's Go stage installs tmux; the home the sandbox
+  suite runs in must have both present), and a missing binary fails the suite rather than skipping
+  it. What is still faked sits above them: the launcher's own resume/survival interface, the
+  advisory steps' subprocess runner, and the `code` CLI behind the tunnel. For those the interim
+  floor holds — a change that composes or parses one of their CLIs must probe the real binary ad hoc
+  and shape its fixtures from captured output.
 - **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own, and
   stays: this exception is settled, not a migration waiting for a slot. Two things bound what it can
   cost. The fake is built from the same `kubecoder-contracts` models the real controller returns and
