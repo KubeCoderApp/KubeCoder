@@ -50,7 +50,7 @@ Every frame is one `data:` line holding the **whole** `Environment` — the same
 `GET /environments/{envId}` answers — with a `: keepalive` comment line every 20s in between. The
 property to check is that the first frame arrives immediately, before anything has changed: the
 snapshot on connect is the only recovery path there is, since nothing is replayed. Drive a change
-from another shell — a rename, a tunnel start, a `kc session create` — and watch the next frame carry
+from another shell — a tunnel start, a `kc session create`, a stop — and watch the next frame carry
 it. Semantics: [env-state-stream.md](../../controller/docs/surfaces/env-state-stream.md).
 
 To force the case the extension's setup spinner rests on, watch `setupRunning` across a fresh start:

@@ -26,10 +26,15 @@ serve a departed env's last state to a later connect.
 A poller, a timer or a diff of the hub's own over the store would be a **second** answer to that
 question, which is the thing the chokepoint exists to prevent. What the hub does keep is its own
 **change gate**: it compares the whole `Environment` it was handed against the last one it published
-for that env and suppresses an unchanged one. That is wider than the reconciler's tracked detail
-tuple (D166, [events.md](events.md)) — a display-name rename, a port or a service moving reaches an
-attached window while still firing no surface-② envelope — and it costs no new observation, because
-it runs over the projection the reconciler already derived.
+for that env and suppresses an unchanged one. That gate is wider than the reconciler's tracked detail
+tuple (D166, [events.md](events.md)) — when a reconcile derives a projection whose only movement is
+outside that tuple, a display name or a port or a service, the hub publishes it while surface ②
+stays quiet — and it costs no new observation, because it runs over a projection already derived.
+
+What being fed from the chokepoint does **not** widen is *when* the hub looks. It sees a projection
+only when something drives a reconcile, so an operation that drives none reaches an attached client
+on the next reconcile some other cause fires rather than on its own — the rename route is one
+([the route table](../architecture/route-inventory.md)).
 
 ## Publishing must not block, because the reconciler's lock is held across it
 
