@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
-const { startOpenSessionConsumer, startSetupProgressConsumer } = require('../lib/events');
+const { startOpenSessionConsumer, startEnvStateConsumer } = require('../lib/events');
 const { declaredEventsPath } = require('../lib/window');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
@@ -848,235 +848,238 @@ test('declares nothing when the window has no minted id', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// The advisory setup-progress channel (slice 155)
+// The controller's pushed environment state (slice 164)
 // ---------------------------------------------------------------------------
 
-// The level's defining property: the CURRENT phase is the first frame of every
-// connection, so a window that dials long after advisory setup ended still learns it.
-// Nothing sequences VS Code's activation against the worker's setup goroutines, which
-// makes this the ordinary case rather than the edge one.
-test('fires on a finished level that was already set when the consumer connected', async () => {
+// The dial is the caller's, so these build it the way lib/controller.js does — an
+// authenticated GET on an origin from the pod's environment. Everything below asserts
+// that the reader treats it exactly like the loopback channel once it is open.
+function envStateOpener(port, seen, headers) {
+  return () => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/environments/env-a1b2c3/state',
+      method: 'GET',
+      headers: headers || { accept: 'text/event-stream', authorization: 'Bearer token-abc' },
+    });
+    if (seen) {
+      seen.push(req.path);
+    }
+    return req;
+  };
+}
+
+function environmentFrame(issues, extra) {
+  return JSON.stringify({
+    envId: 'env-a1b2c3',
+    name: 'Test Repo',
+    status: 'running',
+    mode: 'normal',
+    issues,
+    ...extra,
+  });
+}
+
+// The snapshot the stream opens with IS the window's state: a window that attaches long
+// after an entry landed on the list learns it on connect, with no read of its own.
+test('delivers the whole environment the stream opens with', async () => {
   const srv = await startServer((req, res) => {
     openStream(res);
-    res.write('data: {"phase":"finished"}\n\n');
+    res.write('data: ' + environmentFrame([{ severity: 'warning', title: 'setup failed' }]) + '\n\n');
   });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    onFinished: () => {
-      finished += 1;
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
+    onEnvironment: (env) => {
+      pushed.push(env);
     },
   });
   try {
-    await waitFor(() => finished === 1);
+    await waitFor(() => pushed.length === 1);
+    assert.strictEqual(pushed[0].envId, 'env-a1b2c3');
+    assert.strictEqual(pushed[0].mode, 'normal');
+    assert.deepStrictEqual(pushed[0].issues, [{ severity: 'warning', title: 'setup failed' }]);
   } finally {
     consumer.stop();
     await srv.close();
   }
 });
 
-// The transition arm: a window that connects while setup is still running is told
-// nothing until the sequence leaves `running` — the reported case, where the window
-// came up first and the failing step ran for minutes afterwards.
-test('a running level fires nothing until the transition frame arrives', async () => {
+// The change arm: every later frame carries the whole state again, so the caller never
+// merges and never asks for the rest.
+test('delivers every later frame whole, in order', async () => {
   let stream = null;
   const srv = await startServer((req, res) => {
     stream = openStream(res);
-    res.write('data: {"phase":"running"}\n\n');
+    res.write('data: ' + environmentFrame([]) + '\n\n');
   });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    onFinished: () => {
-      finished += 1;
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
+    onEnvironment: (env) => {
+      pushed.push(env);
+    },
+  });
+  try {
+    await waitFor(() => pushed.length === 1);
+    stream.write('data: ' + environmentFrame([{ severity: 'error', title: 'pod failed' }]) + '\n\n');
+    stream.write(': keepalive\n\n');
+    stream.write('data: ' + environmentFrame([], { statusReason: 'one service is missing' }) + '\n\n');
+    await waitFor(() => pushed.length === 3);
+    assert.deepStrictEqual(pushed.map((env) => env.issues.length), [0, 1, 0]);
+    assert.strictEqual(pushed[2].statusReason, 'one service is missing');
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// The one field the projection insists on is the one the contract always sends: a frame
+// without it is a garbled stream, not an environment with nothing to report — a caller
+// that presented it would read the absence as "no issues".
+test('drops a frame that is not an environment and keeps consuming', async () => {
+  let stream = null;
+  const srv = await startServer((req, res) => {
+    stream = openStream(res);
+  });
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
+    onEnvironment: (env) => {
+      pushed.push(env);
     },
   });
   try {
     await waitFor(() => stream !== null);
+    stream.write('data: {"envId":"env-a1b2c3","status":"running"}\n\n');
+    stream.write('data: []\n\n');
+    stream.write('data: null\n\n');
+    stream.write('data: "running"\n\n');
+    stream.write('data: ' + environmentFrame([]) + '\n\n');
+    await waitFor(() => pushed.length === 1);
     await settle(50);
-    assert.strictEqual(finished, 0, 'a running level is not a transition');
-
-    stream.write('data: {"phase":"finished"}\n\n');
-    await waitFor(() => finished === 1);
+    assert.strictEqual(pushed.length, 1, 'only the environment frame was delivered');
   } finally {
     consumer.stop();
     await srv.close();
   }
 });
 
-// What hangs off onFinished is the extension's ONE further issues read, not a
-// schedule — and the level is re-delivered on every connection, so a consumer that
-// kept reading would take a second read on the next reconnect. It fires once and
-// stops itself: the dropped stream below draws no reconnect.
-test('fires once and stops itself, so a redelivered level takes no second read', async () => {
-  let connections = 0;
+// A dropped stream delivers NOTHING: the window keeps what it last knew and the reader
+// re-dials, which is what makes the snapshot on connect the whole recovery path.
+test('a dropped stream delivers nothing and re-dials for a fresh snapshot', async () => {
+  const dials = [];
+  let stream = null;
   const srv = await startServer((req, res) => {
-    connections += 1;
+    dials.push(req.url);
+    stream = openStream(res);
+    res.write('data: ' + environmentFrame(dials.length === 1 ? [] : [{ severity: 'error', title: 'pod failed' }]) + '\n\n');
+  });
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onEnvironment: (env) => {
+      pushed.push(env);
+    },
+  });
+  try {
+    await waitFor(() => pushed.length === 1);
+    stream.end();
+    await waitFor(() => pushed.length === 2);
+    assert.strictEqual(dials.length, 2);
+    assert.deepStrictEqual(pushed[1].issues, [{ severity: 'error', title: 'pod failed' }]);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// A dial that cannot be BUILT is a broken pod, not a request failure — the reader
+// absorbs the throw, names it and keeps trying, because giving up would leave the
+// window with no state path at all.
+test('a throwing opener is absorbed, named and retried', async () => {
+  const realWarn = console.warn;
+  const warnings = [];
+  console.warn = (message) => {
+    warnings.push(String(message));
+  };
+  let attempts = 0;
+  const consumer = startEnvStateConsumer({
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    openRequest: () => {
+      attempts += 1;
+      throw new Error('Invalid URL');
+    },
+    onEnvironment: () => {},
+  });
+  try {
+    await waitFor(() => attempts >= 2);
+    assert.ok(
+      warnings.some((line) => line.includes('env-state dial failed: Invalid URL')),
+      warnings.join(' | ')
+    );
+  } finally {
+    consumer.stop();
+    console.warn = realWarn;
+  }
+});
+
+// The request the opener built is used verbatim, headers included: the reader adds
+// nothing and rewrites nothing, which is what keeps the bearer out of it.
+test('dials with the request the opener built, on every connect', async () => {
+  const seen = [];
+  const srv = await startServer((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization, accept: req.headers.accept });
     openStream(res);
-    res.write('data: {"phase":"finished"}\n\n');
-    res.write('data: {"phase":"finished"}\n\n');
+    res.write('data: ' + environmentFrame([]) + '\n\n');
     res.end();
   });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
     backoffFloorMs: 10,
     backoffCapMs: 20,
-    onFinished: () => {
-      finished += 1;
+    onEnvironment: (env) => {
+      pushed.push(env);
     },
   });
   try {
-    await waitFor(() => finished === 1);
-    await settle(120);
-    assert.strictEqual(finished, 1);
-    assert.strictEqual(connections, 1, 'a fired consumer must not reconnect');
-  } finally {
-    consumer.stop();
-    await srv.close();
-  }
-});
-
-// Before it has fired, the consumer is the ordinary reconnecting one: a dropped
-// stream is re-dialled and the level is read again off the new connection.
-test('reconnects before it has fired and reads the level off the new connection', async () => {
-  let connections = 0;
-  const srv = await startServer((req, res) => {
-    connections += 1;
-    openStream(res);
-    if (connections === 1) {
-      res.write('data: {"phase":"running"}\n\n');
-      res.end();
-      return;
+    await waitFor(() => seen.length >= 2);
+    for (const request of seen) {
+      assert.strictEqual(request.url, '/environments/env-a1b2c3/state');
+      assert.strictEqual(request.authorization, 'Bearer token-abc');
+      assert.strictEqual(request.accept, 'text/event-stream');
     }
-    res.write('data: {"phase":"finished"}\n\n');
-  });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    backoffFloorMs: 10,
-    backoffCapMs: 20,
-    onFinished: () => {
-      finished += 1;
-    },
-  });
-  try {
-    await waitFor(() => finished === 1, 2000);
-    assert.ok(connections >= 2);
   } finally {
     consumer.stop();
     await srv.close();
   }
 });
 
-// A frame that is not a phase fires nothing and does not kill the stream: the
-// following well-formed transition is still delivered.
-test('drops frames carrying no phase and keeps consuming', async () => {
-  const srv = await startServer((req, res) => {
-    openStream(res);
-    res.write('data: not json\n\n');
-    res.write('data: {}\n\n');
-    res.write('data: {"phase":""}\n\n');
-    res.write('data: {"phase":42}\n\n');
-    res.write('data: null\n\n');
-    res.write('data: {"phase":"starting"}\n\n');
-    res.write('data: {"phase":"finished"}\n\n');
-  });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    onFinished: () => {
-      finished += 1;
-    },
-  });
-  try {
-    await waitFor(() => finished === 1);
-  } finally {
-    consumer.stop();
-    await srv.close();
-  }
-});
-
-// A phase the worker does not frame is not a transition: only `finished` is.
-test('a phase other than finished never fires', async () => {
-  const srv = await startServer((req, res) => {
-    openStream(res);
-    res.write('data: {"phase":"succeeded"}\n\n');
-    res.write('data: {"phase":"failed"}\n\n');
-    res.write('data: {"name":"claude","cwd":"/work/proj"}\n\n');
-  });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    onFinished: () => {
-      finished += 1;
-    },
-  });
-  try {
-    await settle(80);
-    assert.strictEqual(finished, 0);
-  } finally {
-    consumer.stop();
-    await srv.close();
-  }
-});
-
-// stop() before the transition ends it for good — a disposed window takes no read.
-test('a stopped consumer never fires', async () => {
+// A stopped consumer delivers nothing late (C3), the property every disposable here has.
+test('a stopped env-state consumer never delivers', async () => {
   let stream = null;
   const srv = await startServer((req, res) => {
     stream = openStream(res);
-    res.write('data: {"phase":"running"}\n\n');
   });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    backoffFloorMs: 10,
-    backoffCapMs: 20,
-    onFinished: () => {
-      finished += 1;
+  const pushed = [];
+  const consumer = startEnvStateConsumer({
+    openRequest: envStateOpener(srv.port),
+    onEnvironment: (env) => {
+      pushed.push(env);
     },
   });
   try {
     await waitFor(() => stream !== null);
     consumer.stop();
-    stream.write('data: {"phase":"finished"}\n\n');
+    stream.write('data: ' + environmentFrame([]) + '\n\n');
     await settle(80);
-    assert.strictEqual(finished, 0);
+    assert.strictEqual(pushed.length, 0);
   } finally {
-    await srv.close();
-  }
-});
-
-// The path is the contract's (api/worker-api.md) and it is re-dialled on reconnect,
-// like the open-session channel's.
-test('dials the setup-progress path by default', async () => {
-  const urls = [];
-  const srv = await startServer((req, res) => {
-    urls.push(req.url);
-    openStream(res);
-    res.write('data: {"phase":"finished"}\n\n');
-  });
-  let finished = 0;
-  const consumer = startSetupProgressConsumer({
-    host: '127.0.0.1',
-    port: srv.port,
-    onFinished: () => {
-      finished += 1;
-    },
-  });
-  try {
-    await waitFor(() => finished === 1);
-    assert.deepStrictEqual(urls, ['/local/setup/events']);
-  } finally {
-    consumer.stop();
     await srv.close();
   }
 });

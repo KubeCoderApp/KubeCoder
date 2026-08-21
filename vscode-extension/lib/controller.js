@@ -1,13 +1,17 @@
 'use strict';
 
 // vscode-free client for the controller's REST surface ① — the only surface this
-// extension dials besides the worker's loopback port. Three calls, all scoped to this
-// pod's OWN environment, which is the only env a per-env self-action token authorises
-// (D102):
+// extension dials besides the worker's loopback port. Two calls and one stream, all
+// scoped to this pod's OWN environment, which is the only env a per-env self-action
+// token authorises (D102):
 //
-//   GET  {KUBECODER_CONTROLLER_URL}/environments/{envId}          -> the env snapshot
 //   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/restart  -> 202 + Environment
 //   POST {KUBECODER_CONTROLLER_URL}/environments/{envId}/stop     -> 200/202 + Environment
+//   GET  {KUBECODER_CONTROLLER_URL}/environments/{envId}/state    -> the pushed state (SSE)
+//
+// The stream is opened here and READ elsewhere: openEnvStateRequest builds its request
+// and hands it to lib/events.js, which owns the response, the reconnect and the
+// teardown. Nothing in this extension reads the env's state any other way (slice 164).
 //
 // Node's built-in http/https modules only — no global fetch assumption, no runtime
 // dependency. The token rides as a bearer header and its value is never logged,
@@ -112,7 +116,7 @@ function failureReason(err) {
 // Build the ClientRequest. Node parses the origin, checks the scheme against the
 // module dialling it and validates every header value here, and THROWS on any of
 // them — so this is the one part of a call that can fail synchronously.
-function openRequest(config, method, path, bodyText) {
+function openRequest(config, method, path, bodyText, accept = 'application/json') {
   // The base URL is used VERBATIM — no trailing-slash normalisation, no scheme
   // inference, no rewriting: it is a full origin carrying its scheme, validated at
   // controller startup and never mutated, and `kc` concatenates it to a path raw.
@@ -121,7 +125,7 @@ function openRequest(config, method, path, bodyText) {
   const transport = target.protocol === 'https:' ? https : http;
 
   const headers = {
-    accept: 'application/json',
+    accept,
     // The per-env self-action token, presented as a bearer exactly as `kc` does.
     authorization: 'Bearer ' + config.token,
   };
@@ -206,13 +210,6 @@ function sendRequest(config, method, path, payload, options) {
   });
 }
 
-// fetchEnvironment reads this env's own snapshot: GET /environments/{envId}. A 200
-// resolves the decoded Environment verbatim — including its `issues` list, which the
-// contract always sends and defaults to [].
-function fetchEnvironment(config, options) {
-  return sendRequest(config, 'GET', '/environments/' + config.envId, null, options);
-}
-
 // The two lifecycle verbs, both REQUEST-LESS POSTs: the verb is the whole request, so
 // neither carries a body and there is no parameter to get wrong. A restart answers 202
 // + the Environment; a stop answers 202, or 200 when the env was already stopped —
@@ -230,9 +227,27 @@ function requestStop(config, options) {
   return sendRequest(config, 'POST', '/environments/' + config.envId + '/stop', null, options);
 }
 
+// The pushed-state stream's request, OPENED rather than sent: what belongs here is what
+// makes it a surface-① call — the origin used verbatim, the scheme picking the
+// transport, and the bearer whose value is never logged — while the response, the
+// reconnect and the teardown belong to the SSE reader that is handed this.
+//
+// No timeout is set, because an idle stream is a healthy one: the controller's
+// `: keepalive` comment lines are what keep it inside the ingress read timeout. Unlike
+// the calls above this THROWS whatever openRequest throws, and its caller retries.
+function openEnvStateRequest(config) {
+  return openRequest(
+    config,
+    'GET',
+    '/environments/' + config.envId + '/state',
+    null,
+    'text/event-stream'
+  );
+}
+
 module.exports = {
   readControllerConfig,
-  fetchEnvironment,
+  openEnvStateRequest,
   requestRestart,
   requestStop,
 };

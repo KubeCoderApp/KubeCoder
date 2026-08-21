@@ -10,7 +10,6 @@ const {
   buildRestartDialog,
   restartConfirmed,
   failureCause,
-  afterRestartOutcome,
 } = require('../lib/warnings');
 
 // Real producer prose, on purpose: the casing is NOT uniform across producers — the
@@ -332,18 +331,9 @@ const CATALOG_503 = {
 };
 const TRANSPORT_FAILURE = { outcome: 'failed', reason: 'timeout after 10000ms' };
 
-const WARNING_STATE = warningPresentation(NORMAL_ENV);
-
-test('an accepted restart routes to the re-read, item reverted to warning', () => {
-  assert.deepStrictEqual(afterRestartOutcome({ outcome: 'ok', body: {} }, NORMAL_ENV), {
-    presentation: WARNING_STATE,
-    action: 'reread',
-  });
-});
-
-// The refusal classes the restart route answers with, each reported with the
-// controller's own words — the 422 is the composition error the dev acts on.
-test('every refusal is reported with its operator-facing cause, and none opens a dialog', () => {
+// The refusal classes the restart route answers with, each named with the controller's
+// own words — the 422 is the composition error the dev acts on.
+test('every refusal names its operator-facing cause', () => {
   const expected = [
     [VALIDATION_REFUSAL, ".kubecoder/config.yaml is invalid — manifest failed validation: tools.0.name: 'dev' is reserved"],
     [NOT_RUNNING_409, 'environment is not running'],
@@ -352,28 +342,7 @@ test('every refusal is reported with its operator-facing cause, and none opens a
     [TRANSPORT_FAILURE, 'timeout after 10000ms'],
   ];
   for (const [outcome, reason] of expected) {
-    assert.deepStrictEqual(afterRestartOutcome(outcome, NORMAL_ENV), {
-      presentation: WARNING_STATE,
-      action: 'report-failure',
-      reason,
-    });
-  }
-});
-
-// CT-14 — there are exactly two actions, and both hand the warning presentation back,
-// so no branch can leave the item spinning and none can open a second dialog.
-test('every outcome ends in one of the two actions, item reverted', () => {
-  for (const outcome of [
-    { outcome: 'ok', body: {} },
-    VALIDATION_REFUSAL,
-    NOT_RUNNING_409,
-    ADMISSION_409,
-    CATALOG_503,
-    TRANSPORT_FAILURE,
-  ]) {
-    const step = afterRestartOutcome(outcome, NORMAL_ENV);
-    assert.ok(step.action === 'reread' || step.action === 'report-failure', step.action);
-    assert.deepStrictEqual(step.presentation, WARNING_STATE);
+    assert.strictEqual(failureCause(outcome), reason);
   }
 });
 
@@ -463,15 +432,6 @@ test('a normal env is never told it is in recovery', () => {
   );
 });
 
-// R13's way out, at this layer: the restart the dev presses ends, and the item goes back
-// to saying recovery mode — not to a severity count — whether the fixed file took or not.
-test('a restarted recovery env reverts from the spinner to its recovery presentation', () => {
-  const env = recoveryEnv([RECOVERY_ISSUE]);
-  const step = afterRestartOutcome({ outcome: 'ok', body: {} }, env);
-  assert.deepStrictEqual(step, { presentation: warningPresentation(env), action: 'reread' });
-  assert.strictEqual(step.presentation.text, '$(error) KubeCoder: Recovery mode');
-});
-
 // A second bad edit: the controller refuses the restart with a 422 before tearing
 // anything down, so the dev keeps the floor pod and gets the new refusal in full.
 test("a re-refused fix is reported with the controller's own title and detail", () => {
@@ -485,12 +445,9 @@ test("a re-refused fix is reported with the controller's own title and detail", 
       detail: 'manifest failed validation: ports.0.port: input should be a valid integer',
     },
   };
-  const step = afterRestartOutcome(refused, recoveryEnv([RECOVERY_ISSUE]));
-  assert.strictEqual(step.action, 'report-failure');
   assert.strictEqual(
-    step.reason,
+    failureCause(refused),
     '.kubecoder/config.yaml is invalid — manifest failed validation: ports.0.port: input ' +
       'should be a valid integer'
   );
-  assert.strictEqual(step.presentation.text, '$(error) KubeCoder: Recovery mode');
 });

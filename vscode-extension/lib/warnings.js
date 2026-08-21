@@ -2,7 +2,7 @@
 
 // vscode-free decisions for the environment warning surface (slice 120): what the
 // status-bar item shows, what the one-shot startup notification says, what the restart
-// dialog offers, and how a restart outcome routes. extension.js owns the host objects
+// dialog offers, and what a failed call is called. extension.js owns the host objects
 // (the StatusBarItem, the messages, the modal) and passes plain data in.
 //
 // Rendering is GENERIC and stays that way: an issue is pure prose — a severity, a
@@ -97,10 +97,10 @@ function severitySummary(issues) {
 }
 
 // The standing item's warning presentation, or null for an empty list — null is the
-// one decider for "no item": not built at activation, and retired on a re-read that
-// returns none. The same function on the same snapshot yields the same presentation,
-// which is why an item rebuilt from an unchanged post-restart re-read keeps standing
-// unchanged — an issue a restart did not clear is still an issue (CT-18).
+// one decider for "no item": not built on a frame carrying none, and retired on one.
+// The same function on the same snapshot yields the same presentation, which is why an
+// item re-presented from an unchanged post-restart state keeps standing unchanged — an
+// issue a restart did not clear is still an issue (CT-18).
 //
 // A recovery environment says so where a normal one counts its severities: the mode is
 // the fact the dev needs standing in front of them, and the counts stay one hover away
@@ -216,22 +216,6 @@ function failureCause(outcome) {
   return outcome.reason;
 }
 
-// Route a finished restart. There are exactly two answers — the restart was accepted
-// and the surface re-reads, or it was refused/failed and the cause is reported — and
-// every branch hands back the warning presentation for the last-read environment, so
-// the item reverts from restarting either way and no terminated branch can leave it
-// spinning (CT-14).
-//
-// No refusal opens a second dialog: with one verb there is nothing a second dialog
-// could offer, and a refused restart mutated nothing, so the flow ends where it is.
-function afterRestartOutcome(outcome, env) {
-  const presentation = warningPresentation(env);
-  if (outcome.outcome === 'ok') {
-    return { presentation, action: 'reread' };
-  }
-  return { presentation, action: 'report-failure', reason: failureCause(outcome) };
-}
-
 module.exports = {
   warningPresentation,
   restartingPresentation,
@@ -240,5 +224,4 @@ module.exports = {
   buildRestartDialog,
   restartConfirmed,
   failureCause,
-  afterRestartOutcome,
 };

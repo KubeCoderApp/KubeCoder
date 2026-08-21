@@ -104,24 +104,11 @@ function respond(res, scripted, delayMs) {
   }
 }
 
-// The worker's unauthenticated localhost surface: the one-shot session list, the
-// open-session SSE channel and the setup-progress SSE channel. Event-stream responses
-// are kept so a test can push frames down them.
-//
-// The setup-progress channel is a LEVEL, so the fixture answers every connection with
-// the current phase as its first frame, exactly as the worker does — a test that opts
-// into `setupPhase: 'finished'` is the pod whose setup ended before this window ever
-// activated.
+// The worker's unauthenticated localhost surface: the one-shot session list and the
+// open-session SSE channel. Event-stream responses are kept so a test can push frames
+// down them.
 function startWorkerServer(state) {
   return startServer((req, res) => {
-    if (req.url === '/local/setup/events') {
-      state.setupRequests.push(req.url);
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.flushHeaders();
-      state.setupStreams.push(res);
-      res.write('data: ' + JSON.stringify({ phase: state.setupPhase }) + '\n\n');
-      return;
-    }
     if (req.method === 'POST' && req.url === '/local/viewers') {
       let raw = '';
       req.setEncoding('utf8');
@@ -152,11 +139,40 @@ function startWorkerServer(state) {
   });
 }
 
-// The controller's surface ①: this env's snapshot and its two lifecycle routes. Both
-// are request-less POSTs, so what is recorded is the raw body — '' is the assertion
-// that no request model crept back onto either verb.
+// Write one pushed-state frame to every live stream and make it the state a LATER
+// connection opens on — the controller's snapshot-on-connect, so a reconnect finds the
+// truth rather than replaying a log.
+function pushState(state, env) {
+  state.environment = env;
+  for (const stream of state.stateStreams) {
+    stream.write('data: ' + JSON.stringify(env) + '\n\n');
+  }
+}
+
+// The controller's surface ①: the pushed environment state and the two lifecycle
+// routes. The lifecycle verbs are request-less POSTs, so what is recorded is the raw
+// body — '' is the assertion that no request model crept back onto either verb.
+//
+// Anything else lands in `otherRequests` and is answered 404: this extension has no
+// second state path, so a one-shot read creeping back in is a reddened assertion rather
+// than a silently-served request.
 function startControllerServer(state) {
   return startServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/environments/' + ENV_ID + '/state') {
+      state.authorizations.push(req.headers.authorization);
+      state.stateRequests.push(req.url);
+      if (state.stateStatus !== 200) {
+        res.writeHead(state.stateStatus, { 'content-type': 'application/problem+json' });
+        res.end(JSON.stringify({ type: 'not-found', title: 'Unknown environment' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      state.stateStreams.push(res);
+      // The snapshot the stream opens with, exactly as the route does.
+      res.write('data: ' + JSON.stringify(state.environment) + '\n\n');
+      return;
+    }
     let raw = '';
     req.setEncoding('utf8');
     req.on('data', (chunk) => {
@@ -166,6 +182,11 @@ function startControllerServer(state) {
       state.authorizations.push(req.headers.authorization);
       if (req.method === 'POST' && req.url.endsWith('/restart')) {
         state.restartRequests.push({ url: req.url, body: raw });
+        // What a restart does to the environment reaches the window the way it does in
+        // production — as a pushed frame, not as an answer to this call.
+        if (state.pushOnRestart) {
+          pushState(state, state.pushOnRestart);
+        }
         respond(
           res,
           nextScripted(state.restartResponses, { status: 202, body: environmentBody([]) }),
@@ -178,14 +199,9 @@ function startControllerServer(state) {
         respond(res, nextScripted(state.stopResponses, { status: 202, body: environmentBody([]) }));
         return;
       }
-      state.environmentReads += 1;
-      // A scripted read may carry its own `delayMs`, which is how a test puts two reads
-      // in flight at once and decides which of them answers first.
-      const scripted = nextScripted(state.environmentResponses, {
-        status: 200,
-        body: { envId: ENV_ID, name: 'Test Repo', status: 'running', issues: [] },
-      });
-      respond(res, scripted, scripted.delayMs);
+      state.otherRequests.push({ method: req.method, url: req.url });
+      res.writeHead(404, { 'content-type': 'application/problem+json' });
+      res.end(JSON.stringify({ type: 'not-found', title: 'No such route' }));
     });
   });
 }
@@ -221,18 +237,20 @@ async function startHarness(options) {
     eventRequests: [],
     streams: [],
     viewerReports: [],
-    setupPhase: opts.setupPhase || 'running',
-    setupRequests: [],
-    setupStreams: [],
   };
   const controller = {
-    environmentResponses: (opts.environmentResponses || []).slice(),
+    // The environment every state stream opens on, and the state `pushEnvState` moves.
+    environment: opts.environment || environmentBody([]),
+    stateStatus: opts.stateStatus || 200,
+    stateRequests: [],
+    stateStreams: [],
+    pushOnRestart: opts.pushOnRestart || null,
     restartResponses: (opts.restartResponses || []).slice(),
     stopResponses: (opts.stopResponses || []).slice(),
     restartDelayMs: opts.restartDelayMs || 0,
-    environmentReads: 0,
     restartRequests: [],
     stopRequests: [],
+    otherRequests: [],
     authorizations: [],
   };
 
@@ -245,7 +263,6 @@ async function startHarness(options) {
 
   const sessionOptions = [];
   const consumerOptions = [];
-  const setupConsumerOptions = [];
   const viewerOptions = [];
 
   // The servers are already listening, and a listening server holds the event loop
@@ -270,13 +287,11 @@ async function startHarness(options) {
             port: workerServer.port,
           });
         },
-        startSetupProgressConsumer(callOptions) {
-          setupConsumerOptions.push(callOptions);
-          return realEvents.startSetupProgressConsumer({
-            ...callOptions,
-            port: workerServer.port,
-          });
-        },
+        // Passed through untouched: this stream's endpoint is not an option
+        // extension.js hands over but the origin, token and env id it reads from the
+        // pod's environment, which the harness sets to the fake controller's — so what
+        // it dialled is asserted on the wire rather than off a recorded call.
+        startEnvStateConsumer: realEvents.startEnvStateConsumer,
       },
       './lib/viewers': {
         startViewerReporter(callOptions) {
@@ -332,7 +347,6 @@ async function startHarness(options) {
     warnings,
     sessionOptions,
     consumerOptions,
-    setupConsumerOptions,
     viewerOptions,
 
     activate() {
@@ -356,10 +370,16 @@ async function startHarness(options) {
     },
 
     // Both detached activation chains have had their turn: the sessions read is the
-    // one every activation makes, and a short tick past it covers the warning
-    // surface's read landing on the same loopback.
+    // one every activation makes, and a short tick past it covers the pushed-state
+    // stream's snapshot frame landing.
     async settle() {
       await waitFor(() => worker.sessionReads >= 1);
+      await sleep(25);
+    },
+
+    // The state stream is connected and its snapshot frame has been applied.
+    async settleState() {
+      await waitFor(() => controller.stateRequests.length >= 1);
       await sleep(25);
     },
 
@@ -369,13 +389,16 @@ async function startHarness(options) {
       }
     },
 
-    // The setup-progress transition: the level leaves `running` while this window is
-    // connected, which is the reported case — the window activated first and the setup
-    // step failed minutes later.
-    pushSetupPhase(phase) {
-      worker.setupPhase = phase;
-      for (const stream of worker.setupStreams) {
-        stream.write('data: ' + JSON.stringify({ phase }) + '\n\n');
+    // The controller detected a change and pushed the whole environment — the reported
+    // case, where the window was attached long before the entry landed on the list.
+    pushEnvState(env) {
+      pushState(controller, env);
+    },
+
+    // A raw frame, for the shapes an Environment cannot take.
+    pushEnvFrame(payload) {
+      for (const stream of controller.stateStreams) {
+        stream.write('data: ' + payload + '\n\n');
       }
     },
 
@@ -385,8 +408,8 @@ async function startHarness(options) {
       }
     },
 
-    endSetupStreams() {
-      for (const stream of worker.setupStreams.splice(0)) {
+    endStateStreams() {
+      for (const stream of controller.stateStreams.splice(0)) {
         stream.end();
       }
     },
@@ -415,7 +438,7 @@ async function startHarness(options) {
             process.env[name] = value;
           }
         }
-        for (const stream of worker.streams.splice(0).concat(worker.setupStreams.splice(0))) {
+        for (const stream of worker.streams.splice(0).concat(controller.stateStreams.splice(0))) {
           stream.destroy();
         }
         await workerServer.close();

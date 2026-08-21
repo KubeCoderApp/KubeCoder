@@ -7,7 +7,7 @@ const https = require('node:https');
 const { EventEmitter } = require('node:events');
 const {
   readControllerConfig,
-  fetchEnvironment,
+  openEnvStateRequest,
   requestRestart,
   requestStop,
 } = require('../lib/controller');
@@ -200,55 +200,28 @@ test('readControllerConfig never echoes a value it did read', () => {
   assert.strictEqual(result.reason.includes('http://c:8080'), false);
 });
 
-// --- fetchEnvironment -----------------------------------------------------------
+// --- the shared call machinery, over one verb -------------------------------------
 
-// CT-03 — the read is GET /environments/{envId} bearing the per-env token.
-test('fetchEnvironment returns the decoded environment on a 200', async () => {
-  const issues = [
-    { severity: 'warning', title: 'Service "postgres" was not found in the catalog', detail: null, time: null },
-    { severity: 'error', title: 'Secret "openai" is not in the catalog', detail: 'the pod cannot start', time: '2026-07-26T09:00:00Z' },
-  ];
-  const seen = {};
-  const srv = await scriptedServer(200, environmentBody(issues), seen);
-  try {
-    const result = await fetchEnvironment(configFor(srv.port));
-    assert.deepStrictEqual(result, { outcome: 'ok', body: environmentBody(issues) });
-    assert.strictEqual(seen.method, 'GET');
-    assert.strictEqual(seen.url, '/environments/' + ENV_ID);
-    assert.strictEqual(seen.authorization, 'Bearer ' + TOKEN);
-    assert.strictEqual(seen.accept, 'application/json');
-  } finally {
-    await srv.close();
-  }
-});
-
-test('fetchEnvironment returns an empty issues list unchanged', async () => {
-  const seen = {};
-  const srv = await scriptedServer(200, environmentBody([]), seen);
-  try {
-    const result = await fetchEnvironment(configFor(srv.port));
-    assert.deepStrictEqual(result, { outcome: 'ok', body: environmentBody([]) });
-  } finally {
-    await srv.close();
-  }
-});
-
+// Every shape below is the machinery every call shares — the origin, the transport,
+// the decode and the named failures — driven through one verb, since nothing about them
+// is the verb's.
+//
 // The base URL is used verbatim — a trailing slash reaches the wire as a doubled
 // slash. This assertion is what fails if anything ever normalises the origin.
-test('fetchEnvironment concatenates the base URL verbatim, trailing slash included', async () => {
+test('requestRestart concatenates the base URL verbatim, trailing slash included', async () => {
   const seen = {};
   const srv = await scriptedServer(200, environmentBody([]), seen);
   try {
-    const result = await fetchEnvironment(configFor(srv.port, 'http://127.0.0.1:' + srv.port + '/'));
+    const result = await requestRestart(configFor(srv.port, 'http://127.0.0.1:' + srv.port + '/'));
     assert.strictEqual(result.outcome, 'ok');
-    assert.strictEqual(seen.url, '//environments/' + ENV_ID);
+    assert.strictEqual(seen.url, '//environments/' + ENV_ID + '/restart');
   } finally {
     await srv.close();
   }
 });
 
 // The scheme picks the transport: an https origin must not be dialled over http.
-test('fetchEnvironment dials an https origin with the https module', async () => {
+test('requestRestart dials an https origin with the https module', async () => {
   const realRequest = https.request;
   const dialled = [];
   https.request = function (target, options) {
@@ -263,7 +236,7 @@ test('fetchEnvironment dials an https origin with the https module', async () =>
     return req;
   };
   try {
-    const result = await fetchEnvironment({
+    const result = await requestRestart({
       baseUrl: 'https://kubecoder.home',
       envId: ENV_ID,
       token: TOKEN,
@@ -273,14 +246,14 @@ test('fetchEnvironment dials an https origin with the https module', async () =>
       reason: 'request error: stubbed transport',
     });
     assert.deepStrictEqual(dialled, [
-      { href: 'https://kubecoder.home/environments/' + ENV_ID, method: 'GET' },
+      { href: 'https://kubecoder.home/environments/' + ENV_ID + '/restart', method: 'POST' },
     ]);
   } finally {
     https.request = realRequest;
   }
 });
 
-test('fetchEnvironment reports a problem answer with its slug', async () => {
+test('requestRestart reports a problem answer with its slug', async () => {
   const problem = {
     type: 'not-found',
     title: 'Environment not found',
@@ -290,7 +263,7 @@ test('fetchEnvironment reports a problem answer with its slug', async () => {
   const seen = {};
   const srv = await scriptedServer(404, problem, seen);
   try {
-    const result = await fetchEnvironment(configFor(srv.port));
+    const result = await requestRestart(configFor(srv.port));
     assert.deepStrictEqual(result, {
       outcome: 'problem',
       status: 404,
@@ -302,39 +275,39 @@ test('fetchEnvironment reports a problem answer with its slug', async () => {
   }
 });
 
-test('fetchEnvironment reports an undecodable body as a named failure', async () => {
+test('requestRestart reports an undecodable body as a named failure', async () => {
   const seen = {};
-  const srv = await scriptedServer(200, 'not json at all {', seen);
+  const srv = await scriptedServer(202, 'not json at all {', seen);
   try {
-    const result = await fetchEnvironment(configFor(srv.port));
+    const result = await requestRestart(configFor(srv.port));
     assert.deepStrictEqual(result, {
       outcome: 'failed',
-      reason: 'HTTP 200 with an undecodable body',
+      reason: 'HTTP 202 with an undecodable body',
     });
   } finally {
     await srv.close();
   }
 });
 
-test('fetchEnvironment reports a decodable but non-object 200 body as a failure', async () => {
+test('requestRestart reports a decodable but non-object 2xx body as a failure', async () => {
   const seen = {};
-  const srv = await scriptedServer(200, '["not", "an", "environment"]', seen);
+  const srv = await scriptedServer(202, '["not", "an", "environment"]', seen);
   try {
-    const result = await fetchEnvironment(configFor(srv.port));
+    const result = await requestRestart(configFor(srv.port));
     assert.deepStrictEqual(result, {
       outcome: 'failed',
-      reason: 'HTTP 200 with a non-object body',
+      reason: 'HTTP 202 with a non-object body',
     });
   } finally {
     await srv.close();
   }
 });
 
-test('fetchEnvironment reports a non-2xx carrying no problem type as a failure', async () => {
+test('requestRestart reports a non-2xx carrying no problem type as a failure', async () => {
   const seen = {};
   const srv = await scriptedServer(502, { message: 'gateway said no' }, seen);
   try {
-    const result = await fetchEnvironment(configFor(srv.port));
+    const result = await requestRestart(configFor(srv.port));
     assert.deepStrictEqual(result, {
       outcome: 'failed',
       reason: 'HTTP 502 with no problem type',
@@ -344,51 +317,15 @@ test('fetchEnvironment reports a non-2xx carrying no problem type as a failure',
   }
 });
 
-// The timeout tears the request down once; a late 'error' after it must be a no-op.
-// The test emits that error itself — whether the destroy emits one depends on how far
-// the response got — and counts the teardowns, which is what fails if the
-// single-settle guard goes. The emit also proves the 'error' listener survived the
-// teardown: an EventEmitter with none throws on `emit`.
-test('fetchEnvironment times out and tears down exactly once', async () => {
-  let timer = null;
-  const srv = await startServer((req, res) => {
-    timer = setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(environmentBody([])));
-    }, 1000);
-  });
-  try {
-    await withRequestSpy(async (spy) => {
-      const result = await fetchEnvironment(configFor(srv.port), { timeoutMs: 50 });
-      assert.deepStrictEqual(result, { outcome: 'failed', reason: 'timeout after 50ms' });
-      assert.strictEqual(spy.destroys, 1);
-      spy.req.emit('error', new Error('late error after the timeout'));
-      await new Promise((res) => setTimeout(res, 50));
-      assert.strictEqual(spy.destroys, 1);
-    });
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    await srv.close();
-  }
-});
 
-test('fetchEnvironment reports a refused connection as a named failure', async () => {
-  const port = await deadPort();
-  const result = await fetchEnvironment(configFor(port));
-  assert.strictEqual(result.outcome, 'failed');
-  assert.strictEqual(result.reason.startsWith('request error: '), true);
-  assert.strictEqual(result.reason.includes(TOKEN), false);
-});
 
 // Node's own transport errors all carry a `message`, so the fallback for a value that
 // does not is driven by emitting one on the real ClientRequest. A message-less error
 // still names something in the report rather than resolving an empty cause.
-test('fetchEnvironment names a message-less error value by stringifying it', async () => {
+test('requestRestart names a message-less error value by stringifying it', async () => {
   const port = await deadPort();
   await withRequestSpy(async (spy) => {
-    const pending = fetchEnvironment(configFor(port));
+    const pending = requestRestart(configFor(port));
     spy.req.emit('error', { code: 'ECONNRESET' });
     assert.deepStrictEqual(await pending, {
       outcome: 'failed',
@@ -400,9 +337,9 @@ test('fetchEnvironment names a message-less error value by stringifying it', asy
 // Node throws while the request is being built for an origin it cannot parse and for
 // a scheme it cannot dial. Activation must not throw, so each must come back as a
 // named failure — neither an exception nor a rejection.
-test('fetchEnvironment reports an unusable base URL as a named failure', async () => {
+test('requestRestart reports an unusable base URL as a named failure', async () => {
   for (const baseUrl of ['not a url', 'kubecoder-controller:8080', 'ftp://kubecoder-controller']) {
-    const result = await fetchEnvironment({ baseUrl, envId: ENV_ID, token: TOKEN });
+    const result = await requestRestart({ baseUrl, envId: ENV_ID, token: TOKEN });
     assert.strictEqual(result.outcome, 'failed');
     assert.strictEqual(result.reason.startsWith('request error: '), true);
   }
@@ -410,8 +347,8 @@ test('fetchEnvironment reports an unusable base URL as a named failure', async (
 
 // CT-21 — the same for a token Node refuses as a header value: it fails by name, and
 // the value is not in the report.
-test('fetchEnvironment reports an unusable token as a named failure without echoing it', async () => {
-  const result = await fetchEnvironment({
+test('requestRestart reports an unusable token as a named failure without echoing it', async () => {
+  const result = await requestRestart({
     baseUrl: 'http://127.0.0.1:44557',
     envId: ENV_ID,
     token: TOKEN + '\nx-injected: 1',
@@ -423,7 +360,7 @@ test('fetchEnvironment reports an unusable token as a named failure without echo
 
 // A response stream that errors mid-body is the one failure a scripted server cannot
 // produce on demand, so the transport is stubbed and the error emitted directly.
-test('fetchEnvironment reports a response stream error as a named failure', async () => {
+test('requestRestart reports a response stream error as a named failure', async () => {
   const realRequest = http.request;
   http.request = function () {
     const req = new EventEmitter();
@@ -442,7 +379,7 @@ test('fetchEnvironment reports a response stream error as a named failure', asyn
     return req;
   };
   try {
-    const result = await fetchEnvironment(configFor(44557));
+    const result = await requestRestart(configFor(44557));
     assert.deepStrictEqual(result, { outcome: 'failed', reason: 'response stream error' });
   } finally {
     http.request = realRequest;
@@ -605,5 +542,85 @@ test('requestStop reports an undecodable problem body as a named failure', async
     });
   } finally {
     await srv.close();
+  }
+});
+
+// --- openEnvStateRequest ----------------------------------------------------------
+
+// The stream's request, opened and not sent: what this owns is the surface-① envelope —
+// this env's own state route, the bearer, and the SSE accept — while the response, the
+// reconnect and the teardown belong to lib/events.js.
+test('openEnvStateRequest builds a GET on this env\'s state route bearing the token', async () => {
+  const seen = {};
+  const srv = await startServer((req, res) => {
+    seen.method = req.method;
+    seen.url = req.url;
+    seen.authorization = req.headers.authorization;
+    seen.accept = req.headers.accept;
+    seen.contentType = req.headers['content-type'];
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end();
+  });
+  try {
+    const req = openEnvStateRequest(configFor(srv.port));
+    // No timeout: an idle stream is a healthy one, and the controller's keepalive
+    // comment lines are what keep it inside the ingress read timeout.
+    assert.strictEqual(req.timeout, undefined);
+    await new Promise((resolve) => {
+      req.on('response', (res) => {
+        res.resume();
+        res.on('end', resolve);
+      });
+      req.end();
+    });
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/environments/' + ENV_ID + '/state');
+    assert.strictEqual(seen.authorization, 'Bearer ' + TOKEN);
+    assert.strictEqual(seen.accept, 'text/event-stream');
+    assert.strictEqual(seen.contentType, undefined);
+  } finally {
+    await srv.close();
+  }
+});
+
+// The scheme picks the transport here too: an https origin must not be dialled over
+// http, and the origin is concatenated verbatim like every other call's.
+test('openEnvStateRequest dials an https origin with the https module, verbatim', () => {
+  const realRequest = https.request;
+  const dialled = [];
+  https.request = function (target, options) {
+    dialled.push({ href: target.href, method: options.method, accept: options.headers.accept });
+    return { destroy: () => {} };
+  };
+  try {
+    openEnvStateRequest({ baseUrl: 'https://kubecoder.home/', envId: ENV_ID, token: TOKEN });
+    assert.deepStrictEqual(dialled, [
+      {
+        href: 'https://kubecoder.home//environments/' + ENV_ID + '/state',
+        method: 'GET',
+        accept: 'text/event-stream',
+      },
+    ]);
+  } finally {
+    https.request = realRequest;
+  }
+});
+
+// Unlike the calls, this one THROWS what Node throws — the SSE reader absorbs it as a
+// dial failure and retries, so a broken pod keeps trying rather than losing its only
+// state path. The token is not in what is thrown.
+test('openEnvStateRequest throws on an origin or a token Node refuses', () => {
+  for (const baseUrl of ['not a url', 'kubecoder-controller:8080', 'ftp://kubecoder-controller']) {
+    assert.throws(() => openEnvStateRequest({ baseUrl, envId: ENV_ID, token: TOKEN }));
+  }
+  try {
+    openEnvStateRequest({
+      baseUrl: 'http://127.0.0.1:44557',
+      envId: ENV_ID,
+      token: TOKEN + '\nx-injected: 1',
+    });
+    assert.fail('an unusable token must throw');
+  } catch (err) {
+    assert.strictEqual(String(err.message).includes(TOKEN), false);
   }
 });

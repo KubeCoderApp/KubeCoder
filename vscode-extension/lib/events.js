@@ -1,32 +1,38 @@
 'use strict';
 
-// vscode-free, long-lived consumers of the worker's unauthenticated localhost SSE
-// channels (D071), over Node's built-in http module only (no global fetch assumption,
-// no SSE dependency). One reconnecting stream reader, startSseConsumer, parses the
-// byte stream and hands each well-formed `data:` frame's decoded JSON to a per-channel
-// projection; the two channels are:
+// vscode-free, long-lived consumers of the two SSE streams this extension holds open,
+// over Node's built-in http module only (no global fetch assumption, no SSE dependency).
+// One reconnecting stream reader, startSseConsumer, parses the byte stream and hands
+// each well-formed `data:` frame's decoded JSON to a per-channel projection; the two
+// channels are:
 //
-//   - GET /local/sessions/events — the open-session channel (D103, slice 047),
-//     projected into {name, cwd, windowId?, launchId?} signal objects.
-//   - GET /local/setup/events — the advisory setup-progress channel (slice 155),
-//     a LEVEL whose `finished` phase fires a one-shot callback.
+//   - GET /local/sessions/events — the worker's unauthenticated localhost open-session
+//     channel (D071, D103, slice 047), projected into {name, cwd, windowId?, launchId?}
+//     signal objects.
+//   - GET /environments/{envId}/state — the controller's pushed environment state
+//     (slice 164), each frame the whole `Environment`.
+//
+// The two are dialled differently and that difference does not live here: the loopback
+// channel is a bare host/port/path with no headers, while the controller's is an
+// authenticated call on an origin read from the pod's environment, so its request is
+// built by lib/controller.js and handed in as `openRequest`.
 //
 // The subscribing window DECLARES its own id by dialling a path that carries
 // `?windowId=<id>` (built by lib/window.js, slice 071 R1). Nothing here knows about
 // that — the declaration rides in the `path` option, and because connect() rebuilds
 // the request on every reconnect it is re-declared for the life of the window.
 //
-// The worker writes the 200 + text/event-stream headers and flushes IMMEDIATELY
-// on connect, before any data — so a successful 200 response counts as "connected"
-// and resets the backoff. The stream then sends `: keepalive\n\n` comment lines
+// Both servers write the 200 + text/event-stream headers and flush IMMEDIATELY on
+// connect, before any data — so a successful 200 response counts as "connected"
+// and resets the backoff. A stream then sends `: keepalive\n\n` comment lines
 // every 20s; the parser ignores `:`-prefixed comment lines and a keepalive-only
 // idle stream (no `data:` frames for a long time) is a healthy state, NOT a drop.
 //
-// Resilience (EX-03): the consumer NEVER throws to the caller. If the worker is
-// not yet serving (ECONNREFUSED) at start, or the stream ends/errors later, it
-// reconnects indefinitely with capped exponential backoff (floor on every
-// successful 200). "Bounded" is the interval cap, not a give-up — it keeps trying
-// for the life of the window.
+// Resilience (EX-03): the consumer NEVER throws to the caller. If the server is
+// not yet serving (ECONNREFUSED) at start, if the dial itself cannot be built, or if
+// the stream ends/errors later, it reconnects indefinitely with capped exponential
+// backoff (floor on every successful 200). "Bounded" is the interval cap, not a
+// give-up — it keeps trying for the life of the window.
 //
 // Cancellable (C3): a consumer is a disposable with stop(); it clears the reconnect
 // timer, marks the consumer stopped, and aborts/destroys the in-flight request +
@@ -39,21 +45,23 @@ const http = require('node:http');
 const BACKOFF_FLOOR_MS = 500;
 const BACKOFF_CAP_MS = 5000;
 
-// The phase the setup-progress level reaches when the advisory setup sequence has
-// stopped AND its final status has been served to the controller — so an issues read
-// taken on it finds whatever that sequence produced (api/worker-api.md).
-const SETUP_FINISHED_PHASE = 'finished';
+// Dial the worker's localhost surface: plain http, no headers — the 127.0.0.1 bind is
+// the security boundary and the surface carries NO bearer token by design (D071).
+function loopbackOpener(options) {
+  const host = options.host || '127.0.0.1';
+  const port = options.port || 44556;
+  return () => http.request({ host, port, path: options.path, method: 'GET' });
+}
 
 // startSseConsumer dials one channel and calls onFrame(parsed) with the decoded JSON
 // of each `data:` frame, leaving what a frame MEANS to the caller. `label` names the
 // channel in the dropped-frame warnings, so a garbled stream is diagnosable. It
 // returns a disposable { stop } the caller pushes into context.subscriptions (C3).
-// The localhost surface carries NO bearer token by design — the 127.0.0.1 bind is the
-// security boundary (D071).
+// `openRequest` builds the ClientRequest for one connection and is called afresh on
+// every reconnect; a caller that passes none gets the loopback dial above.
 function startSseConsumer(options) {
-  const host = options.host || '127.0.0.1';
-  const port = options.port || 44556;
-  const { path, label, onFrame } = options;
+  const { label, onFrame } = options;
+  const openRequest = options.openRequest || loopbackOpener(options);
   const floorMs =
     typeof options.backoffFloorMs === 'number' ? options.backoffFloorMs : BACKOFF_FLOOR_MS;
   const capMs = typeof options.backoffCapMs === 'number' ? options.backoffCapMs : BACKOFF_CAP_MS;
@@ -92,7 +100,20 @@ function startSseConsumer(options) {
     // exactly like the request's.
     let res = null;
 
-    req = http.request({ host, port, path, method: 'GET' });
+    // Building the request is the one part of a connect that can fail synchronously:
+    // Node parses the origin, checks the scheme against the module dialling it and
+    // validates every header value, and throws on any of them. A pod that cannot be
+    // dialled at all is retried like any other drop rather than thrown at the caller.
+    try {
+      req = openRequest();
+    } catch (err) {
+      console.warn(
+        '[kubecoder-session-restore] ' + label + ' dial failed: ' +
+          (err && err.message ? err.message : err)
+      );
+      scheduleReconnect();
+      return;
+    }
 
     function dispatchEvent() {
       if (dataLines.length === 0) {
@@ -293,38 +314,39 @@ function startOpenSessionConsumer(options) {
   });
 }
 
-// startSetupProgressConsumer dials the advisory setup-progress channel and calls
-// onFinished() at most ONCE — when the phase is, or becomes, `finished` (slice 155).
+// startEnvStateConsumer holds one connection to the controller's pushed environment
+// state and calls onEnvironment(env) with the whole `Environment` each frame carries —
+// the snapshot the stream opens with, and the state again on every change (slice 164).
+// It is the window's ONLY state path: there is no read beside it and no schedule.
 //
-// The channel frames a LEVEL: the current phase is the first frame of EVERY
-// connection, so a window that activated long after advisory setup ended learns it on
-// connect, and a reconnect re-delivers it. That is what the one-shot guard is for, and
-// why the consumer stops itself once it has fired: what hangs off onFinished is the
-// extension's one further issues read, not a schedule, so a redelivered level must not
-// take a second one. A sequence that never leaves `running` fires nothing.
-function startSetupProgressConsumer(options) {
-  const onFinished = options && options.onFinished;
-  let fired = false;
-  const consumer = startSseConsumer({
+// The dial is the caller's, handed in as `openRequest` (lib/controller.js builds it):
+// this surface is authenticated and its origin comes from the pod's environment,
+// neither of which belongs in an SSE reader.
+//
+// A frame is projected only when it carries the `issues` list the contract always
+// sends; anything else is a garbled stream, dropped and logged. Nothing is delivered on
+// a disconnect — a dropped stream is not an empty environment, so the caller keeps what
+// it last knew while the reader reconnects.
+function startEnvStateConsumer(options) {
+  const onEnvironment = options && options.onEnvironment;
+  return startSseConsumer({
     ...options,
-    path: (options && options.path) || '/local/setup/events',
-    label: 'setup-progress',
+    label: 'env-state',
     onFrame(parsed) {
-      if (!parsed || typeof parsed.phase !== 'string' || parsed.phase.length === 0) {
-        console.warn('[kubecoder-session-restore] setup-progress frame dropped: missing phase');
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        !Array.isArray(parsed.issues)
+      ) {
+        console.warn('[kubecoder-session-restore] env-state frame dropped: not an environment');
         return;
       }
-      if (fired || parsed.phase !== SETUP_FINISHED_PHASE) {
-        return;
-      }
-      fired = true;
-      consumer.stop();
-      if (onFinished) {
-        onFinished();
+      if (onEnvironment) {
+        onEnvironment(parsed);
       }
     },
   });
-  return consumer;
 }
 
-module.exports = { startOpenSessionConsumer, startSetupProgressConsumer };
+module.exports = { startOpenSessionConsumer, startEnvStateConsumer };
