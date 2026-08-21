@@ -5,9 +5,11 @@
 That one fact, made durable on the env's [`metadata.json`](metadata-record.md). Live pod state exists
 only in the in-memory `LiveCache`, so a controller restart erases it — and an env whose pod was
 evicted then looks exactly like a bring-up that never had a pod. The marker is what tells those two
-apart, and it is the precondition every [departure and failed-pod verdict](../lifecycle/departure.md)
-rests on. Absent (`null`, or the field missing) means *no pod has been observed alive under the
-current op*, so a pod-less env is not by itself evidence that anything departed.
+apart. It is the precondition every [departure and failed-pod verdict](../lifecycle/departure.md)
+rests on, and the one thing that tells the [recovery pass](../lifecycle/recovery.md) to start a
+pod-less env again rather than record an error against it. Absent (`null`, or the field missing)
+means *no pod has been observed alive under the current op*, so a pod-less env is not by itself
+evidence that anything departed.
 
 The marker is written by `PodAliveObserver` (`pod_alive.py`) and cleared by `MetadataStore.set_op`,
 and by nothing else.
@@ -60,6 +62,11 @@ the pod is. A create writes a brand-new record, unstamped by construction.
 **This is the invariant the departure and failed-pod passes rest on.** The marker says "it was alive
 under this op"; their confirming read says "it is not alive now"; the difference between those two
 facts *is* the incident, and nothing else in the system is.
+
+The same clearing is what bounds the [recovery pass](../lifecycle/recovery.md) to a **single**
+automatic bring-back: the start it issues records an op, so the evidence that selected the env is
+gone before any later pass reads it. Nothing else holds that rule, so a path that brought an env up
+*without* recording an op first would silently un-bound it.
 
 ## The evidence is bound to the op *instance*
 

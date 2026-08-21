@@ -99,10 +99,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   config (D206): the request-less route and its always-`202`, the step order that puts every refusal
   ahead of the stop, the hoisted admission pre-check, and the start refusal that is recorded rather
   than left as a silent `stopped`.
-- [lifecycle/recovery.md](lifecycle/recovery.md) — a bring-up whose process died: no pod long past
-  grace is detected and **recorded**, never auto-re-driven (D2); why a slow bring-up is not fought
-  and an error never goes sticky; interrupted deletes resumed, durable teardown and the
-  orphan-folder sweep (D131); and the loop.
+- [lifecycle/recovery.md](lifecycle/recovery.md) — an env with no pod long past grace: the pod-alive
+  marker splits it into the env that was up, which is **started again, once** (D215), and the one
+  nothing ever saw, which is recorded with no cause claimed; why a slow bring-up is not fought and an
+  error never goes sticky; interrupted deletes resumed, durable teardown and the orphan-folder sweep
+  (D131); and the loop.
 - [lifecycle/departure.md](lifecycle/departure.md) — an env whose pod goes away **uncommanded**
   (D154): driven to `error` within seconds, loudly, never re-driven; the corpse an eviction leaves
   behind; the rule any controller-initiated pod delete must obey; and writing a verdict back under

@@ -48,9 +48,11 @@ either term would alone.
 An env with a pod is attributed by that pod's `nodeName`; one without is attributed to the target
 node it is heading for.
 
-The stricter count bites one automated caller, and that is accepted rather than bypassed: the boot
-[upgrade roll](upgrade-roll-failures.md#at-the-cap-a-refusal-takes-the-rest-of-the-pass-with-it)
-re-checks admission per env, so envs it never touches can refuse the restarts of envs it rolls.
+The stricter count bites the automated callers too, and that is accepted rather than bypassed: the
+boot [upgrade roll](upgrade-roll-failures.md#at-the-cap-a-refusal-takes-the-rest-of-the-pass-with-it)
+and the recovery pass's automatic bring-back ([recovery.md](recovery.md)) both re-check admission per
+env, so envs neither of them touches can refuse the starts they issue. Each records the refusal on
+the env it refused rather than working around it.
 
 ## The gate fails closed on an uncapped node (D140)
 

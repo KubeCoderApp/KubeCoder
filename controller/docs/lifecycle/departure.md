@@ -2,11 +2,12 @@
 
 An env pod that goes away without KubeCoder asking — an API eviction, a `kubectl drain`, a plain
 `kubectl delete pod` — or that dies in place and is left behind as a `Failed` **corpse**. Env pods
-are imperative: nothing in Kubernetes recreates one and nothing in the controller does either, so
-such an env is down for good and has to be *told about*. `departure.py` catches it the moment the
-pod starts terminating and records an honest error. The durable evidence it rests on is the
-[pod-alive marker](../state/pod-alive-marker.md); the periodic pass that catches the departures this
-detector structurally cannot see is [recovery.md](recovery.md).
+are imperative: nothing in Kubernetes recreates one, and the controller recreates one only for a
+departure it was not awake to see — so an env caught *here* is down for good and has to be *told
+about*. `departure.py` catches it the moment the pod starts terminating and records an honest error.
+The durable evidence it rests on is the [pod-alive marker](../state/pod-alive-marker.md); the pass
+that picks up the departures this detector structurally cannot see — and starts those envs again —
+is [recovery.md](recovery.md).
 
 ## Fast, honest, never re-driven
 

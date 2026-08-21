@@ -44,9 +44,8 @@ one exempt write, and `metadata.py` keeps its reads lock-free precisely to keep 
 
 What makes it acyclic is that the edge runs **one way**: no caller may hold a metadata env lock
 across a call into this class that takes the lock — `reconcile`, `baseline` and `emit_deleted`
-alike, since the cycle closes through any of them. The three holders of `MetadataStore.locked`
-outside the store (the pod-alive observer, the departure detector and the roll's failure recorder)
-each leave their `with` block before reconciling. The one call a lock holder does make into this
+alike, since the cycle closes through any of them. Every holder of `MetadataStore.locked` outside
+the store leaves its `with` block before reconciling. The one call a lock holder does make into this
 class is the quarantine's `emit_error`, which takes no lock here and reconciles nothing.
 
 ## The three triggers

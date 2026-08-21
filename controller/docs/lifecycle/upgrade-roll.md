@@ -76,13 +76,12 @@ What falls out of them:
   running pod to clone a `repo` nobody read — with the roll's own `stop()` taking the quarantine
   issue away on the same boot the baseline raised it. It is skipped instead, loudly, and only an
   operator-issued op clears the marker ([metadata-repair.md](../state/metadata-repair.md)).
-- **Gate 3 is the invariant's one exception.** One thing feeds it: the pass runs with the socket
-  already open, so a mutating surface-① op the operator issues against an env the walk has not
-  reached yet still holds that env's job slot when the walk arrives. A teardown the boot recovery
-  kick resumed does not — it runs on an `op=delete` env, which gate 2 declines a gate earlier. Gate
-  3 sits *before* the stamp compare and stays there: an env with a live job is never rolled,
-  whatever its stamp says. The stamp only decides **which** skip it is — a current pod is skipped
-  quietly, a **stale** pod is left running the previous deployment's worker and is loud
+- **Gate 3 is the invariant's one exception.** The pass runs with the socket already open, so a
+  mutating surface-① op the operator issues against an env the walk has not reached yet still holds
+  that env's job slot when the walk arrives. Gate 3 sits *before* the stamp compare and stays there:
+  an env with a live job is never rolled, whatever its stamp says. The stamp only decides **which**
+  skip it is — a current pod is skipped quietly, a **stale** pod is left running the previous
+  deployment's worker and is loud
   ([upgrade-roll-failures.md](upgrade-roll-failures.md)). **This pass never re-drives an env it
   skipped**: it does not come back, and a bare `start()` against a live same-named pod leaves it in
   place, so that env keeps the old worker until it is **stopped and then started** — the remedy the

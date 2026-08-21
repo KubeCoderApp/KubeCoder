@@ -1,13 +1,15 @@
-# Stuck bring-ups — no pod, long past grace
+# An env with no pod, long past grace
 
 An env's status is a pure function of its recorded op plus its live pod
 ([status-derivation.md](../state/status-derivation.md)), so a bring-up whose *process* died between
 the object-apply and the pod-create ([operations.md](operations.md)) leaves an env with **no pod and
-no recorded error**, re-deriving `provisioning`/`starting` forever with nothing to rescue it.
-`recovery.py` is the periodic backstop that ends that shape. A pod that went away *after* the
-controller observed it alive is the other incident: [departure.md](departure.md).
+no recorded error**, re-deriving `provisioning`/`starting` forever with nothing to rescue it. An env
+whose pod went away while the controller was down settles into the same shape, from the other
+direction: nothing was watching, so nothing was recorded. `recovery.py` is the periodic backstop
+that ends both. A pod that goes away while the controller *is* watching never reaches here:
+[departure.md](departure.md).
 
-## Detect and record; never auto-re-drive (D2)
+## Which envs the pass picks up
 
 `RecoveryService.recover_stuck` walks **every env folder on the share**, not only cached envs — a
 create interrupted before its Service existed is on disk but was never seen by the watch. An env is
@@ -20,23 +22,76 @@ and is set well past an ordinary bring-up so the pass is a backstop, not a race 
 It costs a departure nothing — an env that has been up a while carries an old `opSetAt` and is past
 grace the instant its pod goes.
 
-For such an env the pass **records an error, and stops there**. It never re-drives the bring-up: the
-env derives `error`, is retained, and the operator's Retry re-runs the same bring-up — safe to
-repeat because every apply on that path is idempotent
-([imperative-client.md](../kubernetes/imperative-client.md)). One env's failure never aborts the
-pass, and a stuck **stop** is out of scope entirely: a pod ignoring graceful termination leaves the
-env in `stopping`, which only the operator's zero-grace Kill (D111) clears
+Everything else falls out of those five and needs no gate of its own: a **stopped** env is under
+`op=stop`, an env already in `error` holds the entry, and the poison-record repair's stand-in record
+carries its own ([metadata-repair.md](../state/metadata-repair.md)). One env's failure never aborts
+the pass, and a stuck **stop** is out of scope entirely: a pod ignoring graceful termination leaves
+the env in `stopping`, which only the operator's zero-grace Kill (D111) clears
 ([operations.md](operations.md)).
 
-**Which error it records is the marker's call** — present ⇒ the pod was observed alive under this
-very op and is gone now, so the pass records the *departure* error (literally
-`departure.departure_error`, the one definition of that text); absent ⇒ it asserts no cause. The
-rule and its honesty discipline are [departure.md](departure.md). That branch is the **only** backstop
-for the departure the live detector structurally cannot see: a pod that vanished while the controller
-was down. No `DELETED` is ever delivered for it, and the startup warm-up fires no change hook — it
-baselines instead. A departure missed through a *stream gap* is not in that class: the reconnect
-replay drives every durably-known env and not only the cached ones, so a port-less env (no Service,
-absent from `LiveCache.env_ids()`) is revisited there too ([watch.md](../state/watch.md)).
+What the pass then does is **the marker's call**, and the two branches are opposite actions.
+
+## The env that was up is started again (D215)
+
+**Marker present** ⇒ the controller observed this env's pod alive under the op it is *still* under,
+the pod is gone now, and the live detector never saw it go. That is the departure the detector
+structurally cannot see — a pod that vanished while the controller was down, for which no `DELETED`
+is ever delivered and whose startup warm-up fires no change hook, baselining instead. (A departure
+missed through a *stream gap* is not in that class: the reconnect replay drives every durably-known
+env and not only the cached ones, so a port-less env — no Service, absent from `LiveCache.env_ids()`
+— is revisited there too, [watch.md](../state/watch.md).)
+
+For such an env the pass records nothing and **starts it again** (`EnvironmentService.start`). The
+scheduled node drain is why: it takes the controller down along with the env pods, so nothing is
+awake to see the departure — and nothing is awake to read `node.spec.unschedulable` or the
+eviction's `DisruptionTarget` condition either, so *"was this planned?"* is never asked at all. What
+survives the outage is the marker, which every env that was up carries, and those envs come back
+with no operator action.
+
+**Exactly one attempt, and nothing holds a count.** `set_op` is the marker's one clearer
+([pod-alive-marker.md](../state/pod-alive-marker.md)), so issuing the start erases the very evidence
+that selected the env: a bring-up that then dies leaves it pod-less and marker-**absent**, and the
+next tick records the no-cause error rather than starting it again. No counter, ledger or
+attempted-at field holds that rule — it falls out of the marker's existing semantics. A *later*
+incident stamps the marker afresh once a pod comes up, and is its own attempt.
+
+Nothing else about the env is relaxed. `start()` re-checks admission, so the environment cap decides
+whether it may run exactly as it decides for the operator's own Start
+([admission.md](admission.md)); the start is **submitted, not awaited**, which is what keeps the
+branch as cheap as the walk that found it. And the branch is deliberately **not** gated to the
+startup kick: it fires only for a departure the live detector could not see, so a first-pass-only
+gate would buy nothing and would leave exactly those rare misses errored on a tick a minute later.
+
+**A start that cannot be issued is recorded, never left silent.** `start()` raises a refused
+admission before it touches the record, and the store and the apiserver can fail too. A pod-less env
+under a bring-up op with **no** recorded error is one this same pass picks up again next tick, and
+one whose card says nothing — so the failure is written as the bring-up op and the error *together*
+under the store's per-env lock, the shape
+[upgrade-roll-failures.md](upgrade-roll-failures.md) settled: status then derives `error` and the
+reconciler emits the loud `environment.error`. That entry is the one text the pass may write saying
+KubeCoder **tried**, because it is written in the same call stack as the attempt. It names the
+refusal's own cause ([errors.md](../architecture/errors.md)) and asks for a Start once that is
+cleared rather than a Retry — a retry is precisely what just happened.
+
+**A pod that comes back and then goes away again is not this branch's.** The live detector sees that
+one, errors it within seconds and re-drives nothing (D154).
+
+## Nothing was ever seen: claim no cause
+
+**Marker absent** ⇒ nothing ever observed a pod under this op, and four histories produce that shape:
+the bring-up never got a pod; the pod departed before this controller ever saw it alive, so nothing
+could stamp the marker; the bring-up **has not run yet**, still queued behind the bring-up workers
+past the grace window; or the branch above started this env once and that bring-up was lost too,
+which cleared the marker on the way and left nothing to say so.
+
+The pass cannot tell them apart, so it records an error asserting **no cause**: what the text states
+is what the pass establishes — no pod, and a `create`/`start` set more than the grace window ago —
+plus those possibilities and the action. The env derives `error`, is retained, and the operator's
+Retry re-runs the same bring-up, safe to repeat because every apply on that path is idempotent
+([imperative-client.md](../kubernetes/imperative-client.md)). The honesty discipline that text obeys
+is [departure.md](departure.md)'s, and it is deliberately **not** weakened to mention an attempt now
+that the fourth history exists: for that env the pass genuinely cannot know one was made, and saying
+so would be the same unestablished claim.
 
 The pass **stamps before it judges** — it is the marker's second observation point and its startup
 backfill ([pod-alive-marker.md](../state/pod-alive-marker.md)) — and that ordering is safe because a
@@ -65,11 +120,10 @@ pass never established.
 
 An `op=delete` found on disk is an interrupted teardown — a process death mid-delete, and every
 deploy restarts the controller. The pass **resumes** it (`EnvironmentService.resume_delete`), so the
-objects and the LB IP are freed and the folder removed with no operator action. That extends D2 to
-delete rather than contradicting it: a delete is completable by replaying the same teardown, where a
-stuck bring-up needs the operator's judgement. The resume is not grace-gated (an on-disk delete is
-already interrupted, not in flight) and skips an env whose teardown is already running, so it is
-idempotent across every tick.
+objects and the LB IP are freed and the folder removed with no operator action: a delete is
+completable by replaying the same teardown, whatever the pass can or cannot establish about why it
+stopped. The resume is not grace-gated (an on-disk delete is already interrupted, not in flight) and
+skips an env whose teardown is already running, so it is idempotent across every tick.
 
 ## Durable teardown, and the orphan-folder sweep (D131)
 

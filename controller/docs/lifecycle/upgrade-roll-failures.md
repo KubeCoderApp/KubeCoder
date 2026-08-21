@@ -85,9 +85,7 @@ summary line, deliberately kept **out** of the skipped total so neither can be a
 **1 — no env had an async job in flight when the pass ran** (gate 3). Such an env is skipped, and if
 its pod was stale it is still running the previous deployment's worker when the pass returns. Its
 warning names Stop, then Start, once the job finishes. What reaches it is the open socket: the pass
-runs behind the bind, so a mutating surface-① op can take an env's job slot ahead of the walk. The
-pre-roll recovery kick cannot feed it — the only job it submits is the delete-resume teardown, whose
-envs are `op=delete` and are declined by gate 2 a gate earlier.
+runs behind the bind, so a mutating surface-① op can take an env's job slot ahead of the walk.
 
 **2 — no env's record is the poison-record repair's stand-in** (gate 5,
 [metadata-repair.md](../state/metadata-repair.md)). Such an env reads `error` and its fault was

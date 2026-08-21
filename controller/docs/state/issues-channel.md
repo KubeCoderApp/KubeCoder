@@ -43,7 +43,7 @@ untouched.
 | a bring-up or teardown step that failed (`EnvironmentService._record_error`) | `error` |
 | a `state/` or `work/` chown that could not be applied, naming the Start/Reset remedy | `warning` |
 | a start that could not reserve a code-tunnel slot at the cap | `warning` |
-| the [stuck-bring-up detector](../lifecycle/recovery.md) | `error` |
+| the [recovery pass](../lifecycle/recovery.md) | `error` |
 | the [departure detector and the failed-pod recorder](../lifecycle/departure.md) | `error` |
 | the [upgrade roll](../lifecycle/upgrade-roll.md) failing to recreate an env | `error` |
 | the [poison-record repair](metadata-repair.md), whose reseeded record *is* one `error` entry | `error` |
