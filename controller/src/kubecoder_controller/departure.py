@@ -186,8 +186,7 @@ _EVICTED = "Evicted"
 
 
 def departure_error(time: datetime) -> EnvIssue:
-    """The honest error text — **one** definition, reused wherever a departure is recorded (the
-    recovery pass records the same incident when a stream gap swallowed the pod's events).
+    """The honest error text — **one** definition for the departure this detector records.
 
     It is what the operator actually reads: the detail becomes the env's ``status_reason``
     (store.py) and the body of the bot's error card. So it says what happened — the pod went away

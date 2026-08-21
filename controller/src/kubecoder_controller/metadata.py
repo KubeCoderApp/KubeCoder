@@ -583,8 +583,9 @@ class MetadataStore:
         It is also the ONE clearer of the quarantine marker (slice 063), for the same reason from
         the other side: that marker says the record is the repair's stand-in and no automatic pass
         may re-drive the env off it, and recording an op is exactly the operator decision it was
-        waiting for. Every op reaches this method operator-first — the one automatic re-drive
-        (``upgrade_roll``) declines a marked record before it gets here.
+        waiting for. Every automatic re-drive declines a marked record before it gets here: the
+        boot upgrade roll on its gate 5, and the recovery pass's bring-back on the stand-in's own
+        recorded error and absent pod-alive marker, either of which excludes it.
 
         It does **not** touch the mode (slice 151, R2). The mode is not a statement about the
         current op's pod — it is the environment's declared state — so an operator recording a stop

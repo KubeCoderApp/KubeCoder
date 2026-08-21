@@ -9,11 +9,10 @@ a pure function of the op + live pod (status.py), so such an env re-derives
 ``provisioning``/``starting`` forever and nothing ever recovers it.
 
 :class:`RecoveryService` detects that shape and **records an error** (``append_issue``) so the
-env derives ``error`` and is retained for the operator to Retry (D2 — recovery does *not*
-auto-re-drive; the operator's Retry re-runs the existing ``_bring_up``, which the D7/D8
-idempotency fixes make safe). :class:`RecoveryLoop` is the periodic daemon that runs the pass
-(plus a one-shot startup kick wired in the app lifespan), mirroring the slice-007 watch
-watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
+env derives ``error`` and is retained for the operator to Retry — which re-runs the existing
+``_bring_up``, safe to repeat because of the D7/D8 idempotency fixes. :class:`RecoveryLoop` is the
+periodic daemon that runs the pass (plus a one-shot startup kick wired in the app lifespan),
+mirroring the slice-007 watch watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
 
 **It is also the backstop for an uncommanded departure the live detector could not see**
 (``departure.py``, D154) — and there are two such shapes, both structural rather than unlucky: a
@@ -23,12 +22,20 @@ it, so no ``DELETED`` is ever delivered), and a **port-less env** (no Service �
 here as *"no pod, past the grace window"* — the same shape as an interrupted bring-up.
 
 So the pass reads the **pod-alive marker** (``metadata.py``, ``recovery.md``) to know **which
-incident it is looking at**, and records the error that is true of it: marker **present** ⇒ the
-controller observed this env's pod alive under this very op and it is now gone ⇒ the **departure**
-error, from ``departure.departure_error`` — one definition, never forked. Marker **absent** ⇒
-nothing ever observed a pod under this op, and the pass **cannot tell** an interrupted bring-up from
-a pod that departed before this controller ever saw it — nor either of those from a bring-up that is
-merely still **queued** on the executor — so it asserts no cause at all (:func:`_no_pod_error`).
+incident it is looking at**, and does what is true of it.
+
+Marker **present** ⇒ the controller observed this env's pod alive under this very op and it is gone
+now, and the live detector never saw it go. A scheduled node drain is exactly that shape — it takes
+the controller down along with the env pods — so the pass **starts the environment again** instead
+of recording anything (slice 163, #633): those envs were running, and they come back with no
+operator action. **Exactly one attempt**, and nothing holds a count: ``start()`` records a new op
+and ``set_op`` is the marker's one clearer, so the attempt erases the evidence that selected the
+env, and a bring-up that then fails reaches the next pass marker-**absent**.
+
+Marker **absent** ⇒ nothing ever observed a pod under this op, and the pass **cannot tell** an
+interrupted bring-up from a pod that departed before this controller ever saw it — nor either of
+those from a bring-up that is merely still **queued** on the executor, nor from an attempt this pass
+issued and lost to another process death — so it asserts no cause at all (:func:`_no_pod_error`).
 """
 
 from __future__ import annotations
@@ -42,8 +49,8 @@ from typing import TYPE_CHECKING
 from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from . import layout
-from .departure import departure_error
 from .env_gate import JobKind
+from .errors import cause_text
 from .events import EventReconciler
 from .live import LiveCache
 from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
@@ -74,7 +81,7 @@ def _no_pod_error(time: datetime) -> EnvIssue:
     """The text for a pod-less env carrying **no** pod-alive marker — the branch that must be honest
     about what it cannot know (slice 082).
 
-    **Three** histories produce *"no pod, and no pod was ever observed alive under this op"*, and
+    **Four** histories produce *"no pod, and no pod was ever observed alive under this op"*, and
     **the pass cannot tell them apart**:
 
     1. the bring-up genuinely never got a pod — a process death between the object-apply and the
@@ -84,12 +91,21 @@ def _no_pod_error(time: datetime) -> EnvIssue:
        deliberately costs (``recovery.md``, "the one thing the invariant costs");
     3. the bring-up simply **has not run yet** — submitted, but still queued behind the four
        bring-up workers past the grace window (the third bullet below; CT-26b pins it). Nothing was
-       interrupted and no pod ever went away: there is not yet anything to see.
+       interrupted and no pod ever went away: there is not yet anything to see;
+    4. the pass itself **already started this env once** — the marker-present branch
+       (:meth:`RecoveryService._bring_back`) issued a start, whose ``set_op`` cleared the marker,
+       and that bring-up was then lost. Nothing records the attempt (slice 163 keeps no counter and
+       no attempted-at field), so from here it is indistinguishable from 1.
 
     So the text asserts **no cause as fact** — not *"the controller restarted"*, not *"the pod was
     never created"*: the old wording claimed both, and told an env that had been running for weeks
     before it was evicted that its pod had never existed. It names the histories it cannot rule out
     as *possibilities*, and does not claim they are exhaustive of anything.
+
+    Which is also why it is **not** weakened to mention an attempt now that history 4 exists: for
+    that env the pass genuinely cannot know one was made, and saying so would be the same kind of
+    unestablished claim. Only :func:`_bring_back_failed_error` — written on the one path that
+    issues the start and records the failure in the same call stack — may say KubeCoder tried.
 
     What it states instead is exactly what **this pass establishes**: the env has **no pod** (the
     live cache shows none) and the ``create``/``start`` it is under was set **more than the grace
@@ -126,8 +142,34 @@ def _no_pod_error(time: datetime) -> EnvIssue:
     )
 
 
+def _bring_back_failed_error(cause: str, time: datetime) -> EnvIssue:
+    """The text for an env whose automatic bring-back could not be **issued** (slice 163).
+
+    This is the one branch of the pass that may say *"KubeCoder tried"*, because it is the one that
+    knows: the start is issued and this error recorded in the same call stack, so no later reader
+    has to infer it. It claims nothing beyond that — the pod was observed alive under this op and is
+    gone, a start was issued for it, and the start was refused with ``cause`` (the admission gate's
+    own words for the refusal it is most likely to be, via ``errors.cause_text``).
+
+    It does **not** say Retry: a retry is precisely what just happened, and the operator's action is
+    to clear the cause and Start it. What the env is left in is the whole point — a pod-less env
+    under a bring-up op with no recorded error is one this pass would pick up again on the next
+    tick, and one the operator's card would say nothing about."""
+    return EnvIssue(
+        severity=IssueSeverity.error,
+        title="the environment could not be brought back up",
+        detail=(
+            "the environment's pod went away without KubeCoder stopping it, so KubeCoder started "
+            f"the environment again — and the start was refused: {cause}. KubeCoder does not try a "
+            "second time. Start the environment once the cause is cleared."
+        ),
+        time=time,
+    )
+
+
 class RecoveryService:
-    """The pure recovery pass: detect stuck-in-bring-up envs + record an error (D2/D3).
+    """The pure recovery pass: walk every env folder, start the envs whose pod went away while
+    nothing was watching, and record an error on the rest (D3).
 
     It is also the **pod-alive backfill** (slice 082): it already walks every env folder and reads
     the live cache, and its startup kick runs *after* the watch has warmed that cache — so every
@@ -197,28 +239,27 @@ class RecoveryService:
         # same shape — pod-less, error-free, past grace — and only the marker distinguishes them:
         #
         #   present → the controller observed this env's pod ALIVE under this very op, and it is
-        #     gone now. That is an uncommanded DEPARTURE, exactly the one ``departure.py`` records —
-        #     it only reaches the pass because the live detector could not see it: the pod vanished
-        #     while the controller was down (after a restart the relist never sees it, so no DELETED
-        #     is ever delivered), or the env is port-less (no Service ⇒ no resync replay for it).
-        #     Same incident ⇒ the SAME error, taken from ``departure.departure_error`` — the one
-        #     definition of that text. Do not fork it.
+        #     gone now, and the live detector could not see it go: the pod vanished while the
+        #     controller was down (after a restart the relist never sees it, so no DELETED is ever
+        #     delivered), or the env is port-less (no Service ⇒ no resync replay for it). A
+        #     scheduled node drain lands here — it evicts the controller too — so this branch does
+        #     not record anything: it STARTS THE ENV AGAIN (:meth:`_bring_back`).
         #   absent → nothing ever saw a pod for this op, and the pass cannot know why (see
-        #     :func:`_no_pod_error`), so it claims no cause.
+        #     :func:`_no_pod_error`), so it claims no cause and records that.
         #
         # The marker is read as it stood BEFORE this pass for any env with no live pod: the backfill
         # at the top of ``recover_stuck`` only ever stamps an env whose pod the warmed cache shows
         # alive — and such an env is not stuck (``_is_stuck`` requires no live pod), so it never
         # reaches here. No second observation point, and no reorder.
-        departed = meta.pod_alive_at is not None
+        if meta.pod_alive_at is not None:
+            self._bring_back(env_id, meta, now)
+            return
         logger.warning(
-            "env %s has no pod under op=%s (%.0fs past grace, pod observed alive at %s); "
-            "recording the %s error",
+            "env %s has no pod under op=%s (%.0fs past grace, and no pod was ever observed alive "
+            "under it); recording the no-pod error",
             env_id,
             meta.op,
             (now - meta.op_set_at).total_seconds() - GRACE,
-            meta.pod_alive_at,
-            "departure" if departed else "no-pod",
         )
         # THE ONE APPEND IN THE TREE THAT CAN LAND MID-EXECUTION. ``_is_stuck`` was evaluated above
         # — outside any lock, with no epoch re-check and no second in-flight read — so a bring-up
@@ -226,10 +267,61 @@ class RecoveryService:
         # covers the queued window) and then takes this entry anyway. What bounds it is the
         # SUCCESS-side clear: ``_clear_error_on_success`` drops the error entries when that
         # bring-up lands, and the env converges ``running`` rather than latching this verdict.
-        self._meta.append_issue(
-            env_id, departure_error(now) if departed else _no_pod_error(now)
-        )
+        self._meta.append_issue(env_id, _no_pod_error(now))
         self._events.reconcile(env_id)
+
+    def _bring_back(self, env_id: str, meta: EnvMetadata, now: datetime) -> None:
+        """Start an env whose pod went away while nothing was watching — the node-roll shape
+        (slice 163, #633). The marker is what selected it: this env WAS running under this very op.
+
+        **One attempt, and nothing remembers it.** ``start()`` records ``op=start``, and ``set_op``
+        is the pod-alive marker's one clearer (``metadata.py``), so issuing the start erases the
+        evidence that selected the env: a bring-up that then dies leaves it pod-less and
+        marker-absent, and the next pass records :func:`_no_pod_error` rather than starting it
+        again. The one-attempt rule therefore needs no counter, ledger or attempted-at field — it
+        falls out of the marker's existing semantics. A *later* incident re-stamps the marker when
+        the pod comes up, and is its own attempt.
+
+        **A pod that comes back and goes away again is not this branch's.** That is a departure the
+        live detector sees: ``departure.py`` errors it within seconds and re-drives nothing (D154),
+        and the env reads ``error`` on its card.
+
+        **A start that cannot be ISSUED is recorded, never left silent.** ``start()`` re-checks
+        admission before it touches the record and raises the refusal there
+        (``environment_service.py``); the store and the apiserver can fail too. An env left pod-less
+        under a bring-up op with **no** recorded error is one this same pass picks up again next
+        tick and one whose card says nothing, so the failure is written as the bring-up op and the
+        error **together**, under the store's per-env lock — the shape
+        ``upgrade_roll._record_failure`` settled (``docs/lifecycle/upgrade-roll-failures.md``):
+        status then derives ``error`` and the reconciler emits the existing loud
+        ``environment.error``. It does not reach back through ``start()`` to get there.
+
+        The start is **submitted, not awaited** (``EnvironmentService.start`` answers its
+        pre-bring-up snapshot), which is what keeps this as cheap as the walk: the pass runs inside
+        the lifespan, ahead of the socket bind (``docs/architecture/startup-and-daemons.md``)."""
+        logger.warning(
+            "env %s has no pod under op=%s (%.0fs past grace, pod observed alive at %s) and "
+            "nothing saw it go; starting it again",
+            env_id,
+            meta.op,
+            (now - meta.op_set_at).total_seconds() - GRACE,
+            meta.pod_alive_at,
+        )
+        try:
+            self._env_service.start(env_id)
+        except Exception as exc:  # noqa: BLE001 — a refused start is RECORDED, never swallowed
+            # ``exc_info``: this arm records and returns, so no other logger ever sees the
+            # exception; ``cause_text`` writes for the operator's card, not for here.
+            logger.warning(
+                "env %s: the automatic start was refused; recording the error — the env must read "
+                "`error`, never a pod-less `starting` this pass picks up again next tick",
+                env_id,
+                exc_info=exc,
+            )
+            with self._meta.locked(env_id):
+                self._meta.set_op(env_id, EnvOp.start)
+                self._meta.append_issue(env_id, _bring_back_failed_error(cause_text(exc), now))
+            self._events.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:
         """A bring-up is stuck iff op is a bring-up op (``BRINGUP_OPS`` — create/start, the same set

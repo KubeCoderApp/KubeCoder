@@ -1,7 +1,11 @@
 """Stuck-environment recovery pass + loop (slice 023, #60; CT-01/02/04/05/06) — and, since slice
-082, the pod-alive backfill (CT-08) plus the pass's marker-aware error split (CT-25/CT-26): the same
-"no pod, past grace" shape is a departure when the marker is present and an unknowable cause when it
-is absent.
+082, the pod-alive backfill (CT-08) plus the pass's marker-aware split (CT-25/CT-26) of the same
+"no pod, past grace" shape.
+
+Since slice 163 (#633) the marker-present half of that split **starts the environment again**
+instead of recording the departure: it is the node-roll shape (the drain takes the controller down
+with the env pods, so nothing is awake to see them go), and the environments come back with no
+operator action. The marker-absent half is unchanged, text and all.
 
 All fake-only: env folders seeded via ``write_env`` with a crafted ``op_set_at``, pod presence
 driven directly on the ``LiveCache``, and a DATETIME-returning fake clock for the grace seam.
@@ -67,13 +71,15 @@ class FakeClock:
 
 
 class _StubEnvService:
-    """A light stand-in for ``EnvironmentService`` exposing only the two surfaces recovery uses:
-    the read-only in-flight query and the delete-resume action. ``job_in_flight`` returns whatever
-    the test seeds in ``in_flight`` (default None → not in flight); ``resume_delete`` records the
-    dispatched env-ids so a unit test can assert delete-resume fired without a real teardown."""
+    """A light stand-in for ``EnvironmentService`` exposing only the three surfaces recovery uses:
+    the read-only in-flight query, the delete-resume action and the bring-back start.
+    ``job_in_flight`` returns whatever the test seeds in ``in_flight`` (default None → not in
+    flight); ``resume_delete`` and ``start`` record the dispatched env-ids so a unit test can assert
+    the pass dispatched without a real teardown or bring-up."""
 
     def __init__(self) -> None:
         self.resumed: list[str] = []
+        self.started: list[str] = []
         self.in_flight: dict[str, JobKind | None] = {}
 
     def job_in_flight(self, env_id: str) -> JobKind | None:
@@ -81,6 +87,12 @@ class _StubEnvService:
 
     def resume_delete(self, env_id: str) -> None:
         self.resumed.append(env_id)
+
+    def start(self, env_id: str) -> None:
+        """Records the bring-back dispatch. It deliberately does NOT clear the pod-alive marker the
+        real ``set_op`` clears — the tests that turn on that clear (the one-attempt rule) drive the
+        wired services instead, where it really happens."""
+        self.started.append(env_id)
 
 
 def _build(
@@ -117,6 +129,14 @@ def _build(
         clock=clock,
     )
     return recovery, cache, store, emitter, clock, env_service
+
+
+def _stamp_marker(store: MetadataStore, env_id: str, when: datetime) -> None:
+    """The pod-alive marker as a **previous controller process** left it on the share: *under this
+    very op, a pod was observed alive*. Nothing but ``set_op`` clears it, so a restart — or a node
+    reboot — reads the record back exactly like this, and that is the state the boot pass judges
+    from. Written directly because no process in the test ever observed that pod: it is gone."""
+    store.write(store.read(env_id).model_copy(update={"pod_alive_at": when}))
 
 
 def _ready_pod() -> LivePod:
@@ -296,20 +316,25 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
     assert metadata_store.read(env_id).issues == []  # …and clears the error: self-limiting
 
 
-def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
+def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-25 (slice 082): the post-restart departure — the shape the live detector CANNOT see (after
-    # a restart the relist never sees the departed pod, so no DELETED is ever delivered; a port-less
-    # env is never revisited by the resync replay either). The pass is the backstop, and the marker
-    # is what tells it WHICH incident it is looking at.
+    # CT-25 (slice 082), rewritten for slice 163: this is the same shape the departure-text
+    # assertion used to pin — the post-restart departure the live detector CANNOT see (after a
+    # restart the relist never sees the departed pod, so no DELETED is ever delivered) — and the
+    # marker is still what tells the pass which incident it is looking at. What changed is the
+    # verdict: the pass no longer records an error, it STARTS THE ENVIRONMENT AGAIN. A scheduled
+    # node drain is exactly this shape (it evicts the controller along with the env pods), and the
+    # operator's ask is that those environments come back on their own.
     #
     # The marker is set the real way — through the pass's own pod-alive observer, off a pod the fake
     # cluster really has (NOT by hand-writing metadata.json). Then the pod goes away unseen; the
     # backfill cannot clear or re-stamp it (there is no live pod in the cache for this env), so the
     # judgement branch reads the marker exactly as the restart left it on disk.
     core = FakeCoreV1()
-    recovery, cache, store, emitter, _clock, _env = _build(config, settings, metadata_store, core)
+    recovery, cache, store, emitter, _clock, env_service = _build(
+        config, settings, metadata_store, core
+    )
     write_env(metadata_store, "env-gone", REPO, op=EnvOp.start,
               op_set_at=BASE - timedelta(seconds=GRACE + 600))  # up for a while: past grace already
     seed_pod(core, "env-gone")  # the pod the controller saw alive under this very op
@@ -318,6 +343,7 @@ def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
     recovery.recover_stuck()  # observed alive → marker stamped; a running env is not stuck
     assert metadata_store.read("env-gone").pod_alive_at is not None
     assert metadata_store.read("env-gone").issues == []
+    assert env_service.started == []
 
     # …the pod is then evicted while the controller is down. It is simply not there any more: no
     # event was ever delivered for it, and the restarted controller's relist never sees it.
@@ -327,15 +353,136 @@ def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
 
     recovery.recover_stuck()
 
+    assert env_service.started == ["env-gone"]  # brought back, with no operator action
     meta = metadata_store.read("env-gone")
+    assert not meta.has_error  # and nothing is recorded on it: a re-drive is not a failure
+    assert meta.issues == []
+    assert store.get("env-gone").status != EnvStatus.error
+    assert EventType.error not in _error_types(emitter)
+
+
+def test_a_marked_env_the_pass_may_not_touch_is_not_started(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The stuck predicate's exclusions are untouched by the re-drive — they are what decides WHICH
+    # environments come back. Two markered envs the pass must leave alone: one that already carries
+    # a recorded error (the operator's judgement, not the pass's — and the shape that keeps the
+    # re-drive from thrashing), and one whose pod is alive right now (nothing departed).
+    recovery, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
+    for env_id in ("env-errored", "env-alive"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start,
+                  op_set_at=BASE - timedelta(seconds=GRACE + 600))
+        _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
+    metadata_store.append_issue(
+        "env-errored", EnvIssue(severity=IssueSeverity.error, title="the environment has no pod")
+    )
+    cache.set_pod("env-alive", _ready_pod())
+
+    recovery.recover_stuck()
+
+    assert env_service.started == []
+    assert store.get("env-alive").status != EnvStatus.error
+    assert EventType.error not in _error_types(emitter)
+
+
+def test_the_bring_back_is_one_attempt_and_the_next_pass_errors_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE ONE-ATTEMPT RULE, through the wired services — it rests entirely on the real ``set_op``,
+    # which is the pod-alive marker's one clearer. Issuing the start erases the very evidence that
+    # selected the env, so a bring-up that is then lost (another process death) reaches the next
+    # pass marker-ABSENT and gets today's no-cause error rather than a second start. No counter, no
+    # ledger, no attempted-at field holds this.
+    #
+    # DeferredExecutor is also what pins that the pass never WAITS for a pod: the start is
+    # submitted and the pass returns, which is what keeps the boot kick as cheap as the walk (it
+    # runs inside the lifespan, ahead of the socket bind).
+    env_id = "pvginkel-da-rolled"
+    executor = DeferredExecutor()
+    clock = FakeClock()
+    context = make_context(
+        config,
+        settings,
+        metadata_store,
+        core_v1=FakeCoreV1(),
+        executor=executor,
+        recovery_clock=clock,
+    )
+    write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
+
+    context.recovery.recover_stuck()
+
+    assert len(executor.pending) == 1  # submitted, NOT awaited — and no pod exists yet
+    assert context.cache.get_pod(env_id) is None
+    attempted = metadata_store.read(env_id)
+    assert attempted.op is EnvOp.start and attempted.issues == []
+    assert attempted.pod_alive_at is None  # set_op cleared it: nothing selects this env again
+
+    # …and that bring-up is lost the same way the first one was, so the env is still pod-less when
+    # the next pass runs, past a fresh grace window.
+    executor.pending.clear()
+    clock.now = attempted.op_set_at + timedelta(seconds=GRACE + 60)
+
+    context.recovery.recover_stuck()
+
+    assert executor.pending == []  # NOT started a second time
+    error = metadata_store.read(env_id).latest_error
+    assert error is not None
+    text = f"{error.title} {error.detail}".lower()
+    # The never-tried text, unchanged — Retry sentence and all. From here the pass genuinely cannot
+    # know a start was ever issued (nothing records it), so claiming one would be exactly the kind
+    # of unestablished assertion this text was written to avoid.
+    assert "retry" in text and "may have" in text
+    assert "brought back" not in text and "started the environment again" not in text
+    assert context.store.get(env_id).status == EnvStatus.error
+
+
+def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The admission gate is untouched and keeps its current behaviour when it refuses — but an env
+    # left pod-less under a bring-up op with NO recorded error is one this same pass picks up again
+    # every 60 s, and one whose card says nothing. So the refusal is written as the bring-up op and
+    # the error TOGETHER (the shape upgrade_roll._record_failure settled): the env derives `error`
+    # and the existing loud environment.error fires.
+    #
+    # And this is the ONE error text that may say KubeCoder tried, because this is the one path that
+    # knows it did: it names the attempt and the cause it was refused with, and never says Retry.
+    env_id = "pvginkel-da-capped"
+    emitter = CaptureEmitter()
+    context = make_context(
+        config,
+        settings,
+        metadata_store,
+        core_v1=FakeCoreV1(),
+        emitter=emitter,
+        recovery_clock=FakeClock(),
+    )
+    for i in range(2):  # SAMPLE_CONFIG caps srvk8s4 at 2 environments, and both are taken
+        other = f"pvginkel-other{i}-aaaaaa"
+        write_env(metadata_store, other, REPO, op=EnvOp.create)
+        context.cache.set_pod(other, _ready_pod())
+    write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
+    emitter.events.clear()
+
+    context.recovery.recover_stuck()
+
+    meta = metadata_store.read(env_id)
+    assert meta.op is EnvOp.start  # a bring-up op, or derive_status never reads the error at all
     assert meta.has_error
-    # THE departure error — the one definition (departure.py), not a second copy of the text.
-    assert meta.latest_error == departure_error(BASE)
-    assert "interrupted" not in meta.latest_error.title.lower()  # not the ambiguous bring-up text
-    env = store.get("env-gone")
+    assert meta.latest_error.severity is IssueSeverity.error
+    env = context.store.get(env_id)
     assert env.status == EnvStatus.error
     assert env.status_reason == meta.latest_error.detail
     assert EventType.error in _error_types(emitter)
+    text = f"{meta.latest_error.title} {meta.latest_error.detail}".lower()
+    assert "started the environment again" in text  # the attempt it KNOWS it made…
+    assert "environment limit" in text  # …and the refusal's own words, not an invented cause
+    assert "retry" not in text  # never Retry: a retry is precisely what was just tried
 
 
 def test_already_errored_env_is_skipped_no_thrash(
@@ -488,6 +635,43 @@ def test_lifespan_startup_kick_recovers_stuck_env(
         assert context.store.get("env-healthy").status != EnvStatus.error
     # the loop was stopped cleanly on lifespan exit
     assert context.recovery_loop._stop.is_set()
+
+
+def test_lifespan_startup_kick_brings_the_fleet_back_after_a_node_roll(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # #633, end to end through the WIRED lifespan: the operator's ask. srvk8s4 is drained for a
+    # scheduled OS update, so the env pods AND the controller go together — nothing is awake to see
+    # the pods leave, and the cluster is left with no pod of any phase for them. The replacement
+    # controller's boot kick is the first thing that looks, and what it finds is each record as its
+    # last op left it: a bring-up op, no error, and the pod-alive marker.
+    #
+    # A stopped env sits alongside and must STAY stopped. That needs no ledger of "who was really
+    # running": ``set_op`` clears the marker at the source, so a stopped env carries no evidence to
+    # select it with.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
+              manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
+    write_env(metadata_store, "env-stopped", REPO, op=EnvOp.stop,
+              manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    core = FakeCoreV1()  # the --force eviction left no pod object behind for either env
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+    )
+
+    with parked_watch(context.watch), TestClient(create_app(context)):  # warm + recovery kick
+        assert "env-rolled" in core.pods_named  # it is running again, with no operator action
+        assert metadata_store.read("env-rolled").issues == []  # and no error on its card
+        assert context.store.get("env-rolled").status != EnvStatus.error
+        assert "env-stopped" not in core.pods_named  # a stopped env stays stopped…
+        assert context.store.get("env-stopped").status == EnvStatus.stopped
+        assert metadata_store.read("env-stopped").issues == []  # …untouched, not errored
 
 
 def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
