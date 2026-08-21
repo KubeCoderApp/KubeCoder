@@ -72,6 +72,9 @@ Code and product conventions:
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
   (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, and the
   rule binding a user-visible change to its manual page.
+- [conventions/toolchain-scope.md](conventions/toolchain-scope.md) — what a toolchain image contains
+  and which caches it declares belong to DockerImages and HelmCharts (D217): the two surfaces the
+  rule binds, why a command example counts as an assertion, and where it stops.
 
 ## Platform & deployment (`platform/`)
 
