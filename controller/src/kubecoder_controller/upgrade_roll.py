@@ -275,10 +275,9 @@ class UpgradeRollService:
     Wired into the app lifespan **after the watch has warmed the cache** (mandatory — the pass reads
     pod state from the live cache, and an unwarmed cache shows every env pod-less, so the pass would
     silently roll **nothing**) and **after the one-shot recovery kick** (so recovery judges "stuck"
-    against the pre-roll world). It is the lifespan's one
-    **background** pass: O(fleet) work runs behind uvicorn's socket bind, so the controller answers
-    probes while it rolls, and the subscriber set converges through ``on_env_changed``. See
-    ``architecture/wiring.md``.
+    against the pre-roll world). It is the lifespan's one **background** pass: O(fleet) work runs
+    behind uvicorn's socket bind, so the controller answers probes while it rolls, and the
+    subscriber set converges through ``on_env_changed``. See ``architecture/wiring.md``.
 
     It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
     executor, and that bring-up rides the pod's termination grace exactly as ``/restart``
