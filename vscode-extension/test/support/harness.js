@@ -462,10 +462,11 @@ async function withHarness(options, body) {
 }
 
 // An Environment snapshot as the controller sends it — only the fields the extension
-// reads; the client returns the body verbatim. `mode` is required on the wire, and a
-// recovery env is this call with its second argument.
-function environmentBody(issues, mode = 'normal') {
-  return { envId: ENV_ID, name: 'Test Repo', status: 'running', mode, issues };
+// reads; the client returns the body verbatim. `mode` and `setupRunning` are both
+// required on the wire, so every fixture carries them: a recovery env is this call with
+// its second argument, an env mid-setup with its third.
+function environmentBody(issues, mode = 'normal', setupRunning = false) {
+  return { envId: ENV_ID, name: 'Test Repo', status: 'running', mode, setupRunning, issues };
 }
 
 module.exports = { withHarness, environmentBody, waitFor, sleep, TOKEN };

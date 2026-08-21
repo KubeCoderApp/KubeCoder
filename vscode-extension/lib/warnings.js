@@ -96,8 +96,7 @@ function severitySummary(issues) {
   return parts.join(' and ');
 }
 
-// The standing item's warning presentation, or null for an empty list — null is the
-// one decider for "no item": not built on a frame carrying none, and retired on one.
+// The standing item's warning presentation, or null for an empty list.
 // The same function on the same snapshot yields the same presentation, which is why an
 // item re-presented from an unchanged post-restart state keeps standing unchanged — an
 // issue a restart did not clear is still an issue (CT-18).
@@ -121,6 +120,36 @@ function warningPresentation(env) {
     backgroundColorId:
       errors > 0 ? 'statusBarItem.errorBackground' : 'statusBarItem.warningBackground',
   };
+}
+
+// The presentation for an environment whose advisory setup sequence is still running —
+// `Environment.setupRunning`, the controller's own answer, which is what lets a window
+// that attaches mid-setup show this without having seen it start (slice 164). The same
+// built-in sync codicon with its ~spin modifier the restarting state uses, and no
+// background: nothing is being reported, so no severity colour belongs on it.
+function setupRunningPresentation() {
+  return {
+    text: '$(sync~spin) KubeCoder: setup running',
+    tooltip: 'KubeCoder setup in progress',
+    backgroundColorId: null,
+  };
+}
+
+// What the one status-bar item shows for a pushed environment, or null for no item at
+// all — the one decider for "no item": not built on a frame that yields none, and
+// retired on one.
+//
+// Issues take precedence over a running setup. The issue list is the thing the operator
+// can act on and the item is the only live way into the restart flow, so a setup spinner
+// never stands in front of it; a setup that is still running while something is already
+// wrong is the less urgent half. That leaves the setup presentation exactly one state to
+// own: an environment reporting nothing at all, which built no item before this.
+function itemPresentation(env) {
+  const warning = warningPresentation(env);
+  if (warning) {
+    return warning;
+  }
+  return env.setupRunning ? setupRunningPresentation() : null;
 }
 
 // The in-flight presentation the standing item turns into, in place, for a restart this
@@ -217,7 +246,7 @@ function failureCause(outcome) {
 }
 
 module.exports = {
-  warningPresentation,
+  itemPresentation,
   restartingPresentation,
   buildNotification,
   followNotification,

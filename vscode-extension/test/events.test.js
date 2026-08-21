@@ -876,6 +876,7 @@ function environmentFrame(issues, extra) {
     name: 'Test Repo',
     status: 'running',
     mode: 'normal',
+    setupRunning: false,
     issues,
     ...extra,
   });

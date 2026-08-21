@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const {
-  warningPresentation,
+  itemPresentation,
   restartingPresentation,
   buildNotification,
   followNotification,
@@ -35,21 +35,27 @@ const WARNING_BARE = { severity: 'warning', title: 'Pod restarted' };
 
 const FOUR_ISSUES = [ERROR_FULL, WARNING_DETAIL_ONLY, WARNING_TIME_ONLY, WARNING_BARE];
 
-// The snapshot the presentation functions read: the issue list and the declared mode,
-// as the wire spells it. Every call site names its mode rather than leaning on a
-// default, because the mode is what the surface's own words come from.
+// The snapshot the presentation functions read: the issue list, the declared mode and
+// the declared setup-running flag, as the wire spells them. Every call site names its
+// mode rather than leaning on a default, because the mode is what the surface's own
+// words come from.
 function normalEnv(issues) {
   return {
     envId: 'kubecodertestrepo-a1b2c3',
     name: 'backend',
     statusReason: null,
     mode: 'normal',
+    setupRunning: false,
     issues,
   };
 }
 
 function recoveryEnv(issues) {
   return { ...normalEnv(issues), mode: 'recovery' };
+}
+
+function settingUpEnv(issues) {
+  return { ...normalEnv(issues), setupRunning: true };
 }
 
 const NORMAL_ENV = normalEnv(FOUR_ISSUES);
@@ -65,8 +71,8 @@ const WARNING_BARE_LINE = 'Warning: Pod restarted';
 // title casing above proves entries stay verbatim lines — never a spliced sentence.
 // ---------------------------------------------------------------------------
 
-test('warningPresentation renders every issue as its own verbatim line', () => {
-  assert.deepStrictEqual(warningPresentation(NORMAL_ENV), {
+test('itemPresentation renders every issue as its own verbatim line', () => {
+  assert.deepStrictEqual(itemPresentation(NORMAL_ENV), {
     text: '$(error) KubeCoder: 1 error and 3 warnings',
     tooltip: [
       ERROR_FULL_LINE,
@@ -79,7 +85,7 @@ test('warningPresentation renders every issue as its own verbatim line', () => {
 });
 
 test('a warnings-only list gets the warning codicon and background, singular count', () => {
-  assert.deepStrictEqual(warningPresentation(normalEnv([WARNING_DETAIL_ONLY])), {
+  assert.deepStrictEqual(itemPresentation(normalEnv([WARNING_DETAIL_ONLY])), {
     text: '$(warning) KubeCoder: 1 warning',
     tooltip: WARNING_DETAIL_ONLY_LINE,
     backgroundColorId: 'statusBarItem.warningBackground',
@@ -87,23 +93,47 @@ test('a warnings-only list gets the warning codicon and background, singular cou
 });
 
 test('an errors-only list gets the error codicon and background', () => {
-  assert.deepStrictEqual(warningPresentation(normalEnv([ERROR_FULL])), {
+  assert.deepStrictEqual(itemPresentation(normalEnv([ERROR_FULL])), {
     text: '$(error) KubeCoder: 1 error',
     tooltip: ERROR_FULL_LINE,
     backgroundColorId: 'statusBarItem.errorBackground',
   });
 });
 
-test('an empty list builds no item — at activation and as the post-re-read retire', () => {
-  assert.strictEqual(warningPresentation(normalEnv([])), null);
+test('an empty list builds no item — on the snapshot and as the retire', () => {
+  assert.strictEqual(itemPresentation(normalEnv([])), null);
+});
+
+// ---------------------------------------------------------------------------
+// The setup-running state (slice 164, R2). It is the one state that stands the item up
+// with nothing on the issue list, and the issue list is what outranks it.
+// ---------------------------------------------------------------------------
+
+test('a setup-running environment reporting nothing gets the spinner, no background', () => {
+  assert.deepStrictEqual(itemPresentation(settingUpEnv([])), {
+    text: '$(sync~spin) KubeCoder: setup running',
+    tooltip: 'KubeCoder setup in progress',
+    backgroundColorId: null,
+  });
+});
+
+test('setup stopping on an environment reporting nothing takes the item away again', () => {
+  assert.strictEqual(itemPresentation(normalEnv([])), null);
+});
+
+test('issues outrank a running setup — the spinner never stands in front of them', () => {
+  assert.deepStrictEqual(
+    itemPresentation(settingUpEnv([ERROR_FULL])),
+    itemPresentation(normalEnv([ERROR_FULL]))
+  );
 });
 
 // CT-18 — an issue a restart did not clear comes back on the post-restart re-read. The
 // rebuilt presentation is identical and non-null: the item KEEPS STANDING after an
 // accepted restart, and that is a correct state, not a failed one.
 test('a re-read returning the same issues after an accepted restart keeps the item standing', () => {
-  const before = warningPresentation(NORMAL_ENV);
-  const after = warningPresentation(
+  const before = itemPresentation(NORMAL_ENV);
+  const after = itemPresentation(
     normalEnv([
       { ...ERROR_FULL },
       { ...WARNING_DETAIL_ONLY },
@@ -393,7 +423,7 @@ const RECOVERY_ISSUE = {
 const RECOVERY_ISSUE_LINE = 'Error: ' + RECOVERY_ISSUE.title + ' — ' + RECOVERY_ISSUE.detail;
 
 test('a recovery env says recovery mode where a normal one counts its severities', () => {
-  assert.deepStrictEqual(warningPresentation(recoveryEnv([RECOVERY_ISSUE])), {
+  assert.deepStrictEqual(itemPresentation(recoveryEnv([RECOVERY_ISSUE])), {
     text: '$(error) KubeCoder: Recovery mode',
     // The whole refusal, verbatim — the fat warning the dev reads without leaving the IDE.
     tooltip: RECOVERY_ISSUE_LINE,
@@ -406,12 +436,21 @@ test('a recovery env says recovery mode where a normal one counts its severities
 // starts matching issue prose fails here rather than in front of an operator.
 test('the recovery word comes off the mode field, never off the issue text', () => {
   assert.strictEqual(
-    warningPresentation(recoveryEnv([ERROR_FULL])).text,
+    itemPresentation(recoveryEnv([ERROR_FULL])).text,
     '$(error) KubeCoder: Recovery mode'
   );
   assert.strictEqual(
-    warningPresentation(normalEnv([RECOVERY_ISSUE])).text,
+    itemPresentation(normalEnv([RECOVERY_ISSUE])).text,
     '$(error) KubeCoder: 1 error'
+  );
+});
+
+// A recovery env is always mid-something and can be mid-setup too; the mode is what the
+// dev needs standing in front of them either way.
+test('a recovery environment with setup running still says Recovery mode', () => {
+  assert.strictEqual(
+    itemPresentation({ ...recoveryEnv([RECOVERY_ISSUE]), setupRunning: true }).text,
+    '$(error) KubeCoder: Recovery mode'
   );
 });
 

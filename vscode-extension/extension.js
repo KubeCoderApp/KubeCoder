@@ -64,7 +64,7 @@ const {
   requestStop,
 } = require('./lib/controller');
 const {
-  warningPresentation,
+  itemPresentation,
   restartingPresentation,
   buildNotification,
   followNotification,
@@ -139,15 +139,22 @@ let viewerReporter = null;
 let inFlight = null;
 
 // The warning surface's state (slice 120, slice 164). Every pushed frame sets the
-// environment; the item is disposed and nulled again on a frame carrying no issues.
+// environment; the item is disposed and nulled again on a frame that yields no
+// presentation at all.
 let controllerConfig = null;
 let lastEnvironment = null;
 let warningItem = null;
 
+// True for exactly as long as the item stands on a non-empty issue list — which is what
+// has been announced to the operator, and the one state the restart flow may run in.
+// The item can also stand on a running setup with nothing wrong (slice 164), and that
+// carries neither: no notification fires for it, and it is not an entry into the flow.
+let issuesStanding = false;
+
 // The command behind the item and the notification's button, registered with the first
 // surface this activation stands up and kept for the life of the activation: a retired
 // item leaves it registered, because re-registering the same id throws and runWarningFlow
-// already refuses to run without an item.
+// already refuses to run with no issue surface standing.
 let warningCommand = null;
 
 // The pushed-state consumer (slice 164), held at module scope like the two loops above
@@ -505,11 +512,10 @@ function applyWarningPresentation(presentation) {
     : undefined;
 }
 
-// Stand the surface up: the command, the item, and the notification that tells the
-// operator rather than leaving them to notice a status-bar item appear. It runs once
-// per surface — a read that finds an item already standing rebuilds it instead, so a
-// second notification is never fired for issues already announced.
-function standUpWarningSurface(context, presentation) {
+// Build the item and, with it, the command behind its click. The registration is made
+// once per activation and kept: re-registering the same id throws, and a retired item
+// leaves it standing for the next one.
+function buildWarningItem(context, presentation) {
   if (!warningCommand) {
     warningCommand = vscode.commands.registerCommand(WARNINGS_COMMAND, () =>
       runWarningFlow(context)
@@ -523,17 +529,22 @@ function standUpWarningSurface(context, presentation) {
   applyWarningPresentation(presentation);
   warningItem.show();
   context.subscriptions.push(warningItem);
+}
 
-  // The notification fires with the surface it announces and nowhere else — never on a
-  // rebuild. Its thenable resolves once, to the pressed item, and carries no handle to
-  // the shown message — which is why the in-flight restart state lives on the
-  // status-bar item, a surface that outlives this notification's dismissal.
-  //
-  // The chain is not awaited, so it is detached from the wrapper around the read that
-  // got here: followNotification owns both of the thenable's arms, which is what keeps a
-  // rejecting host thenable off the unhandled-rejection path and puts the handler under
-  // `node --test`.
-  const notification = buildNotification(lastEnvironment.issues);
+// Tell the operator, rather than leaving them to notice a status-bar item appear. It
+// fires once per issue surface — the item standing on the same list, or on a longer one,
+// announces nothing further, so issues already announced are not announced twice.
+//
+// Its thenable resolves once, to the pressed item, and carries no handle to the shown
+// message — which is why the in-flight restart state lives on the status-bar item, a
+// surface that outlives this notification's dismissal.
+//
+// The chain is not awaited, so it is detached from the wrapper around the frame that got
+// here: followNotification owns both of the thenable's arms, which is what keeps a
+// rejecting host thenable off the unhandled-rejection path and puts the handler under
+// `node --test`.
+function announceIssues(context, issues) {
+  const notification = buildNotification(issues);
   followNotification(
     vscode.window.showWarningMessage(notification.message, notification.button),
     notification,
@@ -545,23 +556,38 @@ function standUpWarningSurface(context, presentation) {
 }
 
 // Apply the last pushed environment to the surface — the one place that decides what a
-// frame produces. An empty list is the single decider for "no surface": nothing is
-// built for it and a standing item is retired on it. Otherwise the surface is rebuilt in
-// place when one stands, and stood up from nothing when none does.
-function presentIssues(context) {
-  const presentation = warningPresentation(lastEnvironment);
+// frame produces. lib/warnings.js decides what the item shows and whether one stands at
+// all; a frame that yields nothing retires a standing item, and one that yields a
+// presentation rebuilds the item in place when it stands and builds it from nothing when
+// it does not.
+//
+// The issue list is tracked in its own right rather than read off the item, because the
+// item now also stands for a running setup: issues arriving under a setup spinner rebuild
+// the item without standing one up, and must still be announced.
+function presentSurface(context) {
+  const presentation = itemPresentation(lastEnvironment);
   if (!presentation) {
     if (warningItem) {
       warningItem.dispose();
       warningItem = null;
     }
+    issuesStanding = false;
     return;
   }
   if (warningItem) {
     applyWarningPresentation(presentation);
+  } else {
+    buildWarningItem(context, presentation);
+  }
+  const issues = lastEnvironment.issues;
+  if (issues.length === 0) {
+    issuesStanding = false;
     return;
   }
-  standUpWarningSurface(context, presentation);
+  if (!issuesStanding) {
+    issuesStanding = true;
+    announceIssues(context, issues);
+  }
 }
 
 // One pushed environment, applied. The frames are ordered on one connection, so the
@@ -573,7 +599,7 @@ function presentPushedEnvironment(context, env) {
   if (restartInFlight) {
     return;
   }
-  presentIssues(context);
+  presentSurface(context);
 }
 
 // One pass of the ruled one-dialog restart flow (slice 152, R7). Both entry points —
@@ -603,7 +629,7 @@ async function warningFlowOnce(context) {
   // item. An item still standing on the issues it started with is a correct outcome, not
   // a failed restart — an issue the restart did not clear is still an issue.
   restartInFlight = false;
-  presentIssues(context);
+  presentSurface(context);
 
   if (outcome.outcome !== 'ok') {
     // The refusal reaches the dev in full — title and detail — while the pod they are
@@ -615,11 +641,12 @@ async function warningFlowOnce(context) {
 }
 
 // The single entry point behind the item's command and the notification's button.
-// Once the item is retired the flow is over for good: the startup notification may
-// still be on screen, and its Restart press must not resurrect a surface the re-read
-// took down.
+// Once the issue surface is retired the flow is over for good: the startup notification
+// may still be on screen, and its Restart press must not resurrect a surface a later
+// frame took down. An item left standing on a running setup is not that surface — there
+// is no issue list to quote, so the dialog has nothing to say and nothing to act on.
 function runWarningFlow(context) {
-  if (!warningItem) {
+  if (!issuesStanding) {
     return Promise.resolve();
   }
   if (warningFlowInFlight) {

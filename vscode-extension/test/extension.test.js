@@ -1042,6 +1042,161 @@ test('teardown stops the pushed-state consumer', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// The status bar says setup is running (slice 164, R2)
+// ---------------------------------------------------------------------------
+
+const SETUP_TEXT = '$(sync~spin) KubeCoder: setup running';
+
+// A window is normally opened INTO a pod whose advisory setup is still running — the
+// tunnel is a gating step of seconds, an apt-get in the advisory sequence runs for
+// minutes — so this is the ordinary attach, not a rare one. It reads the flag off the
+// snapshot the stream opens with, which is why it needs no start signal to have seen.
+test('a window attaching mid-setup stands the spinner up off the snapshot alone', async () => {
+  await withHarness(
+    { environment: environmentBody([], 'normal', true) },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+
+      const item = harness.host.item;
+      assert.strictEqual(item.text, SETUP_TEXT);
+      assert.strictEqual(item.tooltip, 'KubeCoder setup in progress');
+      assert.strictEqual(item.backgroundColor, undefined);
+      assert.strictEqual(item.shown, 1);
+      // Setup running is not something the operator has to be told about.
+      assert.strictEqual(harness.host.notifications.length, 0);
+    }
+  );
+});
+
+// It goes away when setup stops, leaving the status bar saying whatever the issue list
+// says — here, nothing at all.
+test('setup finishing on an environment reporting nothing retires the item', async () => {
+  await withHarness(
+    { environment: environmentBody([], 'normal', true) },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      harness.pushEnvState(environmentBody([]));
+      await waitFor(() => item.disposed === true);
+
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 0);
+    }
+  );
+});
+
+// The spinner is not an entry into the restart flow: there is no issue list to quote, so
+// a press finds nothing to open a dialog on and nothing to send. The empty list retires
+// the way in even while the item itself stands.
+test('the setup spinner opens no dialog and sends no restart', async () => {
+  await withHarness(
+    { environment: environmentBody([], 'normal', true) },
+    async (harness) => {
+      harness.host.modalResponses = ['Restart'];
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+
+      await harness.host.runCommand(WARNINGS_COMMAND);
+
+      assert.strictEqual(harness.host.modals.length, 0);
+      assert.deepStrictEqual(harness.controller.restartRequests, []);
+      assert.strictEqual(harness.host.item.text, SETUP_TEXT);
+    }
+  );
+});
+
+// The issue list outranks the spinner, and it is what the operator can act on: the item
+// the setup state stood up carries the issues, and the notification fires — a surface
+// already standing for setup must not swallow the one thing the dev has to be told.
+test('an entry landing under the spinner takes the item over and announces itself', async () => {
+  await withHarness(
+    { environment: environmentBody([], 'normal', true) },
+    async (harness) => {
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+      assert.strictEqual(item.text, SETUP_TEXT);
+
+      harness.pushEnvState(environmentBody(SETUP_ISSUES, 'normal', true));
+      await waitFor(() => item.text === WARNING_TEXT);
+
+      assert.strictEqual(item.disposed, false);
+      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+      assert.strictEqual(harness.host.statusBarItems.length, 1);
+      assert.strictEqual(harness.host.notifications.length, 1);
+      assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Restart']);
+
+      // And the way in came with them: the same item, the same registration.
+      harness.host.modalResponses = [undefined];
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.host.modals.length, 1);
+    }
+  );
+});
+
+// The other way round: the list empties while setup is still running. The item falls
+// back to the spinner rather than being retired, and the way into the flow goes with the
+// list — a Restart press on a notification still on screen resurrects nothing.
+test('a list emptying under a running setup falls back to the spinner, flow retired', async () => {
+  await withHarness(
+    { environment: environmentBody(ISSUES, 'normal', true) },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Restart'];
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+      assert.strictEqual(item.text, WARNING_TEXT);
+
+      harness.pushEnvState(environmentBody([], 'normal', true));
+      await waitFor(() => item.text === SETUP_TEXT);
+
+      assert.strictEqual(item.disposed, false);
+      assert.strictEqual(item.backgroundColor, undefined);
+      await harness.host.runCommand(WARNINGS_COMMAND);
+      assert.strictEqual(harness.host.modals.length, 0);
+      assert.deepStrictEqual(harness.controller.restartRequests, []);
+    }
+  );
+});
+
+// The restarting state is THIS window's own act and outranks both: a setup-running frame
+// arriving inside the flow does not stamp over the spinner it is showing, and the branch
+// that ends the flow presents that frame.
+test('a setup-running frame inside the restart flow lands only when the flow ends', async () => {
+  await withHarness(
+    {
+      environment: environmentBody(ISSUES),
+      restartResponses: [ACCEPTED],
+      restartDelayMs: 200,
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      const flow = harness.host.runCommand(WARNINGS_COMMAND);
+      await waitFor(() => harness.controller.restartRequests.length === 1);
+      assert.strictEqual(item.text, SPINNER_TEXT);
+
+      harness.pushEnvState(environmentBody([], 'normal', true));
+      await sleep(50);
+      assert.strictEqual(item.text, SPINNER_TEXT, 'restarting outranks setup running');
+
+      await flow;
+      assert.strictEqual(item.text, SETUP_TEXT);
+      assert.strictEqual(item.disposed, false);
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
 // The palette commands' host halves
 // ---------------------------------------------------------------------------
 
