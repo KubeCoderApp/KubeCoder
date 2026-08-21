@@ -200,7 +200,7 @@ AUDIT_ID = "1f0c9d24-an-audit-id-the-operator-must-never-be-shown"
 def _dumping_api_exception() -> Exception:
     """A **real**, fully populated ``ApiException`` — status, reason, HTTP headers and a response
     body, the shape the k8s client raises off a live 500 and the one whose ``__str__`` is a
-    transport dump. The fakes' bare ``_api_exception`` carries none of that, which is exactly why
+    transport dump. The shipped ``_api_exception`` sets no ``headers``, which is exactly why
     nothing caught the dump landing in the operator's error card (CT-24)."""
     from kubernetes.client.rest import ApiException
 
