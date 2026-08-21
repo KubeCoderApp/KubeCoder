@@ -33,7 +33,9 @@ of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, n
 `/tmp` or `/run/user`, no `.local`, no `/dev/shm`, and no exec daemon, so it keeps its own image's
 command and is **not** a `cexec` target. It runs a real workload rather than idling, so hosting the
 daemon would mean supervising that workload rather than being it; `kubectl exec` from outside is how
-one is debugged. The only pod-wide property it shares is `shareProcessNamespace`.
+one is debugged. What still reaches it is what the pod spec sets pod-wide — `shareProcessNamespace`,
+and the env uid unless the entry's own `securityContext` overrides it
+([pod-composition.md](pod-composition.md)).
 
 ## Tool sidecars come from two authoring forms (D078/D115)
 

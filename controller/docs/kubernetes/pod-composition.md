@@ -56,13 +56,21 @@ container reads and writes mounts nothing chowned for it. The projected service-
 ([home-and-overlays.md](home-and-overlays.md)) both rely on that rather than on an image change or a
 startup `chmod`.
 
-Exactly three composed containers override the uid to root, each because it does something the env
-uid cannot: the **home-seed init**, so `cp -a` preserves times and ownership onto the shared-home
-mountpoint ([home-and-overlays.md](home-and-overlays.md)); the **samba sidecar**, because `smbd`
-binds the privileged port 445 and its init script runs `useradd`/`smbpasswd`
+Exactly three containers the composer builds itself override the uid to root, each because it does
+something the env uid cannot: the **home-seed init**, so `cp -a` preserves times and ownership onto
+the shared-home mountpoint ([home-and-overlays.md](home-and-overlays.md)); the **samba sidecar**,
+because `smbd` binds the privileged port 445 and its init script runs `useradd`/`smbpasswd`
 ([samba-work-share.md](../../../docs/platform/samba-work-share.md)); and the **image-builder
 sidecar**, because kaniko's executor unpacks image layers into its own root filesystem
 ([sidecars.md](sidecars.md)).
+
+A **catalog** entry can override it too, and the composer neither adds that nor questions it: a
+service's or toolchain's `container` is copied verbatim, so a `securityContext` authored there wins
+over the pod-level one ([catalogs.md](../config/catalogs.md)). The recurring reason is the uid
+itself — a third-party image usually carries no `/etc/passwd` entry for it, so anything that resolves
+the calling user (a database entrypoint, an Erlang runtime, a git library committing as *somebody*)
+fails on a name lookup rather than on a permission. `runAsUser: 0` on the entry is what the operator
+writes for that, and several shipped service entries carry it.
 
 ## Placement is stamped, because nothing pins the pod implicitly
 

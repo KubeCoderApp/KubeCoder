@@ -80,6 +80,14 @@ toolchain entry. Two exceptions, neither of which is a container spec you write:
 [`images`](#images) references are image volumes, not containers, and the [`samba`](#samba) and
 [`kaniko`](#kaniko) blocks carry no container spec at all.
 
+**Every container in an environment pod runs as [`storage.homeUid`](#storage) — 1000 by default —
+unless its own spec says otherwise.** Third-party images rarely have a user with that id, and one
+that looks the running user up by id fails at the lookup: a database entrypoint that cannot prepare
+its data directory, a git library that cannot record who made a commit. The error usually names
+neither the uid nor the passwd file, so it reads as anything but a uid problem. Writing
+`securityContext: { runAsUser: 0, runAsGroup: 0 }` on that entry's `container` is the fix. Several
+of the catalog's service entries already carry it.
+
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
 start — logging the problem and exiting — when:
 

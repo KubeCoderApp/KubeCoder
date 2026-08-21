@@ -29,9 +29,13 @@ Two shapes of entry:
   key-set the controller admits and projects into env pods.
 - **The control plane's own secrets** — one leaf, one named property, one Secret each:
   `bot-token`, `api-token`, `mcp-auth-token`, `callback-secret`, `github-token` (the controller's
-  clone token, projected onto the controller Deployment as `KUBECODER_GITHUB_TOKEN`), and
-  `samba-users`. That last one is deliberately **not** stage-pathed: it reads the shared
-  `shared/samba/users#pvginkel` credential, which has no dev twin.
+  clone token, projected onto the controller Deployment as `KUBECODER_GITHUB_TOKEN`),
+  `step-ca-provisioner-password` (the password of `kubecoder-jwk`, KubeCoder's own provisioner on
+  the homelab step-ca, projected onto the same Deployment as
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users`. That last one is deliberately
+  **not** stage-pathed: it reads the shared `shared/samba/users#pvginkel` credential, which has no
+  dev twin. The step-ca one is stage-pathed but not stage-*split* — one provisioner serves both
+  stages, so the two leaves carry a single value ([stages.md](../operations/stages.md)).
 
 Because the catalog is extracted wholesale, **an OpenBao property name becomes the Secret key
 verbatim**. It must therefore be a valid Secret key — `[-._a-zA-Z0-9]+`, per the Kubernetes API. A

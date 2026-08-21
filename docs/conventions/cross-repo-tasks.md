@@ -1,10 +1,10 @@
-# Cross-repo phases — HelmCharts, DockerImages, Ansible
+# Cross-repo phases — HelmCharts, DockerImages, Ansible, AnsibleSpecs
 
 The chart (`/work/HelmCharts`), the images (`/work/DockerImages`) and the node's provisioning
-(`/work/Ansible`) are separate repos with their own deploy triggers. A slice that needs them plans
-them as ordinary phases whose `Target:` names the sibling repo (`../HelmCharts`); the run loop
-roots its branch, merge and dirty-checks there (the dev plugin's `run-loop.md`). What a chart or
-image change costs once it *is* deployed is
+(`/work/Ansible`, with its spec repo `/work/AnsibleSpecs`) are separate repos with their own deploy
+triggers. A slice that needs them plans them as ordinary phases whose `Target:` names the sibling
+repo (`../HelmCharts`); the run loop roots its branch, merge and dirty-checks there (the dev
+plugin's `run-loop.md`). What a chart or image change costs once it *is* deployed is
 [deploy-operations.md](../operations/deploy-operations.md).
 
 ## What the loop does, and does not, do there
@@ -13,15 +13,20 @@ image change costs once it *is* deployed is
   repo, ff-merges it into that repo's base branch, and bails on an uncommitted sibling tree at an
   agent boundary — the sibling is a first-class target.
 - **The gate follows the sibling's own conventions.** A sibling with a `.kubecoder/project.yaml`
-  gates through `kc project test` from its own root. **HelmCharts carries one**: a `root` project
-  whose `test` is `cexec iac poetry run pytest` — hermetic unit tests over `tools/`, no cluster and
-  no `helm` subprocess — so the driver runs a real gate on a chart phase and the reviewer is told a
-  real test state. That suite's dependency group is optional, so a rebuilt environment needs the
-  manifest's own `setup:` (`cexec iac poetry install --with test --no-interaction`) run by hand once
-  before it is green; without it the phase reports red for a reason unrelated to its diff.
-  **DockerImages and Ansible carry no manifest**, so there is no deterministic gate for them: the
-  reviewer is told the test state is unverified, and the *phase's verification recipe below is the
-  gate* — the executor runs it, the reviewer re-runs it.
+  gates through `kc project test` from its own root, and the driver sweeps that repo at loop tail
+  the same way. **HelmCharts and Ansible carry one.** HelmCharts' is a single `root` project whose
+  `test` is `cexec iac poetry run pytest` — hermetic unit tests over `tools/`, no cluster and no
+  `helm` subprocess. Ansible's names four components: `root`, `ansible` (yamllint + ansible-lint),
+  `terraform` (`terraform fmt -check`) and `architecture` (its published architecture artifact). So
+  the driver runs a real gate on a chart or Ansible phase and the reviewer is told a real test state.
+  Both gates run their tools out of a per-repo poetry environment in the `iac` sidecar that only
+  that repo's own `setup:` creates, so a rebuilt environment needs `kc project setup` from that
+  repo's root once before its gate is green. Without it the phase reports red — a missing `pytest`
+  or `yamllint` — for a reason unrelated to its diff, and nothing in a sibling repo is ever edited
+  to make that go away.
+  **DockerImages and AnsibleSpecs carry no manifest**, so there is no deterministic gate for them:
+  the reviewer is told the test state is unverified, and the *phase's verification recipe below is
+  the gate* — the executor runs it, the reviewer re-runs it.
 - **The session still spawns in KubeCoder.** Agent definitions resolve from the invoking repo, so
   the executor's session cwd is the KubeCoder root and the dispatch names the sibling path. The
   sibling's `CLAUDE.md` is not auto-loaded — the phase's plan section points at it when its rules
@@ -40,6 +45,12 @@ image change costs once it *is* deployed is
   encoding it in phase order.
 - Commits in a sibling repo go **straight to its `main`** on merge, **staged by name** — the
   sibling repos are working trees shared with parallel sessions.
+- **A plaintext credential never enters a sibling repo.** What a phase may commit there is material
+  already protected in the shape that repo uses — a password-encrypted key, a sealed blob. The
+  plaintext half goes to the slice's `close-out.md` in the private spec repo, as an outstanding
+  action for the operator; when the sibling cannot deploy until that action is done, `plan.md`'s
+  `## Push holds` is what stops the repo being pushed ahead of it. `pvginkel/Ansible` and
+  `pvginkel/AnsibleSpecs` are **public** on GitHub, so there the rule is not merely convention.
 
 ## HelmCharts: render → extract → load
 
@@ -115,4 +126,8 @@ confirmation lands in the test phase's live checks.
 Record which checks ran, and say plainly when a build was genuinely infeasible — never skip it
 silently.
 
-`/work/Ansible` carries no verification recipe of its own; everything above applies unchanged.
+`/work/Ansible` and `/work/AnsibleSpecs` carry no verification recipe of their own; everything above
+applies unchanged. Where a phase's change is prose only, there is nothing runnable to offer and
+saying so **is** the recipe: name the reads that stand in for a command — the claims checked against
+the file they are about, and the sibling pages they have to agree with — rather than inventing a
+command to look gated.

@@ -63,6 +63,13 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the seven
   images `KubeCoder/Build-Main` produces.
 - **The samba credential**, `shared/samba/users#pvginkel` — stage-independent, with no dev twin.
+- **The step-ca provisioner.** One JWK provisioner, `kubecoder-jwk`, serves both stages, so its
+  password is one secret behind two stage-pathed leaves
+  (`eso/prd/kubecoder/<stage>/step-ca-provisioner-password`) rather than two credentials. The value
+  reaches the controller container as an environment variable, so it is read at pod start and a
+  rotation lands only once both stages' controllers have rolled. The provisioner itself lives in the
+  `ca.json` of the separate step-ca release, which KubeCoder's chart does not deploy
+  ([secrets.md](../conventions/secrets.md)).
 
 ## Adding a leaf to a stage
 

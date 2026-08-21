@@ -43,8 +43,9 @@ The rebuild that produced the current plugin was carried out in this repo and is
 KubeCoder-specific:
 
 - [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — phases whose `Target:` is
-  HelmCharts, DockerImages or Ansible: what the loop's rooting covers there, and the per-repo
-  verification recipes that stand in for a manifest gate.
+  HelmCharts, DockerImages, Ansible or AnsibleSpecs: what the loop's rooting and gating cover there,
+  the per-repo verification recipes that stand in for a manifest gate, and what may not be committed
+  to a sibling.
 - [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card exceeds
   its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
   frontmatter format and the card pointer.
