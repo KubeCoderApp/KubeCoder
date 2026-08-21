@@ -2586,6 +2586,22 @@ def test_rename_capture_then_set(controller) -> None:  # TS-05-01
     drive(controller, body)
 
 
+def test_rename_keeps_the_env_status_the_card_already_showed(controller) -> None:
+    # The real rename re-projects the env through `derive_status` and never moves the status, so a
+    # provisioning env's card still heads Provisioning once the new name lands.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.provisioning)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("My Env")
+        text = d.rec.of("sendMessage")[-1]["text"]
+        assert "<b>My Env</b>" in text
+        assert "Provisioning" in text
+        assert "Running" not in text
+
+    drive(controller, body)
+
+
 def test_rename_clear_resets_to_env_id(controller) -> None:  # TS-05-02
     # Tap Rename on a named env → tap the Clear control → rename with an empty name → the detail
     # shows the env_id as the title (no secondary line).

@@ -51,9 +51,9 @@ The controller is exercised three different ways on purpose, and none of them su
   out of the bot's handler tests. Most of what it answers is the value the test itself set; what it
   *invents* is the outcome of a lifecycle mutation — `provisioning` for create, `starting` for start
   and reset, `stopping` for stop and kill, the echoed name for rename — and each of those is pinned
-  against the real handler by the cross-app suite below. Its rename answer carries a canned status
-  too, and that one is not pinned: the real rename re-projects the env, so the status it returns
-  follows the env's own state rather than the fake's `running`.
+  against the real handler by the cross-app suite below. Rename invents no status: the real rename
+  re-projects the env without moving it, so the fake echoes the new name onto the snapshot the test
+  put in `by_id`.
 - **`test_controller_client.py`** pins request/response *shaping* against `httpx.MockTransport`:
   method, URL, bearer header, request body, `problem+json` → `ControllerError`, the synthesised
   problem for a non-problem body, transport failures → `controller-unreachable`, and the

@@ -729,8 +729,10 @@ class FakeController:
         if self.rename_returns is not None:
             return self.rename_returns
         # Echo the requested name (empty string → cleared → name=None, so the title falls back to
-        # env_id, mirroring the controller's trim/clear).
-        return make_env(env_id, name=name or None, status=EnvStatus.running)
+        # env_id, mirroring the controller's trim/clear) onto the env's own snapshot. The real
+        # rename re-projects through `derive_status` and never moves the status, so the answer
+        # carries the env's status rather than one the fake invents.
+        return self.by_id[env_id].model_copy(update={"name": name or None})
 
     async def delete_environment(self, env_id: str) -> Environment | None:
         self._record(("delete_environment", env_id))
