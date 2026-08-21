@@ -15,11 +15,12 @@ periodic daemon that runs the pass (plus a one-shot startup kick wired in the ap
 mirroring the slice-007 watch watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
 
 **It is also the backstop for an uncommanded departure the live detector could not see**
-(``departure.py``, D154) — and there are two such shapes, both structural rather than unlucky: a
-pod that vanished **while the controller was down** (after a restart the relist simply never sees
-it, so no ``DELETED`` is ever delivered), and a **port-less env** (no Service ⇒ it drops out of
-``LiveCache.env_ids()`` once its pod is gone, so the resync replay never revisits it). Both land
-here as *"no pod, past the grace window"* — the same shape as an interrupted bring-up.
+(``departure.py``, D154) — one shape, structural rather than unlucky: a pod that vanished **while
+the controller was down** (after a restart the relist simply never sees it, so no ``DELETED`` is
+ever delivered). It lands here as *"no pod, past the grace window"* — the same shape as an
+interrupted bring-up. A **port-less env** (no Service) is *not* a second such shape: the reconnect
+replay drives the caches **∪** the durably-known records (``watch.py:_replay_env_ids``, slice 063),
+so an env absent from ``LiveCache.env_ids()`` once its pod is gone is revisited there too.
 
 So the pass reads the **pod-alive marker** (``metadata.py``, ``stuck-env.md``) to know **which
 incident it is looking at**, and does what is true of it.
@@ -240,10 +241,9 @@ class StuckEnvService:
         #
         #   present → the controller observed this env's pod ALIVE under this very op, and it is
         #     gone now, and the live detector could not see it go: the pod vanished while the
-        #     controller was down (after a restart the relist never sees it, so no DELETED is ever
-        #     delivered), or the env is port-less (no Service ⇒ no resync replay for it). A
-        #     scheduled node drain lands here — it evicts the controller too — so this branch does
-        #     not record anything: it STARTS THE ENV AGAIN (:meth:`_bring_back`).
+        #     controller was down, so after a restart the relist never sees it and no DELETED is
+        #     ever delivered. A scheduled node drain lands here — it evicts the controller too — so
+        #     this branch does not record anything: it STARTS THE ENV AGAIN (:meth:`_bring_back`).
         #   absent → nothing ever saw a pod for this op, and the pass cannot know why (see
         #     :func:`_no_pod_error`), so it claims no cause and records that.
         #

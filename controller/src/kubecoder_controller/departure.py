@@ -129,18 +129,19 @@ finds the pod gone necessarily ran *after* the op write that must veto it. (The 
 for the same reason, as ``PodAliveObserver._stamp``.)
 
 **The cost, stated.** The read runs on the watch thread, bounded by
-``IMPERATIVE_REQUEST_TIMEOUT_SECONDS`` (k8s.py). Worst case — a resync-replay walking every cached
-env-id — it is one read per env that has genuinely just lost its pod (marker present, error-free,
-cache showing no alive pod), plus the rare lossy-cache blip; the error latch then stops any repeat.
-At homelab scale that is a handful of reads, and an apiserver slow enough to matter has already
-broken the watch itself, which the crash-only watchdog polices.
+``IMPERATIVE_REQUEST_TIMEOUT_SECONDS`` (k8s.py). Worst case — a resync-replay walking every env-id
+the reconnect drives — it is one read per env that has genuinely just lost its pod (marker present,
+error-free, cache showing no alive pod), plus the rare lossy-cache blip; the error latch then stops
+any repeat. At homelab scale that is a handful of reads, and an apiserver slow enough to matter has
+already broken the watch itself, which the crash-only watchdog polices.
 
 **Blast radius.** The composed hook is not a pod-delete hook: it fires for every pod **and service**
-event, and from the resync-replay for every cached env-id on each stream reconnect (the routine
-300 s server timeout of *both* streams). So the detector runs at moments when no pod event happened
-at all — which is exactly what gives a departure lost in a stream gap a second chance. **Port-less
-envs** (no Service) are the exception: they drop out of ``LiveCache.env_ids()`` once their pod is
-gone, so the replay never revisits them, and for them the stuck-env pass is the only backstop.
+event, and from the resync-replay for every env-id the reconnect drives — the caches **∪** the
+durably-known records (``watch.py:_replay_env_ids``) — on each stream reconnect (the routine 300 s
+server timeout of *both* streams). So the detector runs at moments when no pod event happened at
+all, which is exactly what gives a departure lost in a stream gap a second chance. A **port-less
+env** (no Service) is inside that reach too, through the durably-known half: it drops out of
+``LiveCache.env_ids()`` once its pod is gone, but not out of the replay set.
 """
 
 from __future__ import annotations

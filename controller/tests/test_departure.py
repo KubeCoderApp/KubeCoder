@@ -1257,14 +1257,13 @@ def test_a_departure_is_detected_from_a_service_event(
 def test_a_departure_is_detected_from_a_resync_replay(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-24: and from the resync replay, which walks EVERY cached env-id on each stream reconnect —
-    # the routine 300 s server timeout of both streams. This is the backstop for a departure whose
-    # events were lost in the stream gap (for an env with a Service; a port-less env drops out of
-    # the cache and is caught only by the stuck-env pass).
+    # CT-24: and from the resync replay, which walks EVERY env-id the reconnect drives — the caches
+    # ∪ the durably-known records — on each stream reconnect, the routine 300 s server timeout of
+    # both streams. This is the backstop for a departure whose events were lost in the stream gap.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
-    core.services = [_service_obj()]  # the env keeps its Service, so the replay still visits it
+    core.services = [_service_obj()]
 
     core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
     context.watch._resync_and_replay("pods")  # relist (the pod is gone) + replay every env-id
