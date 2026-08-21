@@ -1327,27 +1327,27 @@ def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -
     assert "/var/lib" not in internal and len(internal) <= CAUSE_CAP
 
 
-def _api_exception_with_body(body: Any) -> Exception:
-    from kubernetes.client.rest import ApiException
-
-    exc = ApiException(status=500, reason="Internal Server Error")
-    exc.body = body
-    return exc
-
-
 def test_a_k8s_status_message_rides_the_cause_and_a_bodyless_failure_still_words_one() -> None:
     # Card #480. Status and reason are identical for every 500; the `Status` body's `message` is
     # usually the only text telling one apart, and the cap has room for it behind that prefix.
     prefix = "the Kubernetes API answered 500 Internal Server Error"
 
-    stated = _api_exception_with_body(
-        json.dumps({"kind": "Status", "message": "etcd is unavailable: context deadline exceeded"})
+    stated = _api_exception(
+        500,
+        reason="Internal Server Error",
+        body=json.dumps(
+            {"kind": "Status", "message": "etcd is unavailable: context deadline exceeded"}
+        ),
     )
     assert cause_text(stated) == f"{prefix}: etcd is unavailable: context deadline exceeded"
 
     # Past the cap: the prefix survives whole, the message is what gets cut, and a message spread
     # over several lines still lands as one.
-    wordy = _api_exception_with_body(json.dumps({"message": "etcd is unavailable.\n" * 40}))
+    wordy = _api_exception(
+        500,
+        reason="Internal Server Error",
+        body=json.dumps({"message": "etcd is unavailable.\n" * 40}),
+    )
     capped = cause_text(wordy)
     assert capped.startswith(f"{prefix}: etcd is unavailable. etcd")
     assert len(capped) <= CAUSE_CAP + 1 and capped.endswith("…")
@@ -1356,7 +1356,7 @@ def test_a_k8s_status_message_rides_the_cause_and_a_bodyless_failure_still_words
     # A body that is not a `Status` contributes nothing and breaks nothing: a proxy's HTML page, a
     # failure raised with no body at all, a `Status` carrying no message.
     for body in (b"<html><body>502 Bad Gateway</body></html>", None, json.dumps({"code": 500})):
-        assert cause_text(_api_exception_with_body(body)) == prefix
+        assert cause_text(_api_exception(500, reason="Internal Server Error", body=body)) == prefix
 
 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------

@@ -304,10 +304,12 @@ def seed_worker_status(
     return status
 
 
-def _api_exception(status: int, *, body: str | None = None) -> Exception:
+def _api_exception(
+    status: int, *, reason: str = "fake", body: str | bytes | None = None
+) -> Exception:
     from kubernetes.client.rest import ApiException
 
-    exc = ApiException(status=status, reason="fake")
+    exc = ApiException(status=status, reason=reason)
     if body is not None:
         exc.body = body
     return exc
