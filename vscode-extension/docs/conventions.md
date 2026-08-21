@@ -48,12 +48,11 @@ it by narrowing the remit above.
   nothing more — the `window.title` template stays the operator's:
   [window-title.md](window-title.md).
 - **Environment warnings.** The controller records an environment's issues on the environment
-  itself, and a window attached to an unhappy pod showed none of them. The extension reads the
-  environment at activation and again once the pod's setup commands finish — the moment a window that
-  came up first would otherwise miss — and stands up a status-bar item and a notification; both
-  carry the **Restart** button that applies this environment's on-disk configuration by recreating
-  its pod — the extension acting back, on the operator's press:
-  [environment-warnings.md](environment-warnings.md).
+  itself, and a window attached to an unhappy pod showed none of them. The extension holds one
+  stream carrying the environment's whole state — on connect and again on every change — and stands
+  up a status-bar item and a notification off it; both carry the **Restart** button that applies this
+  environment's on-disk configuration by recreating its pod — the extension acting back, on the
+  operator's press: [environment-warnings.md](environment-warnings.md).
 - **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to
   the pod could only reach by opening a terminal and typing them. The extension puts them on F1
   instead: starting a Claude session, and each `kc project` verb in the env's primary repo. Every one
@@ -63,9 +62,10 @@ it by narrowing the remit above.
   [palette-commands.md](palette-commands.md).
 
 The sources feeding those features: the worker's unauthenticated localhost surface
-(`GET http://127.0.0.1:44556/local/sessions` and its two SSE channels, `…/sessions/events` and
-`…/setup/events`, D071), the per-pod env-name file `/run/kubecoder/env-name`, and the controller's
-REST surface ① for this environment alone, called as an in-pod principal (D101).
+(`GET http://127.0.0.1:44556/local/sessions` and its `…/sessions/events` SSE channel, D071), the
+per-pod env-name file `/run/kubecoder/env-name`, and the controller's REST surface ① for this
+environment alone, called as an in-pod principal (D101) — two request-less POSTs and the
+pushed-state stream.
 
 ## Why this is not a D073 violation
 

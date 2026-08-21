@@ -53,7 +53,7 @@ the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivati
 `Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`; and the outbound
 `events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
-(`notifications.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
+(`notifications.py`) and the `EnvStateHub` the reconciler feeds (`env_state_stream.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
 Kubernetes objects the environment service applies.
 
 **Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;

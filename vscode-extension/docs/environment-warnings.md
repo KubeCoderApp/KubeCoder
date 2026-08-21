@@ -2,86 +2,78 @@
 
 The controller records an environment's issues on the environment itself — the refusal that put a
 `.kubecoder/config.yaml` on the recovery floor, a `state/` chown it could not apply — and the
-environment is running either way. A VS Code window attached to such a pod showed nothing at all. This is the surface that closes that gap, and the restart behind it is the
-extension acting back on its own environment, under the boundary in
-[conventions.md](conventions.md).
+environment is running either way. A VS Code window attached to such a pod showed nothing at all.
+This is the surface that closes that gap, and the restart behind it is the extension acting back on
+its own environment, under the boundary in [conventions.md](conventions.md).
 
-## Three reads, and no schedule
+## One stream, and no read beside it
 
-Every read is one `GET /environments/{envId}` through `lib/controller.js`, and the surface takes
-exactly three kinds:
+The window's whole picture of its environment is `GET /environments/{envId}/state`: one connection
+to the controller carrying the entire `Environment` as a snapshot when it opens and again on every
+change ([the controller's half](../../controller/docs/surfaces/env-state-stream.md)). There is no
+read, no timer, no poll and no re-read loop — so an entry landing on the issue list while this window
+is attached reaches it without a reattach, and a `kc env restart` run from a terminal moves what is on
+screen just as an operator's press does.
 
-- **the activation read**, on the same activation as the restore;
-- **the setup-finished read**, when the pod's advisory setup sequence leaves `running` (below);
-- **the post-restart re-read**, after a restart this extension started is accepted (below).
+Its two halves sit in the two modules that already own them. `lib/controller.js`'s
+`openEnvStateRequest` builds the request — the origin from `KUBECODER_CONTROLLER_URL`, the transport
+picked off its scheme, the bearer, and no timeout, because an idle stream is a healthy one — and
+`lib/events.js`'s `startEnvStateConsumer` owns the response, the reconnect and the teardown over the
+shared reader ([open-session-events.md](open-session-events.md)). The reader never learns the token
+and the client never logs it.
 
-There is no schedule behind any of them: no timer, no poll, no watch, no re-read loop — and a bounded
-retry would be a loop. So a `kc env restart` run from a terminal still changes nothing on screen, and
-an issue arising at any other moment waits for the next window's activation read. That staleness is
-accepted rather than paid for with a watcher.
+Three states build no surface at all, and each is the *absence* of an input rather than an answer:
 
-Every read runs through `readAndPresentIssues`, which is the only thing that touches
-`lastEnvironment`, and `ok` is the only outcome that touches the surface: a failed read is **not** an
-empty list, so a standing presentation is kept and the cause is logged under the name of the read that
-took it. The activation read is wrapped the way the restore is, so no failure on this path can fail
-activation. Three outcomes build no surface at all: a pod missing any of `KUBECODER_ENVIRONMENT_ID`,
-`KUBECODER_CONTROLLER_URL` or `KUBECODER_ENV_TOKEN` (reported by variable **name**, never by value);
-a failed read, under the same 10s timeout `kc`'s own controller client applies to every verb; and an
-**empty** issue list.
+- **A pod missing any of `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROLLER_URL` or
+  `KUBECODER_ENV_TOKEN`** subscribes to nothing, and the report names the absent variable by **name**,
+  never by value. Nothing else on the activation path is disturbed.
+- **A stream that is down** delivers nothing at all — which is why a disconnect can never be read as
+  an empty issue list. The window keeps what it last knew while the reader reconnects indefinitely
+  with capped backoff, a request that cannot even be built counting as one more retryable drop.
+- **An empty issue list on an environment reporting no running setup** — the one *answer* of the
+  three, and the one that retires a standing item.
 
-**The reads are serialized** (`afterPendingSurfaceReads`), so the last read issued is the last one
-applied. A pod whose setup has already finished answers the level on connect, which puts that read in
-flight beside the activation read it followed; unserialized, the older snapshot can answer last and
-put the surface back to the empty list it read before the failure — the exact staleness the second
-read exists to remove, with the read taken.
-
-## The setup-finished read
-
-A window that activates while advisory setup is still running finds no issues and builds nothing, and
-that is the ordinary case rather than a rare one: the tunnel VS Code connects through is a *gating*
-setup step of seconds, while an `apt-get install` in the advisory sequence runs for minutes. Nothing
-sequences activation against the pod's setup goroutines, so activation lands first as a matter of
-course, and without a second read the window that was open for the failure is the one that never
-hears about it.
-
-So `startSetupProgressConsumer` (`lib/events.js`) subscribes to the worker's localhost
-`GET /local/setup/events` at activation and takes **one** read when the phase is, or becomes,
-`finished`. The channel is a level, so this window learns the transition however late it connects
-([the worker's half](../../worker/docs/api/setup-progress-channel.md)); the consumer fires `onFinished`
-once and stops itself, because a reconnect re-delivers that level and must not take a second read. A
-sequence that never leaves `running` fires nothing and changes nothing on screen.
-
-**No wait, retry or delay belongs on this side.** The worker flips the level only once the controller
-has acknowledged holding the sequence's final status, so the read finds whatever that sequence
-produced already projected onto the environment's issue list — which is the whole reason the moment
-is defined where it is. An unconfigured pod reads nothing here either: the three variables are baked
-into the pod, so the state that stopped the activation read is the state this read would find.
+A frame counts as an environment only if it carries the `issues` array the contract always sends;
+anything else is dropped and named in the log, so a garbled stream is diagnosable rather than
+silently presented.
 
 ## One presentation path
 
-All three reads go through `presentIssues`, and the **empty list** is the single decider: it builds
-nothing where no surface stands and retires the item where one does. Otherwise the surface is rebuilt
-in place when one stands, and stood up from nothing when none does, whichever read this is. Standing
-one up is what fires the notification — the operator has to be *told*, not left to notice a status-bar
-item appear — and a rebuild never fires one, so issues already announced are not announced twice.
+Every frame lands in `presentSurface`, and `itemPresentation` (`lib/warnings.js`) is the single
+decider for what the one status-bar item shows and whether one stands at all. A frame that yields no
+presentation retires a standing item; one that yields a presentation rebuilds the item in place when
+it stands and builds it from nothing when it does not.
+
+The precedence is **restarting → issues → setup running**. A restart this window started owns the
+item outright (below). Otherwise a non-empty issue list wins: it is the thing the operator can act on
+and an item standing on it is the only live way into the restart flow, so a setup spinner never
+stands in front of it. That leaves the setup state exactly one state to own — an environment
+reporting nothing at all.
 
 The `kubecoder.environmentWarnings` registration is made once per activation and kept: re-registering
-an id throws, and a surface retired and then stood up again reuses it. `applyWarningPresentation`
-tolerates having no item, which is a reachable state rather than a bug — the setup-finished read can
-retire the item while the restart flow is awaiting its dialog or its POST, on a fresher truth than
-that flow holds, and the flow then has nothing to present on and reports no failure.
+an id throws, and an item retired and then rebuilt reuses it. `applyWarningPresentation` tolerates
+having no item, which is a reachable state rather than a bug — a frame can retire the item while the
+restart flow is awaiting its dialog, on a fresher truth than that flow holds, and the flow then has
+nothing to present on and reports no failure.
 
-## The two surfaces
+## The two states the item stands in
 
-- **The status-bar item** stands for as long as the last read's list is non-empty. Its text reads
-  `$(error) KubeCoder: 1 error and 2 warnings`, or `$(error) KubeCoder: Recovery mode` when the
-  environment is in one (below); the codicon and the item background
+- **Issues** — `$(error) KubeCoder: 1 error and 2 warnings`, or `$(error) KubeCoder: Recovery mode`
+  when the environment is in one (below). The codicon and the item background
   (`statusBarItem.errorBackground`, else `statusBarItem.warningBackground`) follow whether the list
   holds an error at all, and the summary counts each severity present. Its tooltip is the issue list,
   one line per issue.
-- **A notification** carries the first issue, with the operator's own `(+2 more)` suffix when others
-  exist, and a single **Restart** button. It fires with the surface it announces and nowhere else — so
-  once per surface stood up, and never on a rebuild.
+- **Setup running** — `$(sync~spin) KubeCoder: setup running`, tooltip `KubeCoder setup in progress`,
+  no background, because nothing is being reported and no severity colour belongs on it. It is read
+  off `Environment.setupRunning`, the controller's own answer to whether the pod's advisory setup
+  sequence is still going, which is what lets a window attaching **mid-setup** show it with no start
+  signal it could have missed.
+
+A **notification** carries the first issue, with the operator's own `(+2 more)` suffix when others
+exist, and a single **Restart** button. It is tied to the issue list rather than to the item: it fires
+on the transition to a standing list and nowhere else, so issues landing under a setup spinner take
+the item over *and* announce themselves, while a rebuild on a longer list announces nothing further.
+Issues already announced are never announced twice.
 
 An `EnvIssue` carries no id and no machine-readable discriminator
 ([the channel's contract](../../packages/kubecoder-contracts/docs/conventions.md)), so both surfaces
@@ -110,23 +102,28 @@ would only restate the title it is already printing. That is also why the standi
 home — the recovery entry is not guaranteed to be first in the list, so the notification can
 legitimately lead with something else.
 
-Because the surface takes the whole snapshot rather than the issue list, this stays keyed both ways:
-a recovery environment carrying only some unrelated producer's error still says Recovery mode, and a
-normal environment carrying the recovery entry's exact prose does not. The second is not a producible
-state — it is the pin that nothing here parses issue text.
+Because the surface takes the whole environment rather than the issue list, this stays keyed both
+ways: a recovery environment carrying only some unrelated producer's error still says Recovery mode,
+and a normal environment carrying the recovery entry's exact prose does not. The second is not a
+producible state — it is the pin that nothing here parses issue text.
 
 The restart explanation the dialog carries needs no recovery variant, because a restart is exactly
 what takes a fixed file back out of recovery.
 
-Both surfaces are entry points into one flow and neither restarts on its own. The command behind the
-item's click, `kubecoder.environmentWarnings`, is registered in code and deliberately **not**
-declared in `contributes` — alone among this extension's commands
-([palette-commands.md](palette-commands.md)) — so the palette is not a third way in. The item and the
-notification are the only two, which is why an environment reporting nothing cannot be restarted from
-this window at all. (**KubeCoder: Stop Environment** *is* a palette entry, and it is a different
-command with its own dialog — see [palette-commands.md](palette-commands.md).)
+## The way in, and the one dialog
 
-## One dialog, one verb
+The item and the notification are the flow's only two entry points, and neither restarts on its own.
+The command behind the item's click, `kubecoder.environmentWarnings`, is registered in code and
+deliberately **not** declared in `contributes` — alone among this extension's commands
+([palette-commands.md](palette-commands.md)) — so the palette is not a third way in. (**KubeCoder:
+Stop Environment** *is* a palette entry, and it is a different command with its own dialog.)
+
+**The issue list is the gate, not the item.** `runWarningFlow` refuses unless a list is standing, so
+an item standing only on a running setup is no way in: there is nothing to quote and nothing to act
+on, and a press does nothing at all. That is also what retires the flow when the list empties — a
+Restart press on a notification still on screen resurrects nothing. It leaves the *item* free to
+stand for the setup spinner, and leaves a later non-empty frame free to stand a fresh list up,
+notification included, over the same command registration.
 
 The dialog is shown **always**, from either entry point, before anything is sent. It names the
 environment — its display name, or its env id when it has none — states the mode when it is
@@ -136,44 +133,41 @@ environment's pod, and an invalid configuration is refused with its error while 
 running. It claims nothing it cannot know — not which changes are pending, not whether any are, not
 that the restart will fix anything.
 
-There is one button, **Restart**; Cancel, Escape and a dismissal all fire nothing and re-read
-nothing. There is no second dialog and no mode to choose: with one verb there is nothing a second
-dialog could offer, and a refused restart mutated nothing, so the flow ends where it is.
+There is one button, **Restart**; Cancel, Escape and a dismissal all fire nothing. There is no second
+dialog and no mode to choose: with one verb there is nothing a second dialog could offer, and a
+refused restart mutated nothing, so the flow ends where it is.
 
-The outcome router has exactly two answers. Any 2xx re-reads the environment; anything else —
-`422 validation-error` carrying the composition error, `503 secret-catalog-unavailable`,
-`409 conflict` or `409 admission-blocked`, or a transport failure — is reported once as an error
-message reading `title — detail`, falling back to the problem's `type` slug when it carries no title
+The outcome router has exactly two answers. Acceptance is silent; anything else — a
+`422 validation-error` carrying the composition error, a `503 secret-catalog-unavailable`, a
+`409 conflict` or `409 admission-blocked`, a transport failure, or a 2xx whose body would not decode
+— is reported once as an error message reading `title — detail`, falling back to the problem's `type` slug when it carries no title
 and to the transport reason when there is no problem document at all.
 
 One in-flight promise serializes the flow: a second press while the dialog or the restart is under
 way joins the running flow rather than opening a second dialog over it.
 
-## The restarting state, and what retires the item
+## The restarting state
 
-While a restart **this extension started** is in flight, the standing item becomes
-`$(sync~spin) KubeCoder: restarting` **in place**, with the tooltip `KubeCoder restart in progress`
-and no background colour — the issue list is not readable while the restart runs, and the severity
-colour belongs to the warning presentation. No second surface appears, which is what lets the state
-outlive a notification the operator already dismissed: the notification's thenable resolves once and
-hands back no handle to the message. Every terminated branch — success, refusal, failure — applies
-the warning presentation again, which is what takes the item back out of the restarting state.
+A restart is **this window's own act**, so while one is in flight the item's state is window-local:
+it becomes `$(sync~spin) KubeCoder: restarting` **in place**, with the tooltip `KubeCoder restart in
+progress` and no background colour. Frames arriving under it are recorded and applied to nothing — the
+window keeps its own state on screen — and the flag is set only *after* that presentation lands, so a
+host call that failed to apply it cannot strand the item spinning.
 
-An accepted restart triggers the post-restart re-read, which goes through the one presentation path
-above like every other read. The restart itself is what clears the issue list
-([the controller's clearing rule](../../controller/docs/state/issues-channel.md)) — the bring-up that
-follows rebuilds it, so an environment that comes back reporting the same issues is reporting them
-freshly, not failing to clear the old ones.
+No second surface appears, which is what lets the state outlive a notification the operator already
+dismissed: the notification's thenable resolves once and hands back no handle to the message.
 
-This is the one read whose failure is *expected*: the pod this window is attached to is being torn
-down by the very restart that was accepted, so a read that never completes is the ordinary outcome
-here, and the new pod's own activation read stands the surface back up.
+**Every** terminated branch — accepted, refused, failed — presents the last frame received, which is
+both what takes the item out of the restarting state and the freshest state there is: the frames the
+restart itself caused arrived while the flow held the item. An item still standing on the issues it
+started with is a correct outcome, not a failed restart — an issue the restart did not clear is still
+an issue, and the restart itself is what clears the list
+([the controller's clearing rule](../../controller/docs/state/issues-channel.md)) with the bring-up
+that follows rebuilding it.
 
-**Retiring the item ends the flow, not the surface.** A Restart press on a notification still on
-screen resurrects nothing — `runWarningFlow` refuses without an item, which is what makes the item the
-flow's own gate. A later read that comes back non-empty stands a fresh surface up, notification
-included, over the same command registration: the reachable sequence is an accepted restart whose
-re-read found nothing, followed by a setup failure.
+An accepted restart tears down the pod this window is attached to, so the stream stops and the window
+keeps the last state it was pushed until it goes with the pod; the new pod's own window subscribes
+afresh.
 
-Whether the item renders over the tunnel, the codicon spins in place, and the modals hand back their
+Whether the item renders over the tunnel, the codicons spin in place, and the modals hand back their
 buttons is [host behaviour checked live](live-verification.md).

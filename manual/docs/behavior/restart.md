@@ -110,14 +110,15 @@ carries on running.
 **From VS Code**, the way in is the environment's **status-bar indicator** — the one that appears
 when the environment reports errors or warnings ([once you are
 attached](tunnel.md#once-you-are-attached)). There is no menu or command-palette entry beside it, so
-an environment reporting nothing cannot be restarted from VS Code at all. Clicking the indicator, or
+an environment reporting nothing cannot be restarted from VS Code at all — and neither can one whose
+indicator is only showing that its start-up setup is still running. Clicking the indicator, or
 pressing **Restart** on the message shown with it, opens one dialog: it names the environment and
 what it is reporting, quotes the entries, and offers **Restart**. Anything else — Cancel, Escape,
 dismissing it — does nothing at all.
 
-While the restart runs, the indicator reads *KubeCoder: restarting*. If it is accepted, the
-extension re-reads the environment and rebuilds the indicator from what it reports then; if it is
-refused, the cause is reported as a message and the entries are left standing.
+While the restart runs, the indicator reads *KubeCoder: restarting*. When it ends, however it ends,
+the indicator goes back to showing what the environment reports at that moment; a refusal is reported
+as a message, and the entries it was standing on are left standing.
 
 The palette carries one environment command of its own, **KubeCoder: Stop Environment**, which asks
 for confirmation and then stops the environment — the same thing

@@ -130,8 +130,8 @@ Code and product conventions:
 - [operations/live-state-reads.md](operations/live-state-reads.md) — the two controller-side reads
   (the ZFS tree, the controller's own read paths) and what each actually proves.
 - [operations/live-event-channels.md](operations/live-event-channels.md) — driving the
-  worker→controller→bot chain from outside: the worker's notifications stream, its in-pod
-  setup-progress level, and speaking MCP to it directly.
+  worker→controller→bot chain from outside: the worker's notifications stream, the controller's
+  pushed environment state, and speaking MCP to it directly.
 - [operations/live-image-checks.md](operations/live-image-checks.md) — proving a worker-binary or
   env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
 

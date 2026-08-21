@@ -58,26 +58,31 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   own entries, the ones [errors and warnings](lifecycle.md#errors-and-warnings) describes. One
   message appears with it, carrying the first entry and a `(+N more)` tail when there are others.
   Clicking the indicator, or the **Restart** button on that message, opens the restart dialog —
-  [where you run it](restart.md#where-you-run-it). An environment reporting nothing gets neither,
-  and there is no menu or command-palette entry that brings them back: the indicator is the only way
-  in, so an environment reporting nothing cannot be restarted from VS Code at all.
+  [where you run it](restart.md#where-you-run-it).
+
+  **The indicator is live.** The window holds an open connection to the environment and is sent its
+  whole state whenever it changes, so an entry the environment picks up while you are attached
+  appears on the indicator without you reopening anything — with its message, once — and an entry
+  that stops being true takes itself off again. When the list empties, the way in goes with it —
+  there is no menu or command-palette entry that brings it back, so an environment reporting nothing
+  cannot be restarted from VS Code at all — and the indicator goes too, unless the environment is
+  still running its start-up setup (below). If the window loses touch
+  with the environment it keeps showing what it last knew rather than clearing — and picks up again
+  when the connection comes back.
+
+  While the environment is still running its **start-up setup** — the
+  [`packages:`](../reference/config-yaml.md#packages) installs and the
+  [`setup:`](../reference/config-yaml.md#setup) commands — and reporting nothing, the indicator
+  reads *KubeCoder: setup running* with a spinning icon. No message comes with it and clicking it
+  does nothing: there is nothing to read and nothing to act on yet. It goes when the setup finishes,
+  and it shows on a window that attached partway through as readily as one that was there from the
+  start. Anything the environment does report takes the indicator over, spinner or no spinner.
 
   While a restart you started from that window is running, the indicator turns into *KubeCoder:
   restarting* with a spinning icon, in place of the counts, and turns back when the restart ends
-  however it ends. It is the only progress you get — nothing announces that it finished.
-
-  **The indicator is a snapshot, not a live readout.** It is read when the window attaches, once the
-  environment is done with its start-up setup — the
-  [`packages:`](../reference/config-yaml.md#packages) installs and the
-  [`setup:`](../reference/config-yaml.md#setup) commands — and after each
-  restart you start from that window is **accepted** — and at no other time. Each read rebuilds it
-  from what the environment reports at that moment; nothing reads in between, and a restart that was
-  refused or that you cancelled leaves the previous read's entries standing. So an entry the
-  environment picks up between two reads is not on the indicator until the next one, and an indicator
-  whose entries have since stopped being true keeps standing until then too. A read can hand back a
-  longer list than the one you clicked from as easily as a shorter one, and one that comes back with
-  nothing takes the indicator away — and with it the way in. (An accepted restart takes the pod down
-  with the window, so what you see after it is the reconnecting window's own attach read.)
+  however it ends — showing what the environment reports at that moment. It is the only progress you
+  get — nothing announces that it finished. (An accepted restart takes the pod down with the window,
+  so what you see after it is whatever the reconnecting window is sent.)
 
   The **setup read** is what makes a window that came up while the environment was still installing
   packages hear about an install that then failed: it attaches to an environment reporting nothing,

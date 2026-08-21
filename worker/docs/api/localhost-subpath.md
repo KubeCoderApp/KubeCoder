@@ -1,7 +1,7 @@
 # The localhost sub-path
 
 A second listener, bound to `127.0.0.1:44556` only, serves an **unauthenticated** sub-path for in-pod
-callers (D071) — the session routes and one channel of in-pod state about the pod's own setup. It is
+callers (D071) — the session routes and the VS Code viewer claims. It is
 the deliberate, localhost-scoped exception to the API boundary: same-
 pod callers (the connect CLI and the VS Code extension) shouldn't need the per-env control token, and
 binding to loopback keeps that token boundary intact for every **off-pod** caller — while deliberately
@@ -149,19 +149,6 @@ no second registry/tmux implementation.
   **same** Drive coordinator (one engine, two front doors) — see [surface-3.md](surface-3.md) — but
   unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation), so each is 404 against the
   surface-③ pod-IP mux. The connect CLI's session list stays on `GET /local/sessions`.
-- `GET /local/setup/events` — the **advisory setup-progress SSE stream**: whether this pod's
-  [advisory setup sequence](../setup/advisory.md) is still running and, when it stops, that it has.
-  Same stream shape as the open-session channel — `text/event-stream`, long-lived, `: keepalive`
-  comment lines every 20s, a 500 on a no-flusher writer, and both a request-ctx and a shutdown-drain
-  exit — and mounted **only** here, so a request against the surface-③ pod-IP mux is 404. Each frame
-  is `data: {"phase":"running"|"finished"}\n\n` and carries **nothing else**; the step detail is
-  ③'s `GET /status`. It frames a **level**, and `finished` means more than "the sequence stopped" —
-  both in [setup-progress-channel.md](setup-progress-channel.md). Its consumer is the in-pod VS Code
-  extension ([environment-warnings.md](../../../vscode-extension/docs/environment-warnings.md)). This
-  is in-pod state about the pod's own setup, so it sits inside the bind's boundary; the frame is a
-  handler-local, worker-local shape and no `kubecoder-contracts` type (D082), because the controller
-  never sees this channel.
-
 ### Open-session push channel + the isolation / deliverability rules (D103)
 
 A session **create** (`POST /local/sessions`, and the surface-③ `POST /sessions` Telegram path —

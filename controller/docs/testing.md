@@ -35,6 +35,13 @@ on every call. Two details are load-bearing:
   response is `application/problem+json` carrying the expected `type` slug. A route that returns the
   right status with the wrong slug is a bug the bot renders straight to the operator.
 
+An **endless** SSE route cannot be driven that way at all: both `TestClient` and httpx's
+`ASGITransport` buffer by awaiting the app to completion, so a stream that never ends never returns.
+`conftest.py`'s `drive_sse` drives the ASGI interface directly instead — it collects a requested
+number of frames, can publish a change from a per-frame callback, and then delivers `http.disconnect`,
+so the route's teardown is exercised on the real departure path. A refusal answered before the first
+byte comes back through the same call, one frame long.
+
 Most of these tests route through the shipped app builder, so the helper the bot depends on is
 exercised by the controller's own suite rather than only by its consumer.
 

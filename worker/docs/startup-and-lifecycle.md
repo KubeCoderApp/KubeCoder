@@ -28,9 +28,8 @@ declaratively, so the worker never clones (D045), and the **serve path originate
 6. The session manager, the headless engine, the two capabilities, the launch-cwd discoverer and the
    project service are constructed and tied together by `runtime.New`, with the drive coordinator and
    the project service injected after.
-7. **Three hubs** are created, deliberately distinct: the notification hub, the open-session hub
-   ([api/notifications.md](api/notifications.md)) and the setup-progress hub, which `runtime.New`
-   builds at phase `running` ([api/setup-progress-channel.md](api/setup-progress-channel.md)).
+7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
+   ([api/notifications.md](api/notifications.md)).
 8. One shared payload-less `status-changed` closure is built and injected into the three `/status`
    producers that already exist — the session registry writer, the tunnel status setters and the
    advisory setup-status holder.

@@ -147,34 +147,35 @@ belong to the host:
 - that the **status-bar item renders over the tunnel** — the severity background, the `$(error)` /
   `$(warning)` codicon and the multi-line tooltip — and that clicking it fires the registered
   command;
-- that the **`$(sync~spin)` codicon actually rotates** while a restart is in flight and swaps back
-  **in place** on the same item, rather than a second element appearing beside it;
+- that the **`$(sync~spin)` codicon actually rotates**, in both of the states that use it — a restart
+  in flight and a setup still running — and that each swaps **in place** on the same item, rather
+  than a second element appearing beside it;
 - that the **notification** shows once with its Restart button, and that the **modal
   dialogs** — the warning surface's Restart and the palette's Stop — render their message and detail
   and hand back the pressed button;
-- that the surface can **appear after the window attached**: a window that came up while the pod's
-  setup was still running gets nothing, and when that setup then fails the item *and* its notification
-  must both appear. The wire legs under it are provable without a window — the worker's level flips,
-  and the controller's projection already carries the warning by the time it does — but a host drawing
-  a status-bar item into a window that never had one is not;
+- that the surface **changes under the window**, with no reattach: an entry landing on the issue list
+  while the window is attached must take the item over and announce itself, and the item must go
+  again when the list empties. The wire leg under it is provable without a window — the controller's
+  stream carries the frame either way — but a host redrawing a status-bar item mid-session is not;
 - what the window does on an **accepted restart**: the pod this window is attached to is torn down
-  mid-flight, so the post-restart re-read may never complete in it — the expected outcome is no
-  error in the dying window and a fresh surface from the new pod's activation read.
+  mid-flight, so the stream stops with it — the expected outcome is no error in the dying window and
+  a fresh surface in the window that reconnects to the new pod.
 
 **The check:** start a dev env whose `.kubecoder/config.yaml` names a catalog service that does not
 exist — the controller refuses that name and brings the env up on the recovery floor, carrying the
 refusal as its one error entry — and open the window: the notification and the item must both
-appear. Press Restart: the pod is recreated and the reconnected
-window shows whatever its own activation read returns. For the refusal leg, first break the config
-*inside the pod* (invalid YAML is enough — the controller re-reads the checkout's copy), then press
-Restart: the refusal must arrive as `title — detail` carrying the composition error, with the pod
-still running and the item back out of its restarting state.
+appear. Press Restart: the pod is recreated and the reconnected window shows what the environment
+reports then. For the refusal leg, first break the config *inside the pod* (invalid YAML is enough —
+the controller re-reads the checkout's copy), then press Restart: the refusal must arrive as
+`title — detail` carrying the composition error, with the pod still running and the item back out of
+its restarting state.
 
-**The after-attach check** needs a failure that lands *late*: put a package name that does not exist
+**The live-change check** needs a failure that lands *late*: put a package name that does not exist
 in the env's `.kubecoder/config.yaml` `packages:` list, restart, and open the window as soon as the
-tunnel comes up. The window attaches to an environment reporting nothing and shows no item; when the
-apt step fails, the item and its notification must both appear, the notification naming the failed
-command. Fix the file and restart to clear it.
+tunnel comes up. The window attaches to an environment reporting nothing while its setup runs, so it
+shows the *setup running* spinner and no notification; when the apt step fails, the item must take on
+the failure and the notification must appear with it, naming the failed command. Fix the file and
+restart to clear it — and watch the spinner go on its own as that pod's setup finishes.
 
 ## The viewer-presence round trip
 

@@ -21,8 +21,9 @@ one line per doc — read the entry for the area you are changing.
   as the pane's own process with no shell, the injected identity the double-open guard keys on, the
   two options members that are load-bearing by their absence, and transience.
 - [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): the
-  shared reconnecting stream reader both localhost channels use, frame parsing and keepalives,
-  `planOpen`'s two deliberate divergences from the boot path, and the reconnect/teardown behaviour.
+  shared reconnecting stream reader and the dial seam that lets it serve an authenticated stream too,
+  frame parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the
+  reconnect/teardown behaviour.
 - [window-routing.md](window-routing.md) — which of several windows opens an incoming panel (D143):
   the mint/inject/declare/decide chain, why both empty cases open, and why the discriminator is an
   extension-minted id rather than the session's cwd.
@@ -52,12 +53,12 @@ one line per doc — read the entry for the area you are changing.
 ## Environment warnings
 
 - [environment-warnings.md](environment-warnings.md) — the surface that shows what the controller
-  has to say about this environment: its three reads (activation, setup-finished, post-restart) with
-  no schedule behind them and their serialization, the setup-progress subscription that triggers the
-  second, the one presentation path that stands up / rebuilds / retires, the status-bar item and the
-  notification that fires with the surface it announces, recovery mode as the one thing the surface
-  says in its own voice, the one-dialog restart flow and its two outcomes, and the in-place restarting
-  state.
+  has to say about this environment: the controller's pushed env-state stream as the window's only
+  state path and the three states that build no surface, the one presentation path and its
+  restarting → issues → setup-running precedence, the status-bar item's two states and the
+  notification tied to the issue list rather than to the item, recovery mode as the one thing the
+  surface says in its own voice, the issue list as the restart flow's gate, the one-dialog flow and
+  its two outcomes, and the in-place restarting state.
 
 ## Build and verification
 

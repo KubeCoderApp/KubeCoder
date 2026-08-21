@@ -10,12 +10,20 @@ it.
 
 ## The reconciler is the single emit chokepoint
 
-`reconcile(env_id)` is called by the watch's composed change hook and by the lifecycle service after
-either changes an env. It re-reads the projected `Environment` and the controller's own `LivePod`,
-compares them against what it remembers for that env, and emits on a difference. Emit **only**
-through the reconciler — a service that builds its own envelope escapes every comparison below and
-double-announces or announces nothing. Nothing else in the controller remembers an env's *previous*
-value of anything, so "did it change?" has exactly one answer per process.
+`reconcile(env_id)` is called by five producers — the watch's composed change hook, the lifecycle
+service, the [stuck-env pass](../lifecycle/stuck-env.md), the
+[upgrade roll](../lifecycle/upgrade-roll.md) and the [notification manager](notifications.md) — after
+any of them changes an env or learns that it changed. It re-reads the projected `Environment` and the
+controller's own `LivePod`, compares them against what it remembers for that env, and emits on a
+difference. Emit **only** through the reconciler — a service that builds its own envelope escapes
+every comparison below and double-announces or announces nothing. Nothing else in the controller
+remembers an env's *previous* value of anything, so "did it change?" has exactly one answer per
+process.
+
+That is also why surface ①'s [pushed environment state](env-state-stream.md) is fed from here rather
+than from an observer of its own: the hub is handed every projection this method derives, plus the
+ones `baseline()` derives without emitting, and applies its own gate to them. Its publish is
+non-blocking by contract, since it runs under the lock below.
 
 ## Derive, compare and enqueue are one unit (D130)
 
@@ -70,17 +78,17 @@ first seen in a state that cannot emit be swallowed silently.
   emit, an advanced fingerprint first seen while the env is not running stays pending, and the later
   running reconcile fires it exactly once.
 - **Detail re-render** (`_last_detail`) — one value-comparison over a per-env tuple of the projected
-  env-detail fields: `setup`, `status_reason`, `mode`, the tunnel state and url, the session state,
-  `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying the full
-  refreshed detail. This is what keeps the card moving where the status is pinned — an advancing
+  env-detail fields: `setup`, `setupRunning`, `status_reason`, `mode`, the tunnel state and url, the
+  session state, `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying
+  the full refreshed detail. This is what keeps the card moving where the status is pinned — an advancing
   setup line on a `running`→`running` env (D097), the curated bring-up phrase (`Downloading
   <image>` → `Starting pod`) during a long image pull, the tunnel coming up, a session opening or
   dying, an issue appearing, an env entering or leaving
   [recovery mode](../lifecycle/recovery-mode.md).
 
-`None` is a valid tracked value throughout the detail tuple — a stopped or unreachable env has no
-worker-status cache entry and projects no setup, session or tunnel detail. Absence is a state, not
-a missing observation.
+The **absence** of worker detail is itself a tracked value — a stopped or unreachable env has no
+worker-status cache entry, so it projects no setup, session or tunnel detail (`None`) and no running
+setup (`false`). Absence is a state, not a missing observation.
 
 ## One comparison over the projected env-detail fields (D166)
 
@@ -93,11 +101,14 @@ tunnel" until a manual re-render (#233). The collapsed gate widens D092 and comp
 receive side: **every** projected env-detail field is in the tuple, so the next projected field
 joins a comparison instead of needing a block someone forgets to write.
 
-Name the set accurately — never "the worker-status projection". Four members are
-worker-status-derived (`setup`, tunnel state, tunnel url, session state); `status_reason`, `mode`,
-`issues` and `cleanupPending` are pod/metadata-derived. `mode` earns its place in its own right
-rather than riding the entry it derives: consumers render it as a card fact and key their banner off
-that field, so a card whose mode moved is a card to re-render.
+Name the set accurately — never "the worker-status projection". Five members are
+worker-status-derived (`setup`, `setupRunning`, tunnel state, tunnel url, session state);
+`status_reason`, `mode`, `issues` and `cleanupPending` are pod/metadata-derived. `mode` earns its
+place in its own right rather than riding the entry it derives: consumers render it as a card fact
+and key their banner off that field, so a card whose mode moved is a card to re-render.
+`setupRunning` earns its own for the same kind of reason rather than riding the `setup` blob beside
+it: it moves the moment a worker-status cache entry arrives, a pass on which the blob can still be
+absent.
 
 Tracking `issues` and `cleanupPending` **overrules D165's rule that the issues channel adds no
 trigger of its own** ([below](#the-envelope-carries-the-whole-projection)). It also means the gate

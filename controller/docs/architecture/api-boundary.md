@@ -69,7 +69,9 @@ the work, and answer immediately. The terminal outcome arrives as a surface-② 
 - **A command that runs and fails is not an HTTP error.** `POST .../projects/{verb}` answers `200`
   with `ok=false`; non-2xx is reserved for the controller failing to *run* the command.
 
-The one streaming response is the headless response passthrough. Its upstream status is verified
-before the first byte, so an upstream failure is still a problem+json rather than a `200` empty
-stream — and its frames keep flowing only because the controller pod's nginx sidecar sets
-`proxy_buffering off` ([controller-ingress.md](../../../docs/platform/controller-ingress.md)).
+Two responses stream. The headless response passthrough relays the worker's SSE; the
+[pushed environment state](../surfaces/env-state-stream.md) is the controller's own. Both verify
+before the first byte — the passthrough its upstream status, the pushed state that the env projects
+at all — so a failure is still a problem+json rather than a `200` empty stream, and both keep their
+frames flowing only because the controller pod's nginx sidecar sets `proxy_buffering off`
+([controller-ingress.md](../../../docs/platform/controller-ingress.md)).

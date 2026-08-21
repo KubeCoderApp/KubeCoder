@@ -12,8 +12,9 @@ The worker serves a small control API on a dedicated in-pod port (`44555` — hi
 never collides with a catalog or app port) on the pod IP, and every request carries the env's control
 token as a bearer (D004, D063 — [auth.md](../architecture/auth.md)). The controller reaches it
 **only** for things that must happen while the pod runs: the code-tunnel proxy, the session proxy,
-the project-command proxy, the live display-name push, a `/status` read, and the acknowledgement
-that it is holding a final setup status ([notifications.md](notifications.md)). It never polls the
+the project-command proxy, the live display-name push, and a `/status` read
+([notifications.md](notifications.md)). It never tells the worker what it did with an answer: the
+surface is a read and a command surface, not a handshake. It never polls the
 worker for env state — that comes from the [watch](../state/watch.md).
 
 The reverse direction does not exist: there is **no worker→controller surface** (D002). The one
@@ -55,7 +56,8 @@ log / interrupt) live under `/sessions/headless/…`; status, end and list stay 
 capped worker-side at 10 s — well under the shared client's read timeout, so it stays an ordinary
 buffered call.
 
-`GET /sessions/headless/{name}/response` is the controller's **only streaming ① surface**: a
+`GET /sessions/headless/{name}/response` is surface ①'s one *passthrough* stream — as against the
+[pushed environment state](env-state-stream.md), whose frames the controller composes itself: a
 FastAPI `StreamingResponse` over a streaming `httpx` GET that yields the worker's raw
 `event:`/`data:` bytes verbatim. Neither parsing nor re-framing them is what keeps the proxy
 stateless — the ① consumer parses. It rides a **dedicated streaming client** whose read timeout

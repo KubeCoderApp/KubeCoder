@@ -215,13 +215,17 @@ changing. Plan-writers assemble a slice's required reading from here.
   D166), the `environment.updated` snapshot type, the within-pass suppression rule, baselining and
   disappearance, the three directly-emitted envelopes, and the at-least-once unordered fan-out
   (D025) with its no-retry drop for a non-retryable `4xx`.
+- [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s pushed environment
+  state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed from the
+  reconciler's chokepoint and its own whole-`Environment` change gate, the coalescing slot that
+  keeps a publish non-blocking under the reconciler's lock, and the connect snapshot as the whole
+  recovery path.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150) and the project-command proxy (D152), and the error mapping.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
-  (D074): the three forwards, this channel's ownership of the worker-status cache entry (D097/D099)
-  including the setup-final acknowledgement it sends back (D213), and the per-env subscriber and its
-  manager.
+  (D074): the three forwards, this channel's ownership of the worker-status cache entry (D097/D099),
+  and the per-env subscriber and its manager.
 
 ## Design owned by adjacent scopes
 

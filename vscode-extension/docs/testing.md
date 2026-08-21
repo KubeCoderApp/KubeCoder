@@ -47,10 +47,10 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
   space or a doubled `" (Workspace)"` indicator fails rather than passing a looser `match`.
 - **Descriptor argv is asserted verbatim** for every name shape the worker allocates, with each
   descriptor holding its own array — the name must never acquire a quoting layer.
-- **The restart-flow table pins that no branch leaves the item spinning.** `afterRestartOutcome` has
-  exactly two answers — re-read on any 2xx, report on everything else — and every row asserts the
-  returned presentation is the warning one, so no terminated branch can leave the item in its
-  restarting state.
+- **The spinner's presentation is pinned as an exact object**, and beside it the two cases that
+  decide its precedence: an environment carrying issues *and* a running setup shows the issues, and a
+  recovery environment mid-setup still says Recovery mode. A presentation table that only covered the
+  states in isolation would pass while the ordering collapsed.
 - **The dialog copy carries negative assertions beside the exact strings.** The restart dialog's
   ruled bounds — no pending-change claim, no fix/enough promise, no headless-session warning — are
   asserted as absences, so a reworded dialog that drifts into a forbidden claim fails even after its
@@ -60,8 +60,8 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
   rejects instead, which is the unhandled rejection the un-awaited chain in `extension.js` would
   produce. A resolving-thenable case alone cannot fail on it.
 - **The "same issues after an accepted restart" case is not a duplicate-input test.** The bring-up a
-  restart schedules rebuilds the issue list, so an unfixed condition comes back and the post-restart
-  re-read routinely returns an identical list; the assertion pins that the rebuilt presentation is
+  restart schedules rebuilds the issue list, so an unfixed condition comes back and the frames that
+  follow routinely carry an identical list; the assertion pins that the presentation built from it is
   non-null and identical — the item keeps standing, and that is a correct state rather than a failed
   restart.
 
@@ -138,20 +138,23 @@ permission games.
 ## The `extension.js` wiring harness
 
 `extension.js` is the half where the guarantees are wiring-shaped: that activation never throws
-whatever its reads return, that the status-bar spinner is never left standing, that the notification
-fires with the surface it announces and never on a rebuild, that a palette entry reaches the host
-call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
+whatever the stream delivers, that the restarting spinner is never left standing, that the
+notification fires with the issue list it announces and never twice, that a palette entry reaches the
+host call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
 assertions rather than claims. `withHarness` starts two real `http.createServer()` servers — the
 worker's localhost surface and the controller's — loads a fresh copy of `extension.js` and runs the
 real `activate()` against the fake host in `test/support/fake-vscode.js`.
 
-The fake worker serves `/local/setup/events` **as a level**, the way the real one does: the current
-phase on connect, then whatever `pushSetupPhase` sends. That is what lets the suite drive the reported
-case (activate while running, then fail) and the late-connect case (activate against a pod that
-already finished) as different scripts rather than the same one. Queued controller responses take an
-optional `delayMs`, which is how the read-ordering test makes the older snapshot answer last — it
-fails without the serialization queue and passes with it, so the guarantee is pinned rather than
-incidental.
+The fake controller serves the state route the way the real one does: a snapshot frame on connect,
+then whatever a test pushes — and a pushed frame becomes the state a *later* connection opens on, so
+a reconnect finds the truth rather than replaying a log. That is what lets the suite script the
+window that attaches mid-setup, the entry that lands long after activation, and the restart's own
+consequences as separate stories. `pushOnRestart` delivers what a restart does to the environment as
+a **frame**, not as the POST's answer, which is how production behaves.
+
+Every other controller request lands in `otherRequests` and is answered `404`. Asserting that list
+empty is the pin that no one-shot state read creeps back beside the stream. Queued responses take an
+optional `delayMs`, which is what puts a second invocation inside a running flow.
 
 Four properties of it are deliberate:
 

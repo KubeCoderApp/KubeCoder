@@ -9,12 +9,20 @@ loopback bind excludes off-pod callers, not co-pod ones, exactly like the `GET /
 ## Reading the stream
 
 `lib/events.js` holds **one** reconnecting stream reader, `startSseConsumer`, and both of the
-extension's localhost channels are a thin projection over it — this one and the
-[setup-progress level](environment-warnings.md#the-setup-finished-read). The reader owns the transport
-and the framing and knows nothing about what a frame means: it hands each well-formed `data:` frame's
-decoded JSON to a per-channel `onFrame`, and carries a `label` naming the channel in its dropped-frame
-warnings so a garbled stream is attributable. Frame validation is per channel, deliberately — the
-`name`/`cwd` check below is open-session-specific and would reject a phase frame.
+extension's long-lived streams are a thin projection over it — this one and the controller's
+[pushed environment state](environment-warnings.md#one-stream-and-no-read-beside-it). The reader owns
+the transport and the framing and knows nothing about what a frame means: it hands each well-formed
+`data:` frame's decoded JSON to a per-channel `onFrame`, and carries a `label` naming the channel in
+its dropped-frame warnings so a garbled stream is attributable. Frame validation is per channel,
+deliberately — the `name`/`cwd` check below is open-session-specific and would reject an environment.
+
+**How a connection is dialled is the caller's, not the reader's.** The two streams differ in exactly
+that — this one is a bare host/port/path with no headers, the controller's is an authenticated call
+on an origin read from the pod's environment — so the reader takes an `openRequest` factory it calls
+afresh on every reconnect, and defaults to the loopback dial when none is passed. Building a request
+is the one part of a connect that can fail synchronously (Node validates the origin, the scheme and
+every header value); a factory that throws is absorbed as one more retryable drop rather than thrown
+at the caller.
 
 `startOpenSessionConsumer` consumes the byte stream over `node:http` with no SSE dependency:
 
@@ -75,6 +83,7 @@ ready yet and the stream ending:
   `context.subscriptions` **and** stops it in `deactivate`, so it is torn down cleanly even if
   the host skips one of the two — nothing leaks and no late callback fires after stop.
 
-Both properties are the reader's, so they hold for the setup-progress channel unchanged. That channel
-adds one rule of its own on top of them, and the reason is the level's redelivery on reconnect: see
-[environment-warnings.md](environment-warnings.md#the-setup-finished-read).
+Both properties are the reader's, so they hold for the controller's pushed env-state stream
+unchanged — including that a drop delivers nothing at all, which is what lets the window keep what it
+last knew rather than reading a disconnect as an empty environment
+([environment-warnings.md](environment-warnings.md#one-stream-and-no-read-beside-it)).

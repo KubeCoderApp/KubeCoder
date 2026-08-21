@@ -57,10 +57,12 @@ it refuses any env that is not `stopped`, and a stopped env has no pod to call f
 
 Adding a self-action is one whitelist entry plus one route declaration, never a guard rewrite. That
 is how `read` (D184) arrived: it lets an env principal self-read `GET /environments/{env_id}` for
-its own env, so an in-pod client (`kc status` / `kc env describe`, the VS Code extension's own read)
-reads this env's snapshot using the same token it restarts with. The route already carries
-`{env_id}`, so the existing own-env check governs it unchanged and the `Environment` response shape
-is untouched.
+its own env, so an in-pod client (`kc status` / `kc env describe`) reads this env's snapshot using
+the same token it restarts with. The route already carries `{env_id}`, so the existing own-env check
+governs it unchanged and the `Environment` response shape is untouched. The
+[pushed env-state stream](../surfaces/env-state-stream.md) rides that same entry rather than adding
+one: it serves the same resource, and a second self-action would be a second name for one
+capability.
 
 The controller delivers the token to the pod as the `KUBECODER_ENV_TOKEN` secretKeyRef and its own
 in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var — those two plus the env-id the pod

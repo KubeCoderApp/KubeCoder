@@ -247,12 +247,10 @@ setup.
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder works out at
 the moment the list is read, whatever its severity — errors included.
 
-**How often that read happens is up to the surface you are reading.** The Telegram card follows the
-environment's detail, so it re-reads on its own and drops the entry itself rather than waiting for
-you to look again. VS Code's status-bar indicator does not: it reads when the window attaches, once
-the environment is done with its start-up setup, and after each restart you start from that window is
-accepted — and at no other time, so an entry the environment picks up between those moments is not
-on it, and one that has stopped being true can linger on it
+**Both surfaces follow the environment on their own.** The Telegram card re-reads as the
+environment's detail moves and drops the entry itself rather than waiting for you to look again, and
+VS Code's status-bar indicator does the same from an open connection to the environment — so an
+entry appearing or clearing reaches an attached window with nothing reopened
 ([once you are attached](tunnel.md#once-you-are-attached)).
 
 ## The statuses, and where the controls live

@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 36 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 37 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the two open redirects have their own doc,
@@ -28,6 +28,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | --- | --- | --- | --- |
 | `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
+| `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or `404` before the first byte |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |

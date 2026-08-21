@@ -22,7 +22,6 @@ the same fixture. Add a route there, not only here.
 | `GET /healthz` | none | liveness |
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
 | `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup), plus `setupFinal` — whether that `setup` block is the advisory sequence's last one |
-| `POST /setup/final-ack` | bearer | the controller's acknowledgement that it is holding that final status → **204 no body**; the one thing that flips the in-pod [setup-progress level](setup-progress-channel.md) |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `POST /sessions`, `POST /sessions/{name}/clear` | bearer | the interactive session primitives |
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) |

@@ -60,11 +60,11 @@ The rule is about the **principal**, not about which in-pod binary holds it: a c
 environment it runs in dials the controller's inbound REST API, while the daemon does not. Two
 clients hold that principal: the `kc` verbs `env restart`, `env stop`, `env rename`, `env describe`,
 `status` and `catalog`, through `internal/controllerclient`; and the VS Code extension, on its own
-HTTP client, reading its env's snapshot at each of the three moments its warning surface reads
+HTTP client, holding one stream of its env's pushed state for the life of the window
 ([environment-warnings.md](../../vscode-extension/docs/environment-warnings.md)) and restarting or
 stopping the environment when the operator asks. Between them they reach `POST /environments/{envId}/restart`,
 `POST /environments/{envId}/stop`, `POST /environments/{envId}/rename`,
-`GET /environments/{envId}` and `GET /catalog`.
+`GET /environments/{envId}`, `GET /environments/{envId}/state` and `GET /catalog`.
 
 They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, shaped `"<env-id>.<secret>"`,
 minted on first create and **reused** across later bring-ups rather than rotated (D128), and

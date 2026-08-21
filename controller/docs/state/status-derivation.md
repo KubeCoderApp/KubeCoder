@@ -142,11 +142,20 @@ says what happened even when the rider is silent.
 
 ## Worker-derived detail is presence-based, not suppressed (D092/D099)
 
-The worker's live detail — advisory-setup progress (`setup`), session state and tunnel state — comes
-from the in-memory `WorkerStatusCache`, which holds the last `WorkerStatus` pulled from a running
-env's `GET /status` (see [notifications.md](../surfaces/notifications.md)). The projection attaches
-that detail purely from **cache-entry presence**: a running, reachable env has an entry and projects
-its detail; a stopped or unreachable env has no entry and projects none.
+The worker's live detail — advisory-setup progress (`setup`), whether that sequence is still running
+(`setupRunning`), session state and tunnel state — comes from the in-memory `WorkerStatusCache`, which
+holds the last `WorkerStatus` pulled from a running env's `GET /status` (see
+[notifications.md](../surfaces/notifications.md)). The projection attaches that detail purely from
+**cache-entry presence**: a running, reachable env has an entry and projects its detail; a stopped or
+unreachable env has no entry and projects none.
+
+`setupRunning` rides that same presence gate rather than carrying a third state: an entry that has
+not claimed finality is a sequence still running, and an env with no entry is running none, so the
+field answers `false` rather than a stale `true`. It reads the worker's own `setupFinal` claim and
+**never** `setup.overall`, which reads `succeeded` in every gap between one step's outcome and the
+next step being appended — that gap is why the worker carries finality as a field of its own
+([the worker's half](../../../worker/docs/setup/advisory.md)). It is what tells a consumer of env
+state that the sequence is over, and it is the only thing that does.
 
 **There is no suppression step, and there must not be one.** A restarting or stopped env structurally
 cannot show a stale "Setup succeeded" line because the data is not there — `WorkerStatusCache.pop`

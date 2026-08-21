@@ -24,8 +24,8 @@ because that is where someone stands when they are tempted to restore the refere
 | `= /health` | the ingress's own probe target, answered here |
 | `/` | `http://127.0.0.1:8080` — the controller, URI untouched |
 
-The catch-all carries the whole REST surface, `/healthz`, `/readyz`, FastAPI's `/docs`, the SSE
-stream and the tunnel's `vscode://` `307`. Two settings in the proxy snippet are what keep the last
+The catch-all carries the whole REST surface, `/healthz`, `/readyz`, FastAPI's `/docs`, the two SSE
+routes and the tunnel's `vscode://` `307`. Two settings in the proxy snippet are what keep the last
 two working: `proxy_buffering off` lets the event stream flow rather than pool
 ([api-boundary.md](../../controller/docs/architecture/api-boundary.md)), and `proxy_redirect off`
 leaves an upstream `Location` unrewritten
@@ -85,7 +85,10 @@ Without it nginx's 60s default applies. `POST /environments/{envId}/projects/{ve
 setup|build|test|lint` in the env pod and holds the connection **idle** for that command's whole
 runtime — no heartbeat — before returning one buffered JSON body, so every project command running
 longer than a minute (a cold setup, any real test suite) would 504 here with the build still running
-in the pod. The SSE stream is not at risk either way: the worker heartbeats every 20s. The setting is
+in the pod. Neither SSE route is at risk either way: the session-response passthrough carries the
+worker's own 20s heartbeat, and the controller's
+[pushed environment state](../../controller/docs/surfaces/env-state-stream.md) writes a keepalive of
+its own on the same interval. The setting is
 scoped to `location /` on purpose — `/help/` serves static files and keeps the default.
 
 `nginx -t`, which both image builds run and which is the only automated check these configs get,

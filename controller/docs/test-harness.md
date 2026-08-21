@@ -126,7 +126,8 @@ file's assertion possible stays beside it. In between sits `conftest.py`, which 
 suite uses, however many of its files share it: the three pytest fixtures (`config`, `settings`,
 `metadata_store`), the store-race harness (`SlowReadStore` + `race`), `parked_watch` (the
 watch-teardown contextmanager — [testing.md](testing.md)), `MovingStore`, `CountingCoreV1`,
-`CaptureEmitter`, `UnreadableSecretCoreV1`, and the opt-in samba and toolchain config blocks held out
+`CaptureEmitter`, `UnreadableSecretCoreV1`, `drive_sse` (the ASGI driver an endless SSE route needs
+— [testing.md](testing.md)), and the opt-in samba and toolchain config blocks held out
 of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit` and `FakeEmitter`
 are local to `test_environment_service.py`. The line matters
 in one direction: pulling a single suite's helper into the shipped module hands it a public contract

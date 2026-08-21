@@ -42,14 +42,15 @@ environment's identity, so two env windows are tellable apart. The operator writ
 
 **Environment warnings.** When the controller has recorded issues against the environment — the
 refusal that put it on the recovery floor, say — the window would otherwise show none of them. The
-extension reads this environment's snapshot from the controller at startup, and again once the pod's
-setup commands have finished — so a window that came up while setup was still running still hears
-about a failure. When the list is non-empty it stands up a status-bar item whose tooltip lists the
-issues and a notification carrying the first of them. Both offer **Restart**, which opens one confirmation dialog
-and then applies the environment's on-disk configuration by recreating its pod. The call runs
-in-process against the controller's REST surface, scoped to this environment by the pod's own token.
-The controller validates the configuration **before** it stops anything, so a faulty one is reported
-with its error while the environment keeps running.
+extension holds one connection to the controller carrying this environment's whole state, on connect
+and again on every change, so an entry that lands while the window is attached reaches it without a
+reattach. When the list is non-empty it stands up a status-bar item whose tooltip lists the issues
+and a notification carrying the first of them; while the environment's start-up setup is still
+running and it reports nothing, the item carries a spinner instead and is no way in to anything. An
+item standing on issues, and the notification beside it, both offer **Restart**, which opens one
+confirmation dialog and then applies the environment's on-disk configuration by recreating its pod. The call runs in-process against the controller's REST surface, scoped to this
+environment by the pod's own token. The controller validates the configuration **before** it stops
+anything, so a faulty one is reported with its error while the environment keeps running.
 
 **Palette commands.** The environment's own verbs are `kc` subcommands a window attached to the pod
 could otherwise reach only by opening a terminal and typing them; the extension puts them on F1

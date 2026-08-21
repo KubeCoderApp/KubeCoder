@@ -1,9 +1,9 @@
 # Watching KubeCoder's event channels live
 
 Three ways to observe and drive the worker→controller→bot chain from outside, with no Telegram client
-and no signed-in Claude in the pod: subscribe to the worker's notifications stream, watch its in-pod
-setup-progress level, and speak MCP to the worker directly. All three are read/write against a live
-env pod — see
+and no signed-in Claude in the pod: subscribe to the worker's notifications stream, watch the
+controller's pushed environment state, and speak MCP to the worker directly. All three are read/write
+against a live env pod — see
 [live-verification.md](live-verification.md) for the access spine and the throwaway-env discipline.
 
 ## Subscribing to the worker's notifications stream
@@ -35,26 +35,29 @@ Drive actions through the controller API — a session create, a tunnel start/st
 stream prove the worker→controller half of the chain end to end. The final bot→Telegram render is
 the operator's eyeball ([live-verification.md](live-verification.md)).
 
-## Watching the advisory setup-progress level
+## Watching the controller's pushed environment state
 
-The worker's other SSE channel sits on the **unauthenticated localhost bind** `127.0.0.1:44556`, so
-it needs no token and no port-forward — run the `curl` from inside the env pod's `dev` container:
+Surface ①'s `GET /environments/{envId}/state` is what an in-pod client holds instead of re-reading
+the env. It needs no port-forward: the pod already carries the controller's URL, the env id and the
+per-env self-action bearer, so run the `curl` from inside the env pod's `dev` container:
 
 ```bash
-curl -sN http://127.0.0.1:44556/local/setup/events
+curl -sN -H "Authorization: Bearer $KUBECODER_ENV_TOKEN" \
+  "$KUBECODER_CONTROLLER_URL/environments/$KUBECODER_ENVIRONMENT_ID/state"
 ```
 
-It frames a **level**, not a stream of events, and that is the property to check: the first frame of
-every connection carries the current phase, so a fresh connect long after setup ended answers
-`data: {"phase":"finished"}` straight away, and reconnecting repeatedly after completion answers
-`finished` every time without re-announcing a transition. `finished` also means the controller is
-already holding the sequence's final status, so `GET /environments/{envId}` on surface ① carries
-whatever setup produced by the time that frame arrives — the two are worth checking as a pair.
-Semantics: [setup-progress-channel.md](../../worker/docs/api/setup-progress-channel.md).
+Every frame is one `data:` line holding the **whole** `Environment` — the same JSON
+`GET /environments/{envId}` answers — with a `: keepalive` comment line every 20s in between. The
+property to check is that the first frame arrives immediately, before anything has changed: the
+snapshot on connect is the only recovery path there is, since nothing is replayed. Drive a change
+from another shell — a rename, a tunnel start, a `kc session create` — and watch the next frame carry
+it. Semantics: [env-state-stream.md](../../controller/docs/surfaces/env-state-stream.md).
 
-To force the interesting case, add a package name that does not exist to a throwaway env's
-`.kubecoder/config.yaml` `packages:` list and restart it: the advisory step fails,
-`Environment.issues` gains the setup-failure warning, and the level flips.
+To force the case the extension's setup spinner rests on, watch `setupRunning` across a fresh start:
+it reads `true` while the controller is holding a worker status the sequence has not yet marked
+final, and flips to `false` on the pull that carries the last one. Adding a package name that does
+not exist to a throwaway env's `.kubecoder/config.yaml` `packages:` list and restarting makes that
+sequence fail its advisory step, so `issues` gains the setup-failure warning on the way past.
 
 ## Driving the worker's MCP tools directly
 

@@ -18,10 +18,10 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
   identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
   value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
-  `warningPresentation`/`restartingPresentation` for the status-bar item, `buildNotification` and
-  `followNotification`, the startup notification's copy and its follow-up, `buildRestartDialog` and
-  `restartConfirmed`, the dialog's copy and its one button, `afterRestartOutcome`, the
-  post-restart routing, and
+  `itemPresentation`, the one decider for what the status-bar item shows and whether one stands at
+  all, and `restartingPresentation`, the in-place state a restart puts on it; `buildNotification` and
+  `followNotification`, the notification's copy and its follow-up; `buildRestartDialog` and
+  `restartConfirmed`, the dialog's copy and its one button; and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
   `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
   task fields, the work-root resolution behind their working directories, `buildStopDialog` and
@@ -32,17 +32,19 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startSseConsumer` and the two
-  channel consumers over it, `startOpenSessionConsumer` and `startSetupProgressConsumer`, long-lived
-  over the same loopback surface — never throws, reconnects with capped
-  backoff, cancellable), `lib/viewers.js` (`startViewerReporter`, the heartbeat POSTing this
+  channel consumers over it, `startOpenSessionConsumer` on the worker's loopback surface and
+  `startEnvStateConsumer` on the controller's pushed env state — never throws, reconnects with capped
+  backoff, cancellable; the dial itself is the caller's, handed in), `lib/viewers.js`
+  (`startViewerReporter`, the heartbeat POSTing this
   window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one keyed and
   deferred read per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.js`
-  (`readControllerConfig`, `fetchEnvironment`,
-  `requestRestart` and `requestStop` — the client of the controller's surface ①, over `node:http` or
-  `node:https` by the origin's scheme, resolving a decoded body, a controller problem carrying its
-  `type` slug, or a named failure. Both writes are request-less POSTs and neither reads a body: any
-  2xx is acceptance).
+  (`readControllerConfig`, `requestRestart`, `requestStop` and `openEnvStateRequest` — the client of
+  the controller's surface ①, over `node:http` or `node:https` by the origin's scheme, resolving a
+  decoded body, a controller problem carrying its `type` slug, or a named failure. Both writes are
+  request-less POSTs and neither reads a body: any 2xx is acceptance. `openEnvStateRequest` is the
+  odd one out — it *builds* the stream's request and hands it to `lib/events.js` rather than sending
+  it, which is what keeps the bearer out of the SSE reader).
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
   per-activation token, `mintLaunchId`, the per-press token naming one launched panel, and
   `declaredEventsPath`, the subscribe path that declares the window id),
@@ -61,9 +63,9 @@ importing another would make the pure half testable only through the filesystem 
 Only the host glue that cannot run without a `vscode` host: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the two SSE consumers' wiring, the warning-surface wiring (the
-status-bar item, the notification, the modal restart dialog, the flow's in-flight serialization and the
-queue that serializes the issues reads), the palette commands' host halves (`runStopCommand`, which shows the Stop modal and
-POSTs, `runLaunchedCommand`, which creates the panel the
+status-bar item, the notification, the modal restart dialog, the flow's in-flight serialization and
+the window-local restart-in-flight state), the palette commands' host halves (`runStopCommand`,
+which shows the Stop modal and POSTs, `runLaunchedCommand`, which creates the panel the
 session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
 terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over

@@ -42,13 +42,6 @@ here:
   decided downstream: the reconciler compares the refreshed projection against its remembered
   detail tuple and emits `environment.updated` on a difference ([events.md](events.md), D166); a
   pull that changes nothing emits nothing.
-- **Acknowledged back to the worker** when the status just cached is one the worker marked final
-  (`setupFinal`). The acknowledgement follows the cache write, and it is what releases the worker's
-  in-pod setup-progress level, so the in-pod extension's one-shot read of `Environment.issues` is
-  ordered behind the controller genuinely holding the status
-  ([the worker's half](../../../worker/docs/api/setup-progress-channel.md), D213). A pull that failed
-  acknowledges nothing and a failed acknowledgement is logged and dropped, so the level stays
-  `running` until the next successful pull acknowledges again.
 - **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
   stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is
   unconditional, even when no subscriber task exists, so an env that went unreachable before ever

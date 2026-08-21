@@ -12,13 +12,12 @@ Restore` output channel (pushed to `context.subscriptions` so the host disposes 
 injects this window's id ([window-routing.md](window-routing.md)), registers every contributed
 palette command ([palette-commands.md](palette-commands.md)) — the on-demand
 `kubecoder.restoreSessions` among them — runs the restore once, starts the long-lived open-session
-SSE consumer, stands up the environment warning surface and subscribes to the worker's setup-progress
-level so a setup failure landing after activation still reaches it
-([environment-warnings.md](environment-warnings.md)), and contributes the `${kubecoderRootName}`
+SSE consumer, subscribes to the controller's pushed environment state so what the warning surface
+shows is what the environment reports now ([environment-warnings.md](environment-warnings.md)), and contributes the `${kubecoderRootName}`
 window-title variable ([window-title.md](window-title.md)).
 
 **Nothing wired on activation can fail it.** The activation run, the `kubecoder.restoreSessions`
-handler, the per-signal SSE work and each of the warning surface's reads are wrapped so a thrown or
+handler, the per-signal SSE work and each pushed env-state frame are wrapped so a thrown or
 rejected error is caught and logged rather than surfacing as a failed activation. Registering a
 command cannot fail either way, so the palette handlers that run long after activation are
 deliberately left uncaught — a failure there is the command's own error to report.
