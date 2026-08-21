@@ -73,7 +73,7 @@ func TestParsesDeviceLoginThenActive(t *testing.T) {
 	if st.State != contracts.TunnelStateActive {
 		t.Fatalf("state = %q, want active", st.State)
 	}
-	want := "vscode://vscode-remote/tunnel+ns-proj-abc123/work/proj"
+	want := "vscode://vscode-remote/tunnel+ns-proj-abc123/work/proj?windowId=_blank"
 	if st.Url == nil || *st.Url != want {
 		t.Errorf("url = %v, want %q", st.Url, want)
 	}

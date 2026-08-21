@@ -163,7 +163,7 @@ func TestDeepLinkSingleWorkspaceFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := tunnel.deepLink()
-	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj/DesignAssistant.code-workspace"
+	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj/DesignAssistant.code-workspace?windowId=_blank"
 	if got != want {
 		t.Errorf("deepLink = %q, want %q", got, want)
 	}
@@ -173,7 +173,7 @@ func TestDeepLinkSingleWorkspaceFile(t *testing.T) {
 func TestDeepLinkNoWorkspaceFile(t *testing.T) {
 	tunnel, _ := makeTunnelForCwd(t, "kubecoder-9a4617")
 	got := tunnel.deepLink()
-	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj"
+	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj?windowId=_blank"
 	if got != want {
 		t.Errorf("deepLink = %q, want %q", got, want)
 	}
@@ -188,7 +188,7 @@ func TestDeepLinkMultipleWorkspaceFiles(t *testing.T) {
 		}
 	}
 	got := tunnel.deepLink()
-	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj"
+	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj?windowId=_blank"
 	if got != want {
 		t.Errorf("deepLink = %q, want %q", got, want)
 	}
@@ -227,7 +227,7 @@ func TestActiveStatusCarriesDeepLinkAndNoWebURL(t *testing.T) {
 	if strings.HasPrefix(*st.Url, "https://vscode.dev/") {
 		t.Errorf("url = %q, must not be the web URL", *st.Url)
 	}
-	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj/DesignAssistant.code-workspace"
+	want := "vscode://vscode-remote/tunnel+kubecoder-9a4617/work/proj/DesignAssistant.code-workspace?windowId=_blank"
 	if *st.Url != want {
 		t.Errorf("url = %q, want %q", *st.Url, want)
 	}

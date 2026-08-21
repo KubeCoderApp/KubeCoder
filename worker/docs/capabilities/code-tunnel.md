@@ -40,10 +40,12 @@ gated).
 
 ## The deep-link URL (D088)
 
-The reported `url` is a `vscode://vscode-remote/tunnel+<tunnel-name>/<path>` deep link the worker
-builds from the tunnel name + a workspace rule — **not** the web URL. The path is rooted at the
-*relative* form of the working dir (`work/<project>`); when exactly one `*.code-workspace` file sits in
-the project root the path points at that file, otherwise (zero or two-plus) at the folder. The
+The reported `url` is a `vscode://vscode-remote/tunnel+<tunnel-name>/<path>?windowId=_blank` deep
+link the worker builds from the tunnel name + a workspace rule — **not** the web URL. The path is
+rooted at the *relative* form of the working dir (`work/<project>`); when exactly one
+`*.code-workspace` file sits in the project root the path points at that file, otherwise (zero or
+two-plus) at the folder. The `?windowId=_blank` query parameter opens the project in a **new** local
+window; without it VS Code obeys the operator's own `window.openFoldersInNewWindow` setting. The
 operator-facing https redirect that fronts this deep link is controller/bot-scoped (D089); the worker
 only emits the `vscode://` link.
 
