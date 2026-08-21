@@ -320,10 +320,10 @@ func TestKubeconfigBaseAlwaysListed(t *testing.T) {
 // appears only when its flag is set.
 func TestKubeconfigWriteFlags(t *testing.T) {
 	const (
-		devEntry = "`~/.kube/config-dev-write`"
-		prdEntry = "`~/.kube/config-prd-write`"
-		devUsage = "cexec iac kubectl --kubeconfig ~/.kube/config-dev-write --context dev"
-		prdUsage = "cexec iac kubectl --kubeconfig ~/.kube/config-prd-write --context prd"
+		devEntry     = "`~/.kube/config-dev-write`"
+		prdEntry     = "`~/.kube/config-prd-write`"
+		notMerged    = "is **not** merged into `KUBECONFIG`"
+		explicitFlag = "`--kubeconfig` explicitly"
 	)
 
 	// base only — neither write entry present.
@@ -348,8 +348,8 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	if !strings.Contains(dev, "context `dev`") {
 		t.Errorf("dev-write: context dev missing")
 	}
-	if !strings.Contains(dev, devUsage) {
-		t.Errorf("dev-write: usage missing")
+	if !strings.Contains(dev, notMerged) || !strings.Contains(dev, explicitFlag) {
+		t.Errorf("dev-write: the not-merged / pass-it-explicitly usage rule missing")
 	}
 	if strings.Contains(dev, prdEntry) {
 		t.Errorf("dev-write: prd-write entry should be absent")
@@ -365,8 +365,8 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	if !strings.Contains(prd, "context `prd`") {
 		t.Errorf("prd-write: context prd missing")
 	}
-	if !strings.Contains(prd, prdUsage) {
-		t.Errorf("prd-write: usage missing")
+	if !strings.Contains(prd, notMerged) || !strings.Contains(prd, explicitFlag) {
+		t.Errorf("prd-write: the not-merged / pass-it-explicitly usage rule missing")
 	}
 	if strings.Contains(prd, devEntry) {
 		t.Errorf("prd-write: dev-write entry should be absent")
@@ -385,24 +385,30 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	}
 }
 
-// TestKubeAccessRunsThroughIacSidecar asserts the Kubernetes-access section teaches the only form
-// that works once the dev image ships no kube tooling: `cexec iac kubectl …`. It renders
-// unconditionally (R3) — there is no template field for "this env declares the iac toolchain", so an
-// env without the sidecar reads guidance naming one it does not have, which is the accepted cost of
-// the simplest form.
+// TestNoToolchainNamedInShippedPreamble states the intent of the D217 sweep
+// (docs/conventions/toolchain-scope.md): this text renders into EVERY environment, whatever that
+// environment declares, so it names no toolchain. `cexec <name> …` asserts both that a toolchain
+// called <name> exists and that it carries that command, and is false wherever it is not declared —
+// which is why every cexec sample here targets a placeholder. The goldens cannot say this: `-update`
+// would silently bless a return.
 //
-// The second half is the invariant the literals cannot express: within the section, every kubectl
-// INVOCATION carries the `cexec iac` prefix. A bare one would send the agent at a binary its
-// container no longer has. An occurrence closed immediately by a backtick names the binary rather
-// than running it ("ships no `kubectl`") and is left alone; the scan is section-scoped because
-// `## Tooling` names `kubectl exec` as an argument-passing analogy, not as a command.
-func TestKubeAccessRunsThroughIacSidecar(t *testing.T) {
-	const prefix = "cexec iac "
+// The Kubernetes-access section is the kubeconfig inventory and nothing else: what an environment's
+// kube tooling is comes from `kc env describe` (D147), and `cexec` is documented once, under
+// `## Tooling`.
+func TestNoToolchainNamedInShippedPreamble(t *testing.T) {
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
-		for _, want := range []string{"`cexec iac kubectl …`", "`iac` toolchain sidecar", "- use: iac"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("kube-access guidance missing %q (ctx %+v)", want, ctx)
+		for i := 0; ; {
+			at := strings.Index(out[i:], "cexec ")
+			if at < 0 {
+				break
+			}
+			at += i
+			arg := at + len("cexec ")
+			i = arg
+			if arg >= len(out) || out[arg] != '<' {
+				t.Errorf("cexec sample names a toolchain, near %q (ctx %+v)",
+					out[max(0, at-40):min(len(out), arg+40)], ctx)
 			}
 		}
 		start := strings.Index(out, "## Kubernetes access")
@@ -413,20 +419,10 @@ func TestKubeAccessRunsThroughIacSidecar(t *testing.T) {
 		if next := strings.Index(section[1:], "\n## "); next >= 0 {
 			section = section[:next+1]
 		}
-		for i := 0; ; {
-			at := strings.Index(section[i:], "kubectl")
-			if at < 0 {
-				break
-			}
-			at += i
-			end := at + len("kubectl")
-			i = end
-			if end < len(section) && section[end] == '`' {
-				continue
-			}
-			if at < len(prefix) || section[at-len(prefix):at] != prefix {
-				t.Errorf("kubectl invoked without the cexec iac prefix, near %q (ctx %+v)",
-					section[max(0, at-40):min(len(section), end+40)], ctx)
+		for _, banned := range []string{"cexec", "toolchain"} {
+			if strings.Contains(section, banned) {
+				t.Errorf("## Kubernetes access carries %q; it teaches the kubeconfig inventory alone (ctx %+v)",
+					banned, ctx)
 			}
 		}
 	}

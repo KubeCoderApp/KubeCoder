@@ -32,26 +32,24 @@ see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` ow
 | --- | --- |
 | `# Environment: <envId>` + the `/work/<cwd>` working directory | `EnvId`, `Cwd` |
 | `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push is allowed and **every other value** takes the else branch: no credentials, network git will fail |
-| `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; the fixed lead-in (below) and the default read-only `~/.kube/config` are always present, and each write grant adds its own entry — `~/.kube/config-dev-write` under `KubeDevWrite`, `~/.kube/config-prd-write` under `KubePrdWrite` — explicitly **not** merged into `KUBECONFIG` and shown with the `cexec iac` prefix |
+| `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; the kubeconfig inventory (below) and the default read-only `~/.kube/config` are always present, and each write grant adds its own entry — `~/.kube/config-dev-write` under `KubeDevWrite`, `~/.kube/config-prd-write` under `KubePrdWrite` — explicitly **not** merged into `KUBECONFIG` and passed with `--kubeconfig` |
 | `## Commits & notifications` | nothing — fixed text |
 | `## Sub-agents` | nothing — fixed text |
 | `## Waiting on work` | nothing — fixed text |
 | `## Tooling` | `ImageBuilder` — the `kaniko` bullet is present only in an environment that has a builder; the rest is fixed text |
 
-The Kubernetes-access lead-in is fixed text: the dev container ships none of `kubectl`, `helm`,
-`terraform`, `bao`, `step`, so the section states that they live in the **`iac` toolchain sidecar**,
-that every kube command is `cexec iac kubectl …`, and that an environment needing kube access
-declares `- use: iac`. The kubeconfig inventory that follows says those files are the same in that
-sidecar as in the dev container, which is what makes `--kubeconfig ~/.kube/…` valid inside a `cexec`
-call (D117 parity). It renders **unconditionally** by operator decision — there is no template field
-for *this environment declares the toolchain*, so an environment without the sidecar reads guidance
-naming one it does not have, the accepted cost of the simplest form.
+The Kubernetes-access section is the **kubeconfig inventory** and nothing else: the files under
+`~/.kube`, mounted identically in this container and in every tool container — the D117 parity that
+makes `--kubeconfig ~/.kube/…` valid from either side — each with its contexts and its scope. It
+names no toolchain and carries no command sample, because the preamble renders into every
+environment whatever that environment declares, so a toolchain named here is false wherever it is
+not declared (D217, [toolchain-scope.md](../../../docs/conventions/toolchain-scope.md)). What kube
+tooling an environment actually has is therefore a pull surface — `kc env describe` (D147), which the
+`## Tooling` block advertises.
 
-`TestKubeAccessRunsThroughIacSidecar` holds that form over the whole capability matrix, asserting
-both the literals and the invariant they cannot express: inside the section, every `kubectl`
-**invocation** carries the `cexec iac` prefix. An occurrence closed immediately by a backtick names
-the binary rather than running it and is skipped, and the scan is section-scoped because
-`## Tooling` names `kubectl exec` as an argument-passing analogy.
+`TestNoToolchainNamedInShippedPreamble` holds that over the whole capability matrix: every `cexec`
+sample in the render targets a placeholder, and the Kubernetes-access section carries neither `cexec`
+nor a toolchain — `cexec` is documented once, under `## Tooling`.
 
 ## What earns an eager slot
 

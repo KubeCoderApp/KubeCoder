@@ -14,11 +14,8 @@ repositories, per each repo's conventions.
 The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 (`pvginkel-designassistant-a3efb1`); read it to introspect which environment you are running in.
 
-The dev container ships no `kubectl` — nor `helm`, `terraform`, `bao` or `step`. They live in
-the **`iac` toolchain sidecar**, so every kube command is `cexec iac kubectl …` and an
-environment that needs kube access declares `- use: iac` in its `config.yaml`.
-
-Kubeconfig files are mounted under `~/.kube`, in that sidecar exactly as in this container:
+Kubeconfig files are mounted under `~/.kube`, identically in this container and in every
+tool container:
 
 - `~/.kube/config` — the **default** kubeconfig, used when no `--kubeconfig` flag is passed.
   It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
@@ -89,9 +86,9 @@ These commands wrap this environment:
   and services available (what each is for, plus their ports, passwords and memory
   limits).
 - **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
-  current directory (e.g. `cexec frontend npm run build`). Arguments are passed
+  current directory (e.g. `cexec <tool> npm run build`). Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use
-  `cexec frontend sh -c 'cd web && npm run build'`.
+  `cexec <tool> sh -c 'cd web && npm run build'`.
 
 **`track_build.py`** is on PATH: it waits for a pushed Jenkins build, and the pipeline
 that build triggers, to finish — `track_build.py <job> --hash <sha>`, needs

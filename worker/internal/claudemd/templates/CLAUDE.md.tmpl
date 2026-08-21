@@ -19,11 +19,8 @@ network git operations will fail.
 The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 (`{{ .EnvId }}`); read it to introspect which environment you are running in.
 
-The dev container ships no `kubectl` — nor `helm`, `terraform`, `bao` or `step`. They live in
-the **`iac` toolchain sidecar**, so every kube command is `cexec iac kubectl …` and an
-environment that needs kube access declares `- use: iac` in its `config.yaml`.
-
-Kubeconfig files are mounted under `~/.kube`, in that sidecar exactly as in this container:
+Kubeconfig files are mounted under `~/.kube`, identically in this container and in every
+tool container:
 
 - `~/.kube/config` — the **default** kubeconfig, used when no `--kubeconfig` flag is passed.
   It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
@@ -31,13 +28,13 @@ Kubeconfig files are mounted under `~/.kube`, in that sidecar exactly as in this
   cluster's `development` namespace.
 {{- if .KubeDevWrite }}
 - `~/.kube/config-dev-write` — an **elevated** dev-write kubeconfig (context `dev`). It is
-  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing it
-  explicitly: `cexec iac kubectl --kubeconfig ~/.kube/config-dev-write --context dev …`.
+  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing
+  `--kubeconfig` explicitly.
 {{- end }}
 {{- if .KubePrdWrite }}
 - `~/.kube/config-prd-write` — an **elevated** prd-write kubeconfig (context `prd`). It is
-  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing it
-  explicitly: `cexec iac kubectl --kubeconfig ~/.kube/config-prd-write --context prd …`.
+  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing
+  `--kubeconfig` explicitly.
 {{- end }}
 
 ## Commits & notifications
@@ -104,9 +101,9 @@ These commands wrap this environment:
   and services available (what each is for, plus their ports, passwords and memory
   limits).
 - **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
-  current directory (e.g. `cexec frontend npm run build`). Arguments are passed
+  current directory (e.g. `cexec <tool> npm run build`). Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use
-  `cexec frontend sh -c 'cd web && npm run build'`.
+  `cexec <tool> sh -c 'cd web && npm run build'`.
 {{- if .ImageBuilder }}
 - **`kaniko`** — build a container image: `kaniko --context <dir> --destination <ref>`
   (`--no-push` builds without pushing). The context directory is tarred here and
