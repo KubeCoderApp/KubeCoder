@@ -253,6 +253,14 @@ class Environment(CamelModel):
     # advisory setup status, the SAME SetupStatus shape as WorkerStatus.setup (D-1); absent
     # when there is no setup status (a stopped env / before the worker has written it)
     setup: SetupStatus | None = None
+    # Is the env's advisory setup sequence still running? The controller's projection of the
+    # worker's `WorkerStatus.setupFinal` claim, gated on worker-status-cache presence like the blob
+    # above it — an env the controller holds no status for answers `false`, never a stale `true`.
+    # NOT derivable from `setup.overall`, which reads `succeeded` in every gap between one step's
+    # outcome and the next step being appended; that gap is why the worker carries finality as a
+    # field of its own. Required, no default: a defaulted `false` reports a finished setup from a
+    # construction that forgot to fill it, and leaves the suite green.
+    setup_running: bool
 
     # the one error/warning channel (D165) — ALWAYS PRESENT, `[]` when the env has none;
     # never null, never absent

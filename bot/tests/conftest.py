@@ -383,6 +383,9 @@ def make_env(
     # The env's declared mode (D205). Defaults to `normal` — the shape every existing render test
     # means — so a test that wants the recovery banner asks for it explicitly.
     mode: EnvMode = EnvMode.normal,
+    # Is the advisory setup sequence still running? Defaults to False — a settled env, which is
+    # what every existing render test means.
+    setup_running: bool = False,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -405,6 +408,7 @@ def make_env(
         storage=Storage(env_folder=f"/zfs/{env_id}"),
         issues=issues if issues is not None else [],
         cleanup_pending=cleanup_pending,
+        setup_running=setup_running,
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
     )

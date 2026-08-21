@@ -104,6 +104,7 @@ def env_json(
             "samba": {"enabled": True},
         },
         "endpoints": {"dnsName": f"{env_id}.home"},
+        "setupRunning": False,
         "memoryLimit": "8Gi",
         "storage": {"envFolder": f"/zfs/{env_id}"},
         "createdAt": "2026-06-16T18:24:55Z",

@@ -117,6 +117,7 @@ def _sample_environment() -> Environment:
             load_balancer_ip="10.2.1.37",
         ),
         memory_limit="8Gi",
+        setup_running=False,
         storage=Storage(env_folder="/zpool-dev/pvginkel-designassistant-a3efb1"),
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
@@ -2257,10 +2258,27 @@ def test_worker_status_setup_final_rides_the_status_and_is_required() -> None:
 
 
 def test_setup_final_stays_off_the_multi_surface_setup_status() -> None:
-    # TS-160-03: the claim is worker->controller only, so it stays off SetupStatus, which
-    # Environment.setup carries verbatim onto surfaces (1) and (2).
+    # TS-160-03: the raw claim is worker->controller only, so it stays off SetupStatus, which
+    # Environment.setup carries verbatim onto surfaces (1) and (2), and off Environment under its
+    # own name. What surfaces (1)/(2) carry is the controller's derivation of it, `setup_running`
+    # (164 P1) — a projected field, not the worker's claim forwarded.
     assert "setup_final" not in SetupStatus.model_fields
     assert "setup_final" not in Environment.model_fields
+    assert "setup_running" in Environment.model_fields
+
+
+def test_environment_setup_running_is_required_and_round_trips() -> None:
+    # 164 CT-P1-01: the setup-running flag is a required Environment field — a payload omitting
+    # `setupRunning` is rejected rather than silently defaulted to a finished setup — and it rides
+    # the wire camelCase on both surfaces (one schema for reads and events).
+    env = _sample_environment()
+    env.setup_running = True
+    wire = env.model_dump(by_alias=True)
+    assert wire["setupRunning"] is True
+    assert Environment.model_validate(wire) == env
+    del wire["setupRunning"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
 
 
 def test_environment_setup_round_trips() -> None:

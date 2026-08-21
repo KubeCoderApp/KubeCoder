@@ -516,6 +516,60 @@ def test_setup_absent_from_entry_projects_none(
     assert env.setup is None
 
 
+def test_setup_running_tracks_the_workers_finality_claim(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 164 CT-P1-02: the projected flag is the worker's `setupFinal` claim inverted — an entry that
+    # has not claimed finality is a sequence still running, and the claim landing flips it back.
+    env_id = "e-setup-running"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_RUNNING_BLOB, setup_final=False)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.setup_running is True
+
+    seed_worker_status(wsc, env_id, setup=_SETUP_BLOB, setup_final=True)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.setup_running is False
+
+
+def test_setup_running_is_not_derived_from_setup_overall(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 164 CT-P1-03: `setup.overall` reads `succeeded` in every gap between one step's outcome and
+    # the next step being appended, which is why the worker carries finality as a field of its own.
+    # A blob claiming `succeeded` while the worker withholds the claim still projects RUNNING.
+    env_id = "e-setup-gap"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_BLOB, setup_final=False)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.setup is not None
+    assert env.setup.overall == SetupStepStatus.succeeded
+    assert env.setup_running is True
+
+
+def test_setup_running_is_false_without_a_cache_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 164 CT-P1-04: worker-derived detail is presence-gated, and the neighbouring blob answers that
+    # by going absent. A boolean cannot: an env the controller holds no worker status for runs no
+    # setup sequence, so the flag is an ANSWER (false), never a stale true carried over an eviction.
+    env_id = "e-setup-no-entry"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.stopped
+    assert env.setup is None
+    assert env.setup_running is False
+
+
 def test_projection_absent_cache_entry_yields_no_worker_detail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

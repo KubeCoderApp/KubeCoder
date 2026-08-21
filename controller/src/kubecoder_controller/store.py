@@ -703,6 +703,12 @@ class EnvironmentBuilder:
         # — absence is structural, not a status-keyed suppression. One value feeds both the blob and
         # the issue channel's setup-failure warning, so the two can never disagree.
         setup = ws.setup if ws else None
+        # The setup-running flag rides the same presence gate as the blob above it: a cache entry
+        # that has not claimed finality is a sequence still running, and an env with no entry (a
+        # stopped or unreachable one) is running none. It reads the worker's `setupFinal` claim and
+        # never `setup.overall`, which reads `succeeded` in every gap between one step's outcome and
+        # the next step being appended.
+        setup_running = ws is not None and not ws.setup_final
 
         return Environment(
             env_id=meta.env_id,
@@ -753,6 +759,7 @@ class EnvironmentBuilder:
             ),
             cleanup_pending=bool(dead_weight_copies),
             setup=setup,
+            setup_running=setup_running,
         )
 
     def _build_services(

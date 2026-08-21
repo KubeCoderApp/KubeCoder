@@ -167,9 +167,11 @@ def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | No
 
 
 # The projected env-detail fields the detail-re-render trigger compares, in this order: setup,
-# status_reason, mode, tunnel state, tunnel url, session state, issues, cleanup_pending.
+# setup_running, status_reason, mode, tunnel state, tunnel url, session state, issues,
+# cleanup_pending.
 _EnvDetail = tuple[
     SetupStatus | None,
+    bool,
     str | None,
     EnvMode,
     TunnelState,
@@ -182,10 +184,14 @@ _EnvDetail = tuple[
 
 def _detail_for(env: Environment) -> _EnvDetail:
     """The tracked detail tuple (D166): ONE value-comparison over the projected env-detail fields
-    that drive a card re-render — not "the worker-status projection": four members are
-    worker-status-derived (setup, tunnel state/url, session state) and project ``None``/inactive
-    when the env has no cache entry (``None`` is a valid tracked value), while ``status_reason``,
-    ``mode``, ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+    that drive a card re-render — not "the worker-status projection": five members are
+    worker-status-derived (setup, setup_running, tunnel state/url, session state) and project
+    ``None``/inactive/``False`` when the env has no cache entry (``None`` is a valid tracked value),
+    while ``status_reason``, ``mode``, ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+
+    ``setup_running`` is tracked in its own right rather than riding the ``setup`` blob beside it:
+    a projected env-detail field outside this tuple reaches no consumer at all, and the flag moves
+    on cache-entry arrival — a pass on which the blob can still be ``None``.
 
     ``mode`` is tracked in its own right, not because the recovery entry it derives already moves
     ``issues`` with it: consumers render the mode as a card fact and key their banner off THAT
@@ -197,6 +203,7 @@ def _detail_for(env: Environment) -> _EnvDetail:
     would turn this gate into a spammer."""
     return (
         env.setup,
+        env.setup_running,
         env.status_reason,
         env.mode,
         env.capabilities.code_tunnel.state,

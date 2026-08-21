@@ -759,6 +759,52 @@ def test_setup_and_status_reason_change_on_one_pass_emit_one_updated(
     assert emitter.events[baseline:] == new
 
 
+def test_setup_running_flip_alone_emits_one_updated(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 164 CT-P1-05: the worker's finality claim landing moves the projected setup-running flag with
+    # the setup blob held IDENTICAL across the two passes, so the flag alone is what fires the
+    # envelope — and the envelope carries it, which is what a VS Code window reads.
+    rec, cache, wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-run", "pvginkel/DA", op=EnvOp.create)
+    blob = _setup("succeeded", ("a", "succeeded"))
+    seed_worker_status(wsc, "s-run", setup=blob, setup_final=False)
+    cache.set_pod("s-run", _ready_pod())
+
+    rec.reconcile("s-run")  # first sight: ready fires, the flag is seeded true on the same pass
+    assert emitter.events[-1].data.setup_running is True
+    baseline = len(emitter.events)
+
+    seed_worker_status(wsc, "s-run", setup=blob, setup_final=True)
+    rec.reconcile("s-run")
+
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.setup == emitter.events[baseline - 1].data.setup
+    assert new[0].data.setup_running is False
+
+    rec.reconcile("s-run")  # the advanced tuple keeps the next reconcile quiet
+    assert emitter.events[baseline:] == new
+
+
+def test_setup_running_is_a_tracked_member_in_its_own_right(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # What the test above cannot pin: that the tuple's `setup` member is not standing in for the
+    # flag. A projected env-detail field outside the tracked tuple reaches no consumer at all
+    # (D166), and the flag moves on cache-entry arrival — a pass on which the blob is still None.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-run-b", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("s-run-b", _ready_pod())
+    rec.reconcile("s-run-b")
+
+    env = emitter.events[-1].data
+    assert env.setup is None and env.setup_running is False
+    flipped = env.model_copy(update={"setup_running": True})
+    assert flipped.setup == env.setup  # the neighbouring member did NOT move with it
+    assert _detail_for(flipped) != _detail_for(env)
+
+
 def test_status_reason_seeded_silently_on_baseline_and_first_sight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -770,8 +816,8 @@ def test_status_reason_seeded_silently_on_baseline_and_first_sight(
 
     rec.baseline()  # provisioning + reason "Downloading ..." → seeded, no emit
     assert "sr-5" in rec._last_detail
-    # status_reason is the second member of the tracked tuple.
-    assert rec._last_detail["sr-5"][1] == "Downloading registry:5000/foo:latest"
+    # status_reason is the third member of the tracked tuple (setup, setup_running, ...).
+    assert rec._last_detail["sr-5"][2] == "Downloading registry:5000/foo:latest"
     assert emitter.events == []
 
     rec.reconcile("sr-5")  # same status + same reason → still silent
@@ -788,7 +834,7 @@ def test_first_sight_seeds_status_reason_without_emitting(
     cache.set_pod("sr-6", _pulling_pod("registry:5000/foo:latest"))
     rec.reconcile("sr-6")  # first sight: provisioning event fires; reason seeded on the same pass
     baseline = len(emitter.events)
-    assert rec._last_detail["sr-6"][1] == "Downloading registry:5000/foo:latest"
+    assert rec._last_detail["sr-6"][2] == "Downloading registry:5000/foo:latest"
 
     # A subsequent reason change (status unchanged) now emits exactly once.
     cache.set_pod(
