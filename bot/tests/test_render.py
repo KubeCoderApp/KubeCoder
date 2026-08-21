@@ -2827,8 +2827,58 @@ def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03 / card #5
         "Running environments: <b>1</b> / <b>5</b>",
         "",
         "Environments:",
-        "• KubeCoderTestRepo-1 — running — 2.0Gi / 8.0Gi",
+        # rows read by label, so the fallback `e-2` heads the running `KubeCoderTestRepo-1` (#643)
         "• e-2 — stopped — 4.0Gi",
+        "• KubeCoderTestRepo-1 — running — 2.0Gi / 8.0Gi",
+    ]
+
+
+def _capacity_rows(cap: CapacityView, labels: dict[str, str]) -> list[str]:
+    return [
+        line for line in render.capacity_view(cap, labels).text.splitlines() if line.startswith("•")
+    ]
+
+
+def _capacity_of(*env_ids: str) -> CapacityView:
+    return CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        used_memory="21Gi",
+        committed_memory="56Gi",
+        running_environments=len(env_ids),
+        max_environments=5,
+        environments=[
+            CapacityEnvironment(env_id=e, status=EnvStatus.running, committed_memory="8Gi")
+            for e in env_ids
+        ],
+    )
+
+
+def test_capacity_rows_read_in_the_env_lists_order() -> None:  # #643
+    # /capacity sorts on the label each row shows, by the same comparison the env list uses — case
+    # insensitively, digit runs as numbers — so the two screens put an env in the same place. The
+    # wire hands both of them creation order.
+    labels = {"c-1": "Zed", "c-2": "env10", "c-3": "env2", "c-4": "aRepo"}
+    assert _capacity_rows(_capacity_of("c-1", "c-2", "c-3", "c-4"), labels) == [
+        "• aRepo — running — 8.0Gi",
+        "• env2 — running — 8.0Gi",
+        "• env10 — running — 8.0Gi",
+        "• Zed — running — 8.0Gi",
+    ]
+    listed = render.env_list([make_env(env_id, name=name) for env_id, name in labels.items()])
+    assert _flat_text(listed)[:-1] == [  # the trailing row is [Create]
+        f"✅ {name} · running" for name in ("aRepo", "env2", "env10", "Zed")
+    ]
+
+
+def test_capacity_row_missing_from_the_label_map_sorts_on_its_env_id() -> None:  # #643 / BT-04
+    # A capacity env absent from the label map still renders, still falls back to its env_id — and
+    # sorts on that fallback, since it is the label the row shows.
+    labels = {"c-1": "zeta", "c-2": "alpha"}
+    assert _capacity_rows(_capacity_of("c-1", "c-2", "m-9"), labels) == [
+        "• alpha — running — 8.0Gi",
+        "• m-9 — running — 8.0Gi",
+        "• zeta — running — 8.0Gi",
     ]
 
 
