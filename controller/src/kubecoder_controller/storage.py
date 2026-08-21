@@ -33,7 +33,9 @@ There is **no per-env ``claude/`` dir and no ``_shared`` dirs** any more (D061):
 claude.ai identity, ``~/.claude``, and ``~/.claude.json`` all live in the single shared ZFS
 home at ``<zfs>/system/home`` (mounted at ``/home/<user>`` on every env pod). The home is
 created here so the first env's pod can mount it; the operator seeds the credential/login
-into it once.
+into it once. Every env's home-overlay **mountpoints** are pre-created and reconciled there
+too, so a pod's overlay mount leaves no root-owned stub in the home every OTHER env shares
+(slice 166).
 """
 
 from __future__ import annotations
@@ -151,10 +153,45 @@ class StorageManager:
         setup never completes (#302). It must **not** recurse into the operator-seeded content the
         dir holds (claude.ai credential, ``~/.claude.json``, dotfiles), which a recursive chown
         would re-own. Tolerates a non-root controller (:meth:`_chown_to_home_uid` logs instead of
-        raising) so tests don't need root."""
+        raising) so tests don't need root.
+
+        The reconcile reaches exactly one level down, to the **empty root-owned top-level
+        directories** :meth:`_reown_stub_mountpoints` sweeps — the home-overlay mountpoints an
+        earlier pod's kubelet left behind (D096, slice 166)."""
         home = Path(self._config.storage.home_mount_path)
         home.mkdir(parents=True, exist_ok=True)
         self._chown_to_home_uid(home)
+        self._reown_stub_mountpoints(home)
+
+    def _reown_stub_mountpoints(self, home: Path) -> None:
+        """Chown every **empty, root-owned, real directory** directly under the shared home to the
+        home uid — repairing a home-overlay mountpoint the kubelet materialised ``root:root`` for
+        an env that declared it, which every env that does NOT declare it then meets as an
+        unwritable dir on its own ``$HOME`` (slice 166; ``.ansible`` broke ansible under
+        ``cexec iac``). :meth:`ensure_env` pre-creates the mountpoints an env is about to overlay,
+        so this sweep is what repairs the stubs earlier pods left and the names pre-create found
+        already taken.
+
+        The predicate is the kubelet-stub signature and nothing wider, because everything else
+        under this dir is operator-seeded (``~/.claude``, ``~/.claude.json``, the claude.ai
+        credential, the tunnel login, the dotfiles):
+
+        - **empty** — no env can write into a root-owned stub, so a root-owned dir with content
+          was not the kubelet and must not be silently re-owned;
+        - **not a symlink** — a symlink is not a stub, and chowning through one would re-own a
+          target outside the shared home, so it is skipped rather than followed;
+        - **a directory** — a top-level file is out of scope entirely.
+
+        The controller sees these dirs through its own ``/zfs`` mount, never a running env's
+        overlay content, so an env's populated overlay cannot read as an empty stub here."""
+        for entry in home.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if os.lstat(entry).st_uid != 0:
+                continue
+            if any(entry.iterdir()):
+                continue
+            self._chown_to_home_uid(entry)
 
     def ensure_env(
         self,
@@ -166,7 +203,9 @@ class StorageManager:
 
         Provisions ``work/``, the worker-private ``state/`` (D099 / slice 044), one
         ``home/<dir>`` per persistent home overlay (D096), and one ``sidecars/<subfolder>`` per
-        catalog service.
+        catalog service. Each persistent overlay also gets its **mountpoint** pre-created in the
+        shared home (:meth:`_ensure_home_mountpoint`) — the backing dir is what the pod mounts,
+        the mountpoint is where it lands.
 
         A *freshly* created **overlay/sidecar** dir is chowned to the home uid so the env (or a
         sidecar that runs as that uid, e.g. opensearch/minio) can write it; an already-present one
@@ -192,11 +231,37 @@ class StorageManager:
         state = base / STATE_DIRNAME
         state.mkdir(parents=True, exist_ok=True)
         state_chown_ok = self._chown_state_tree(state)
+        home = Path(self._config.storage.home_mount_path)
         for dirname in persistent_overlay_dirs:
             self._ensure_chowned_dir(base / ENV_HOME_SUBDIR / dirname)
+            self._ensure_home_mountpoint(home / dirname)
         for sub in service_subfolders:
             self._ensure_chowned_dir(base / SIDECARS_SUBDIR / sub)
         return state_chown_ok
+
+    def _ensure_home_mountpoint(self, path: Path) -> None:
+        """Pre-create the shared-home mountpoint ``<zfs>/system/home/<dir>`` the pod overlays at
+        ``$HOME/<dir>``, so the kubelet mounts over an existing directory and leaves its ownership
+        alone instead of materialising a ``root:root`` stub every OTHER env then meets on its own
+        ``$HOME`` (slice 166). ``dir`` is a single path segment by validation — it must derive the
+        DNS-1123 volume name ``home-<dir.lstrip('.')>`` — so the mountpoint cannot land outside the
+        shared home.
+
+        Create-only, exactly as :meth:`_ensure_chowned_dir` is everywhere else: a name an env
+        declares may already hold operator content here, and repairing an already-present one is
+        :meth:`_reown_stub_mountpoints`' job, and only when it is empty.
+
+        A failure is logged and the bring-up carries on. Unlike the per-env dirs ``ensure_env``
+        provisions alongside it, the shared home is operator-seeded by hand and writable by every
+        env pod, so a name a manifest declares can already be taken by something ``mkdir`` refuses
+        — a broken symlink slips past the existence guard and raises ``FileExistsError``, which
+        reaches ``_bring_up``'s catch-all and fails EVERY env's bring-up, not just the one that
+        declared the name. The tolerance is scoped to the shared home: a failure creating a per-env
+        ``home/<dir>`` or ``sidecars/<sub>`` is a real provisioning failure and still raises."""
+        try:
+            self._ensure_chowned_dir(path)
+        except OSError as exc:
+            logger.warning("creating home-overlay mountpoint %s failed: %s", path, exc)
 
     def _ensure_chowned_dir(self, path: Path) -> None:
         """Create ``path`` (and parents) if absent, chowning ONLY a freshly-created dir to the

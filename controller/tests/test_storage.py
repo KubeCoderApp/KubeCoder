@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,26 @@ def _chown_spy(monkeypatch) -> list[tuple[Path, int, int, bool]]:
 
     monkeypatch.setattr(storage_mod.os, "chown", fake_chown)
     return calls
+
+
+def _root_owned(monkeypatch, *paths: Path) -> None:
+    """Make ``paths`` read as ``root:root`` without root — the sweep's ownership predicate reads
+    ``os.lstat(...).st_uid``, so that is the seam (a non-root suite cannot create a root-owned dir
+    the way a kubelet stub is). Every other path keeps its real stat, so ``is_symlink``/``is_dir``
+    are unaffected."""
+    real_lstat = os.lstat
+    targets = {str(path) for path in paths}
+
+    def fake_lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        if str(path) not in targets:
+            return st
+        fields = list(st)
+        fields[4] = 0  # st_uid
+        fields[5] = 0  # st_gid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(storage_mod.os, "lstat", fake_lstat)
 
 
 def test_ensure_env_creates_tree(tmp_path: Path) -> None:
@@ -192,6 +213,140 @@ def test_ensure_system_home_chown_tolerates_non_root(tmp_path: Path) -> None:
     mgr = _foreign_uid_manager(tmp_path)
     mgr.ensure_system_home()  # no raise — the EPERM chown to FOREIGN_UID is logged, not raised
     mgr.ensure_system_home()  # idempotent: a second bring-up over the present dir, no raise
+
+
+# --- slice 166: home-overlay mountpoints in the shared home -----------------------------
+
+
+def test_ensure_env_precreates_shared_home_mountpoints(tmp_path: Path, monkeypatch) -> None:
+    # V01 (slice 166): the mountpoint the env's pod overlays at $HOME/<dir> is created in the
+    # SHARED home before the pod exists, and owned to the home uid — so the kubelet mounts over an
+    # existing dir and leaves its ownership alone, instead of materialising the root:root stub
+    # every env that does NOT declare the overlay then meets on its own $HOME.
+    mgr = _manager(tmp_path)
+    mgr.ensure_system_home()
+
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_env("env-1", [".cache", ".ansible"], ["postgres"])
+
+    home = tmp_path / "system" / "home"
+    assert (home / ".cache").is_dir()
+    assert (home / ".ansible").is_dir()
+    assert (home / ".cache", HOME_UID, HOME_UID, True) in chowned
+    assert (home / ".ansible", HOME_UID, HOME_UID, True) in chowned
+    assert not (home / "postgres").exists()  # a sidecar dir is never mounted on $HOME
+    # the per-env backing dirs — what the pod actually mounts — are provisioned exactly as before
+    base = tmp_path / "env" / "envs" / "1"
+    assert (base / "home" / ".cache").is_dir()
+    assert (base / "home" / ".ansible").is_dir()
+
+
+def test_ensure_env_leaves_a_present_mountpoint_alone(tmp_path: Path, monkeypatch) -> None:
+    # V01 (slice 166): pre-create is create-only, the posture _ensure_chowned_dir takes everywhere
+    # — a name an env declares may already hold operator content in the shared home, so a present
+    # dir is neither re-chowned nor disturbed. Repairing one is the sweep's job, and only when it
+    # is empty.
+    mgr = _manager(tmp_path)
+    mgr.ensure_system_home()
+    home = tmp_path / "system" / "home"
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_env("env-1", [".claude"], [])
+
+    assert (home / ".claude") not in [path for path, *_ in chowned]
+    assert (home / ".claude" / "settings.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_ensure_env_tolerates_an_uncreatable_mountpoint(tmp_path: Path) -> None:
+    # V05 (slice 166): the shared home is writable by every env pod, so a name a manifest declares
+    # can already be taken by something mkdir refuses — a broken symlink slips past the existence
+    # guard and raises FileExistsError. It is logged and the bring-up carries on: the raise would
+    # reach _bring_up's catch-all and fail EVERY env's bring-up, not just the one that declared the
+    # name.
+    mgr = _manager(tmp_path)
+    mgr.ensure_system_home()
+    home = tmp_path / "system" / "home"
+    (home / ".ansible").symlink_to(tmp_path / "missing")
+    assert not (home / ".ansible").exists()  # broken — exists() follows the link
+
+    mgr.ensure_env("env-1", [".ansible", ".cache"], ["postgres"])  # no raise
+
+    # the bad name costs only its own mountpoint; every other dir is provisioned as usual
+    assert (home / ".cache").is_dir()
+    base = tmp_path / "env" / "envs" / "1"
+    assert (base / "home" / ".ansible").is_dir()
+    assert (base / "home" / ".cache").is_dir()
+    assert (base / "sidecars" / "postgres").is_dir()
+
+
+def test_ensure_system_home_reowns_empty_root_owned_dirs(tmp_path: Path, monkeypatch) -> None:
+    # V02 (slice 166): the reconciling chown reaches one level down. An EMPTY root-owned top-level
+    # dir is the kubelet-stub signature — the mountpoint an earlier pod's overlay left behind — so
+    # the next create/start/reset of ANY env re-owns it and repairs the shared home for every env
+    # at once. No new call site: _bring_up's existing ensure_system_home call is the trigger.
+    mgr = _manager(tmp_path)
+    home = tmp_path / "system" / "home"
+    home.mkdir(parents=True)
+    stub = home / ".ansible"
+    stub.mkdir()
+    mine = home / ".cache"
+    mine.mkdir()  # empty, but already owned by the home uid — not a stub
+
+    _root_owned(monkeypatch, stub)
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_system_home()
+
+    assert (stub, HOME_UID, HOME_UID, True) in chowned
+    assert mine not in [path for path, *_ in chowned]
+
+
+def test_ensure_system_home_sweep_leaves_root_owned_content_alone(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # V03 (slice 166): empty-only IS the safety argument — no env can write into a root-owned stub,
+    # so a root-owned dir that holds something was not the kubelet and must not be silently
+    # re-owned. The operator-seeded content (~/.claude and friends) comes through the bring-up with
+    # its ownership unchanged.
+    mgr = _manager(tmp_path)
+    home = tmp_path / "system" / "home"
+    home.mkdir(parents=True)
+    seeded = home / ".claude"
+    seeded.mkdir()
+    (seeded / "settings.json").write_text("{}", encoding="utf-8")
+
+    _root_owned(monkeypatch, seeded)
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_system_home()
+
+    touched = [path for path, *_ in chowned]
+    assert seeded not in touched
+    assert (seeded / "settings.json") not in touched
+
+
+def test_ensure_system_home_sweep_skips_symlinks_and_files(tmp_path: Path, monkeypatch) -> None:
+    # V03 (slice 166): a symlink is not a kubelet stub and chowning through one would re-own a
+    # target OUTSIDE the shared home, so it is skipped rather than followed. Top-level files — the
+    # claude.ai credential, ~/.claude.json, the tunnel login — are out of the sweep's scope
+    # entirely, root-owned or not.
+    mgr = _manager(tmp_path)
+    home = tmp_path / "system" / "home"
+    home.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = home / ".gradle"
+    link.symlink_to(outside)
+    broken = home / ".npm-global"
+    broken.symlink_to(tmp_path / "missing")
+    seeded_file = home / ".claude.json"
+    seeded_file.write_text("{}", encoding="utf-8")
+
+    _root_owned(monkeypatch, link, broken, seeded_file, outside)
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_system_home()
+
+    assert [path for path, *_ in chowned] == [home]  # only the shared home dir itself
 
 
 def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
