@@ -7,7 +7,7 @@ carries the entry. KubeCoder runs whatever an entry names and enforces only the 
 manual's [`toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains) states;
 that page is the boundary put to the operator, and
 [cross-repo-tasks.md](cross-repo-tasks.md#dockerimages-build-it-then-read-what-a-build-cannot-show)
-names it as the authority for a phase that edits either sibling repo. This doc is the same boundary
+names it as the authority for a phase that builds a toolchain image. This doc is the same boundary
 put to whoever writes text here.
 
 ## KubeCoder documents the mechanism only (D217)

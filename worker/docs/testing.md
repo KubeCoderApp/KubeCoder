@@ -186,9 +186,10 @@ fence expects.
 Fake only what we do not control
 ([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). Both test
 homes carry what that demands: CI's Go stage installs tmux at the top of the worker stage and derives
-git from `buildpack-deps`, and the home the sandbox suite runs in must have both present — a missing
-binary fails the run rather than skipping it (`internal/tmuxtest`), so neither home can go green
-having silently skipped the real-binary coverage. Where a fake of a controlled tool survives — the
+git from `buildpack-deps`, and the home the sandbox suite runs in must have both present. Only tmux
+is guarded: a missing tmux fails the run rather than skipping it (`internal/tmuxtest`), while the
+real-git tests skip themselves when the binary is absent (`internal/cwds`), so a home without git
+goes green having covered less. Where a fake of a controlled tool survives — the
 advisory steps' subprocess runner, the `code` CLI — the interim floor holds: a change that composes
 or parses that tool's CLI must probe the real binary ad hoc and shape its fixtures from captured
 output, because imagined fixtures are how four tmux-class defects escaped to prod. Truly external

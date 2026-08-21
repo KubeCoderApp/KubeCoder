@@ -47,9 +47,10 @@ not declared (D217, [toolchain-scope.md](../../../docs/conventions/toolchain-sco
 tooling an environment actually has is therefore a pull surface — `kc env describe` (D147), which the
 `## Tooling` block advertises.
 
-`TestNoToolchainNamedInShippedPreamble` holds that over the whole capability matrix: every `cexec`
-sample in the render targets a placeholder, and the Kubernetes-access section carries neither `cexec`
-nor a toolchain — `cexec` is documented once, under `## Tooling`.
+`TestNoToolchainNamedInShippedPreamble` holds two literals of that over the whole capability matrix:
+every `cexec` in the render is followed by a `<` placeholder, and the Kubernetes-access section
+contains neither the word `cexec` nor the word `toolchain` — `cexec` is documented once, under
+`## Tooling`. Prose that named a toolchain in some other shape would pass it.
 
 ## What earns an eager slot
 

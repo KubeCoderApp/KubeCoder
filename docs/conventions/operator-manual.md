@@ -72,7 +72,7 @@ this plugin, so the page's HTML still builds and ships and `--strict` stays gree
 
 ## What does not belong on a page
 
-The manual restates freely, but it is written for someone *using* KubeCoder, and five kinds of
+The manual restates freely, but it is written for someone *using* KubeCoder, and six kinds of
 sentence fail that reader:
 
 - **Throat-clearing lead-ins.** "Two consequences worth knowing:", "it is worth being exact",
@@ -89,6 +89,12 @@ sentence fail that reader:
 - **Justification figures.** Benchmark percentages, sample sizes, measurement results cited to
   defend a design. Every number on a page should be an operative spec the reader acts on — a
   timeout, a byte limit, a port count.
+- **Claims about a named toolchain.** What an image contains, which home overlays it declares, which
+  ref and tag it runs — and a command example naming one, which asserts the same thing in a shorter
+  form. The reader's environment declares whatever its operator chose, so the page uses a
+  placeholder; a name kept as a sample **key** in a YAML reference is the one exception.
+  [toolchain-scope.md](toolchain-scope.md) has the rule and where it stops. Nothing in the build
+  catches this one — the written rule is the whole guard.
 
 What is **not** a defect: restating something another page already says. That is the standalone
 rule working, not duplication to clean up.
