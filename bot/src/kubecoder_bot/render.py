@@ -395,8 +395,12 @@ def _env_row_label(env: Environment) -> str:
     """One env-list row's button text — ``{icon} {label} · {status}``, with ``· recovery`` appended
     for an env in recovery mode. Button text is plain, never ``parse_mode=HTML``, so the row spells
     its facts in the wire's own words: the mode reads BESIDE the status it qualifies rather than
-    replacing it, since a recovery env is still stopped or running like any other."""
-    text = f"{_status_emoji(env.status)} {display_label(env)} · {env.status.value}"
+    replacing it, since a recovery env is still stopped or running like any other.
+
+    The icon is :func:`_env_icon` — the same one that env's card header shows — so a warning is
+    visible in the list rather than only once the operator opens the card. The ``· {status}`` word
+    beside it still names the plain status, so the row says both."""
+    text = f"{_env_icon(env)} {display_label(env)} · {env.status.value}"
     if env.mode is EnvMode.recovery:
         text += f" · {env.mode.value}"
     return text
@@ -878,11 +882,11 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
 
 
 def _env_icon(env: Environment) -> str:
-    """The env card's header icon — a function of the status AND the issues channel (card #477),
-    not the status alone: a running env carrying a warning heads its card with the same ⚠️ its
-    ``Warning:`` line leads with, instead of ✅, so the icon cannot read healthy while the body
-    reports a problem. Every other status keeps its own icon — ❌ and the transient/paused icons
-    each say something the triangle would displace."""
+    """The icon an env is shown with — on its card header and on its env-list row alike — a function
+    of the status AND the issues channel (card #477), not the status alone: a running env carrying a
+    warning heads with the same ⚠️ its ``Warning:`` line leads with, instead of ✅, so the icon
+    cannot read healthy while the body reports a problem. Every other status keeps its own icon —
+    ❌ and the transient/paused icons each say something the triangle would displace."""
     if env.status == EnvStatus.running and any(
         issue.severity is IssueSeverity.warning for issue in env.issues
     ):

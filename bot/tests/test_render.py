@@ -1181,6 +1181,41 @@ def test_env_detail_header_icon_keeps_the_status_where_no_warning_rides_it() -> 
     )
 
 
+def test_env_list_row_heads_a_warning_env_with_the_same_triangle_its_card_does() -> None:  # #641
+    # The row and the card read from one icon rule: a running env carrying a warning lists as
+    # ⚠️, not ✅, because the list is where a warning would otherwise stay invisible until the
+    # operator opens the card. The plain status still rides beside it as the row's word.
+    env = make_env("e-1", status=EnvStatus.running, issues=[dead_weight_issue("Lib")])
+    label = _flat_text(render.env_list([env]))[0]
+    assert label.startswith("⚠️ ")
+    assert label.endswith(" · running")
+    assert label.split(" ", 1)[0] == render.env_detail(env).text.split(" ", 1)[0]
+
+
+def test_env_list_row_icon_keeps_the_status_where_no_warning_rides_it() -> None:  # #641
+    # The triangle displaces the healthy ✅ and nothing else — the same substitution the card
+    # header makes, so the two never disagree.
+    def icon(env: Environment) -> str:
+        return _flat_text(render.env_list([env]))[0].split(" ", 1)[0]
+
+    warned = [dead_weight_issue("Lib")]
+    assert icon(make_env("e-1", status=EnvStatus.stopped, issues=warned)) == (
+        render._STATUS_EMOJI[EnvStatus.stopped]
+    )
+    assert icon(make_env("e-2", status=EnvStatus.error, issues=warned)) == (
+        render._STATUS_EMOJI[EnvStatus.error]
+    )
+    # An error-only channel on a running env carries no warning to raise: the row heads ✅, as its
+    # card does, and the ❌ stays on the line that explains it.
+    error_only = [env_issue(IssueSeverity.error, "Bring-up failed")]
+    assert icon(make_env("e-3", status=EnvStatus.running, issues=error_only)) == (
+        render._STATUS_EMOJI[EnvStatus.running]
+    )
+    assert icon(make_env("e-4", status=EnvStatus.running)) == (
+        render._STATUS_EMOJI[EnvStatus.running]
+    )
+
+
 def test_env_detail_issues_render_through_one_path_regardless_of_prose() -> None:  # CT-20
     # The renderer must not branch on issue IDENTITY — there is no `kind` to switch on, and
     # reconstructing one by string-matching titles would defeat the slice. Two entries differing
@@ -2223,9 +2258,12 @@ def test_back_button_navigation_targets() -> None:  # BT-04
 
 
 def test_action_button_labels_are_plain_text() -> None:  # BT-06
-    # The retained glyphs are exactly: the per-status status icon and the « back button.
-    # Every action button is otherwise plain text.
-    allowed = set(render._STATUS_EMOJI.values()) | {"«"}
+    # The retained glyphs are exactly: the icon an env is shown with — the per-status one, or the
+    # warning triangle where `_env_icon` raises it (#641) — and the « back button. Every action
+    # button is otherwise plain text.
+    # Taken a character at a time, since an icon can be a base glyph plus a variation selector.
+    icons = (*render._STATUS_EMOJI.values(), render._ISSUE_SEVERITY_ICON[IssueSeverity.warning])
+    allowed = {ch for icon in icons for ch in icon} | {"«"}
 
     def _glyphs(text: str) -> set[str]:
         return {ch for ch in text if ord(ch) > 0x2000 and ch not in {"·", "—", "“", "”", "…"}}
@@ -2237,7 +2275,12 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         assert _glyphs(label) <= allowed, label
 
     keyboards = [
-        render.env_list([make_env("e-1", status=EnvStatus.running)]),
+        render.env_list(
+            [
+                make_env("e-1", status=EnvStatus.running),
+                make_env("e-2", status=EnvStatus.running, issues=[dead_weight_issue("Lib")]),
+            ]
+        ),
         render.env_detail(ready_env("e-1")),
         render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
         render.delete_confirm("e-1", "e-1"),
