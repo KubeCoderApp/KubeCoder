@@ -612,7 +612,7 @@ func newEnvDescribeCmd() *cobra.Command {
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
 			"carries) joined with the controller's live env facts — service and application ports, the env " +
-			"DNS name, capabilities (github / code-tunnel / samba), status, the environment's mode (normal or " +
+			"DNS name, capabilities (github / code-tunnel / samba / sshd), status, the environment's mode (normal or " +
 			"recovery), its outstanding errors and warnings, and the memory limit. It reads the " +
 			"local env.json fields and self-reads the controller with this env's self-action token, adding no " +
 			"new wire surface. --output=json emits kc's own projected describe view.",

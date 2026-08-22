@@ -256,10 +256,11 @@ type Endpoints struct {
 	DNSName string `json:"dnsName"`
 }
 
-// TunnelCapability, GithubCapability, SambaCapability, and Capabilities are the TOLERANT subset of the
-// env capability block `kc env describe` renders: the GitHub grant level, the code-tunnel state/url,
-// and whether the Samba /work sidecar is composed. `capabilities.claudeCode` is deliberately not
-// decoded — it is not in the describe field set (slice.md §3 #2).
+// TunnelCapability, GithubCapability, SambaCapability, SshdCapability, and Capabilities are the
+// TOLERANT subset of the env capability block `kc env describe` renders: the GitHub grant level, the
+// code-tunnel state/url, whether the Samba /work sidecar is composed, and the SSH transport's
+// state/url. `capabilities.claudeCode` is deliberately not decoded — it is not in the describe field
+// set (slice.md §3 #2).
 type TunnelCapability struct {
 	State string `json:"state"`
 	URL   string `json:"url"`
@@ -273,10 +274,20 @@ type SambaCapability struct {
 	Enabled bool `json:"enabled"`
 }
 
+// SshdCapability carries the worker-reported lifecycle state of the env's sshd and the controller's
+// https `ssh/open` link, which the snapshot fills only while that state is `running`. The block's
+// deployment-wide `enabled` switch is deliberately not decoded: a pod carrying no sshd reports
+// `state: disabled`, which is what the rundown renders.
+type SshdCapability struct {
+	State string `json:"state"`
+	URL   string `json:"url"`
+}
+
 type Capabilities struct {
 	CodeTunnel TunnelCapability `json:"codeTunnel"`
 	Github     GithubCapability `json:"github"`
 	Samba      SambaCapability  `json:"samba"`
+	Sshd       SshdCapability   `json:"sshd"`
 }
 
 // Issue is the worker-local decode of one entry in the env's single error/warning channel (D165).

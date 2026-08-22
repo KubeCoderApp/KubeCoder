@@ -43,6 +43,10 @@ func modeValue(t *testing.T, rundown string) string {
 	return ""
 }
 
+// sshOpenURL is the controller's https `ssh/open` redirect as the snapshot surfaces it (D089) — never
+// the raw vscode:// deep link behind it.
+const sshOpenURL = "https://kubecoder.home/environments/env-abc/ssh/open"
+
 // fullEnv is the self-read half of the join used across the render tests: a postgres service (matched
 // by an instruction section for its ports), an unmatched minio service, an application port, the DNS
 // name, capabilities, status, and the memory limit.
@@ -61,6 +65,7 @@ func fullEnv() controllerclient.Environment {
 			CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
 			Github:     controllerclient.GithubCapability{Level: "rw"},
 			Samba:      controllerclient.SambaCapability{Enabled: true},
+			Sshd:       controllerclient.SshdCapability{State: "running", URL: sshOpenURL},
 		},
 		MemoryLimit: "8Gi",
 	}
@@ -104,8 +109,8 @@ func TestJoinRendersBothHalvesHuman(t *testing.T) {
 		"esp-idf", "ESP-IDF firmware toolchain.", // a tool section with no service ports
 		"minio", "ready", // self-read service + state
 		"web", "5000/http", // application port
-		"my-env.home",             // endpoints.dnsName
-		"rw", "active", "enabled", // capabilities: github / code-tunnel / samba
+		"my-env.home",                        // endpoints.dnsName
+		"rw", "active", "enabled", "running", // capabilities: github / code-tunnel / samba / sshd
 		"running", // status
 		"8Gi",     // memory limit
 	} {
@@ -142,6 +147,10 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 				URL   string `json:"url"`
 			} `json:"codeTunnel"`
 			Samba bool `json:"samba"`
+			Sshd  struct {
+				State string `json:"state"`
+				URL   string `json:"url"`
+			} `json:"sshd"`
 		} `json:"capabilities"`
 		Sections []struct {
 			Name         string `json:"name"`
@@ -170,7 +179,8 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 	if view.Instructions != "env blurb" {
 		t.Errorf("projected instructions = %q, want env blurb", view.Instructions)
 	}
-	if view.Capabilities.Github != "rw" || !view.Capabilities.Samba || view.Capabilities.CodeTunnel.State != "active" {
+	if view.Capabilities.Github != "rw" || !view.Capabilities.Samba || view.Capabilities.CodeTunnel.State != "active" ||
+		view.Capabilities.Sshd.State != "running" || view.Capabilities.Sshd.URL != sshOpenURL {
 		t.Errorf("projected capabilities wrong: %+v", view.Capabilities)
 	}
 	if len(view.Sections) != 1 || view.Sections[0].Name != "postgres" || len(view.Sections[0].Ports) != 1 || view.Sections[0].Ports[0].Port != 5432 {
@@ -185,6 +195,56 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 		if strings.Contains(raw, banned) {
 			t.Errorf("projected JSON leaks raw/excluded key %q; got:\n%s", banned, raw)
 		}
+	}
+}
+
+// The ssh transport renders beside github / code-tunnel / samba in BOTH forms, reporting the state the
+// snapshot carries rather than a hard-coded one: `running` with the controller's https ssh/open link,
+// every other state on its own, and `(none)` for a snapshot that carries no sshd block at all.
+func TestSshdTransportRendersFromTheSnapshot(t *testing.T) {
+	cases := []struct {
+		name     string
+		sshd     controllerclient.SshdCapability
+		wantLine string
+		wantURL  string
+	}{
+		{"running", controllerclient.SshdCapability{State: "running", URL: sshOpenURL}, "  sshd:         running — " + sshOpenURL + "\n", sshOpenURL},
+		{"awaiting identity", controllerclient.SshdCapability{State: "awaiting-identity"}, "  sshd:         awaiting-identity\n", ""},
+		{"failed", controllerclient.SshdCapability{State: "failed"}, "  sshd:         failed\n", ""},
+		{"disabled", controllerclient.SshdCapability{State: "disabled"}, "  sshd:         disabled\n", ""},
+		{"absent from the snapshot", controllerclient.SshdCapability{}, "  sshd:         (none)\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := fullEnv()
+			env.Capabilities.Sshd = tc.sshd
+			d, _, out, _ := depsFor(env, "", nil)
+			if code := Run(d, false); code != 0 {
+				t.Fatalf("human exit = %d, want 0", code)
+			}
+			if !strings.Contains(out.String(), tc.wantLine) {
+				t.Errorf("human capabilities block missing %q; got:\n%s", tc.wantLine, out.String())
+			}
+
+			d2, _, out2, _ := depsFor(env, "", nil)
+			if code := Run(d2, true); code != 0 {
+				t.Fatalf("json exit = %d, want 0", code)
+			}
+			var view struct {
+				Capabilities struct {
+					Sshd struct {
+						State string `json:"state"`
+						URL   string `json:"url"`
+					} `json:"sshd"`
+				} `json:"capabilities"`
+			}
+			if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+				t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+			}
+			if view.Capabilities.Sshd.State != tc.sshd.State || view.Capabilities.Sshd.URL != tc.wantURL {
+				t.Errorf("projected sshd = %+v, want state %q url %q", view.Capabilities.Sshd, tc.sshd.State, tc.wantURL)
+			}
+		})
 	}
 }
 

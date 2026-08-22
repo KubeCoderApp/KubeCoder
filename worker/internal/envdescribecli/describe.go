@@ -78,12 +78,16 @@ type issueView struct {
 }
 
 type capabilitiesView struct {
-	Github     string     `json:"github"`
-	CodeTunnel tunnelView `json:"codeTunnel"`
-	Samba      bool       `json:"samba"`
+	Github     string       `json:"github"`
+	CodeTunnel stateURLView `json:"codeTunnel"`
+	Samba      bool         `json:"samba"`
+	Sshd       stateURLView `json:"sshd"`
 }
 
-type tunnelView struct {
+// stateURLView is the projection the two worker-derived capabilities share: a lifecycle state, plus
+// the controller's https link — the tunnel's access URL, the transport's `ssh/open` redirect — which
+// each snapshot carries only while that capability is up.
+type stateURLView struct {
 	State string `json:"state"`
 	URL   string `json:"url"`
 }
@@ -201,8 +205,9 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Issues:      issues,
 		Capabilities: capabilitiesView{
 			Github:     env.Capabilities.Github.Level,
-			CodeTunnel: tunnelView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
+			CodeTunnel: stateURLView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
 			Samba:      env.Capabilities.Samba.Enabled,
+			Sshd:       stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
 		},
 		Instructions: d.Instructions,
 		Sections:     sections,
@@ -262,8 +267,9 @@ func renderHuman(out io.Writer, v describeView) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "capabilities:")
 	fmt.Fprintf(out, "  github:       %s\n", orNone(v.Capabilities.Github))
-	fmt.Fprintf(out, "  code-tunnel:  %s\n", tunnelLine(v.Capabilities.CodeTunnel))
+	fmt.Fprintf(out, "  code-tunnel:  %s\n", stateURLLine(v.Capabilities.CodeTunnel))
 	fmt.Fprintf(out, "  samba:        %s\n", enabledDisabled(v.Capabilities.Samba))
+	fmt.Fprintf(out, "  sshd:         %s\n", stateURLLine(v.Capabilities.Sshd))
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "instructions:")
@@ -351,14 +357,14 @@ func enabledDisabled(b bool) string {
 	return "disabled"
 }
 
-// tunnelLine renders the code-tunnel capability as its state plus the access URL when present, or
-// `(none)` when the state is empty (the capability is not composed).
-func tunnelLine(t tunnelView) string {
-	if t.State == "" {
+// stateURLLine renders a state+url capability as its state plus its link when the snapshot carries
+// one, or `(none)` when the state is empty — the controller sent no such capability block.
+func stateURLLine(v stateURLView) string {
+	if v.State == "" {
 		return "(none)"
 	}
-	if t.URL != "" {
-		return t.State + " — " + t.URL
+	if v.URL != "" {
+		return v.State + " — " + v.URL
 	}
-	return t.State
+	return v.State
 }

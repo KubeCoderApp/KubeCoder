@@ -190,7 +190,8 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 				"claudeCode": { "sessionState": "running" },
 				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
 				"github": { "level": "rw" },
-				"samba": { "enabled": true }
+				"samba": { "enabled": true },
+				"sshd": { "enabled": true, "state": "running", "url": "https://kubecoder.home/environments/` + testEnvID + `/ssh/open" }
 			},
 			"services": [
 				{ "name": "postgres", "state": "ready", "exposedPorts": [] },
@@ -226,6 +227,10 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	if env.Capabilities.Github.Level != "rw" || env.Capabilities.CodeTunnel.State != "active" ||
 		env.Capabilities.CodeTunnel.URL == "" || !env.Capabilities.Samba.Enabled {
 		t.Errorf("capabilities decoded wrong: %+v", env.Capabilities)
+	}
+	if env.Capabilities.Sshd.State != "running" ||
+		env.Capabilities.Sshd.URL != "https://kubecoder.home/environments/"+testEnvID+"/ssh/open" {
+		t.Errorf("sshd capability decoded wrong: %+v", env.Capabilities.Sshd)
 	}
 	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" {
 		t.Fatalf("services = %+v, want postgres+minio", env.Services)
