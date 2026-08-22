@@ -15,6 +15,7 @@ from kubecoder_contracts import (
     PortType,
     SetupStatus,
     SetupStepStatus,
+    SshdState,
     TunnelState,
 )
 from kubecoder_controller import live as live_module
@@ -32,6 +33,7 @@ from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    SSHD_CONFIG_BLOCK,
     make_store,
     seed_worker_status,
     write_corrupt_env,
@@ -147,6 +149,42 @@ def test_samba_capability_projects_from_config_block_presence(
     assert disabled.status == EnvStatus.running
     assert disabled.endpoints.dns_name == f"{env_id}.home"
     assert disabled.capabilities.samba.enabled is False
+
+
+def test_sshd_capability_projects_from_the_config_switch(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The sshd capability is deployment-wide like samba's, but the switch is the block's own
+    # `enabled`, not its presence — `config.sshd` is never None. The SAME env projected under a
+    # config with the enabled block reports enabled; under the shared SAMPLE_CONFIG, which carries
+    # no sshd block at all and so resolves to the resting default, it reports disabled. `state`
+    # rests at `disabled` and `url` at None on both: those are worker-derived and land later.
+    env_id = "e-sshd"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    sshd_config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK})
+    with_sshd, cache, _wsc = _store(sshd_config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    enabled = with_sshd.get(env_id)
+    assert enabled is not None
+    assert enabled.capabilities.sshd.enabled is True
+    assert enabled.capabilities.sshd.state is SshdState.disabled
+    assert enabled.capabilities.sshd.url is None
+
+    without_sshd, cache2, _wsc2 = _store(config, settings, metadata_store)
+    cache2.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    disabled = without_sshd.get(env_id)
+    assert disabled is not None
+    assert disabled.capabilities.sshd.enabled is False
+
+    # The flag is deployment-wide, so it rides the wire under the bare `sshd` key on every env.
+    assert disabled.model_dump(by_alias=True)["capabilities"]["sshd"] == {
+        "enabled": False,
+        "state": "disabled",
+        "url": None,
+    }
 
 
 def test_logs_url_projects_from_headlamp_template_presence(

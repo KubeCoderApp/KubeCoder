@@ -43,6 +43,7 @@ from .environment import (
     PortType,
     SambaCapability,
     ServiceStatus,
+    SshdCapability,
     Storage,
     port_type_l4_protocols,
 )
@@ -108,6 +109,9 @@ from .worker_api import (
     ClaudeCodeStatus,
     ReadyStep,
     ReadyzReport,
+    SshdHostIdentity,
+    SshdState,
+    SshdStatus,
     StepStatus,
     TunnelState,
     TunnelStatus,
@@ -120,6 +124,7 @@ from .worker_input import (
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
+    WorkerSshd,
 )
 
 __all__ = [
@@ -158,6 +163,7 @@ __all__ = [
     "PortType",
     "SambaCapability",
     "ServiceStatus",
+    "SshdCapability",
     "Storage",
     "port_type_l4_protocols",
     # events
@@ -227,6 +233,9 @@ __all__ = [
     "ClaudeCodeStatus",
     "ReadyStep",
     "ReadyzReport",
+    "SshdHostIdentity",
+    "SshdState",
+    "SshdStatus",
     "StepStatus",
     "TunnelState",
     "TunnelStatus",
@@ -238,4 +247,5 @@ __all__ = [
     "WorkerEnvConfig",
     "WorkerGithub",
     "WorkerPreamble",
+    "WorkerSshd",
 ]

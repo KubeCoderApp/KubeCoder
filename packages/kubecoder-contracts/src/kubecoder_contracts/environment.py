@@ -17,7 +17,7 @@ from pydantic import Field
 from ._base import CamelModel
 from .session import SessionState
 from .setup_status import SetupStatus
-from .worker_api import TunnelState
+from .worker_api import SshdState, TunnelState
 
 
 class EnvStatus(StrEnum):
@@ -153,11 +153,28 @@ class SambaCapability(CamelModel):
     enabled: bool
 
 
+class SshdCapability(CamelModel):
+    """The env's SSH transport, as surfaces ① and ② report it (slice 170).
+
+    ``enabled`` is **deployment-wide** and mirrors ``controllerConfig.sshd.enabled``, so it is
+    identical on every environment in a snapshot and says the sshd is *composed*, not that it is
+    up. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence exactly
+    like :class:`CodeTunnelCapability`'s: an env the controller holds no status for reads
+    ``disabled``. ``url`` is the controller's own https ``ssh/open`` redirect, present iff
+    ``state`` is ``running`` — never the raw ``vscode://`` deep link that route targets (D089).
+    """
+
+    enabled: bool
+    state: SshdState = SshdState.disabled
+    url: str | None = None
+
+
 class Capabilities(CamelModel):
     claude_code: ClaudeCodeCapability
     code_tunnel: CodeTunnelCapability
     github: GithubCapability
     samba: SambaCapability
+    sshd: SshdCapability
 
 
 class ExposedPort(CamelModel):

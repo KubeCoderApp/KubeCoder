@@ -28,6 +28,7 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
             "codeTunnel": {"state": "inactive"},
             "github": {"level": "rw"},
             "samba": {"enabled": True},
+            "sshd": {"enabled": False, "state": "disabled"},
         },
         "endpoints": {"dnsName": f"{env_id}.home"},
         "setupRunning": False,

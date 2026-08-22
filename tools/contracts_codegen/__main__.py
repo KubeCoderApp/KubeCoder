@@ -65,6 +65,9 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    SshdHostIdentity,
+    SshdState,
+    SshdStatus,
     StatusSnapshot,
     StepStatus,
     TunnelState,
@@ -74,6 +77,7 @@ from kubecoder_contracts import (
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
+    WorkerSshd,
     WorkerStatus,
     tool_definitions,
 )
@@ -87,6 +91,8 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     ClaudeCodeStatus,
     ReadyzReport,
     TunnelStatus,
+    SshdStatus,
+    SshdHostIdentity,
     WorkerStatus,
     WorkerEnvConfig,
     Problem,
@@ -117,6 +123,11 @@ SCHEMA_ROOT_REF = "#/$defs/WorkerStatus"
 # fixtures use the non-trivial slugs (`in-progress`, `login_required`, a ProblemType kebab
 # slug, a GithubLevel slug) so enum-identifier synthesis is proven on the wire.
 _DT = "2026-06-19T12:34:56Z"
+_HOST_KEY_PEM = (
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "b3BlbnNzaC1rZXktdjEA\n"
+    "-----END OPENSSH PRIVATE KEY-----\n"
+)
 
 FIXTURE_MODELS: dict[str, BaseModel] = {
     "ReadyStep": ReadyStep(
@@ -146,6 +157,17 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         user_code="ABCD-1234",
         expires_at=_DT,  # type: ignore[arg-type]
     ),
+    # `awaiting-identity` is the hyphenated slug, carried here (not the plain `running`) so the
+    # Go enum-identifier synthesis is proven on the wire; the minimal fixture carries `running`.
+    "SshdStatus": SshdStatus(
+        state=SshdState.awaiting_identity,
+        url="vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+        certificate_not_after=_DT,  # type: ignore[arg-type]
+    ),
+    "SshdHostIdentity": SshdHostIdentity(
+        private_key=_HOST_KEY_PEM,
+        certificate="ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5 host\n",
+    ),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
@@ -164,6 +186,11 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             user_code="ABCD-1234",
             expires_at=_DT,  # type: ignore[arg-type]
         ),
+        sshd=SshdStatus(
+            state=SshdState.awaiting_identity,
+            url="vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+            certificate_not_after=_DT,  # type: ignore[arg-type]
+        ),
         setup=SetupStatus(
             overall=SetupStepStatus.succeeded,
             steps=[
@@ -179,6 +206,11 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
+    "WorkerSshd": WorkerSshd(
+        host="ns-proj-abc123.home",
+        port=44522,
+        authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
+    ),
     "WorkerClaudeCode": WorkerClaudeCode(auto_start=True),
     "WorkerPreamble": WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
     "InstructionSection": InstructionSection(
@@ -190,6 +222,11 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         cwd="proj",
         github=WorkerGithub(level=GithubLevel.rw),
         code_tunnel=WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
+        sshd=WorkerSshd(
+            host="ns-proj-abc123.home",
+            port=44522,
+            authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
+        ),
         claude_code=WorkerClaudeCode(auto_start=True),
         preamble=WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
         instruction_sections=[
@@ -391,15 +428,28 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "ClaudeCodeStatus": ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
     # The inactive-tunnel runtime-common shape: only the required `state`, no url/userCode/etc.
     "TunnelStatus": TunnelStatus(state=TunnelState.inactive),
+    # Required-only: the plain `running` slug, url / certificateNotAfter absent (omitted).
+    "SshdStatus": SshdStatus(state=SshdState.running),
+    # Required-only: the key with no certificate — the CA-unreachable push.
+    "SshdHostIdentity": SshdHostIdentity(
+        private_key=_HOST_KEY_PEM,
+    ),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
+        sshd=SshdStatus(state=SshdState.running),
         setup_final=False,
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(tunnel_name="ns-proj-abc123"),
+    # Every field required (no defaults) → the minimal build equals the required-only build.
+    "WorkerSshd": WorkerSshd(
+        host="ns-proj-abc123.home",
+        port=44522,
+        authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
+    ),
     "WorkerClaudeCode": WorkerClaudeCode(),
     "WorkerPreamble": WorkerPreamble(),
     # Both fields required (no defaults) → the minimal build equals the required-only build.

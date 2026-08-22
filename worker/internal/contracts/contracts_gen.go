@@ -484,6 +484,41 @@ const SetupStepStatusRunning SetupStepStatus = "running"
 const SetupStepStatusSkipped SetupStepStatus = "skipped"
 const SetupStepStatusSucceeded SetupStepStatus = "succeeded"
 
+// `PUT /capabilities/sshd/host-identity` — the env's whole host identity, every
+// time.
+//
+// No partial update and no read-back: the controller owns the key and its
+// certificate and
+// pushes both, so a certificate that arrives after the key is a second full push.
+type SshdHostIdentity struct {
+	// Certificate corresponds to the JSON schema field "certificate".
+	Certificate *string `json:"certificate,omitempty"`
+
+	// PrivateKey corresponds to the JSON schema field "privateKey".
+	PrivateKey string `json:"privateKey"`
+}
+
+type SshdState string
+
+const SshdStateAwaitingIdentity SshdState = "awaiting-identity"
+const SshdStateDisabled SshdState = "disabled"
+const SshdStateFailed SshdState = "failed"
+const SshdStateRunning SshdState = "running"
+const SshdStateStarting SshdState = "starting"
+
+// `GET /capabilities/sshd` and the `sshd` member of `/status` — one shape, always
+// present.
+type SshdStatus struct {
+	// CertificateNotAfter corresponds to the JSON schema field "certificateNotAfter".
+	CertificateNotAfter *time.Time `json:"certificateNotAfter,omitempty"`
+
+	// State corresponds to the JSON schema field "state".
+	State SshdState `json:"state"`
+
+	// Url corresponds to the JSON schema field "url".
+	Url *string `json:"url,omitempty"`
+}
+
 // The one flat cross-kind status snapshot (slice 075) — worker output.
 //
 // Returned by “POST /sessions/headless“ (create, with the assigned name and the
@@ -626,6 +661,9 @@ type WorkerEnvConfig struct {
 
 	// Setup corresponds to the JSON schema field "setup".
 	Setup []string `json:"setup,omitempty"`
+
+	// Sshd corresponds to the JSON schema field "sshd".
+	Sshd *WorkerSshd `json:"sshd,omitempty"`
 }
 
 type WorkerGithub struct {
@@ -636,6 +674,27 @@ type WorkerGithub struct {
 type WorkerPreamble struct {
 	// Instructions corresponds to the JSON schema field "instructions".
 	Instructions string `json:"instructions,omitempty"`
+}
+
+// The sshd capability's half of the per-env ConfigMap (slice 170).
+//
+// The controller composes the block iff “controllerConfig.sshd.enabled“; the
+// worker renders
+// “sshd_config“ and “authorized_keys“ from it and consults no “~/.ssh“.
+// Deployment-wide,
+// so it is identical on every env and a change takes effect on the next roll like
+// the rest of
+// this file. The host identity is NOT here — it is a secret the controller pushes
+// over surface ③.
+type WorkerSshd struct {
+	// AuthorizedKeys corresponds to the JSON schema field "authorizedKeys".
+	AuthorizedKeys []string `json:"authorizedKeys"`
+
+	// Host corresponds to the JSON schema field "host".
+	Host string `json:"host"`
+
+	// Port corresponds to the JSON schema field "port".
+	Port int `json:"port"`
 }
 
 type WorkerStatus struct {
@@ -656,4 +715,7 @@ type WorkerStatus struct {
 
 	// SetupFinal corresponds to the JSON schema field "setupFinal".
 	SetupFinal bool `json:"setupFinal"`
+
+	// Sshd corresponds to the JSON schema field "sshd".
+	Sshd SshdStatus `json:"sshd"`
 }

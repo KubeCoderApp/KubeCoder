@@ -71,6 +71,7 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    SshdCapability,
     Storage,
     TunnelStatus,
 )
@@ -400,6 +401,7 @@ def make_env(
             code_tunnel=CodeTunnelCapability(state=tunnel_state, url=tunnel_url),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=samba_enabled),
+            sshd=SshdCapability(enabled=False),
         ),
         ports=ports if ports is not None else [],
         endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),

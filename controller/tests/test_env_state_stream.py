@@ -23,6 +23,7 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     SambaCapability,
+    SshdCapability,
     Storage,
 )
 from kubecoder_controller.env_state_stream import EnvStateHub
@@ -44,6 +45,7 @@ def _env(*, name: str | None = None, status: EnvStatus = EnvStatus.running) -> E
             code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),
+            sshd=SshdCapability(enabled=False),
         ),
         endpoints=Endpoints(dns_name=f"{ENV_ID}.home", load_balancer_ip=None),
         memory_limit="8Gi",

@@ -83,13 +83,19 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    SshdCapability,
+    SshdHostIdentity,
+    SshdState,
+    SshdStatus,
     StatusSnapshot,
     Storage,
     ToolchainSelector,
     TunnelState,
     TunnelStatus,
     WorkerEnvConfig,
+    WorkerGithub,
     WorkerPreamble,
+    WorkerSshd,
     WorkerStatus,
     is_platform_env_name,
     is_valid_env_var_name,
@@ -111,6 +117,7 @@ def _sample_environment() -> Environment:
             code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
+            sshd=SshdCapability(enabled=True, state=SshdState.running),
         ),
         endpoints=Endpoints(
             dns_name="pvginkel-designassistant-a3efb1.home",
@@ -290,6 +297,65 @@ def test_samba_capability_survives_event_payload() -> None:
     parsed = EventEnvelope.model_validate(wire)
     assert isinstance(parsed.data, Environment)
     assert parsed.data.capabilities.samba.enabled is False
+
+
+def test_sshd_capability_round_trips_and_is_required() -> None:
+    # 170 CT-01: the sshd capability is a REQUIRED member of `capabilities`, carrying the
+    # deployment-wide `enabled` plus the worker-derived `state`/`url`. A capabilities block
+    # without it is rejected rather than defaulting to a silent "no transport".
+    env = _sample_environment()
+    env.capabilities.sshd.url = "https://kubecoder.home/environments/env-1/ssh/open"
+    wire = env.model_dump(by_alias=True)
+    assert wire["capabilities"]["sshd"] == {
+        "enabled": True,
+        "state": "running",
+        "url": "https://kubecoder.home/environments/env-1/ssh/open",
+    }
+    assert Environment.model_validate(wire) == env
+
+    del wire["capabilities"]["sshd"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+
+
+def test_sshd_capability_rests_at_disabled_with_no_link() -> None:
+    # 170 CT-01: the resting shape a controller holding no worker status projects — `state`
+    # defaults to `disabled` and `url` to a present null, so a consumer gates the Open control on
+    # the state and never renders a link the redirect would 404.
+    caps = SshdCapability(enabled=True)
+    assert caps.state is SshdState.disabled
+    assert caps.model_dump(by_alias=True) == {"enabled": True, "state": "disabled", "url": None}
+
+
+def test_sshd_capability_survives_event_payload() -> None:
+    # 170 CT-01: one schema serves reads AND surface-(2) events, so the transport's state rides
+    # the event payload too — the bot reconciles it from either path (D083).
+    env = _sample_environment()
+    ev = EventEnvelope(
+        id="0f8c",
+        type=EventType.ready,
+        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.capabilities.sshd.state is SshdState.running
+
+
+def test_sshd_state_vocabulary_is_closed_and_hyphenated() -> None:
+    # 170 CT-01: the five states, in order, with `awaiting-identity` spelled the way StepStatus
+    # spells `in-progress` — hyphen, not TunnelState.login_required's underscore. A sixth value is
+    # a decision, and an unknown slug is rejected rather than coerced.
+    assert [m.value for m in SshdState] == [
+        "disabled",
+        "awaiting-identity",
+        "starting",
+        "running",
+        "failed",
+    ]
+    with pytest.raises(ValidationError):
+        SshdStatus.model_validate({"state": "login_required"})
 
 
 def test_environment_issues_empty_by_default_on_the_wire() -> None:
@@ -2223,6 +2289,11 @@ def _sample_worker_status(
             state=TunnelState.active,
             url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
         ),
+        sshd=SshdStatus(
+            state=SshdState.running,
+            url="vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace",
+            certificate_not_after=datetime(2026, 6, 23, 18, 25, 10, tzinfo=UTC),
+        ),
         setup=setup,
         setup_final=setup_final,
     )
@@ -2255,6 +2326,81 @@ def test_worker_status_setup_final_rides_the_status_and_is_required() -> None:
     del wire["setupFinal"]
     with pytest.raises(ValidationError):
         WorkerStatus.model_validate(wire)
+
+
+def test_worker_status_sshd_is_required_and_round_trips() -> None:
+    # 170 CT-02: `/status` always carries the sshd block — like `codeTunnel`, never absent — and
+    # `certificateNotAfter` is the camelCase wire key. A payload omitting it is rejected.
+    status = _sample_worker_status()
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["sshd"]["state"] == "running"
+    assert wire["sshd"]["certificateNotAfter"] == "2026-06-23T18:25:10Z"
+    assert WorkerStatus.model_validate(wire) == status
+
+    del wire["sshd"]
+    with pytest.raises(ValidationError):
+        WorkerStatus.model_validate(wire)
+
+
+def test_sshd_status_certificate_absent_is_a_present_null() -> None:
+    # 170 CT-02: a bare host key is a RUNNING sshd, not a failure — the certificate's expiry is
+    # simply null, and it serialises as a present null key like every other optional (D083).
+    status = SshdStatus(state=SshdState.running)
+    assert status.model_dump(by_alias=True, mode="json") == {
+        "state": "running",
+        "url": None,
+        "certificateNotAfter": None,
+    }
+
+
+def test_sshd_host_identity_round_trips_with_an_optional_certificate() -> None:
+    # 170 CT-02: the PUT body is the WHOLE identity every time — a required private key plus the
+    # certificate the controller holds, null when the CA was unreachable. camelCase on the wire.
+    identity = SshdHostIdentity(
+        private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n",
+        certificate="ssh-ed25519-cert-v01@openssh.com AAAA host\n",
+    )
+    wire = identity.model_dump(by_alias=True)
+    assert set(wire) == {"privateKey", "certificate"}
+    assert SshdHostIdentity.model_validate(wire) == identity
+
+    bare = SshdHostIdentity(private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n")
+    assert bare.model_dump(by_alias=True)["certificate"] is None
+    with pytest.raises(ValidationError):
+        SshdHostIdentity.model_validate({"certificate": None})
+
+
+def test_worker_env_config_sshd_block_is_optional_and_camel_cased() -> None:
+    # 170 CT-03: the ConfigMap's sshd block is absent when the capability is not composed (the
+    # worker then answers 409 on both sshd routes), and carries host/port/authorizedKeys when it
+    # is. Every field is required inside the block — the controller composes it whole or not at all.
+    bare = WorkerEnvConfig(
+        env_id="pvginkel-designassistant-a3efb1",
+        cwd="DesignAssistant",
+        github=WorkerGithub(level=GithubLevel.rw),
+    )
+    assert bare.sshd is None
+    assert bare.model_dump(by_alias=True)["sshd"] is None
+
+    composed = WorkerEnvConfig(
+        env_id="pvginkel-designassistant-a3efb1",
+        cwd="DesignAssistant",
+        github=WorkerGithub(level=GithubLevel.rw),
+        sshd=WorkerSshd(
+            host="pvginkel-designassistant-a3efb1.home",
+            port=44522,
+            authorized_keys=["ssh-ed25519 AAAA pieter@workstation"],
+        ),
+    )
+    wire = composed.model_dump(by_alias=True)
+    assert wire["sshd"] == {
+        "host": "pvginkel-designassistant-a3efb1.home",
+        "port": 44522,
+        "authorizedKeys": ["ssh-ed25519 AAAA pieter@workstation"],
+    }
+    assert WorkerEnvConfig.model_validate(wire) == composed
+    with pytest.raises(ValidationError):
+        WorkerSshd.model_validate({"host": "x.home", "port": 44522})
 
 
 def test_setup_final_stays_off_the_multi_surface_setup_status() -> None:

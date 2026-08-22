@@ -49,6 +49,7 @@ from kubecoder_contracts import (
     ServiceStatus,
     SetupStatus,
     SetupStepStatus,
+    SshdCapability,
     Storage,
     TunnelState,
     WorkerStatus,
@@ -675,6 +676,11 @@ class EnvironmentBuilder:
             # env pod iff the ``controllerConfig.samba`` block is present, so the presence of that
             # block IS the signal — identical on every env, never gated on status or pod readiness.
             samba=SambaCapability(enabled=self._config.samba is not None),
+            # Deployment-wide like samba, but the block's own `enabled` is the switch rather than
+            # its presence (`config.sshd` is never None). `state`/`url` stay at their resting
+            # `disabled`/None here — they are worker-derived and land with the projection's
+            # worker-status read.
+            sshd=SshdCapability(enabled=self._config.sshd.enabled),
         )
 
         services = self._build_services(manifest, pod, dns_name)

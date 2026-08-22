@@ -102,6 +102,7 @@ def env_json(
             "codeTunnel": {"state": "inactive"},
             "github": {"level": "rw"},
             "samba": {"enabled": True},
+            "sshd": {"enabled": False, "state": "disabled"},
         },
         "endpoints": {"dnsName": f"{env_id}.home"},
         "setupRunning": False,

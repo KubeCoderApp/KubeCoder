@@ -644,6 +644,60 @@
       "title": "SetupStepStatus",
       "type": "string"
     },
+    "SshdHostIdentity": {
+      "additionalProperties": false,
+      "description": "`PUT /capabilities/sshd/host-identity` \u2014 the env's whole host identity, every time.\n\nNo partial update and no read-back: the controller owns the key and its certificate and\npushes both, so a certificate that arrives after the key is a second full push.",
+      "properties": {
+        "certificate": {
+          "title": "Certificate",
+          "type": "string"
+        },
+        "privateKey": {
+          "title": "Privatekey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "privateKey"
+      ],
+      "title": "SshdHostIdentity",
+      "type": "object"
+    },
+    "SshdState": {
+      "description": "The in-pod sshd's lifecycle, as the worker reports it (slice 170).\n\nHyphenated slugs, ``StepStatus``'s spelling rather than ``TunnelState.login_required``'s\nunderscore. ``disabled`` is the env-config-carries-no-sshd-block answer;\n``awaiting-identity`` is the window before the controller's first host-identity push, and a\nbare host key with no certificate is ``running``, not ``failed``.",
+      "enum": [
+        "disabled",
+        "awaiting-identity",
+        "starting",
+        "running",
+        "failed"
+      ],
+      "title": "SshdState",
+      "type": "string"
+    },
+    "SshdStatus": {
+      "additionalProperties": false,
+      "description": "`GET /capabilities/sshd` and the `sshd` member of `/status` \u2014 one shape, always present.",
+      "properties": {
+        "certificateNotAfter": {
+          "format": "date-time",
+          "title": "Certificatenotafter",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SshdState"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "SshdStatus",
+      "type": "object"
+    },
     "StatusSnapshot": {
       "additionalProperties": false,
       "description": "The one flat cross-kind status snapshot (slice 075) \u2014 worker output.\n\nReturned by ``POST /sessions/headless`` (create, with the assigned name and the initial\n``starting`` \u2192 ``idle`` status, ``sessionId`` empty until the first turn) and by the\nunified ``GET /sessions/{name}`` (both kinds). One **flat** model, not a union: unions do\nnot project to Go (the codegen ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,\n``title``, ``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with\n``SessionView`` so the status render has real fields); ``attached`` is interactive-only (a\ntmux client is attached) and ``status`` / ``turn`` / ``session_id`` / ``agent`` / ``model``\nare headless-only. Every kind-specific field is optional and defaults to ``None`` (a\nGo-zero nil pointer \u2014 never a non-Go-zero default, per the codegen guard).",
@@ -855,6 +909,9 @@
           },
           "title": "Setup",
           "type": "array"
+        },
+        "sshd": {
+          "$ref": "#/$defs/WorkerSshd"
         }
       },
       "required": [
@@ -890,6 +947,34 @@
       "title": "WorkerPreamble",
       "type": "object"
     },
+    "WorkerSshd": {
+      "additionalProperties": false,
+      "description": "The sshd capability's half of the per-env ConfigMap (slice 170).\n\nThe controller composes the block iff ``controllerConfig.sshd.enabled``; the worker renders\n``sshd_config`` and ``authorized_keys`` from it and consults no ``~/.ssh``. Deployment-wide,\nso it is identical on every env and a change takes effect on the next roll like the rest of\nthis file. The host identity is NOT here \u2014 it is a secret the controller pushes over surface \u2462.",
+      "properties": {
+        "authorizedKeys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authorizedkeys",
+          "type": "array"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "authorizedKeys"
+      ],
+      "title": "WorkerSshd",
+      "type": "object"
+    },
     "WorkerStatus": {
       "additionalProperties": false,
       "properties": {
@@ -913,6 +998,9 @@
         "setupFinal": {
           "title": "Setupfinal",
           "type": "boolean"
+        },
+        "sshd": {
+          "$ref": "#/$defs/SshdStatus"
         }
       },
       "required": [
@@ -920,6 +1008,7 @@
         "phase",
         "claudeCode",
         "codeTunnel",
+        "sshd",
         "setupFinal"
       ],
       "title": "WorkerStatus",

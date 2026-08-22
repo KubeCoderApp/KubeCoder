@@ -1,1 +1,1 @@
-{"claudeCode":{"enabled":true,"sessionState":"running"},"codeTunnel":{"state":"inactive"},"envId":"ns-proj-abc123","phase":"ready","setupFinal":false}
+{"claudeCode":{"enabled":true,"sessionState":"running"},"codeTunnel":{"state":"inactive"},"envId":"ns-proj-abc123","phase":"ready","setupFinal":false,"sshd":{"state":"running"}}

@@ -34,6 +34,46 @@ class TunnelStatus(CamelModel):
     expires_at: datetime | None = None
 
 
+class SshdState(StrEnum):
+    """The in-pod sshd's lifecycle, as the worker reports it (slice 170).
+
+    Hyphenated slugs, ``StepStatus``'s spelling rather than ``TunnelState.login_required``'s
+    underscore. ``disabled`` is the env-config-carries-no-sshd-block answer;
+    ``awaiting-identity`` is the window before the controller's first host-identity push, and a
+    bare host key with no certificate is ``running``, not ``failed``.
+    """
+
+    disabled = "disabled"
+    awaiting_identity = "awaiting-identity"
+    starting = "starting"
+    running = "running"
+    failed = "failed"
+
+
+class SshdStatus(CamelModel):
+    """`GET /capabilities/sshd` and the `sshd` member of `/status` — one shape, always present."""
+
+    state: SshdState
+    # the worker-built raw `vscode://vscode-remote/ssh-remote+ubuntu@<host>/…` deep link, present
+    # iff `state` is `running`; the controller rewrites it to its own https `ssh/open` redirect
+    # before surfacing it (D089), exactly as it does the tunnel's
+    url: str | None = None
+    # the delivered host certificate's expiry; null while none is in play
+    certificate_not_after: datetime | None = None
+
+
+class SshdHostIdentity(CamelModel):
+    """`PUT /capabilities/sshd/host-identity` — the env's whole host identity, every time.
+
+    No partial update and no read-back: the controller owns the key and its certificate and
+    pushes both, so a certificate that arrives after the key is a second full push.
+    """
+
+    private_key: str
+    # null when the CA was unreachable — a bare key still yields a running sshd
+    certificate: str | None = None
+
+
 class StepStatus(StrEnum):
     pending = "pending"
     in_progress = "in-progress"
@@ -70,6 +110,7 @@ class WorkerStatus(CamelModel):
     phase: str
     claude_code: ClaudeCodeStatus
     code_tunnel: TunnelStatus
+    sshd: SshdStatus
     setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it
     # whether `setup` is the advisory sequence's LAST status. The controller cannot derive this
     # from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and

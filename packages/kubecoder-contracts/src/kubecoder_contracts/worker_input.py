@@ -29,6 +29,22 @@ class WorkerCodeTunnel(CamelModel):
     tunnel_name: str
 
 
+class WorkerSshd(CamelModel):
+    """The sshd capability's half of the per-env ConfigMap (slice 170).
+
+    The controller composes the block iff ``controllerConfig.sshd.enabled``; the worker renders
+    ``sshd_config`` and ``authorized_keys`` from it and consults no ``~/.ssh``. Deployment-wide,
+    so it is identical on every env and a change takes effect on the next roll like the rest of
+    this file. The host identity is NOT here — it is a secret the controller pushes over surface ③.
+    """
+
+    host: str  # the env's DNS name — the authority the worker builds its ssh-remote deep link on
+    port: int  # the IN-POD listener; the env's LoadBalancer Service maps 22 onto it
+    # verbatim OpenSSH public-key lines from `controllerConfig.sshd.authorizedKeys` — the whole
+    # user-auth story (pubkey only, no PAM, no passwords)
+    authorized_keys: list[str]
+
+
 class WorkerClaudeCode(CamelModel):
     # Defaults to suppressed: the env does NOT auto-seed the default `claude` session
     # unless a profile sets this true (deployment-wide, no manifest override).
@@ -66,6 +82,10 @@ class WorkerEnvConfig(CamelModel):
     # on the wire because an env config carrying no block stays a legal shape, one the worker
     # answers with 409 capability-unavailable on the tunnel endpoints; nothing produces it today.
     code_tunnel: WorkerCodeTunnel | None = None
+    # Absence means the capability is not composed — the worker answers 409 capability-unavailable
+    # on both sshd routes and reports `state: disabled` on /status. Same reasoning as
+    # `code_tunnel`'s optionality; the controller omits the block whenever `sshd` is disabled.
+    sshd: WorkerSshd | None = None
     # Always present (Claude is never an absent capability) — the block always carries a
     # defined `autoStart`; defaults suppressed (no default `claude` session auto-seeded).
     claude_code: WorkerClaudeCode = Field(default_factory=WorkerClaudeCode)

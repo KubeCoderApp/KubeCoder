@@ -29,6 +29,8 @@ from kubecoder_contracts import (
     ClaudeCodeStatus,
     RepoItem,
     SetupStatus,
+    SshdState,
+    SshdStatus,
     TunnelState,
     TunnelStatus,
     WorkerStatus,
@@ -286,6 +288,8 @@ def seed_worker_status(
     session_state: str = "running",
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
+    sshd_state: str = "disabled",
+    sshd_url: str | None = None,
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
 ) -> WorkerStatus:
@@ -297,6 +301,7 @@ def seed_worker_status(
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
+        sshd=SshdStatus(state=SshdState(sshd_state), url=sshd_url),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
     )

@@ -26,6 +26,8 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import (
     ClaudeCodeStatus,
+    SshdState,
+    SshdStatus,
     TunnelState,
     TunnelStatus,
     WorkerStatus,
@@ -51,6 +53,7 @@ def _worker_status(
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
+        sshd=SshdStatus(state=SshdState.disabled),
         setup_final=setup_final,
     )
 

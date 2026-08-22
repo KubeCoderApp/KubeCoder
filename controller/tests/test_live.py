@@ -14,7 +14,14 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import ClaudeCodeStatus, TunnelState, TunnelStatus, WorkerStatus
+from kubecoder_contracts import (
+    ClaudeCodeStatus,
+    SshdState,
+    SshdStatus,
+    TunnelState,
+    TunnelStatus,
+    WorkerStatus,
+)
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.events import _restart_fingerprint
 from kubecoder_controller.live import (
@@ -35,6 +42,7 @@ def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
+        sshd=SshdStatus(state=SshdState.disabled),
         setup_final=False,
     )
 
