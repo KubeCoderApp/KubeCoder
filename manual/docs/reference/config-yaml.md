@@ -50,8 +50,8 @@ them builds the environment's pod again from the file as it stands, so each of t
 everything on this page at once. The keys that *are* the pod — `profile`, `services`, `ports`,
 `secrets`, `capabilities`, `tools`, `env`, `homeOverlays`, `imageBuilder`, a `repos:` entry marked
 `shared: true` — and the keys that are read while the pod is being built — `setup`, `packages`,
-`preamble`, `cwd`, `codeTunnel.autoStart` — take effect together. A **new entry under `repos:`** is
-cloned by the same build; an existing checkout is never pulled, moved or deleted.
+`preamble`, `cwd` — take effect together. A **new entry under `repos:`** is cloned by the same
+build; an existing checkout is never pulled, moved or deleted.
 
 A restart re-reads the file and composes the environment **before** it stops anything, so an edit
 that leaves the file invalid costs you a refusal quoting what was wrong, not your environment. What
@@ -145,11 +145,6 @@ packages:
 setup:
   - kc project setup
 
-# The VS Code tunnel. Every environment has one; this block is present only to override the
-# profile's default for whether it starts automatically.
-codeTunnel:
-  autoStart: true
-
 # Free text about the place the agent is running in — surfaced by `kc env describe`,
 # not written into the environment's CLAUDE.md.
 preamble:
@@ -182,8 +177,7 @@ The **environment profile** — the dev container's image and its CPU/memory lim
 deployment's [catalog](#names-that-come-from-the-catalog).
 
 - Default: the deployment's default profile.
-- The profile also decides whether Claude auto-starts, and supplies the default for whether the
-  VS Code tunnel starts with the pod (see [`codeTunnel`](#codetunnel)).
+- The profile also decides whether Claude auto-starts.
 - **A name the catalog does not have refuses the file** — there is no fallback to the default
   profile. See [a name the catalog does not have](#a-name-the-catalog-does-not-have).
 - **Takes effect on the next restart.**
@@ -641,26 +635,6 @@ setup:
 so that setup has exactly one definition — the one in
 [`.kubecoder/project.yaml`](project-yaml.md#setup-build-test-lint).
 
-### `codeTunnel`
-
-```yaml
-codeTunnel:
-  autoStart: false
-```
-
-`autoStart` decides whether the [VS Code tunnel](../behavior/tunnel.md) starts with the pod.
-
-- **Block absent** (the normal case) — the **profile** decides, so the answer is your deployment's,
-  not this page's. (Profiles commonly start the tunnel with the pod; see
-  [the tunnel](../behavior/tunnel.md).)
-- **Block present** — your value wins over the profile's, and `autoStart` itself defaults to `true`
-  within the block. So the reason to write this block is `autoStart: false`.
-
-Setting it to `false` does not remove the tunnel — every environment has one, and it can still be
-started on demand. `autoStart` decides only whether it is already up when the pod comes online.
-
-**Read when the pod is built.**
-
 ### `preamble`
 
 ```yaml
@@ -877,10 +851,11 @@ Where a rejection lands depends on what you were doing:
   the environment carries on running exactly as it was.
 
 **What recovery mode costs you.** The environment comes up on a minimal stand-in pod: your
-repository checked out where it always is, the environment's disk, the VS Code tunnel and the file
-share, on the deployment's default profile. **Nothing you wrote applies** — no extra repositories, no
-services, no tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `packages`,
-`setup` or `homeOverlays` — and the card reflects that, listing no services and no ports. It never
+repository checked out where it always is, the environment's disk, and [whatever this deployment
+gives every environment](../behavior/recovery-mode.md#what-a-recovery-environment-gives-you), on the
+deployment's default profile. **Nothing you wrote applies** — no extra repositories, no services, no
+tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `packages`, `setup` or
+`homeOverlays` — and the card reflects that, listing no services and no ports. It never
 grants **more** than you asked for either: a recovery environment's GitHub level is `none` whatever
 your file said and whatever the deployment defaults to, so [`kc env describe`](cli/kc-env-describe.md)
 never reports a token the environment is not holding. Nothing under such an environment's own `/work`

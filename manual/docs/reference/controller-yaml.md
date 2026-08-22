@@ -207,8 +207,6 @@ profiles:
           memory: 4Gi                 # REQUIRED — omitting it refuses startup
     env:                              # setup-wide plain env vars for every env on this profile;
       - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
-    codeTunnel:
-      autoStart: true                 # default true
     claudeCode:
       autoStart: false                # default false
 
@@ -325,6 +323,12 @@ sshd:
   stepCa:                             # OPTIONAL; absent = a bare host key, so every
     caUrl: https://ca.home            # client answers one host-key prompt per environment
     provisioner: kubecoder-jwk        # the provisioner PASSWORD is an env var, not a key here
+
+# OPTIONAL. Enabled = every environment gets a VS Code tunnel, attaching a local
+# VS Code to its pod. An absent block is exactly `enabled: false`.
+codeTunnel:
+  enabled: true                       # default false
+  autoStart: false                    # default false; only read when enabled
 ```
 
 ## Key reference
@@ -390,6 +394,7 @@ The most VS Code tunnel reservations KubeCoder holds at once, across every envir
 
 - Default: `10`.
 - Optional; an absent key takes the default, exactly like [`timezone`](#timezone).
+- Nothing consumes a reservation where the tunnel is off ([`codeTunnel`](#codetunnel)).
 - A VS Code account has only a small number of tunnel reservations to give out, and the service
   offers no way to ask how many are in use. KubeCoder therefore keeps its own count of the
   reservations it holds, and this key is the ceiling on that count. It is a budget for what
@@ -414,7 +419,6 @@ build an environment anyway.
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
 | `env` | setup-wide plain, non-secret `{name, value}` environment variables for every environment on this profile. Default: empty |
-| `codeTunnel.autoStart` | whether the VS Code tunnel starts with the pod. Default `true` |
 | `claudeCode.autoStart` | whether the environment auto-starts a default Claude session. Default `false` |
 
 **`mainContainer`** is passed to the pod largely as written; the controller fills in the volume
@@ -459,13 +463,10 @@ authenticate against. Each entry is a `{name, value}` pair, written in the clear
   repository-facing page: [the `cexec` name
   caveat](config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool).
 
-A profile does not list *which* capabilities an environment has. Claude Code and the VS Code tunnel
-are features of the system rather than per-profile options: **every** environment is built with a
-tunnel, and the profile only sets the defaults below.
-
-**`codeTunnel.autoStart`** is the profile's default for whether that tunnel comes up with the pod,
-and a repository **can** override it with its own `codeTunnel.autoStart`. **`claudeCode.autoStart`**
-is profile-only: no repository manifest can change it, deliberately.
+A profile does not list *which* capabilities an environment has. Claude Code is a feature of the
+system rather than a per-profile option, and the profile only sets the default above:
+**`claudeCode.autoStart`** is profile-only — no repository manifest can change it, deliberately. The
+[VS Code tunnel](#codetunnel) is not a profile key at all; it is deployment-wide.
 
 ### `services`
 
@@ -861,6 +862,36 @@ block is exactly `enabled: false` and no environment gets one.
 - **A CA that cannot be reached costs certificates, never access.** The environment comes up on its
   bare host key, says so as a warning on its card, and takes the certificate when the CA answers
   again — without dropping the sessions that are already connected.
+
+### `codeTunnel`
+
+**Optional.** The VS Code tunnel. Enabled, every environment gets one of its own, attaching your
+local VS Code to the pod — the operator's side of it is [the VS Code
+tunnel](../behavior/tunnel.md). The block's own `enabled` is the switch, so an absent block is
+exactly `enabled: false` and no environment gets one.
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | whether every environment gets a VS Code tunnel. Default `false` |
+| `autoStart` | whether that tunnel comes up with the pod rather than waiting to be started. Default `false`; read only when `enabled` |
+
+- **It is deployment-wide.** There is no per-environment override: every environment gets a tunnel
+  or none does, and nothing in a repository's [`.kubecoder/config.yaml`](config-yaml.md) turns it
+  on, off or decides when it starts.
+- **Disabled, no surface offers one.** An environment's card in Telegram carries no
+  *Open tunnel* / *Start tunnel* button, so nobody is shown a control that cannot work, and
+  [`kc env describe`](cli/kc-env-describe.md) reports the tunnel as `inactive` on every environment.
+  [SSH](#sshd) is then the way to attach an editor.
+- **`autoStart: false` is the on-demand flow.** The environment comes up with no tunnel running and
+  its card offers **Start tunnel**; tapping it starts one, and the first-ever start asks for a
+  [device login](../behavior/tunnel.md#the-device-login-once-ever). `autoStart: true` has the
+  tunnel come up with the pod instead, so it is there without asking.
+- **A change here reaches an environment when its pod is next built** — the deploy's own roll, or a
+  [restart](../behavior/restart.md).
+- **An enabled tunnel consumes a reservation.** KubeCoder holds at most
+  [`maxTunnels`](#maxtunnels) of them across every environment, and at that ceiling an environment
+  can come up without a tunnel — [the reservation
+  limit](../behavior/tunnel.md#stopping-restarting-and-the-reservation-limit).
 
 ## What this file defines, and what selects it
 

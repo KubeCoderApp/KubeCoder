@@ -6,20 +6,28 @@ Claude sessions the agent is working in — edited from your own editor rather t
 It is a VS Code *dev tunnel* (`code tunnel`, run by the environment itself), so nothing is exposed
 to the network and no port is forwarded — the pod dials out, and your editor meets it there.
 
-## It is on by default
+## Your deployment decides whether there is one
 
-The tunnel **starts with the pod**. Every environment gets its own tunnel, with its own identity, so
-two environments running side by side never collide. `codeTunnel.autoStart` in
-`.kubecoder/config.yaml` turns the automatic start off; the tunnel can still be started on demand
-afterwards.
+The tunnel is **deployment-wide and off unless it is turned on**:
+[`codeTunnel.enabled`](../reference/controller-yaml.md#codetunnel) in the deployment's
+`controller.yaml` is the whole switch. Where it is off, no environment has a tunnel and no surface
+offers one: there is no button on the card and no link to open, and [SSH](ssh.md) is the way to
+attach an editor. Nothing in a repository's [`.kubecoder/config.yaml`](../reference/config-yaml.md)
+changes that — there is no per-repository key for the tunnel, so one environment cannot have one
+where its neighbour does not.
+
+Where it is on, **every** environment gets its own tunnel, with its own identity, so two
+environments running side by side never collide. The same block's `autoStart` decides when it comes
+up: with `autoStart: true` the tunnel **starts with the pod**, and otherwise it waits to be started
+on demand — one tap, described below.
 
 There is no *Stop tunnel* control. The tunnel's life is the pod's life: stopping (or restarting) the
 environment takes the tunnel with it, and starting the environment brings it back.
 
 ## Opening it
 
-On a running environment, Telegram shows a **single button** whose identity follows the tunnel's
-state:
+Where the tunnel is on, a running environment's card in Telegram shows a **single button** whose
+identity follows the tunnel's state:
 
 - **Open tunnel** — the tunnel is up and has a link. Tapping it opens the link, which hands your
   local VS Code a `vscode://` deep link and attaches it to the pod.
