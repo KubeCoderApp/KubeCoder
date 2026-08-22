@@ -1545,16 +1545,22 @@ def test_github_none_omits_gh_token() -> None:
 # The dev-container-exclusive base mounts a tool sidecar never carries. run-kubecoder left this
 # set in slice 119: tool-parity sidecars now mount it (read-only), so it is no longer dev-only.
 # The worker ImageVolume left it in slice 125: every tool sidecar mounts it, because the exec
-# daemon it runs as its container command comes from there. The vsix ImageVolume JOINED it in
-# slice 104: only the dev container runs the VS Code tunnel that installs the extension.
-_DEV_ONLY_MOUNTS = {"env-config", "state", "etc-claude-code", VSIX_VOLUME_NAME}
+# daemon it runs as its container command comes from there. env-config left it in slice 169: every
+# tool sidecar mounts it, so a cexec issued inside one can read the activation map. The vsix
+# ImageVolume JOINED it in slice 104: only the dev container runs the VS Code tunnel that installs
+# the extension.
+_DEV_ONLY_MOUNTS = {"state", "etc-claude-code", VSIX_VOLUME_NAME}
+# The base mounts no NON-parity sidecar (samba, the image builder) carries: the dev-only set plus
+# env-config, which only the dev container and the tool-parity sidecars mount.
+_NON_PARITY_SIDECAR_MOUNTS = _DEV_ONLY_MOUNTS | {"env-config"}
 # The base mounts excluded from the byte-equality home-stack parity subset (_home_stack): the
-# dev-only set, the worker ImageVolume (a binary delivery, not part of the home stack — asserted
-# on its own), and run-kubecoder, which BOTH roles mount but with different specs — writable
+# non-parity sidecar set (env-config is a parity mount but not part of the home stack — asserted
+# on its own), the worker ImageVolume (a binary delivery, not part of the home stack — likewise),
+# and run-kubecoder, which BOTH roles mount but with different specs — writable
 # {name, mountPath} on dev, read-only {name, mountPath, readOnly} on the sidecar — so it can
 # never join a byte-identical comparison. Doubles as the isolation set the samba sidecar asserts
 # disjoint from.
-_NON_PARITY_BASE_MOUNTS = _DEV_ONLY_MOUNTS | {"run-kubecoder", WORKER_VOLUME_NAME}
+_NON_PARITY_BASE_MOUNTS = _NON_PARITY_SIDECAR_MOUNTS | {"run-kubecoder", WORKER_VOLUME_NAME}
 _SHARED_RUNTIME_MOUNTS = {SHARED_TMP_VOLUME, RUN_USER_VOLUME}
 
 
@@ -1711,12 +1717,31 @@ def test_run_kubecoder_read_only_on_inline_and_toolchain_sidecars() -> None:
         }
 
 
+def test_env_config_on_inline_and_toolchain_sidecars() -> None:
+    # slice 169 (R1): BOTH parity sidecar flavors — inline tool (D078) and catalog toolchain
+    # (D115) — mount env-config with the SAME spec the dev container carries, so
+    # tool-activation.json and env.json resolve at the /etc/kubecoder paths the worker falls back
+    # to when the pointer vars are unset. Without the activation map a cexec issued inside a
+    # sidecar cannot resolve a target at all.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    dev = composed.pod["spec"]["containers"][0]
+    expected = next(m for m in dev["volumeMounts"] if m["name"] == "env-config")
+    assert expected == {"name": "env-config", "mountPath": "/etc/kubecoder"}
+    for name in ("esp-idf-tool", "esp-idf"):
+        mounts = [
+            m for m in _sidecar(composed, name)["volumeMounts"] if m["name"] == "env-config"
+        ]
+        assert mounts == [expected], name
+
+
 def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
     # .local now (and, since slice 119, run-kubecoder read-only; since slice 125, the worker
-    # ImageVolume), and only the genuinely dev-container-exclusive mounts (env-config, state,
-    # /etc/claude-code, and — since slice 104 — the vsix ImageVolume) remain absent from the
-    # sidecar.
+    # ImageVolume; since slice 169, env-config), and only the genuinely dev-container-exclusive
+    # mounts (state, /etc/claude-code, and — since slice 104 — the vsix ImageVolume) remain absent
+    # from the sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
@@ -1724,6 +1749,7 @@ def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     assert {"home", "home-local", "home-cache", "home-vscode-cli-data"} <= mount_names
     assert "run-kubecoder" in mount_names  # read-only since slice 119, asserted in its own test
     assert WORKER_VOLUME_NAME in mount_names  # the exec daemon's own volume, slice 125
+    assert "env-config" in mount_names  # the activation channel, slice 169, asserted on its own
     # the dev-only mounts are NOT
     assert mount_names.isdisjoint(_DEV_ONLY_MOUNTS)
 
@@ -3329,7 +3355,8 @@ def test_image_builder_mount_set_is_exactly_two_and_holds_no_work() -> None:
     assert not any(path == "/work" or path.startswith("/work/") for path in mounts.values())
     assert not any(name.startswith("home") for name in mounts)  # no home base, no home-* overlay
     assert set(mounts).isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
-    assert set(mounts).isdisjoint(_DEV_ONLY_MOUNTS)  # no env-config/state/etc-claude-code/vsix
+    # no env-config/state/etc-claude-code/vsix: the builder is not a parity sidecar
+    assert set(mounts).isdisjoint(_NON_PARITY_SIDECAR_MOUNTS)
     assert "kubeconfig" not in mounts
     # the ImageVolume is read-only; the socket emptyDir is not (the daemon binds into it)
     worker_mount = next(m for m in sidecar["volumeMounts"] if m["name"] == WORKER_VOLUME_NAME)

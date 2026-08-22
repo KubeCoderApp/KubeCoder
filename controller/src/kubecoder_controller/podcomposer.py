@@ -1877,13 +1877,19 @@ class PodComposer:
         the same identity, ``HOME``, home contents, and ``/tmp`` + socket namespace as the dev
         container, differing only by the image's binaries. Since slice 125 it also mounts the worker
         ship ImageVolume at the SAME ``/opt/kubecoder/bin`` the dev container uses (D121) — that is
-        where the exec daemon it runs as its container command comes from. The remaining
-        dev-container-exclusive mounts (``env-config``, ``state``, ``/etc/claude-code``, the vsix
-        ImageVolume) are NOT here."""
+        where the exec daemon it runs as its container command comes from, and since slice 169 the
+        ``env-config`` ConfigMap at the SAME ``/etc/kubecoder``, so the per-tool activation map and
+        ``env.json`` are readable from inside a sidecar — without the map a ``cexec`` issued there
+        cannot resolve a target. The remaining dev-container-exclusive mounts (``state``,
+        ``/etc/claude-code``, the vsix ImageVolume) are NOT here."""
         mounts: list[dict[str, Any]] = [
             # The worker ship image, read-only at the same path the dev container mounts it: the
             # sidecar's container command is EXEC_DAEMON_BINARY out of this volume.
             {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_BIN_DIR, "readOnly": True},
+            # The env-config ConfigMap at the same path the dev container mounts it. The path is
+            # what makes it readable: a sidecar carries neither pointer var (_tool_sidecar_env),
+            # and the worker falls back to /etc/kubecoder for env.json and tool-activation.json.
+            {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
             # The same per-pod emptyDir the dev container mounts writable — read-only here, so
             # the dev container's worker stays the sole writer of /run/kubecoder/env-name. No
@@ -1921,7 +1927,8 @@ class PodComposer:
         member (the slice-088 plan-review hole).
 
         NOT projected, deliberately: ``KUBECODER_ENV_JSON`` / ``KUBECODER_TOOL_ACTIVATION_JSON``
-        (they point into ``/etc/kubecoder``, which tool sidecars do not mount) and
+        (the worker falls back to their ``/etc/kubecoder`` paths when unset, and the sidecar mounts
+        ``env-config`` there through the parity stack) and
         ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction — baked into the pod spec, it can
         never learn a rename; the live name is the worker-maintained /run/kubecoder/env-name
         file, which the sidecar mounts read-only via the parity stack (slice 119))."""
