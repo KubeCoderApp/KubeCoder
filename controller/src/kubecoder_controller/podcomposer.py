@@ -93,6 +93,7 @@ from kubecoder_contracts import (
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
+    WorkerSshd,
     port_type_l4_protocols,
 )
 
@@ -325,6 +326,27 @@ IMAGE_BUILDER_DAEMON_BINARY = f"{IMAGE_BUILDER_WORKER_MOUNT_PATH}/kanikod"
 # the client reads for "this environment has no image builder" (worker ``internal/kaniko``), so it
 # is composed on exactly the envs that get a builder and never stat-inferred in the pod.
 IMAGE_BUILDER_SOCKET_ENV_VAR = "KUBECODER_IMAGE_BUILDER_SOCKET"
+
+# The in-pod SSH transport (slice 170), gated on ``controllerConfig.sshd.enabled``: an unprivileged
+# ``sshd`` the worker supervises inside the dev container. The listener binds **44522** in the pod
+# (the control port's high/reserved convention, not the conventional 2222 — a project could
+# legitimately expose that) and the env Service maps 22 onto it, so nothing in the pod binds a
+# privileged port and the pod-level ``runAsUser`` is untouched. Enabling sshd also makes a
+# previously port-less env acquire a Service, exactly as samba's port does.
+SSHD_POD_PORT = 44522
+SSHD_SERVICE_PORT = 22
+SSHD_PORT_NAME = "ssh"
+# Where the worker renders ``sshd_config``, ``authorized_keys``, the host key and its certificate:
+# a per-pod ``medium: Memory`` emptyDir mounted on the DEV CONTAINER ONLY. Memory-backed and
+# dev-only because the env's host PRIVATE key lives here — ``run-kubecoder`` is node-backed
+# (``emptyDir: {}``) and mounted read-only on every tool/toolchain parity sidecar
+# (:meth:`_sidecar_parity_mounts`), so it carries nothing SSH-related. A tmpfs page counts against
+# the pod's memory limit and this holds four short files, hence the small cap. The name is disjoint
+# from every other pod volume (worker/env-config/work/state/run-kubecoder/etc-claude-code/home/
+# home-*/svc-*/kubeconfig/shm-*/samba-config).
+SSHD_VOLUME_NAME = "sshd"
+SSHD_MOUNT_PATH = "/run/kubecoder-sshd"
+SSHD_VOLUME_SIZE_LIMIT = "1Mi"
 
 
 @dataclass(frozen=True)
@@ -910,6 +932,22 @@ class PodComposer:
             else profile.code_tunnel.auto_start
         )
         tunnel = WorkerCodeTunnel(auto_start=auto_start, tunnel_name=short_tunnel_name(env_id))
+        # The sshd block (slice 170) is composed iff the DEPLOYMENT enables the transport — there is
+        # no per-env override and no start/stop. Absence is the wire signal for "capability not
+        # composed": the worker then answers 409 capability-unavailable on both sshd routes and
+        # reports ``state: disabled``. ``authorizedKeys`` passes through verbatim and is read once
+        # at env start, so an edited list takes effect on the next roll like the rest of this file.
+        # ``host`` is the env's DNS name — the authority the worker builds its deep link on — and
+        # ``port`` is the IN-POD listener, not the 22 the Service publishes.
+        sshd = (
+            WorkerSshd(
+                host=naming.dns_name(env_id),
+                port=SSHD_POD_PORT,
+                authorized_keys=list(self._config.sshd.authorized_keys),
+            )
+            if self._config.sshd.enabled
+            else None
+        )
         # Present-flags carry exactly the effective grants used to gate the write-file
         # projection, so the worker never lists a kubeconfig the pod did not mount (D085).
         effective_dev, effective_prd = self._effective_grants(manifest)
@@ -924,6 +962,7 @@ class PodComposer:
             repo_dirs=repo_dirs,
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
+            sshd=sshd,
             # Profile-only (never per-manifest), set explicitly so a profile's `true` reaches the
             # worker rather than riding the contract's always-`false` default.
             claude_code=WorkerClaudeCode(auto_start=profile.claude_code.auto_start),
@@ -1066,6 +1105,20 @@ class PodComposer:
         # also makes a previously port-less env acquire a Service (the SMB share must be reachable).
         if self._config.samba is not None:
             ports.extend(_service_port_entries(SAMBA_PORT_NAME, SAMBA_PORT, PortType.tcp))
+        # The in-pod sshd (slice 170): 22/TCP named 'ssh' published onto the in-pod 44522. The only
+        # Service port whose targetPort differs from its port, so it is built here rather than
+        # through _service_port_entries — but it joins the same list, so
+        # _reject_colliding_service_ports covers its name too. Like samba's, adding it makes a
+        # port-less env acquire a Service: whenever sshd is enabled the env must be reachable.
+        if self._config.sshd.enabled:
+            ports.append(
+                {
+                    "name": SSHD_PORT_NAME,
+                    "port": SSHD_SERVICE_PORT,
+                    "targetPort": SSHD_POD_PORT,
+                    "protocol": "TCP",
+                }
+            )
         _reject_colliding_service_ports(ports)
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
@@ -1272,9 +1325,17 @@ class PodComposer:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
         container["args"] = [WORKER_BINARY]
         container["env"] = self._dev_env(env_id, manifest, profile, name)
-        container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
-            {"containerPort": p.port, "name": p.name} for p in manifest.ports
-        ]
+        container["ports"] = (
+            [{"containerPort": CONTROL_PORT, "name": "control"}]
+            # The sshd listener, declared for parity with the Service port that publishes it
+            # (slice 170) — the same declaration the samba sidecar carries for 445.
+            + (
+                [{"containerPort": SSHD_POD_PORT, "name": SSHD_PORT_NAME}]
+                if self._config.sshd.enabled
+                else []
+            )
+            + [{"containerPort": p.port, "name": p.name} for p in manifest.ports]
+        )
         container["readinessProbe"] = {
             "httpGet": {"path": "/readyz", "port": CONTROL_PORT},
             "initialDelaySeconds": 5,
@@ -1424,7 +1485,17 @@ class PodComposer:
             + self._shared_runtime_mounts()
             + self._shared_repo_mounts(manifest)
             + self._image_builder_socket_mount(manifest)
+            + self._sshd_mount()
         )
+
+    def _sshd_mount(self) -> list[dict[str, Any]]:
+        """The sshd tmpfs on the DEV container and nowhere else (slice 170) — where the worker
+        renders ``sshd_config``, ``authorized_keys``, the host key and its certificate. Writable
+        (the worker is the only writer), no subPath. Empty when the deployment does not enable the
+        transport, so nothing about a composed pod changes on a deployment without it."""
+        if not self._config.sshd.enabled:
+            return []
+        return [{"name": SSHD_VOLUME_NAME, "mountPath": SSHD_MOUNT_PATH}]
 
     def _image_builder_socket_mount(self, manifest: Manifest) -> list[dict[str, Any]]:
         """The image builder's socket emptyDir on the DEV container (slice 140) — the same volume
@@ -1583,6 +1654,17 @@ class PodComposer:
                         "name": self._config.samba.config_map,
                         "defaultMode": SAMBA_CONFIG_MODE,
                     },
+                }
+            )
+        # The sshd tmpfs (slice 170): a ``medium: Memory`` emptyDir with an explicit cap, mounted on
+        # the dev container ONLY (see _sshd_mount). Memory-backed and dev-only because the env's SSH
+        # host private key is rendered into it — it must reach neither node disk nor the parity
+        # sidecars that mount run-kubecoder read-only.
+        if self._config.sshd.enabled:
+            volumes.append(
+                {
+                    "name": SSHD_VOLUME_NAME,
+                    "emptyDir": {"medium": "Memory", "sizeLimit": SSHD_VOLUME_SIZE_LIMIT},
                 }
             )
         # The image builder's exec socket (slice 140). A dedicated emptyDir holding nothing else:

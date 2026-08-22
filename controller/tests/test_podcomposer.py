@@ -59,6 +59,7 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     SECRET_SERVICE_BLOCK,
+    SSHD_CONFIG_BLOCK,
     FakeCoreV1,
     _api_exception,
     fake_secret_catalog,
@@ -4754,3 +4755,158 @@ def test_the_recovery_shape_follows_the_deployments_default_profile() -> None:
 
     assert dev["image"] == "registry:5000/other:v9"
     assert dev["resources"]["limits"]["memory"] == "3Gi"
+
+
+# --- slice 170: the sshd transport (V02/V06/V12/V25) --------------------------------------
+#
+# Deployment-wide and switched by `controllerConfig.sshd.enabled`, not by a manifest key, so every
+# assertion below is written against a config that opts in — SAMPLE_CONFIG stays sshd-less so the
+# port-less→no-Service and dev-mount-order tests keep asserting the transport-free shape.
+
+
+def _compose_sshd(manifest_dict=None, *, config_block=None):
+    """Compose against SAMPLE_CONFIG augmented with the sshd block (slice 170), mirroring
+    ``_compose_samba``. Pass ``config_block`` for the key-list cases, ``manifest_dict`` for the
+    port-less / collision ones."""
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST,
+        config_dict={**SAMPLE_CONFIG, "sshd": config_block or SSHD_CONFIG_BLOCK},
+    )
+
+
+def test_sshd_block_composed_into_env_json() -> None:
+    # V12/V06: an enabled deployment composes the worker's sshd block on EVERY env — the env's DNS
+    # name as the deep-link authority, the IN-POD listener (never the 22 the Service publishes), and
+    # the configured keys verbatim.
+    env = json.loads(_compose_sshd().config_map["data"]["env.json"])
+    assert env["sshd"] == {
+        "host": f"{ENV_ID}.home",
+        "port": 44522,
+        "authorizedKeys": SSHD_CONFIG_BLOCK["authorizedKeys"],
+    }
+
+
+def test_sshd_authorized_keys_pass_through_verbatim() -> None:
+    # V06: authorizedKeys is the whole user-auth story and the composer is a conduit — every line
+    # reaches the worker in order, byte for byte, with no parsing or normalization.
+    keys = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfirst pvginkel@workstation",
+        "ssh-rsa AAAAB3NzaC1yc2Esecond  pvginkel@laptop",
+    ]
+    env = json.loads(
+        _compose_sshd(
+            config_block={**SSHD_CONFIG_BLOCK, "authorizedKeys": keys}
+        ).config_map["data"]["env.json"]
+    )
+    assert env["sshd"]["authorizedKeys"] == keys
+
+
+def test_no_sshd_block_in_env_json_when_disabled() -> None:
+    # The absent block is the wire signal the worker reads for "capability not composed" (409 on
+    # both routes, state disabled). The stock sshd-less SAMPLE_CONFIG composes it as null.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["sshd"] is None
+
+
+def test_sshd_service_port_22_targets_the_in_pod_listener() -> None:
+    # V02: the Service publishes 22/TCP named 'ssh' onto the in-pod 44522 — the remap that keeps
+    # every pod process off a privileged port — additive to the app and service ports.
+    composed = _compose_sshd()
+    ports = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert ports["ssh"] == {
+        "name": "ssh",
+        "port": 22,
+        "targetPort": 44522,
+        "protocol": "TCP",
+    }
+    assert "web" in ports  # app port still present
+    assert "minio-9000" in ports  # opted-in service port still present
+
+
+def test_sshd_declares_its_listener_on_the_dev_container() -> None:
+    # V02: the dev container declares the in-pod listener beside the control port — the parity the
+    # samba sidecar carries for 445 — and declares it only where the transport is composed.
+    dev = _compose_sshd().pod["spec"]["containers"][0]
+    assert {"containerPort": 44522, "name": "ssh"} in dev["ports"]
+    assert all(p["name"] != "ssh" for p in _compose().pod["spec"]["containers"][0]["ports"])
+
+
+def test_sshd_port_makes_portless_env_get_service() -> None:
+    # §4.4: whenever sshd is enabled the env must be reachable, so the port-less shortcut no longer
+    # applies — a port-less env gets a Service carrying just the ssh port, DNS annotation attached
+    # (so <env-id>.home:22 resolves from the day the env is created).
+    composed = _compose_sshd({"cwd": "Animals", "capabilities": {"github": "rw"}})
+    assert composed.service is not None
+    assert composed.service["spec"]["ports"] == [
+        {"name": "ssh", "port": 22, "targetPort": 44522, "protocol": "TCP"}
+    ]
+    assert (
+        composed.service["metadata"]["annotations"]["dns.webathome.org/hostname"]
+        == f"{ENV_ID}.home"
+    )
+
+
+def test_sshd_service_port_name_collision_rejected() -> None:
+    # An app port literally named 'ssh' with sshd enabled collides with the infra port name:
+    # _reject_colliding_service_ports raises ManifestInvalid rather than emitting two Service ports
+    # (and two dev-container ports) named 'ssh' for the apiserver to reject opaquely.
+    manifest = {**SAMPLE_MANIFEST, "ports": [{"name": "ssh", "port": 5000, "type": "tcp"}]}
+    with pytest.raises(ManifestInvalid):
+        _compose_sshd(manifest)
+
+
+def test_sshd_volume_is_memory_backed_and_capped() -> None:
+    # V25: the host private key is rendered into a tmpfs, never onto node disk — medium Memory with
+    # an explicit sizeLimit, per-pod, never a hostPath.
+    vols = {v["name"]: v for v in _compose_sshd().pod["spec"]["volumes"]}
+    assert vols["sshd"] == {
+        "name": "sshd",
+        "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"},
+    }
+
+
+def test_sshd_volume_mounted_on_dev_container_at_fixed_path() -> None:
+    # The worker's render target: writable (it is the sole writer), no subPath, at the fixed
+    # literal the capability opens its files under.
+    dev = _compose_sshd().pod["spec"]["containers"][0]
+    mount = next(m for m in dev["volumeMounts"] if m["name"] == "sshd")
+    assert mount == {"name": "sshd", "mountPath": "/run/kubecoder-sshd"}
+
+
+def test_sshd_volume_mounted_only_on_the_dev_container() -> None:
+    # V25 crux: no init container, no service/tool sidecar and no parity sidecar mounts the sshd
+    # volume at any path — asserted against a manifest that composes tool + toolchain sidecars, so
+    # the parity mount set is genuinely exercised. That is what the dedicated volume buys over
+    # run-kubecoder, which every parity sidecar mounts read-only.
+    manifest = {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    pod = _compose_sshd(manifest).pod
+    dev = pod["spec"]["containers"][0]
+    assert any(m["name"] == "sshd" for m in dev["volumeMounts"])
+    others = pod["spec"].get("initContainers", []) + pod["spec"]["containers"][1:]
+    assert len(others) > 3  # minio + postgres + home-seed + the two tool sidecars
+    for container in others:
+        assert all(m["name"] != "sshd" for m in container.get("volumeMounts", [])), container[
+            "name"
+        ]
+
+
+def test_sshd_leaves_run_kubecoder_alone() -> None:
+    # V25's other half: /run/kubecoder keeps its present job and gains nothing SSH-related — still
+    # the node-backed emptyDir every parity sidecar mounts read-only, at a path disjoint from the
+    # sshd volume's.
+    pod = _compose_sshd().pod
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["run-kubecoder"] == {"name": "run-kubecoder", "emptyDir": {}}
+    dev_mounts = {m["name"]: m["mountPath"] for m in pod["spec"]["containers"][0]["volumeMounts"]}
+    assert dev_mounts["run-kubecoder"] == "/run/kubecoder"
+    assert not dev_mounts["sshd"].startswith("/run/kubecoder/")
+
+
+def test_no_sshd_composition_when_disabled() -> None:
+    # The stock sshd-less SAMPLE_CONFIG composes NO sshd volume, NO dev mount and NO Service port —
+    # a deployment that has not enabled the transport gets exactly the pod it got before.
+    composed = _compose()
+    assert all(v["name"] != "sshd" for v in composed.pod["spec"]["volumes"])
+    dev = composed.pod["spec"]["containers"][0]
+    assert all(m["name"] != "sshd" for m in dev["volumeMounts"])
+    assert all(p["name"] != "ssh" for p in composed.service["spec"]["ports"])
