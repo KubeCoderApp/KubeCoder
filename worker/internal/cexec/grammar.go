@@ -33,15 +33,16 @@ single argument — the tool will look for a command literally named that, and f
 
 The command travels over the target container's exec socket, so the containers you can reach are
 exactly the tool sidecars that run the exec daemon; naming any other container fails as a usage
-error. It runs under bash -lc in the target container. The cwd and the dev container's environment
-are applied to the remote process directly — never written into the command line — and the
-environment is a LAYER over the tool container's own: it carries the dev container's ambient vars
-minus the KUBECODER_* platform vars (the controller sets those on the tool sidecar directly) and a
-curated denylist (PATH and other bookkeeping, k8s service-links, toolchain-poisoning vars), so the
-tool image's own PATH and toolchain still win. When the target declares an activation wrapper it is
-prepended to the command, and a cheap on-connect preflight warns on parity gaps (no passwd entry,
-unwritable HOME — muted for a tool that declares skip-parity) and fails when a declared wrapper
-can't be run.`
+error. It runs under bash -lc in the target container. The cwd and the CALLING container's
+environment are applied to the remote process directly — never written into the command line — and
+the environment is a LAYER over the tool container's own: it carries the calling container's
+ambient vars — the dev container's when typed there, that sidecar's own when typed inside a tool
+sidecar, which holds no GH_TOKEN and none of your secrets — minus the KUBECODER_* platform vars
+(the controller sets those on the tool sidecar directly) and a curated denylist (PATH and other
+bookkeeping, k8s service-links, toolchain-poisoning vars), so the tool image's own PATH and
+toolchain still win. When the target declares an activation wrapper it is prepended to the command,
+and a cheap on-connect preflight warns on parity gaps (no passwd entry, unwritable HOME — muted for
+a tool that declares skip-parity) and fails when a declared wrapper can't be run.`
 
 // Usage returns cexec's usage/help text — the single shared source for the cobra command's
 // Long/usage and the leading-help short-circuit (Q2).
