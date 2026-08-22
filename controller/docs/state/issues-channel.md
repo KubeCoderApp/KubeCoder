@@ -60,6 +60,20 @@ to the `logger.exception` beside them. A title-only entry stays a valid entry, a
 newest error carries no detail rides no `status_reason` rather than one backfilled from the title;
 no producer files one today.
 
+**A `detail` is written to the budget it renders under, and it closes on the remedy.** Both surfaces
+clamp it — the card entry at 400 rendered characters, the `status_reason` rider at 200 — and what the
+clamp keeps is the opening **and** the closing, eliding the middle
+([the bot's budgets](../../../bot/docs/ux/length-budgets.md)). So where a producer has something for
+the operator to *do* — Start it, Kill then Start, fix the file — it says it in the **last** sentence,
+the one that survives; and the fixed prose is held inside 400, so an ordinary entry renders with
+nothing elided at all. Three producers interpolate a variable part nothing here caps — the recovery
+refusal, the joined failed setup commands, the joined dead-weight repo names — and each holds a
+headroom for it. Past that headroom the middle gives way, so what the operator loses on a long one is
+the variable part itself — which commands, which repos, which refusal — never the instruction behind
+it. Every construction site is measured against the real budgets by
+`bot/tests/test_issue_detail_budgets_crossapp.py`, which lives on the bot's side because only the
+bot's suite can import both; a site added without a case there fails it.
+
 ## Live producers
 
 These are re-derived by the projection on every read (`_assemble_issues`, `store.py`) and store

@@ -138,10 +138,13 @@ def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
     ``stopped``: a running env taken down and left down, indistinguishable from an operator
     ``/stop`` and carrying no notification at all. That is the end-state Q5 forbids.
 
-    Both this detail and :func:`_undeletable_pod_error`'s are held short enough that a ``cause``
-    at :data:`errors.CAUSE_CAP` still fits the bot's 400-char per-entry clamp
-    (``render._ISSUE_DETAIL_BUDGET``) whole — pinned with every other producer in the bot's
-    ``test_issue_detail_budgets_crossapp``."""
+    Both this detail and :func:`_undeletable_pod_error`'s are held short enough to leave a
+    :data:`errors.CAUSE_CAP`-length ``cause`` room inside the bot's 400-char per-entry clamp
+    (``render._ISSUE_DETAIL_BUDGET``) — pinned with every other producer in the bot's
+    ``test_issue_detail_budgets_crossapp``. The cap counts RAW characters where that clamp counts
+    RENDERED ones, so a cause dense in ``<``/``&``/quotes still overruns it (a full-cap quoted
+    ApiException message reaches 411); what the clamp elides then is the middle, never the closing
+    sentence. There is no headroom here to spend."""
     return EnvIssue(
         severity=IssueSeverity.error,
         title="the environment could not be restarted for the new KubeCoder version",

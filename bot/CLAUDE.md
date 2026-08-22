@@ -42,10 +42,12 @@ outbound payloads captured by a recording transport). Which suite a change belon
 [`docs/testing.md`](docs/testing.md); the fixtures and the two mid-round-trip hooks:
 [`docs/test-harness.md`](docs/test-harness.md).
 
-The cross-app suite (`tests/test_controller_app_crossapp.py`) drives the **real controller ASGI app**
-in-process via `kubecoder_controller.testing.build_controller_app`, behind the bot's own
-`ControllerClient` over `httpx.ASGITransport`, to pin every surface-① route and verb — and, where a
-handler picks between two success codes, which one it picks — against the actual handler. That is why
+Two **cross-app suites** reach into the controller. `tests/test_controller_app_crossapp.py` drives
+the **real controller ASGI app** in-process via `kubecoder_controller.testing.build_controller_app`,
+behind the bot's own `ControllerClient` over `httpx.ASGITransport`, to pin every surface-① route and
+verb — and, where a handler picks between two success codes, which one it picks — against the actual
+handler. `tests/test_issue_detail_budgets_crossapp.py` imports the controller's `EnvIssue` producers
+and measures the prose each one writes against the real render budgets that clamp it. That is why
 `kubecoder-controller` is a **dev-group** dependency in `bot/pyproject.toml` — it is never a runtime
 one; the bot only ever reaches the controller over HTTP.
 

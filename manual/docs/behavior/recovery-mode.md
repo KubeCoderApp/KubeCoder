@@ -57,8 +57,9 @@ Every surface says it, in the same words:
 
 All of them also carry the same **error** on the environment's issues list, quoting exactly what
 KubeCoder refused — the key it would not accept, the parse error, or the catalog it could not reach.
-That entry is the thing to read: it is what tells you which edit to make. `kc status` and
-`kc env describe` print it too, so you can read it from inside the environment.
+That entry is the thing to read: it is what tells you which edit to make. A refusal long enough to
+outrun the Telegram card — several bad keys at once, say — is shortened there, with a `…` marking
+where its middle was; `kc status` and `kc env describe` print it whole, from inside the environment.
 
 ## What puts an environment here
 

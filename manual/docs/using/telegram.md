@@ -116,8 +116,12 @@ The card is the environment's home screen:
 A card is a Telegram message, and Telegram messages have a size limit, so **long sections are
 clamped rather than allowed to overflow**: at most **three** port links are listed before a
 `… and N more` tail, the issue and setup-failure sections have their own ceilings with the same
-tail, and a failed step's output is shown as its **last** few hundred characters. Nothing is lost —
-the full picture is inside the environment — but do not read a card as an exhaustive listing.
+tail, and a failed step's output is shown as its **last** few hundred characters. A long error or
+warning is cut in the **middle** rather than at the end — a `…` marks the gap, and its opening and
+its closing sentence both reach you, so what it tells you to do is never the part that goes. The
+reason beside the status at the top of the card is the newest error's own words, and is cut the same
+way. Nothing is lost — the full picture is inside the environment — but do not read a card as an
+exhaustive listing.
 
 The card is **live**: the bot edits it in place rather than flooding the chat — both as the
 environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever one of the

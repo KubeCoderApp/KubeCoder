@@ -64,9 +64,10 @@ How messages and buttons read to the operator.
   three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues
   notification and the restart broadcast.
 - [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
-  and its no-escaping sibling `_clamp_plain` at the one clamped button label, the per-field
-  caps, the two budget-driven sections, and the charging rule that makes failed setup steps give way
-  rather than the message.
+  and its three cuts — including the two-ended one that keeps a producer's remedy on an over-long
+  issue detail — its no-escaping sibling `_clamp_plain` at the one clamped button label, the
+  per-field caps, the two budget-driven sections, and the charging rule that makes failed setup
+  steps give way rather than the message.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
   create, the two selection steps that are not gates (D104), and the one destructive action
   deliberately left ungated.
@@ -80,8 +81,9 @@ How messages and buttons read to the operator.
 
 - [code-style.md](code-style.md) — ruff config, typing, the single-path async rule, where a blanket
   `except` is allowed, and the never-log-the-token rule.
-- [testing.md](testing.md) — the eight suites, which one a change belongs in, and the three different
-  controller boundaries (fake, mocked transport, real app in process).
+- [testing.md](testing.md) — the nine suites, which one a change belongs in, the three different
+  controller boundaries (fake, mocked transport, real app in process), and the second cross-app
+  suite that measures the controller's issue prose against the render budgets.
 - [test-harness.md](test-harness.md) — `conftest.py`: the recording transport, the `Driver`, the canned
   builders, the two mid-round-trip hooks, and the yields-nothing-by-default trap.
 

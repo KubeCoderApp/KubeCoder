@@ -56,8 +56,12 @@ precisely the lie this posture forbids. The failure is recorded straight on the 
 
 The message is honest and actionable: it names the upgrade roll and the cause, and for the
 un-deletable pod it says the escape hatch is **Kill then Start**, because a bare Start cannot
-replace a live same-named pod. **The cause is a summary, never a dump** (`errors.cause_text`) — the
-instruction sits *behind* the cause, so nothing may push it out of view. Two exception classes
+replace a live same-named pod. Both details are kept short enough to leave a capped cause room inside
+the 400 rendered characters the bot's card gives an issue detail; where an entry overruns anyway, the
+cut for that field keeps its closing sentence
+([length-budgets.md](../../../bot/docs/ux/length-budgets.md)). **The cause is a summary, never a
+dump** (`errors.cause_text`) — the instruction sits *behind* the cause, so nothing may push it out of
+view. Two exception classes
 contribute words of their own, both collapsed to one line and capped (`CAUSE_CAP`): a Kubernetes
 `ApiException`, whose `__str__` is a transport dump of headers and body, is reduced to the parts that
 identify it — **status, reason, and the `Status` response body's `message`** where the body is one.

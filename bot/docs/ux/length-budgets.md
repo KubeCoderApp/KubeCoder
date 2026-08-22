@@ -7,7 +7,7 @@ itself, and the arithmetic below is what keeps the longest possible env card sen
 
 ## The clamping primitives
 
-Most free strings go through `_clamp_escaped(raw, budget, keep_end=…)`. It HTML-escapes the value
+Most free strings go through `_clamp_escaped(raw, budget, keep=…)`. It HTML-escapes the value
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
 One **button label** is clamped: the Sessions-list row, labelled with the session title, takes the
@@ -20,11 +20,27 @@ its ` · recovery` suffix), the repo picker's repo name and the launch-folder pi
 are all unbounded by the render layer.
 
 Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
-the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And it
-shrinks by scaling the overshoot back through the current expansion ratio rather than by one
-character at a time, so a wide-expanding payload (all `<` → `&lt;`) is not over-trimmed to almost
-nothing; it converges in one or two passes. `keep_end=True` keeps the tail's end — where an error
-lands — and `keep_end=False` keeps the start, which is how a command reads.
+the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And what it
+keeps is the **longest** slice that fits, exactly: `_shrink_to_fit` binary-searches the kept length,
+which is well defined because `esc()` is per-character and never shrinks, so a slice's escaped length
+grows monotonically with it. Exactness is what makes a *share* of a budget mean the same thing at any
+escape density — the two-ended cut below hands its tail a fixed number of rendered characters, and a
+closing sentence has to fit in them whether the text being elided expands 1× or 6×.
+
+`keep` names which end of an over-length value survives — one mode per shape of value:
+
+- **`"start"`** keeps the opening, which is how a command, a URL or a path reads.
+- **`"end"`** keeps the end, where an error lands.
+- **`"both"`** keeps the opening **and** the closing and elides the middle, marking that one cut with
+  a `…` between them. It is for producer-authored prose whose *last* sentence is the instruction the
+  operator acts on — an `EnvIssue.detail` and the `status_reason` rider that promotes one — where a
+  keep-start cut drops exactly the remedy. The tail takes half the body budget rounded up: 200
+  rendered characters of the issue detail's 400 and 100 of the rider's 200, each clearing the longest
+  closing sentence any controller producer writes at that budget (135 and 95). The two halves come
+  off disjoint slices of the raw string — the tail is taken from what the head left — so an
+  escape-heavy value can never print the same characters on both sides of the marker. The
+  producer-side half of the bargain — a detail closes on its remedy and its fixed prose fits inside
+  400 — is [the controller's](../../../controller/docs/state/issues-channel.md).
 
 One field is bounded at **both** kinds of site: the session title labels a button (`_clamp_plain`)
 and, one tap later, is also the session detail's own body line (`_clamp_raw_escaped`). There the
@@ -38,19 +54,19 @@ out of the budget, never past it — which is what keeps this table's entry the 
 
 ## Per-field caps
 
-| Field                                   | Budget |
-| --------------------------------------- | ------ |
-| `status_reason` rider                    | 200    |
-| Each `repo` / `ref` / `profile` meta field | 100  |
-| Each issue title                         | 120    |
-| Each session title                       | 60     |
-| Each issue detail                        | 400    |
-| Each setup step's command                | 200    |
-| Each failed step's output tail           | 600    |
-| Each port link's label                   | 30     |
-| Each port link's url                     | 90     |
-| A degraded agent notification's body     | 3900   |
-| The restart broadcast's reason           | 200    |
+| Field                                   | Budget | Cut   |
+| --------------------------------------- | ------ | ----- |
+| `status_reason` rider                    | 200    | both  |
+| Each `repo` / `ref` / `profile` meta field | 100  | start |
+| Each issue title                         | 120    | start |
+| Each session title                       | 60     | start |
+| Each issue detail                        | 400    | both  |
+| Each setup step's command                | 200    | start |
+| Each failed step's output tail           | 600    | end   |
+| Each port link's label                   | 30     | start |
+| Each port link's url                     | 90     | start |
+| A degraded agent notification's body     | 3900   | start |
+| The restart broadcast's reason           | 200    | start |
 
 One list is additionally capped by **count**, with the remainder summarised as one `… and N more`
 line: at most 3 port links.

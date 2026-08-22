@@ -17,6 +17,7 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_render.py`                 | The pure `render.py` functions — text, keyboards, callback data, budgets. No transport. |
 | `test_controller_client.py`      | The surface-① client's request shaping and error mapping against `httpx.MockTransport`. |
 | `test_controller_app_crossapp.py`| The same client against the **real controller app** in-process (below).     |
+| `test_issue_detail_budgets_crossapp.py` | Every `EnvIssue.detail` the **real controller producers** write, against the render budgets that clamp them (below). |
 | `test_callbacks.py`              | The `POST /callbacks` sink through FastAPI's `TestClient`: auth, de-dup, ack-fast, background render. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
 | `test_state.py`                  | `BotState` — latest-wins env and list message tracking with their mutual exclusion, de-dup, LRU eviction. |
@@ -37,6 +38,8 @@ traceable requirement is the one deleted by mistake later.
 - **Pure rendering** → a `test_render.py` test on the `RenderedMessage`.
 - **A new or changed controller call** → a `test_controller_client.py` case for its shaping *and* a
   `test_controller_app_crossapp.py` case for its route.
+- **A new `EnvIssue` producer in the controller, or a reword of one's `detail`** → a case in
+  `test_issue_detail_budgets_crossapp.py` (below). A producer added without one fails that suite.
 - **Auth, config, state, health** → the matching focused module.
 
 A feature without a test is incomplete.
@@ -71,6 +74,22 @@ The controller is exercised three different ways on purpose, and none of them su
 
 The cross-app test is additive, not a replacement: `MockTransport` still owns the error-mapping and
 body-shaping cases, which the real app cannot be made to produce on demand.
+
+## The other cross-app suite: producer prose against the render budgets
+
+`test_issue_detail_budgets_crossapp.py` uses the same dev-only dependency for a different seam. It
+imports the controller's `EnvIssue` producers themselves — not its app — and drives the real
+`_clamp_escaped` at the real `_ISSUE_DETAIL_BUDGET` and `_STATUS_REASON_BUDGET`, so neither a
+producer's prose nor a budget can move without one side noticing. Every construction site is
+covered at its worst case: fixed text as written, a `cause`-interpolating one with a cause at
+`CAUSE_CAP`, and the three whose variable part is uncapped both at their fixed prose's headroom and
+past it, where the two-ended cut has to deliver the opening and the closing on its own
+([length-budgets.md](ux/length-budgets.md)). The site list is counted off the controller's syntax
+tree, so a producer added there with no case here turns the suite red naming the module.
+
+It can only live on this side: the controller declares no dependency on the bot, so a
+controller-side test could restate the two budgets and nothing more — which is exactly the drift
+that leaves a producer's prose free to outgrow them.
 
 ## Faking policy
 
