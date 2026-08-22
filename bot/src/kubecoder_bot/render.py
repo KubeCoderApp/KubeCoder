@@ -908,7 +908,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
         #
         # Both entry controls are conditional: Open on a reachable ssh transport (slice 170), the
         # tunnel on a deployment that composes one (slice 171). So the non-back control count runs
-        # 4..6, and the back control pairs off with Sessions exactly when that count is odd —
+        # 5..7, and the back control pairs off with Sessions exactly when that count is odd —
         # leaving at most one lone row on every combination:
         #   both entries → [Open, tunnel] / destructive / housekeeping / [Sessions, « Back]
         #   one entry    → [entry, Sessions] / destructive / housekeeping / [« Back]

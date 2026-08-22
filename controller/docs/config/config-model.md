@@ -83,9 +83,9 @@ deployment does switch is switched for every env it composes, so a per-profile l
 information either way, and a listing that always says the same thing only invites code to branch on
 it. Two things follow:
 
-- **A composition gate is deployment-wide or there is none.** The tunnel block is composed where
+- **A composition gate is deployment-wide, never per-profile.** The tunnel block is composed where
   `controllerConfig.codeTunnel.enabled` says so and the sshd block where `controllerConfig.sshd`
-  does (both above) — every env pod or none; `claudeCode.autoStart` is a profile default and is
+  does (both below) — every env pod or none; `claudeCode.autoStart` is a profile default and is
   gated nowhere. Both blocks stay *optional* on `WorkerEnvConfig`
   ([env-configmap.md](../kubernetes/env-configmap.md)): absence is the wire signal, and the worker's
   `409 capability-unavailable` is the right answer to an env config carrying no such block.
@@ -115,8 +115,9 @@ extractor serves every guarded container, and skipped when the block is absent.
 
 ## The SSH transport block
 
-`sshd: SshdConfig`, and unlike the two blocks around it **presence is not the switch** — its own
-`enabled: bool = False` is, so the field is `Field(default_factory=SshdConfig)` and never `None`.
+`sshd: SshdConfig`, and unlike samba's block and the image builder's, **presence is not the
+switch** — its own `enabled: bool = False` is, so the field is `Field(default_factory=SshdConfig)`
+and never `None`.
 That shape is D191's, not samba's: the key ships one release ahead of the chart values that set it,
 so prd genuinely runs on the default in between and the default has to be a working resting value,
 not a placeholder. Every reader gets an `SshdConfig` and none writes a presence check.
@@ -135,9 +136,10 @@ a plain ConfigMap is no place for either ([settings.md](settings.md)).
 
 ## The code-tunnel block (D219)
 
-`codeTunnel: CodeTunnelConfig`, on `sshd`'s shape and for the same D191 reason: its own
-`enabled: bool = False` is the switch, so the field is `Field(default_factory=CodeTunnelConfig)`, an
-absent block is exactly a disabled tunnel, and no reader writes a presence check. It is the **only**
+`codeTunnel: CodeTunnelConfig`, on `sshd`'s shape: its own `enabled: bool = False` is the switch,
+so the field is `Field(default_factory=CodeTunnelConfig)`, an absent block is exactly a disabled
+tunnel, and no reader writes a presence check. Not for D191's reason, though — no values file
+declares this key on either stage, so the default is what both deployments run on. It is the **only**
 place a tunnel is configured — a repo manifest cannot ask for one and neither can a profile.
 
 Two keys. `enabled` composes the worker input's `codeTunnel` block into **every** env pod or none

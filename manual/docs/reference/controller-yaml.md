@@ -698,7 +698,7 @@ The three platform images every environment pod gets, independently of its profi
 | Key | Meaning |
 | --- | --- |
 | `worker` | the image carrying KubeCoder's in-pod agent and the `kc` command line. **Required** |
-| `vsix` | the image carrying KubeCoder's VS Code extension, which the tunnel installs for you. **Required** |
+| `vsix` | the image carrying KubeCoder's VS Code extension, which KubeCoder installs into whichever VS Code server you attach to. **Required** |
 | `localHome` | the image whose contents become `~/.local` in every environment. **Required** |
 
 All three are mounted as Kubernetes **image volumes** rather than run as containers, so they are
@@ -881,7 +881,8 @@ exactly `enabled: false` and no environment gets one.
 - **Disabled, no surface offers one.** An environment's card in Telegram carries no
   *Open tunnel* / *Start tunnel* button, so nobody is shown a control that cannot work, and
   [`kc env describe`](cli/kc-env-describe.md) reports the tunnel as `inactive` on every environment.
-  [SSH](#sshd) is then the way to attach an editor.
+  [SSH](#sshd) is then the way to attach an editor — on a deployment that turns *that* on;
+  with both switches off, no environment offers a way in from an editor.
 - **`autoStart: false` is the on-demand flow.** The environment comes up with no tunnel running and
   its card offers **Start tunnel**; tapping it starts one, and the first-ever start asks for a
   [device login](../behavior/tunnel.md#the-device-login-once-ever). `autoStart: true` has the

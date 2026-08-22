@@ -27,8 +27,9 @@ class WorkerGithub(CamelModel):
 class WorkerCodeTunnel(CamelModel):
     # Composed iff ``controllerConfig.codeTunnel.enabled`` (slice 171), and ``autoStart`` is that
     # same block's — deployment-wide, with no per-manifest and no per-profile override. The
-    # controller always writes the field explicitly, so the non-Go-zero wire default below only
-    # decides what a block omitting the key decodes to, on both sides of the Go projection.
+    # controller always writes the field explicitly, so the wire default below only decides what a
+    # block omitting the key decodes to here — the generated Go struct is a plain ``bool`` with no
+    # ``UnmarshalJSON``, so the same omission decodes to ``false`` there.
     auto_start: bool = True
     tunnel_name: str
 

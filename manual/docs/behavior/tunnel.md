@@ -11,10 +11,11 @@ to the network and no port is forwarded — the pod dials out, and your editor m
 The tunnel is **deployment-wide and off unless it is turned on**:
 [`codeTunnel.enabled`](../reference/controller-yaml.md#codetunnel) in the deployment's
 `controller.yaml` is the whole switch. Where it is off, no environment has a tunnel and no surface
-offers one: there is no button on the card and no link to open, and [SSH](ssh.md) is the way to
-attach an editor. Nothing in a repository's [`.kubecoder/config.yaml`](../reference/config-yaml.md)
-changes that — there is no per-repository key for the tunnel, so one environment cannot have one
-where its neighbour does not.
+offers one: there is no button on the card and no link to open, and [SSH](ssh.md) is then the way
+to attach an editor — where the deployment turns *that* on, since it is a switch of its own.
+Nothing in a repository's [`.kubecoder/config.yaml`](../reference/config-yaml.md) changes that —
+there is no per-repository key for the tunnel, so one environment cannot have one where its
+neighbour does not.
 
 Where it is on, **every** environment gets its own tunnel, with its own identity, so two
 environments running side by side never collide. The same block's `autoStart` decides when it comes
