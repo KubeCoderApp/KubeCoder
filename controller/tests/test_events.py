@@ -4,7 +4,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +30,10 @@ from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataSt
 from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
+    SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    SSHD_CONFIG_BLOCK,
     FakeCoreV1,
     _api_exception,
     make_context,
@@ -937,6 +939,67 @@ def test_tunnel_url_change_emits_one_updated(
     new = emitter.events[baseline:]
     assert [e.type for e in new] == [EventType.updated]
     assert new[0].data.capabilities.code_tunnel.url == config.tunnel_open_url("t-2")
+
+
+def _sshd_reconciler(settings: Settings, meta: MetadataStore):
+    # A deployment WITH the transport, so the sshd warning producer is live rather than switched
+    # off — the flap test below is only worth anything against a producer that can fire.
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK})
+    return _reconciler(config, settings, meta)
+
+
+def _aged_pod() -> LivePod:
+    # Past the transport warnings' bring-up grace, so the entries under test are derivable.
+    return LivePod(
+        phase="Running",
+        ready=True,
+        node_name="srvk8s4",
+        pod_ip="10.0.0.1",
+        deployment_id=SAMPLE_DEPLOYMENT_ID,
+        started_at=datetime.now(UTC) - timedelta(minutes=30),
+    )
+
+
+def test_sshd_coming_up_emits_one_updated(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The transport comes up on an otherwise-unchanged running env → exactly one envelope carrying
+    # the ssh/open link, which is what puts the Open control on the card.
+    rec, cache, wsc, emitter = _sshd_reconciler(settings, metadata_store)
+    write_env(metadata_store, "s-1", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "s-1", sshd_state="starting")
+    cache.set_pod("s-1", _aged_pod())
+    rec.reconcile("s-1")
+    baseline = len(emitter.events)
+
+    seed_worker_status(
+        wsc, "s-1", sshd_state="running", sshd_url="vscode://vscode-remote/ssh-remote+ubuntu@h/w",
+        sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
+    )
+    rec.reconcile("s-1")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.updated]
+    assert new[0].data.capabilities.sshd.url.endswith("/environments/s-1/ssh/open")
+
+
+def test_a_restarting_sshd_does_not_re_render_the_card(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The reason the tracked member is the sshd URL and not its state: a crashing sshd alternates
+    # `failed` and `starting` for as long as its supervisor keeps restarting it, and neither the
+    # card's Open control nor its warning moves with that — so the whole backoff cycle emits
+    # nothing.
+    rec, cache, wsc, emitter = _sshd_reconciler(settings, metadata_store)
+    write_env(metadata_store, "s-2", "pvginkel/DA", op=EnvOp.create)
+    seed_worker_status(wsc, "s-2", sshd_state="failed")
+    cache.set_pod("s-2", _aged_pod())
+    rec.reconcile("s-2")
+    baseline = len(emitter.events)
+
+    for state in ("starting", "failed", "starting"):
+        seed_worker_status(wsc, "s-2", sshd_state=state)
+        rec.reconcile("s-2")
+    assert emitter.events[baseline:] == []
 
 
 def test_session_state_change_emits_one_updated(

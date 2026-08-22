@@ -42,6 +42,7 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     SECRET_SERVICE_BLOCK,
+    SSHD_CONFIG_BLOCK,
     ControllerApp,
     FakeCoreV1,
     FakeMetricsV1,
@@ -51,6 +52,7 @@ from .conftest import (
     make_context,
     parked_watch,
     seed_secret_catalog,
+    seed_worker_status,
     write_env,
 )
 
@@ -1471,6 +1473,79 @@ def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
     assert redirect.headers["location"] != surfaced.json()["url"]
 
 
+# --- slice 170: ssh/open, the second unauthenticated deep-link redirect (D089) ----------
+
+RAW_SSH_URL = f"vscode://vscode-remote/ssh-remote+ubuntu@{ENV_ID}.home/work/DesignAssistant"
+SSH_HTTPS_LINK = f"https://kubecoder.home/environments/{ENV_ID}/ssh/open"
+
+
+def _ssh_ctx(
+    settings: Settings, metadata_store: MetadataStore
+) -> tuple[TestClient, ControllerContext]:
+    # A running env under a deployment WITH the transport enabled, and a client that does not
+    # auto-follow redirects so the 307 Location is assertable. The worker-status cache is left
+    # empty — each test seeds the sshd state it is about.
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK})
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return TestClient(create_app(context), follow_redirects=False), context
+
+
+def test_ssh_open_redirects_307_to_the_raw_deep_link_no_auth(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A running sshd → 307 whose Location is EXACTLY the worker's raw vscode:// deep link, with NO
+    # Authorization header (the route is unauthenticated). The redirect target comes off the
+    # worker-status cache, so the raw value never has to reach a consumer.
+    client, context = _ssh_ctx(settings, metadata_store)
+    seed_worker_status(
+        context.worker_status_cache, ENV_ID, sshd_state="running", sshd_url=RAW_SSH_URL
+    )
+    resp = client.get(f"/environments/{ENV_ID}/ssh/open")
+    assert resp.status_code == 307
+    assert resp.headers["location"] == RAW_SSH_URL
+
+
+def test_ssh_open_target_is_raw_while_the_surfaced_url_is_this_route(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The no-loop invariant (D4), the tunnel's own: the SURFACED url is this https route and the
+    # REDIRECT target is the raw deep link. Swapping the two would make the route redirect to
+    # itself, and the operator's tap would loop instead of opening VS Code.
+    client, context = _ssh_ctx(settings, metadata_store)
+    seed_worker_status(
+        context.worker_status_cache, ENV_ID, sshd_state="running", sshd_url=RAW_SSH_URL
+    )
+    redirect = client.get(f"/environments/{ENV_ID}/ssh/open")
+    surfaced = client.get(f"/environments/{ENV_ID}", headers=AUTH)
+    assert redirect.headers["location"] == RAW_SSH_URL
+    assert surfaced.json()["capabilities"]["sshd"]["url"] == SSH_HTTPS_LINK
+    assert redirect.headers["location"] != surfaced.json()["capabilities"]["sshd"]["url"]
+
+
+@pytest.mark.parametrize("state", ["awaiting-identity", "starting", "failed", "disabled"])
+def test_ssh_open_404_when_the_sshd_is_not_running(
+    settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # Every non-running state answers the same bare 404 — no body, no problem+json — so an
+    # unauthenticated caller learns nothing about the environment behind the link.
+    client, context = _ssh_ctx(settings, metadata_store)
+    seed_worker_status(context.worker_status_cache, ENV_ID, sshd_state=state)
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/ssh/open"))
+
+
+def test_ssh_open_404_when_the_env_has_no_worker_status_entry(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A stopped / unreachable env holds no cache entry, and an unknown env never held one: both
+    # collapse to the same bare 404 as a down sshd (D2 no-leak — the route is no env-existence
+    # oracle).
+    client, _context = _ssh_ctx(settings, metadata_store)
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/ssh/open"))
+    _assert_bare_404(client.get("/environments/ghost-000000/ssh/open"))
+
+
 # --- slice 085: the short, unauthenticated Headlamp logs redirect (D171) ----------------
 
 HEADLAMP_TEMPLATE = "https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}?tab=logs"
@@ -1575,13 +1650,14 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
             if client.request(method, probe_path).status_code != 401:
                 declared_open.add(f"{method} {route.path}")
 
-    # The five surface ① declares. Anything else reaching this set is a route that forgot its guard;
+    # The six surface ① declares. Anything else reaching this set is a route that forgot its guard;
     # anything leaving it is a redirect (or /catalog) that has been wrapped in one — which would
     # break the operator's Telegram links / the in-pod catalog read, since neither carries a bearer.
     assert declared_open == {
         "GET /healthz",
         "GET /readyz",
         "GET /environments/{env_id}/tunnel/open",
+        "GET /environments/{env_id}/ssh/open",
         "GET /logs/{env_id}",
         "GET /catalog",
     }
@@ -1589,7 +1665,7 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
     # NOT the whole unauthenticated surface: FastAPI serves its own documentation routes and the app
     # factory overrides none of them, so these answer without a bearer too (`/openapi.json`
     # publishes every documented path and schema). Pre-existing and outside this task's remit to
-    # change — asserted so the docs' "four declared, plus these" scoping stays honest, and so
+    # change — asserted so the docs' "the declared routes, plus these" scoping stays honest, and so
     # closing them (e.g. `openapi_url=None`) trips this test and the prose is updated with it.
     framework_open = {route.path for route in app.routes if not isinstance(route, APIRoute)}
     assert framework_open == {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}

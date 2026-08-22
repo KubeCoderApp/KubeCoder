@@ -168,7 +168,7 @@ def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | No
 
 
 # The projected env-detail fields the detail-re-render trigger compares, in this order: setup,
-# setup_running, status_reason, mode, tunnel state, tunnel url, session state, issues,
+# setup_running, status_reason, mode, tunnel state, tunnel url, session state, sshd url, issues,
 # cleanup_pending.
 _EnvDetail = tuple[
     SetupStatus | None,
@@ -178,6 +178,7 @@ _EnvDetail = tuple[
     TunnelState,
     str | None,
     SessionState | None,
+    str | None,
     list[EnvIssue],
     bool,
 ]
@@ -185,10 +186,11 @@ _EnvDetail = tuple[
 
 def _detail_for(env: Environment) -> _EnvDetail:
     """The tracked detail tuple (D166): ONE value-comparison over the projected env-detail fields
-    that drive a card re-render — not "the worker-status projection": five members are
-    worker-status-derived (setup, setup_running, tunnel state/url, session state) and project
-    ``None``/inactive/``False`` when the env has no cache entry (``None`` is a valid tracked value),
-    while ``status_reason``, ``mode``, ``issues`` and ``cleanup_pending`` are pod/metadata-derived.
+    that drive a card re-render — not "the worker-status projection": six members are
+    worker-status-derived (setup, setup_running, tunnel state/url, session state, sshd url) and
+    project ``None``/inactive/``False`` when the env has no cache entry (``None`` is a valid
+    tracked value), while ``status_reason``, ``mode``, ``issues`` and ``cleanup_pending`` are
+    pod/metadata-derived.
 
     ``setup_running`` is tracked in its own right rather than riding the ``setup`` blob beside it:
     a projected env-detail field outside this tuple reaches no consumer at all, and the flag moves
@@ -197,6 +199,11 @@ def _detail_for(env: Environment) -> _EnvDetail:
     ``mode`` is tracked in its own right, not because the recovery entry it derives already moves
     ``issues`` with it: consumers render the mode as a card fact and key their banner off THAT
     field, so a card whose mode moved is a card to re-render.
+
+    The sshd member is its ``url`` and NOT its ``state``, unlike the tunnel's pair above: the url
+    is present exactly while the transport is up, which is the only sshd fact a card renders (the
+    Open button), while the state alternates ``failed``/``starting`` for as long as a crashing
+    sshd's supervisor keeps restarting it — a member that would re-render the card every backoff.
 
     ``issues`` is assembled PROSE: the gate stays quiet across repeat reconciles only because an
     unchanged env re-derives an identical list — live entries carry ``time=None`` and the ordering
@@ -210,6 +217,7 @@ def _detail_for(env: Environment) -> _EnvDetail:
         env.capabilities.code_tunnel.state,
         env.capabilities.code_tunnel.url,
         env.capabilities.claude_code.session_state,
+        env.capabilities.sshd.url,
         env.issues,
         env.cleanup_pending,
     )

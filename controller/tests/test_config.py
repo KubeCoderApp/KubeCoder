@@ -882,6 +882,21 @@ def test_external_base_url_trailing_slash_safe() -> None:
     )
 
 
+def test_ssh_open_url_is_the_second_redirect_under_the_same_origin() -> None:
+    # The ssh link is minted beside the tunnel's, off the same externalBaseUrl and with the same
+    # rstrip("/") safety — a trailing slash never produces a // before /environments/.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert (
+        config.ssh_open_url("env-x") == "https://kubecoder.home/environments/env-x/ssh/open"
+    )
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["externalBaseUrl"] = "https://kubecoder.home/"
+    assert (
+        ControllerConfig.model_validate(data).ssh_open_url("env-x")
+        == "https://kubecoder.home/environments/env-x/ssh/open"
+    )
+
+
 def test_external_base_url_is_required_refuses_start(tmp_path: Path) -> None:
     # TS-04-03: externalBaseUrl has NO default — removing it refuses startup (distinct from
     # kubeAccess, which defaults). The missing required field surfaces as a ConfigError.

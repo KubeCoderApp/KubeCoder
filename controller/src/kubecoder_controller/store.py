@@ -24,7 +24,7 @@ store just gathers them.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import (
     Capabilities,
@@ -50,13 +50,14 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStepStatus,
     SshdCapability,
+    SshdState,
     Storage,
     TunnelState,
     WorkerStatus,
 )
 
 from . import layout, naming
-from .config import ControllerConfig, Settings, profile_memory_limit
+from .config import ControllerConfig, Settings, SshdConfig, profile_memory_limit
 from .dead_weight import DeadWeightDetector, ProjectShare
 from .live import (
     UNSCHEDULABLE_REASON,
@@ -365,6 +366,89 @@ def _dead_weight_detail(names: str) -> str:
     return f"Left over and no longer used: {names}. Cleaning up this environment removes them."
 
 
+# The three SSH-transport warnings (slice 170, ssh-transport.md §4.5). All `warning`: the transport
+# is a second way in, it gates no readiness and no lifecycle, and an env whose sshd is down still
+# runs its workload — D165's "can't start" demarcation does not apply to any of them. None of the
+# three claims a status, for the reason the setup warning above carries none: they ride the
+# worker-status entry, which a `stopping` env can still hold.
+#
+# The states are partitioned so that no entry follows the supervisor's restart cycle. A crashing
+# sshd alternates `failed` (for the whole backoff, 1s doubling to 30s) and `starting`, so an entry
+# keyed on `failed` alone would appear and clear on every pass of that loop; both states are one
+# "not accepting connections" condition here and the entry holds steady across it.
+_SSHD_DOWN_TITLE = "The environment's SSH transport is down"
+_SSHD_DOWN_DETAIL = (
+    "The sshd inside this environment is not accepting connections, so ssh, sftp and Remote-SSH "
+    "cannot reach it. Everything else about the environment is unaffected. Check the environment's "
+    "logs, then restart the environment."
+)
+_SSHD_NO_IDENTITY_TITLE = "The environment has no SSH host identity"
+_SSHD_NO_IDENTITY_DETAIL = (
+    "KubeCoder has not delivered this environment's SSH host key, so the sshd inside it is not "
+    "accepting connections yet. It keeps trying; check the controller's logs if the environment "
+    "stays this way."
+)
+_SSHD_NO_CERT_TITLE = "The environment's SSH host key is not certified"
+_SSHD_NO_CERT_DETAIL = (
+    "The environment's sshd is running on a bare host key because KubeCoder could not reach the "
+    "certificate authority to sign it, so clients get an unknown-host prompt instead of trusting "
+    "the key through the host CA. Connections still work. KubeCoder keeps trying, and a "
+    "certificate that arrives later is applied without dropping sessions."
+)
+# How long a pod may have been up before its transport being down is reported. Both pod-start states
+# (`awaiting-identity` until the controller's first push, `starting` until sshd's listening banner)
+# are passed through by every healthy env, so a grace is what keeps the bring-up window quiet; the
+# anchor is the POD's start, which is also why a fault appearing hours later is reported at once.
+_SSHD_GRACE = timedelta(minutes=2)
+
+
+def _sshd_issue(
+    sshd: SshdConfig, worker_status: WorkerStatus | None, pod: LivePod | None
+) -> EnvIssue | None:
+    """The env's SSH-transport warning, or None when the transport has nothing to report.
+
+    At most one: the three conditions are keyed on disjoint worker states, so they cannot coincide.
+    Gated on the worker-status **entry** like every other worker-derived projection — a stopped or
+    unreachable env has none and reports nothing — and on the deployment switch, so a deployment
+    without the transport can carry no sshd entry at all. A worker reporting `disabled` under an
+    enabled deployment is an env pod composed before the switch was turned on; it is quiet here on
+    purpose (the next roll composes it), and nothing about it is degraded.
+    """
+    if not sshd.enabled or worker_status is None:
+        return None
+    state = worker_status.sshd.state
+    if state is SshdState.running:
+        # A bare host key is a running transport, not a failure — so this fires only where a
+        # certificate was actually asked for, i.e. where `stepCa` is configured.
+        if sshd.step_ca is None or worker_status.sshd.certificate_not_after is not None:
+            return None
+        return EnvIssue(
+            severity=IssueSeverity.warning,
+            title=_SSHD_NO_CERT_TITLE,
+            detail=_SSHD_NO_CERT_DETAIL,
+        )
+    if state is SshdState.disabled:
+        return None
+    # `started_at` is set by the kubelet on every pod the worker reports status from, so the None
+    # branch is a type-narrowing guard; it stays quiet either way rather than reporting a fault
+    # whose age nothing can bound.
+    if pod is None or pod.started_at is None:
+        return None
+    if datetime.now(UTC) - pod.started_at < _SSHD_GRACE:
+        return None
+    if state is SshdState.awaiting_identity:
+        return EnvIssue(
+            severity=IssueSeverity.warning,
+            title=_SSHD_NO_IDENTITY_TITLE,
+            detail=_SSHD_NO_IDENTITY_DETAIL,
+        )
+    return EnvIssue(
+        severity=IssueSeverity.warning,
+        title=_SSHD_DOWN_TITLE,
+        detail=_SSHD_DOWN_DETAIL,
+    )
+
+
 def _assemble_issues(
     meta: EnvMetadata,
     pod: LivePod | None,
@@ -374,6 +458,7 @@ def _assemble_issues(
     dead_weight_copies: list[DeadWeightCopy],
     deployment_id: str,
     setup: SetupStatus | None,
+    sshd_issue: EnvIssue | None,
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
@@ -432,6 +517,10 @@ def _assemble_issues(
     agree by the worker's own reduction (``computeOverall``: ``failed`` iff some step is). It takes
     no ``running`` gate — a stopping env still holding a cache entry projects the blob, so it
     projects the entry too — and no status is derived from it.
+
+    An **SSH-transport warning** joins them for an env whose worker reports a degraded sshd
+    (:func:`_sshd_issue` derives which of the three, or None). It rides the worker-status entry's
+    lifetime like the setup warning above it, and it takes no ``running`` gate for the same reason.
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
@@ -581,6 +670,12 @@ def _assemble_issues(
                 )
             )
 
+    # The SSH-transport warning, after the setup failure and before dead weight. Derived whole by
+    # `_sshd_issue` (its conditions read the deployment switch and the worker's sshd block, neither
+    # of which any other producer here touches), so this site only places it in the fixed order.
+    if sshd_issue is not None:
+        live.append(sshd_issue)
+
     if dead_weight_copies:
         live.append(
             EnvIssue(
@@ -677,10 +772,20 @@ class EnvironmentBuilder:
             # block IS the signal — identical on every env, never gated on status or pod readiness.
             samba=SambaCapability(enabled=self._config.samba is not None),
             # Deployment-wide like samba, but the block's own `enabled` is the switch rather than
-            # its presence (`config.sshd` is never None). `state`/`url` stay at their resting
-            # `disabled`/None here — they are worker-derived and land with the projection's
-            # worker-status read.
-            sshd=SshdCapability(enabled=self._config.sshd.enabled),
+            # its presence (`config.sshd` is never None). `state` and `url` are worker-derived and
+            # ride the same cache-entry presence gate as the tunnel's: an env the controller holds
+            # no status for reads the resting `disabled`. The surfaced url is the controller's own
+            # https `ssh/open` redirect, present iff the worker reports `running` — never the raw
+            # vscode:// deep link that route targets (D089), which stays inside the cache.
+            sshd=SshdCapability(
+                enabled=self._config.sshd.enabled,
+                state=ws.sshd.state if ws else SshdState.disabled,
+                url=(
+                    self._config.ssh_open_url(meta.env_id)
+                    if (ws and ws.sshd.state is SshdState.running)
+                    else None
+                ),
+            ),
         )
 
         services = self._build_services(manifest, pod, dns_name)
@@ -764,6 +869,7 @@ class EnvironmentBuilder:
                 dead_weight_copies,
                 self._settings.deployment_id,
                 setup,
+                _sshd_issue(self._config.sshd, ws, pod),
             ),
             cleanup_pending=bool(dead_weight_copies),
             setup=setup,

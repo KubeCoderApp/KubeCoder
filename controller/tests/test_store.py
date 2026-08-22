@@ -187,6 +187,156 @@ def test_sshd_capability_projects_from_the_config_switch(
     }
 
 
+def _sshd_env(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    pod_age: timedelta = timedelta(minutes=30),
+    enabled: bool = True,
+    step_ca: bool = True,
+    **worker: Any,
+) -> Any:
+    """An env under an sshd-enabled deployment, projected with the worker sshd state ``worker``
+    describes and a pod that started ``pod_age`` ago (the anchor the transport warnings' grace is
+    measured from). ``enabled``/``step_ca`` flip the two deployment-side halves."""
+    env_id = "e-sshd-warn"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    block = {**SSHD_CONFIG_BLOCK, "enabled": enabled}
+    if not step_ca:
+        block = {k: v for k, v in block.items() if k != "stepCa"}
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": block})
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            started_at=datetime.now(UTC) - pod_age,
+        ),
+    )
+    if worker:
+        seed_worker_status(wsc, env_id, **worker)
+    env = store.get(env_id)
+    assert env is not None
+    return env
+
+
+def _sshd_warnings(env: Any) -> list[str]:
+    # The transport's entries are the only ones on the channel that name SSH.
+    return [i.title for i in env.issues if "SSH" in i.title]
+
+
+def test_sshd_capability_projects_the_worker_state_and_this_controllers_redirect(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The worker-derived half: `state` passes the worker's value through, and `url` is the
+    # controller's own https ssh/open link — present iff the worker reports `running`, and NEVER
+    # the raw vscode:// deep link the route redirects to (D089, no-loop).
+    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
+    running = _sshd_env(
+        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
+    )
+    assert running.capabilities.sshd.state is SshdState.running
+    assert (
+        running.capabilities.sshd.url
+        == "https://kubecoder.home/environments/e-sshd-warn/ssh/open"
+    )
+    assert running.capabilities.sshd.url != raw
+
+    failed = _sshd_env(settings, metadata_store, sshd_state="failed")
+    assert failed.capabilities.sshd.state is SshdState.failed
+    assert failed.capabilities.sshd.url is None
+
+
+def test_sshd_state_rests_at_disabled_without_a_worker_status_entry(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The cache-presence gate the tunnel already uses: a stopped or unreachable env holds no entry,
+    # so its transport reads `disabled` with no url — while `enabled` keeps reporting the
+    # deployment-wide switch, which no pod state can change.
+    env = _sshd_env(settings, metadata_store)
+    assert env.capabilities.sshd.enabled is True
+    assert env.capabilities.sshd.state is SshdState.disabled
+    assert env.capabilities.sshd.url is None
+    assert _sshd_warnings(env) == []
+
+
+@pytest.mark.parametrize("state", ["failed", "starting"])
+def test_a_down_sshd_is_one_warning_across_the_restart_backoff(
+    settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # The supervisor alternates `failed` (for the whole backoff) and `starting` while sshd keeps
+    # crashing, so both states derive the SAME entry: the warning holds steady across the loop
+    # instead of appearing and clearing on every pass of it.
+    env = _sshd_env(settings, metadata_store, sshd_state=state)
+    assert _sshd_warnings(env) == [store_module._SSHD_DOWN_TITLE]
+    issue = env.issues[-1]
+    assert issue.severity is IssueSeverity.warning
+    assert issue.time is None  # live, re-derived — never stored (CT-20)
+    assert env.status is EnvStatus.running  # no sshd condition touches readiness or lifecycle
+
+
+@pytest.mark.parametrize("state", ["failed", "starting", "awaiting-identity"])
+def test_the_transport_warnings_stay_quiet_through_the_bring_up_grace(
+    settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # Every healthy env passes through `awaiting-identity` and `starting` on its way up, so a pod
+    # that has only just started carries no entry; the same state on a pod that has been up for
+    # half an hour does.
+    fresh = _sshd_env(settings, metadata_store, pod_age=timedelta(seconds=5), sshd_state=state)
+    assert _sshd_warnings(fresh) == []
+    assert _sshd_warnings(_sshd_env(settings, metadata_store, sshd_state=state)) != []
+
+
+def test_an_sshd_stuck_without_an_identity_names_the_missing_host_key(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A transport waiting past the grace for the controller's first push is a distinct fault from a
+    # crashing one — the fix is the controller's, not the environment's — so it carries its own
+    # entry rather than the down one.
+    env = _sshd_env(settings, metadata_store, sshd_state="awaiting-identity")
+    assert _sshd_warnings(env) == [store_module._SSHD_NO_IDENTITY_TITLE]
+
+
+def test_a_running_sshd_without_a_certificate_warns_only_where_one_was_asked_for(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A bare host key is a RUNNING transport, not a failure (the CA outage the spec's §4.2 step 4
+    # requires never to block sshd): the entry says the key is uncertified, and it fires only under
+    # a deployment that configured `stepCa` — a deployment that asked for no certificate is not
+    # missing one.
+    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
+    bare = _sshd_env(settings, metadata_store, sshd_state="running", sshd_url=raw)
+    assert _sshd_warnings(bare) == [store_module._SSHD_NO_CERT_TITLE]
+
+    certified = _sshd_env(
+        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
+    )
+    assert _sshd_warnings(certified) == []
+
+    no_ca = _sshd_env(
+        settings, metadata_store, step_ca=False, sshd_state="running", sshd_url=raw
+    )
+    assert _sshd_warnings(no_ca) == []
+
+
+def test_a_deployment_without_the_transport_carries_no_sshd_warning(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Both quiet halves: a deployment with the switch off says nothing whatever the worker reports,
+    # and an env pod composed BEFORE the switch was turned on (its worker reports `disabled`) is
+    # not degraded — the next roll composes it.
+    off = _sshd_env(settings, metadata_store, enabled=False, sshd_state="failed")
+    assert _sshd_warnings(off) == []
+    assert off.capabilities.sshd.enabled is False
+
+    unrolled = _sshd_env(settings, metadata_store, sshd_state="disabled")
+    assert _sshd_warnings(unrolled) == []
+
+
 def test_logs_url_projects_from_headlamp_template_presence(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

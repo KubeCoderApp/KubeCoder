@@ -2,10 +2,10 @@
 
 Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
 capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
-This module declares five unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``),
-the two browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089;
-``/logs/{env_id}``, D171), and the in-pod-facing catalog read (``/catalog``, D182); every other
-route declared here requires the surface ① bearer token.
+This module declares six unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``),
+the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
+``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), and the in-pod-facing catalog
+read (``/catalog``, D182); every other route declared here requires the surface ① bearer token.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
 overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface. The
 mutating endpoints (create/stop/start/delete + the tunnel proxy) land in 3b.
@@ -51,6 +51,7 @@ from kubecoder_contracts import (
     SessionLogResponse,
     SessionOpResult,
     SessionStartRequest,
+    SshdState,
     StatusSnapshot,
     TunnelStatus,
 )
@@ -357,14 +358,15 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/environments/{env_id}/tunnel/open")
     async def tunnel_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz and /logs/{env_id} — no auth dependency): a
-        # tappable https link that 307-redirects to the worker's RAW vscode:// deep link (D089).
-        # The live path stays RAW (no-loop, D4) — TunnelService.status returns the vscode:// value,
-        # so the redirect target is the deep link, never this route. Every non-redirect outcome
-        # collapses to a BARE 404 with no body so an unauthenticated caller can't tell unknown /
-        # stopped / unreachable / tunnel-less apart (D2 no-leak). Catch ProblemException
-        # SPECIFICALLY — a genuine bug still surfaces as 500; never raise ProblemException here (its
-        # handler would emit a problem+json body, leaking the controller's error vocabulary).
+        # UNAUTHENTICATED (joins /healthz, /readyz, ssh/open and /logs/{env_id} — no auth
+        # dependency): a tappable https link that 307-redirects to the worker's RAW vscode:// deep
+        # link (D089). The live path stays RAW (no-loop, D4) — TunnelService.status returns the
+        # vscode:// value, so the redirect target is the deep link, never this route. Every
+        # non-redirect outcome collapses to a BARE 404 with no body so an unauthenticated caller
+        # can't tell unknown / stopped / unreachable / tunnel-less apart (D2 no-leak). Catch
+        # ProblemException SPECIFICALLY — a genuine bug still surfaces as 500; never raise
+        # ProblemException here (its handler would emit a problem+json body, leaking the
+        # controller's error vocabulary).
         try:
             status = await context.tunnel_service.status(env_id)
         except ProblemException:
@@ -378,14 +380,38 @@ def create_app(context: ControllerContext) -> FastAPI:
             return Response(status_code=404)
         return RedirectResponse(url=status.url, status_code=307)
 
+    # --- ssh transport (the Remote-SSH deep-link redirect) ------------------------------
+
+    @app.get("/environments/{env_id}/ssh/open")
+    async def ssh_open(env_id: str) -> Response:
+        # UNAUTHENTICATED (joins /healthz, /readyz, tunnel/open and /logs/{env_id} — no auth
+        # dependency): the operator taps this from a Telegram button, in a browser, which carries
+        # no token. 307 to the WORKER's raw vscode://…/ssh-remote+ubuntu@<host>/… deep link (D089),
+        # which is why the source is the worker-status cache rather than the projection: the
+        # projected `capabilities.sshd.url` is this very route (no-loop, D4).
+        #
+        # The cache entry is the whole gate — it exists only for a running-and-reachable env — so an
+        # unknown, stopped or unreachable env, a deployment with sshd disabled (no worker ever
+        # reports `running`) and an sshd that is down all collapse to the same BARE 404 with no
+        # body: an unauthenticated caller cannot tell them apart (D2 no-leak), and no problem+json
+        # leaks the controller's error vocabulary. Nothing here can raise a ProblemException — the
+        # read is an in-memory dict lookup — so unlike tunnel/open there is no catch to write.
+        status = context.worker_status_cache.get(env_id)
+        if status is None or status.sshd.state is not SshdState.running or not status.sshd.url:
+            # Debug-only (PUBLIC unauthenticated endpoint — scanners will hit it; keep it off
+            # info/warning to avoid log spam), matching tunnel/open.
+            logger.debug("ssh/open: no running sshd for env %s", env_id)
+            return Response(status_code=404)
+        return RedirectResponse(url=status.sshd.url, status_code=307)
+
     # --- headlamp logs redirect ---------------------------------------------------------
 
     @app.get("/logs/{env_id}")
     async def logs_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz and tunnel/open — no auth dependency): the
-        # operator follows this link from a Telegram message, in a browser, which carries no token;
-        # the controller Service is published LAN-only (isPublic: false) and the target is the
-        # operator's own Headlamp (D171). The path is
+        # UNAUTHENTICATED (joins /healthz, /readyz, tunnel/open and ssh/open — no auth
+        # dependency): the operator follows this link from a Telegram message, in a browser, which
+        # carries no token; the controller Service is published LAN-only (isPublic: false) and the
+        # target is the operator's own Headlamp (D171). The path is
         # deliberately NOT under /environments/{env_id}/ — the whole point is a SHORT url, since an
         # unbounded Headlamp deep link in the message body is what pushes the env-detail card past
         # Telegram's 4096-char cap.
