@@ -1405,8 +1405,8 @@ def test_pick_folder_out_of_range_index_reopens_that_envs_picker(controller) -> 
 def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04 + TD-05
     # The full operator path: list → the session's detail → Stop → confirm → yes. The stop removes
     # the session, so the fresh list has no detail to return to and the list is what's rendered.
-    # The session name is hyphenated, so a name that rode on the callback_data rather than the
-    # stash would arrive at the controller truncated at the hyphen.
+    # The session name is hyphenated because the name reaches the controller from the stash, not
+    # from the callback_data — every session button carries only <verb>:<envtok>:<index> (D146).
     controller.sessions = [make_session("claude-2", title="Port the resume algorithm")]
 
     async def body(d) -> None:

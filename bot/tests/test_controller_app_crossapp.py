@@ -10,7 +10,7 @@ is purely additive.
 
 The controller ships :func:`kubecoder_controller.testing.build_controller_app` in ``src`` for
 exactly this: Mode B (``root=tmp_path``) synthesizes store + config + settings with api_token
-``test-token``. The six worker-proxied methods (tunnel + sessions) reach the worker over surface
+``test-token``. The five worker-proxied methods (tunnel + sessions) reach the worker over surface
 ③, which is absent in-process, so their controller service methods are stubbed at ``built.context``
 — the same targeted seam the controller's own api tests use (never a new fake class).
 """

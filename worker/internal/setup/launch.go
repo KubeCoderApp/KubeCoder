@@ -35,8 +35,8 @@ func (c *realClock) monotonic() float64    { return time.Since(c.start).Seconds(
 func (c *realClock) sleep(seconds float64) { time.Sleep(time.Duration(seconds * float64(time.Second))) }
 
 // Launcher carries the injectable seams for launching/resuming a NAMED Claude session. It is
-// the low-level per-session launch primitive the session manager drives for start / clear /
-// restore. The zero value is not usable; build it with NewLauncher.
+// the low-level per-session launch primitive the session manager drives for start / restore.
+// The zero value is not usable; build it with NewLauncher.
 type Launcher struct {
 	cfg *config.Config
 	run wexec.Runner
@@ -154,8 +154,8 @@ func (l *Launcher) AwaitSurvival(name string) bool {
 // LaunchSession starts (or resumes) the named Claude session in tmux in the resolved cwd (the
 // launch cd target), skipping when it is already alive: resume -> survival-poll -> fresh-fallback ->
 // raise. An empty sessionID launches fresh. A non-resumable id falls back to a fresh launch (D049).
-// It BLOCKS through the survival poll and is the primitive the manager's Clear and boot restore drive
-// (the create path takes the optimistic SpawnSession + AwaitSurvival split instead).
+// It BLOCKS through the survival poll and is the primitive the boot restore drives (the create
+// path takes the optimistic SpawnSession + AwaitSurvival split instead).
 //
 // nudge asks for the restore nudge as the resumed session's initial prompt. It rides the RESUME
 // alone: the fresh fallback below relaunches a session whose transcript could not be resumed, and

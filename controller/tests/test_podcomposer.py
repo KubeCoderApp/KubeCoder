@@ -1574,10 +1574,10 @@ def _mounts_map(container) -> dict[str, str]:
 
 def _home_stack(container) -> dict[str, dict]:
     """The shared home-stack + kubeconfig portion of a container's mounts (name -> the full mount
-    spec minus its name) — i.e. everything except work, the non-parity base mounts (the dev-only
-    set plus run-kubecoder, whose dev/sidecar specs deliberately differ), the shared-runtime
-    mounts, and any /dev/shm mount. This is the D117 parity subset that must be byte-identical
-    between the dev container and every tool sidecar."""
+    spec minus its name) — i.e. everything except work, _NON_PARITY_BASE_MOUNTS (whose own comment
+    states why each entry is out), the shared-runtime mounts, and any /dev/shm mount. This is the
+    D117 parity subset that must be byte-identical between the dev container and every tool
+    sidecar."""
     out: dict[str, dict] = {}
     for m in container["volumeMounts"]:
         name = m["name"]
