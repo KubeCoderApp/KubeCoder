@@ -66,8 +66,8 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   needs no shape of its own: it answers `202` + the env like the rest.
 - **Op → GET → render verbs** (`tnl`, the session stop) exist because the operation's own result is
   not an `Environment`: they call the op, then GET or re-list, then render. A confirmed session stop
-  re-lists and looks for **that session's detail** in the fresh list, and falls back to the list —
-  which is what the operator gets, the stop having removed the session from it.
+  re-lists and renders the **Sessions list** — the stop removes the session from it, so its detail is
+  not a screen that can come back.
 - **Render-only verbs** (`sesd`, the session detail) call the controller not at all: the session is
   the row the list already stashed. Surface ①'s per-session GET returns a `StatusSnapshot`, which
   carries no `state` — the field this screen leads with — and a `SessionView` only ever arrives as

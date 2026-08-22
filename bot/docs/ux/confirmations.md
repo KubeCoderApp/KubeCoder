@@ -25,8 +25,8 @@ name from the stash instead ([../runtime/callback-data.md](../runtime/callback-d
 
 A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
 that env's detail, the session confirm to that **session's** detail. A confirmed session stop re-lists
-and would land there too, but the stop removes the session — so the fresh list has no detail to render
-and the Sessions list is what comes back.
+and renders the **Sessions list**: the stop removes the session, so there is no detail of it left to
+land on.
 
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:

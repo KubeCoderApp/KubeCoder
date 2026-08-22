@@ -1014,12 +1014,11 @@ async def _session_op(
     idx_str: str,
     action,
 ) -> None:
-    """The confirmed Stop (the ``sessok`` tap): resolve the exact session off the stash and call
-    ``action`` with its name intact, then re-list and land the operator back on **that session's
-    detail**, re-rendered from the fresh list so it reflects the new state. A session the op
-    removed is not in the fresh list, so that falls back to the list itself — the only screen
-    left. A token miss recovers; a hit whose session is already gone re-renders the list and
-    calls nothing."""
+    """The confirmed Stop (the ``sessok`` tap): resolve the exact session off the stash, call
+    ``action`` with its name intact, then re-render the Sessions list from a fresh fetch. Stop is
+    the only op and it REMOVES the registry entry, so the acted-on session is gone from that fresh
+    list and the list is the screen the operator lands on. A token miss recovers; a hit whose
+    session is already gone re-renders the list and calls nothing."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
@@ -1029,15 +1028,7 @@ async def _session_op(
         await _sessions(context, chat_id, message_id, env_id)
         return
     await action(env_id, session.name)
-    sessions = await _list_and_stash(context, env_id)
-    # The index is re-derived from the FRESH list, never carried over: the op can shift the rows,
-    # and the detail's own buttons address this same stash by index.
-    for i, fresh in enumerate(sessions):
-        if fresh.name == session.name:
-            detail = render.session_detail(env_id, str(i), fresh, now=datetime.now(UTC))
-            await send_or_edit(context.bot, chat_id, detail, message_id)
-            return
-    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
+    await _sessions(context, chat_id, message_id, env_id)
 
 
 # --- the issues notification's one control (D165) ---------------------------------------
