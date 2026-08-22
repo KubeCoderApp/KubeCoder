@@ -552,6 +552,13 @@ class WorkerStatusCache:
         with self._lock:
             return self._statuses.get(env_id)
 
+    def env_ids(self) -> set[str]:
+        """A snapshot of the envs currently holding an entry — i.e. the running-and-reachable set,
+        since that is exactly what the subscriber seeds and eviction clears. The ssh host-identity
+        pass walks it instead of re-deriving a running set off the store."""
+        with self._lock:
+            return set(self._statuses)
+
     def pop(self, env_id: str) -> None:
         with self._lock:
             self._statuses.pop(env_id, None)

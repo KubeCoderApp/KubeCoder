@@ -12,6 +12,8 @@ dependencies = [
     "rapidfuzz>=3",
     "pyyaml>=6",
     "anyio>=4",
+    # ed25519 host-key generation + SSH certificate parsing for the ssh transport (slice 170).
+    "cryptography>=45",
 ]
 
 [project.scripts]

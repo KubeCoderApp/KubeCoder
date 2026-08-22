@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from kubecoder_contracts import SshdHostIdentity
 from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 
@@ -367,3 +368,39 @@ def test_list_projects_connect_error_maps_to_unreachable() -> None:
 
     with pytest.raises(WorkerUnreachable):
         asyncio.run(_client(handler).list_projects("10.2.0.9", "t"))
+
+
+def test_put_sshd_host_identity_sends_the_whole_identity() -> None:
+    # §4.2 step 3: PUT /capabilities/sshd/host-identity with the camelCase body, the control-token
+    # bearer, and a 204 that returns normally.
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    identity = SshdHostIdentity(private_key="KEY", certificate="CERT")
+    asyncio.run(_client(handler).put_sshd_host_identity("10.2.0.9", "control-tok", identity))
+
+    assert seen["url"] == "http://10.2.0.9:44555/capabilities/sshd/host-identity"
+    assert seen["method"] == "PUT"
+    assert seen["auth"] == "Bearer control-tok"
+    assert seen["json"] == {"privateKey": "KEY", "certificate": "CERT"}
+
+
+def test_put_sshd_host_identity_sends_an_explicit_null_certificate() -> None:
+    # A bare key is `certificate: null`, NOT an omitted key: the worker reads the null as "no
+    # certificate in play" and removes the one it holds. An exclude_none dump would lose that.
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    identity = SshdHostIdentity(private_key="KEY")
+    asyncio.run(_client(handler).put_sshd_host_identity("10.2.0.9", "t", identity))
+
+    assert seen["json"] == {"privateKey": "KEY", "certificate": None}

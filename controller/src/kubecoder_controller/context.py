@@ -30,6 +30,7 @@ from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService, open_response_stream
+from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_step_ca_client
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .stuck_env import StuckEnvLoop, StuckEnvService
@@ -78,6 +79,8 @@ class ControllerContext:
     repo_cleanup_service: RepoCleanupService
     tunnel_reservations: TunnelReservationService
     tunnel_reservation_loop: TunnelReservationLoop
+    ssh_identity: SshHostIdentityService
+    ssh_identity_loop: SshHostIdentityLoop
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
@@ -208,6 +211,21 @@ def build_context(
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
+    # 170 — the controller-owned SSH host identity: the key on the share, the step-ca certificate
+    # over it, and the surface-③ push. Built before the notification manager, whose /status re-pull
+    # is the pod-start trigger for the same push; the renewal tick is the loop's.
+    ssh_identity = SshHostIdentityService(
+        config,
+        metadata_store,
+        storage,
+        cache,
+        worker_status_cache,
+        k8s,
+        worker_client,
+        ca=build_step_ca_client(config, settings),
+    )
+    ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
+
     # 004 — the controller subscribes to each running env's worker /notifications SSE stream.
     # A dedicated streaming client (finite ~60s read, ≈3× the 20s keepalive) keeps a stalled
     # stream from hanging while not killing a healthy idle one (NOT the shared 15s client).
@@ -221,6 +239,7 @@ def build_context(
         worker_client,
         emit=reconciler.emit_agent_notification,
         reconcile=reconciler.reconcile,
+        push_ssh_identity=ssh_identity.ensure_pushed,
     )
 
     # 082 — the pod-alive marker: durably records "under the current op, this env's pod was
@@ -309,6 +328,8 @@ def build_context(
         repo_cleanup_service=repo_cleanup_service,
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
+        ssh_identity=ssh_identity,
+        ssh_identity_loop=ssh_identity_loop,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
         tunnel_service=tunnel_service,

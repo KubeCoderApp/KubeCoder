@@ -6,9 +6,10 @@ introduced) and acts on the forwards the worker pushes:
 
 - a ``notification`` forward → re-emit the message verbatim as the surface-② ``agent.notification``
   event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
-- a ``status-changed`` poke (the worker's status changed — setup / session / tunnel) → invalidate +
-  re-pull the worker's ``GET /status`` into the in-memory
-  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044).
+- a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
+  invalidate + re-pull the worker's ``GET /status`` into the in-memory
+  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044) and
+  hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170).
   The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
   same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
   running-and-reachable (a failed pull, a dropped stream, or the env leaving running). Pulling
@@ -82,6 +83,10 @@ RefreshSink = Callable[[str], Awaitable[None]]
 # An ``evict`` synchronously drops the env's worker-status cache entry — called on the
 # subscriber's stream-down path (chokepoint B) so a dropped SSE stream never leaves stale detail.
 EvictSink = Callable[[str], None]
+# The refresh's second consumer (slice 170): a worker that just reported ``awaiting-identity`` is
+# handed its SSH host identity here rather than waiting for the renewal loop's tick. Async, and
+# contained on its own side — ``_refresh`` never raises.
+SshIdentitySink = Callable[[str], Awaitable[None]]
 
 
 class Backoff:
@@ -285,6 +290,7 @@ class NotificationSubscriptionManager:
         worker_client: WorkerClient,
         emit: EmitSink,
         reconcile: ReconcileSink,
+        push_ssh_identity: SshIdentitySink,
         *,
         open_stream: StreamSource | None = None,
     ) -> None:
@@ -295,6 +301,7 @@ class NotificationSubscriptionManager:
         self._worker_client = worker_client
         self._emit = emit
         self._reconcile = reconcile
+        self._push_ssh_identity = push_ssh_identity
         self._open_stream = open_stream or open_worker_stream(client)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._reconcile_tasks: set[asyncio.Task[None]] = set()
@@ -389,8 +396,9 @@ class NotificationSubscriptionManager:
             task.cancel()
 
     async def _refresh(self, env_id: str) -> None:
-        """Invalidate + re-pull the env's worker ``GET /status`` into the cache, then reconcile
-        (slice 044). The async pull runs on the loop; resolve + reconcile hop off-thread.
+        """Invalidate + re-pull the env's worker ``GET /status`` into the cache, reconcile, then
+        push the SSH host identity to a worker still awaiting one (slice 044, slice 170). The async
+        pull runs on the loop; resolve + reconcile hop off-thread.
 
         Resolve-None (pod IP / Secret not yet available) or any pull failure — transport
         (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
@@ -413,6 +421,10 @@ class NotificationSubscriptionManager:
         self._worker_status_cache.set(env_id, status)
         logger.debug("seeded worker status env=%s", env_id)
         await anyio.to_thread.run_sync(self._reconcile, env_id)
+        # The pod-start half of the host-identity push (slice 170, §4.2 step 3): the poke that
+        # brought us here is the worker's own ``awaiting-identity`` report, so the identity goes
+        # out now. Reads the entry this refresh just seeded.
+        await self._push_ssh_identity(env_id)
 
     # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
 

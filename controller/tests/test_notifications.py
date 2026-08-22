@@ -1051,3 +1051,55 @@ def test_final_setup_status_pulls_and_reconciles_without_a_second_worker_call(
         assert reconcile.calls == ["e-f"]
 
     asyncio.run(scenario())
+
+
+def test_refresh_hands_the_ssh_identity_push_the_freshly_seeded_status(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 170 — the pod-start half of the SSH host-identity push rides this refresh. The sink is
+    # called with the env-id AFTER the pulled status is in the cache, which is the entry it reads
+    # to decide whether the worker is still awaiting an identity.
+    async def scenario() -> None:
+        status = _worker_status("e-i")
+        worker_client = FakeWorkerClient(status=status)
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-i")
+        seen: list[tuple[str, Any]] = []
+
+        async def push(env_id: str) -> None:
+            seen.append((env_id, manager._worker_status_cache.get(env_id)))
+
+        manager._push_ssh_identity = push
+
+        await manager._refresh("e-i")
+
+        assert seen == [("e-i", status)]
+
+    asyncio.run(scenario())
+
+
+def test_refresh_pushes_no_identity_when_the_status_pull_failed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A failed pull evicts the entry, so there is no status to decide on — the push waits for the
+    # renewal tick rather than acting on a cache the refresh just cleared.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(raises=WorkerUnreachable("connect refused"))
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-i")
+        seen: list[str] = []
+
+        async def push(env_id: str) -> None:
+            seen.append(env_id)
+
+        manager._push_ssh_identity = push
+
+        await manager._refresh("e-i")
+
+        assert seen == []
+
+    asyncio.run(scenario())

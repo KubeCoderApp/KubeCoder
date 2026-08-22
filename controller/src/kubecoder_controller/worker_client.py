@@ -24,6 +24,7 @@ from kubecoder_contracts import (
     SessionListResponse,
     SessionLogResponse,
     SessionOpResult,
+    SshdHostIdentity,
     StatusSnapshot,
     TunnelStatus,
     WorkerStatus,
@@ -116,6 +117,21 @@ class WorkerClient:
         # the worker answers 204. Transport failure → WorkerUnreachable; the rename caller swallows
         # any failure (CT-07).
         await self._request("POST", pod_ip, "/env-name", token, json_body={"name": name})
+
+    async def put_sshd_host_identity(
+        self, pod_ip: str, token: str, identity: SshdHostIdentity
+    ) -> None:
+        # The controller-owned SSH host identity (slice 170, §4.2 step 3) — the WHOLE identity every
+        # time, no partial update and no read-back, so a certificate that arrives after the key is
+        # a second full push. Sent WITHOUT exclude_none: a null ``certificate`` is the "no
+        # certificate in play" signal the worker acts on, not an omission.
+        await self._request(
+            "PUT",
+            pod_ip,
+            "/capabilities/sshd/host-identity",
+            token,
+            json_body=identity.model_dump(mode="json", by_alias=True),
+        )
 
     # --- headless drive (slice 075) — the buffered ops; the response SSE is streamed by
     # SessionService on a dedicated client, not through this buffered client.

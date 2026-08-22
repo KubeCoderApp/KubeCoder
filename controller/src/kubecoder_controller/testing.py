@@ -290,6 +290,7 @@ def seed_worker_status(
     tunnel_url: str | None = None,
     sshd_state: str = "disabled",
     sshd_url: str | None = None,
+    sshd_certificate_not_after: datetime | None = None,
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
 ) -> WorkerStatus:
@@ -301,7 +302,11 @@ def seed_worker_status(
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
-        sshd=SshdStatus(state=SshdState(sshd_state), url=sshd_url),
+        sshd=SshdStatus(
+            state=SshdState(sshd_state),
+            url=sshd_url,
+            certificate_not_after=sshd_certificate_not_after,
+        ),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
     )
@@ -823,6 +828,10 @@ def make_context(
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService, open_response_stream
+    from kubecoder_controller.ssh_identity import (
+        SshHostIdentityLoop,
+        SshHostIdentityService,
+    )
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.stuck_env import StuckEnvLoop, StuckEnvService
     from kubecoder_controller.tunnel import TunnelService
@@ -919,6 +928,21 @@ def make_context(
     )
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
+    # 170 — the SSH host-identity service + its renewal loop, wired exactly as the production
+    # root (context.py) but with NO step-ca client: a driven app must never shell out to `step`.
+    # The signing tests build the service directly over an injected runner (test_ssh_identity).
+    ssh_identity = SshHostIdentityService(
+        config,
+        metadata_store,
+        storage,
+        cache,
+        worker_status_cache,
+        k8s,
+        worker_client,
+        ca=None,
+    )
+    ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
+
     notifications = NotificationSubscriptionManager(
         store,
         cache,
@@ -928,6 +952,7 @@ def make_context(
         worker_client,
         emit=reconciler.emit_agent_notification,
         reconcile=reconciler.reconcile,
+        push_ssh_identity=ssh_identity.ensure_pushed,
         open_stream=notifications_stream,
     )
 
@@ -1009,6 +1034,8 @@ def make_context(
         repo_cleanup_service=repo_cleanup_service,
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
+        ssh_identity=ssh_identity,
+        ssh_identity_loop=ssh_identity_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
