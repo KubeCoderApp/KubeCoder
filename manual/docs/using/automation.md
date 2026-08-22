@@ -24,10 +24,9 @@ anything about "KubeCoder's MCP tools".
 The automation surface covers environments, projects and sessions — not everything on
 [the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
 does not fit is simply refused, with the reason in the error), and no control for either way of
-attaching a human's editor: no tunnel control ([the tunnel page](../behavior/tunnel.md)), and none
-for [SSH](../behavior/ssh.md), which has nothing to drive — it is on for every environment or for
-none. An environment read does report the state of both, so a client can tell whether either is
-reachable.
+attaching a human's editor: no tunnel control ([the tunnel page](../behavior/tunnel.md)) and none
+for [SSH](../behavior/ssh.md). Both are deployment-wide — on for every environment or for none — and
+an environment read reports the state of each, so a client can tell whether either is reachable.
 
 ## The MCP adapter
 

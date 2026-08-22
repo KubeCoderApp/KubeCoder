@@ -139,5 +139,5 @@ pod deletion, the same rebuild:
   them, along with their logs.
 - Everything the pod builds at start — the setup hooks, package installs — **runs again**.
 - Anything you installed into the container by hand is **gone**.
-- The **tunnel** comes back on the same environment, and the VS Code extension reopens a panel per
-  live session (see [the tunnel](tunnel.md)).
+- The **tunnel**, where the environment has one, comes back on the same environment, and the VS Code
+  extension reopens a panel per live session (see [the tunnel](tunnel.md)).

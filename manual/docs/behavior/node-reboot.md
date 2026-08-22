@@ -49,9 +49,9 @@ its log with it. Anything driving KubeCoder headlessly has to notice and start a
 
 ## The VS Code tunnel
 
-The tunnel lives in the pod, so it goes with it and is rebuilt when the environment comes back —
-your local VS Code has to reconnect. How the reservation behind it is held and released while an
-environment is down is on
+Where an environment has a tunnel, it lives in the pod, so it goes with it and is rebuilt when the
+environment comes back — your local VS Code has to reconnect. How the reservation behind it is held
+and released while an environment is down is on
 [the tunnel page](tunnel.md#stopping-restarting-and-the-reservation-limit).
 
 ## No message reaches you while it happens

@@ -15,8 +15,8 @@ the node with production.
 
 ## Which one am I talking to?
 
-Look at the address. Anything under `kubecoder-dev.home` — a port link, a logs link, a tunnel — belongs
-to the **dev** instance; anything under `kubecoder.home` belongs to **production**. The two bots are
+Look at the address. Anything under `kubecoder-dev.home` — a port link, a logs link — belongs to the
+**dev** instance; anything under `kubecoder.home` belongs to **production**. The two bots are
 separate Telegram bots, so you have two chats' worth of controls; both are allowed to message you, but
 each drives only its own instance.
 

@@ -82,8 +82,9 @@ never committed.
 CI packages this directory into a `.vsix` that ships as its **own** `scratch` image, carrying that
 one file at its root. The controller mounts it into the env pod as a read-only ImageVolume at
 `/opt/kubecoder/share`, on the dev container alone; the worker's binaries arrive on a separate
-ImageVolume at the sibling `/opt/kubecoder/bin`. The worker passes `--install-extension` on every
-`code tunnel` start — so a reconnecting VS Code window already has it. Hop by hop:
+ImageVolume at the sibling `/opt/kubecoder/bin`. The worker installs it into every VS Code server
+an operator can attach to — `--install-extension` on a `code tunnel` start, and a poller over the
+Remote-SSH server trees — so a reconnecting VS Code window already has it. Hop by hop:
 [`docs/packaging.md`](docs/packaging.md).
 
 ## Documentation

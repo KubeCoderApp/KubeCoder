@@ -182,7 +182,7 @@ proved here against a real server.
 
 The reaper's ancestry fence is in the set for the same reason: there is no VS Code `ptyHost` in the
 sandbox, so **no test reads a real `/proc`** — the scan is pointed at a fixture tree per test, which
-proves the walk and its fail-closed cases but not that a live tunnel's process tree has the shape the
+proves the walk and its fail-closed cases but not that a live window's process tree has the shape the
 fence expects.
 
 ## Faking policy

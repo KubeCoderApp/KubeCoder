@@ -44,7 +44,8 @@ These consequences are load-bearing:
   (`.vscode-cli-shared/token.json`) and the Machine-level editor settings
   (`.vscode-server-shared/Machine-settings.json`) are each one fleet-wide file that a per-pod symlink
   points at, because the dirs the tools would otherwise write them into are per-env overlays. Doing
-  it once means doing it for every environment there will ever be —
+  it once means doing it for every environment there will ever be. The settings link is established
+  on every env pod, the login link where a tunnel starts —
   [vscode-machine-settings.md](../../worker/docs/vscode-machine-settings.md).
 - **An overlay's mountpoint is itself a shared directory.** A per-env overlay is mounted at
   `$HOME/<dir>` *over* this home, so the directory it mounts onto lives here and every env sees it —

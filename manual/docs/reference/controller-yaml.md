@@ -176,8 +176,8 @@ Every key the file has, in one valid file, in the order the model declares them.
 defaultProfile: claude-dev
 
 # The origin an operator's browser reaches the controller at. REQUIRED; must be an
-# http(s) origin with a host. The tappable VS Code tunnel link is minted under it, as
-# <externalBaseUrl>/environments/<env-id>/tunnel/open.
+# http(s) origin with a host. Every tappable link KubeCoder mints is built under it —
+# the SSH and VS Code tunnel open links, and the container-logs link.
 externalBaseUrl: https://kubecoder.home
 
 # The in-cluster origin an environment's own pod dials to reach the controller, handed
@@ -348,9 +348,12 @@ the ingress serves.
 - **Required**, no default.
 - Must be an `http://` or `https://` origin with a host; a port and a path are allowed. A value like
   `kubecoder.home`, with no scheme, **refuses startup** rather than silently minting broken links.
-- It is what the [VS Code tunnel](../behavior/tunnel.md) link is built from: the tappable link
-  KubeCoder surfaces is `<externalBaseUrl>/environments/<env-id>/tunnel/open`, which redirects to
-  the raw `vscode://` deep link. A trailing slash is harmless.
+- It is what every tappable link KubeCoder surfaces is built from: the **Open** button's
+  `<externalBaseUrl>/environments/<env-id>/ssh/open`, the
+  [VS Code tunnel](../behavior/tunnel.md) link's
+  `<externalBaseUrl>/environments/<env-id>/tunnel/open` — each redirecting to the raw `vscode://`
+  deep link behind it — and the container-logs link's `<externalBaseUrl>/logs/<env-id>`. A trailing
+  slash is harmless.
 
 ### `internalBaseUrl`
 

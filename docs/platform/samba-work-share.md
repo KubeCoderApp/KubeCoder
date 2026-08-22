@@ -34,10 +34,9 @@ on top.
 
 The share is exposed on the env's **existing** LoadBalancer Service as a port named `samba`, at the
 env's existing `<env-id>.home` DNS name. One consequence: an env that declares **no ports of its own**
-— a bare claude-dev env otherwise reached only through the tunnel or
-[SSH](ssh-transport.md) — still gets a Service, carrying just the samba port, because the share has
-to be reachable. The SSH transport produces the same consequence from its own port, so a deployment
-running both leaves no port-less env at all.
+— a bare claude-dev env that publishes nothing itself — still gets a Service, carrying just the
+samba port, because the share has to be reachable. The SSH transport produces the same consequence
+from its own port, so a deployment running both leaves no port-less env at all.
 
 Credentials come from a **dedicated single-key Secret** (`kubecoder-samba-credential`), projected by
 reference through `envFrom` and never copied ([secrets convention](../conventions/secrets.md), D031);

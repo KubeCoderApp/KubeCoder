@@ -59,9 +59,9 @@ artefact or a report off an environment, opening something in a desktop applicat
 business being in a terminal.
 
 It is the wrong tool for editing code. Use [the VS Code tunnel](../behavior/tunnel.md) or
-[Remote-SSH](../behavior/ssh.md) for that — either attaches your editor to the pod itself, so
-extensions, the language server and the running processes are all the environment's rather than
-your laptop's.
+[Remote-SSH](../behavior/ssh.md) for that, whichever your KubeCoder offers — either attaches your
+editor to the pod itself, so extensions, the language server and the running processes are all the
+environment's rather than your laptop's.
 
 Where this KubeCoder runs [an SSH server](../behavior/ssh.md), `sftp` and `scp` reach the same files
 from a terminal, and an SFTP client such as WinSCP reaches them from a desktop. The share is the

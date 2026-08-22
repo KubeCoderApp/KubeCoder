@@ -3,9 +3,10 @@
 A controller that spins up **per-project dev environments** in Kubernetes — repos
 cloned into `/work` on a durable shared home, credentials projected as env vars,
 optional toolchain and service sidecars alongside — then leaves them idle with a live
-tmux session running Claude Code until the operator connects in (VS Code tunnel →
-tmux). Work is always operator-initiated; the only input to "create" is a GitHub
-reference, and everything else comes from the repo's `.kubecoder/config.yaml`.
+tmux session running Claude Code until the operator connects in (Remote-SSH or the
+VS Code tunnel → tmux). Work is always operator-initiated; the only input to
+"create" is a GitHub reference, and everything else comes from the repo's
+`.kubecoder/config.yaml`.
 
 This repo holds the **application code**. Requirements, API contracts, and decisions
 live in [`../KubeCoderSpecs`](../KubeCoderSpecs) — that is the source of truth.
@@ -26,7 +27,8 @@ Two ship inside the environment pod:
 
 - **worker** — a Go in-pod agent (its own `scratch` image, mounted read-only as an
   ImageVolume): a daemon that clones repos, sets up and resumes Claude, and runs the
-  code-tunnel, plus the `kc` CLI the operator and Claude drive it with.
+  capabilities the deployment composes — the sshd transport, the code tunnel — plus the
+  `kc` CLI the operator and Claude drive it with.
 - **vscode-extension** — carries the environment's state into the VS Code window
   attached to its pod: one re-attached terminal panel per live session on startup,
   plus this environment's warnings and the restart the operator presses to act on them.

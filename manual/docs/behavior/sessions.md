@@ -423,9 +423,9 @@ with no sessions and waits for you to open one.
 
 ## What VS Code restores
 
-The environment ships a small VS Code extension, installed into the tunnel automatically. When your
-editor connects to the pod, it opens **one terminal panel per live interactive session**, freshly
-attached with `kc session attach`. That is the whole of what it restores, though not the whole of
+The environment ships a small VS Code extension, installed automatically into whichever VS Code
+server you attach to. When your editor connects to the pod, it opens **one terminal panel per live
+interactive session**, freshly attached with `kc session attach`. That is the whole of what it restores, though not the whole of
 what it does: it also contributes the window-title variable, puts the environment's errors and
 warnings on a [status-bar indicator](tunnel.md#once-you-are-attached), and adds
 [the KubeCoder commands](tunnel.md#the-kubecoder-commands) to the palette. The three parts of the

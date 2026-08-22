@@ -32,8 +32,8 @@ serialization between the two halves is [gate.md](gate.md).
   clears the issues, reuses `op=start`, and schedules the bring-up with `reset=True`, whose branch
   reclaims the env's tunnel reservation, clears the env folder down to `metadata.json`
   ([storage-and-metadata.md](../state/storage-and-metadata.md)) and then runs the same on-start
-  tunnel recycle a start does — the wiped identity means this pod registers a *new* reservation, so
-  it takes the cap check like any other newcomer
+  tunnel recycle a start does — where the deployment composes a tunnel, the wiped identity means
+  this pod registers a *new* reservation, so it takes the cap check like any other newcomer
   ([tunnel-reservations.md](tunnel-reservations.md)). Only `metadata.json` and the shared home
   survive; the wiped checkout is re-cloned and the manifest's home overlays and sidecar folders come
   back empty.

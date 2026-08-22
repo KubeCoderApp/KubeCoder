@@ -96,8 +96,8 @@ The convergence work all belongs to bring-up, which is why restart adds none of 
   recreate as everything else.
 
 The price is a full pod recreate every time: tool-container state and running sessions are lost, and
-the VS Code tunnel re-registers. A newly declared repo can be `git clone`d by hand into `/work` in
-the meantime — the next restart's clone-if-absent no-ops on it — but nothing else reaches a running
+a VS Code tunnel the deployment composed re-registers. A newly declared repo can be `git clone`d by
+hand into `/work` in the meantime — the next restart's clone-if-absent no-ops on it — but nothing else reaches a running
 pod without one.
 
 ## One verb, and no "does this need a restart?" question (D206)

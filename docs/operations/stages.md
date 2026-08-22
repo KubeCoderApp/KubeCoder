@@ -26,8 +26,8 @@ Namespace-local Secret *names* are identical in both (`kubecoder-api-token`, `ku
 …) — isolation comes from the namespace, not from naming. The base URL appears twice per stage and
 the two must agree: `service.controller.serverName` (which drives nginx routing and DNS
 registration off the Service annotation) and `controllerConfig.externalBaseUrl` (which the
-controller mints tunnel and logs links under). prd's `serverName` carries both `kubecoder.home` and
-the short `kubecoder`.
+controller mints the tunnel, SSH and logs links under). prd's `serverName` carries both
+`kubecoder.home` and the short `kubecoder`.
 
 ## The stage-derived ZFS dataset (D180)
 

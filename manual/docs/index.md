@@ -22,7 +22,8 @@ environment's configuration, `kc cexec` to reach into a sidecar container.
 **Your editor.** [SSH](behavior/ssh.md) or [the VS Code tunnel](behavior/tunnel.md) attaches your
 local editor to the running pod, so the code you are looking at is the code the agent is changing.
 SSH also gives you a plain shell and a file transfer; the tunnel reaches an environment from
-anywhere.
+anywhere. Each is a switch your deployment turns on, so which of the two you get — one, both or
+neither — is your KubeCoder's own decision.
 
 ## The two files you write
 

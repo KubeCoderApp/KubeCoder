@@ -29,10 +29,10 @@ name, not the wire value.) A `: keepalive` comment every 20 seconds holds the co
 Delivery is best-effort with no replay, so subscribe *before* driving the action you want to see.
 The stream's semantics are [notifications.md](../../worker/docs/api/notifications.md).
 
-Drive actions through the controller API — a session create, a tunnel start/stop, an in-pod
-`tmux kill-session` — and watch the frames arrive. The same events feed the controller's
-`WorkerStatusCache`, which is what it re-emits to the bot as surface-② callbacks, so frames on this
-stream prove the worker→controller half of the chain end to end. The final bot→Telegram render is
+Drive actions through the controller API — a session create, an in-pod `tmux kill-session` — and
+watch the frames arrive. The same events feed the controller's `WorkerStatusCache`, which is what it
+re-emits to the bot as surface-② callbacks, so frames on this stream prove the worker→controller
+half of the chain end to end. The final bot→Telegram render is
 the operator's eyeball ([live-verification.md](live-verification.md)).
 
 ## Watching the controller's pushed environment state
@@ -50,8 +50,8 @@ Every frame is one `data:` line holding the **whole** `Environment` — the same
 `GET /environments/{envId}` answers — with a `: keepalive` comment line every 20s in between. The
 property to check is that the first frame arrives immediately, before anything has changed: the
 snapshot on connect is the only recovery path there is, since nothing is replayed. Drive a change
-from another shell — a tunnel start, a `kc session create`, a stop — and watch the next frame carry
-it. Semantics: [env-state-stream.md](../../controller/docs/surfaces/env-state-stream.md).
+from another shell — a `kc session create`, a stop — and watch the next frame carry it. Semantics:
+[env-state-stream.md](../../controller/docs/surfaces/env-state-stream.md).
 
 To force the case the extension's setup spinner rests on, watch `setupRunning` across a fresh start:
 it reads `true` while the controller is holding a worker status the sequence has not yet marked

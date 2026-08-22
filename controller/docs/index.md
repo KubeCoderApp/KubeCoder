@@ -190,8 +190,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   zeroing that makes the count cap the only scheduling gate (D124).
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, what composition resolves
-  rather than copies — including the deployment-gated `sshd` block — the per-in-use instruction
-  projection (D147), and the `tool-activation.json` second key.
+  rather than copies — including the deployment-gated `codeTunnel` and `sshd` blocks — the
+  per-in-use instruction projection (D147), and the `tool-activation.json` second key.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
   read-only `scratch` ImageVolume with no staging init (D121), the image root that *is* `bin` and
   the two paths it lands at, the VS Code extension as a second dev-container-only ImageVolume

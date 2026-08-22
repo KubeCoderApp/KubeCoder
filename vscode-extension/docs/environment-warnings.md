@@ -169,5 +169,5 @@ An accepted restart tears down the pod this window is attached to, so the stream
 keeps the last state it was pushed until it goes with the pod; the new pod's own window subscribes
 afresh.
 
-Whether the item renders over the tunnel, the codicons spin in place, and the modals hand back their
-buttons is [host behaviour checked live](live-verification.md).
+Whether the item renders in an attached window, the codicons spin in place, and the modals hand back
+their buttons is [host behaviour checked live](live-verification.md).

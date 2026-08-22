@@ -67,10 +67,11 @@ Two consequences follow from that, and neither is obvious:
 
 - the environment comes back with **no sessions** — the interactive registry is part of the private
   state that is wiped;
-- it comes back on a **new tunnel**. The identity that lets a restart return on the same tunnel is
-  one of those per-environment directories, so a Reset takes it, and the environment registers a
-  fresh reservation on the way back up — which means it is subject to the reservation limit exactly
-  as a Start is ([the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)).
+- where it has a tunnel, it comes back on a **new** one. The identity that lets a restart return on
+  the same tunnel is one of those per-environment directories, so a Reset takes it, and the
+  environment registers a fresh reservation on the way back up — which means it is subject to the
+  reservation limit exactly as a Start is
+  ([the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)).
 
 What Reset keeps: the environment's id and display name, its address, its secrets, and the shared
 repository clones — those belong to the project rather than to this environment, and live outside
@@ -127,11 +128,11 @@ KubeCoder works out afresh every time it reads the environment comes straight ba
 own matter, covered below.
 
 Because the pod gets no shutdown, the environment has no chance to shut anything down cleanly on the
-way out. Its VS Code **tunnel reservation** is not a casualty of that, though: KubeCoder reclaims it
-from the controller side on the same ten-minute schedule whether you Stop or Kill (see [the
-tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)), so a Kill orphans nothing there. A
-zero-grace removal is still abrupt — reason enough to prefer a plain Stop when the graceful path is
-working.
+way out. A VS Code **tunnel reservation** it holds is not a casualty of that, though: KubeCoder
+reclaims it from the controller side on the same ten-minute schedule whether you Stop or Kill (see
+[the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)), so a Kill orphans nothing
+there. A zero-grace removal is still abrupt — reason enough to prefer a plain Stop when the graceful
+path is working.
 
 ## Delete
 
@@ -262,7 +263,7 @@ Which buttons the bot offers depends on the status:
 
 | Status | What it means | Controls |
 | --- | --- | --- |
-| `running` | pod up and ready | Sessions, tunnel, Open ([over SSH](ssh.md), while the environment is reachable that way), **Restart**, **Stop**, **Delete**, Rename |
+| `running` | pod up and ready | Sessions, tunnel (where the deployment has one), Open ([over SSH](ssh.md), while the environment is reachable that way), **Restart**, **Stop**, **Delete**, Rename |
 | `stopped` | no pod, everything on disk | **Start**, **Reset**, **Delete**, Rename |
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |

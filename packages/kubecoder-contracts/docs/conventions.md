@@ -13,9 +13,8 @@ decides what belongs on the wire at all. The base classes themselves are
   `WorkerEnvConfig.claude_code`, `Manifest.capabilities`, `Manifest.preamble`.
 - A nested model is `X | None = None` only when its absence *means* something: `Environment.pod` is
   null while the env is stopped or deleting; a `WorkerEnvConfig` with no `code_tunnel` means an env
-  with no tunnel at all, which the worker answers `409 capability-unavailable` — a shape the
-  contract still permits though the controller composes a block on every env (D161). Say which,
-  inline at the field.
+  with no tunnel at all, which the worker answers `409 capability-unavailable` — the shape every env
+  carries on a deployment that does not enable the tunnel (D219). Say which, inline at the field.
 - A **scalar**'s null carries meaning on the same terms, and saying so matters more than it does for
   a nested model, because a scalar usually has a zero its absence could be mistaken for.
   `CapacityView.used_memory` and `CapacityEnvironment.used_memory` (D190) are the worked example:

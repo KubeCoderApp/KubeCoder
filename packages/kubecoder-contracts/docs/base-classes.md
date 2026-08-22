@@ -28,9 +28,9 @@ two bases.
 ## When a field carries an explicit `alias=`
 
 - On a **`ManifestBase`** model an alias is *mandatory* for every multi-word authoring key, since
-  there is no generator to produce one: `codeTunnel`, `autoStart`, `sslOffload`, `workingDir`,
-  `shmSize`, `activationWrapper`, `homeOverlays`, `kubeDevWrite`, `kubePrdWrite`. This is boilerplate,
-  not a deviation.
+  there is no generator to produce one: `sslOffload`, `workingDir`, `shmSize`, `activationWrapper`,
+  `imageBuilder`, `homeOverlays`, `kubeDevWrite`, `kubePrdWrite`. This is boilerplate, not a
+  deviation.
 - On a **`CamelModel`** an alias is written *only* when `to_camel` would produce the wrong wire key.
   There is exactly one such field in the package: `Endpoints.load_balancer_ip`, aliased to
   `loadBalancerIP` because the generator yields `loadBalancerIp`. Never hand-write a camelCase field

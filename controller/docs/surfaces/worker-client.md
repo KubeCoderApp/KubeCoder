@@ -101,8 +101,8 @@ worker-origin non-2xx is reconstructed as the controller's own problem+json rath
 That map is the **session** proxy's. Each proxy family owns its own, because a worker `409` means
 something different at each: the project proxy maps only `404` (an unknown verb or component) and
 sends everything else — a `409` included — to `500 internal`, and the tunnel proxy maps `409` to
-`409 capability-unavailable` (the env's manifest leaves the code-tunnel capability off, the only
-error the worker's three tunnel routes raise) and everything else to `500 internal`. The three are
+`409 capability-unavailable` (the deployment composed no tunnel for the env, the only error the
+worker's three tunnel routes raise) and everything else to `500 internal`. The three are
 deliberately **not** converged behind one parameterised helper; what they share is the shape —
 resolve, call, map, log the raw text under an `env=` tag. The tunnel's map is also what keeps the
 unauthenticated `tunnel/open` collapse total: that route catches `ProblemException` *specifically*,

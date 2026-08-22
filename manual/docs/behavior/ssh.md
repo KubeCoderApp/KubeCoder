@@ -115,7 +115,8 @@ brand-new environment may need one reload before the panels are there.
 
 ## SSH or the tunnel?
 
-Both attach your editor to the same pod, and you can use either.
+Both attach your editor to the same pod. Each is a switch of its own, so your KubeCoder may offer
+one, both or neither; where it offers both, take whichever suits.
 
 - **SSH is local and self-contained.** It needs only the network the environment is on, so it keeps
   working when the outside world does not — and it is the only one of the two that also gives you a

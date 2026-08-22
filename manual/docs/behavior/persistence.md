@@ -63,7 +63,7 @@ KubeCoder builds in five, and every environment gets all of them:
 | `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it — your Machine settings are *not* in here, see above |
 | `.vscode-cli-servers` | the servers the VS Code CLI installs |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
-| `.vscode-cli-data` | the tunnel's own identity, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
+| `.vscode-cli-data` | the identity of a tunnel the environment runs, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
 
 Two other sources add to that list, and all three are merged and de-duplicated:
 

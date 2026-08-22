@@ -144,7 +144,7 @@ channel so it can be read back during the check.
 `lib/warnings.js` pins every rendered string and every flow decision, but the surfaces themselves
 belong to the host:
 
-- that the **status-bar item renders over the tunnel** — the severity background, the `$(error)` /
+- that the **status-bar item renders in an attached window** — the severity background, the `$(error)` /
   `$(warning)` codicon and the multi-line tooltip — and that clicking it fires the registered
   command;
 - that the **`$(sync~spin)` codicon actually rotates**, in both of the states that use it — a restart
@@ -172,7 +172,7 @@ its restarting state.
 
 **The live-change check** needs a failure that lands *late*: put a package name that does not exist
 in the env's `.kubecoder/config.yaml` `packages:` list, restart, and open the window as soon as the
-tunnel comes up. The window attaches to an environment reporting nothing while its setup runs, so it
+environment comes up. The window attaches to an environment reporting nothing while its setup runs, so it
 shows the *setup running* spinner and no notification; when the apt step fails, the item must take on
 the failure and the notification must appear with it, naming the failed command. Fix the file and
 restart to clear it — and watch the spinner go on its own as that pod's setup finishes.
@@ -180,8 +180,8 @@ restart to clear it — and watch the spinner go on its own as that pod's setup 
 ## The viewer-presence round trip
 
 The reporter's own behaviour is unit-covered, but the loop it closes with the worker is not: only a
-live pod has a real `ptyHost` parenting real panels, and only a real tunnel can drop the way the
-whole mechanism is built around ([viewer-presence.md](viewer-presence.md)). Three host facts sit
+live pod has a real `ptyHost` parenting real panels, and only a real editor connection can drop the
+way the whole mechanism is built around ([viewer-presence.md](viewer-presence.md)). Three host facts sit
 underneath it — that `Terminal.processId` resolves to the panel process's **own** pid (the tmux
 client's, since `kc session attach` execs into tmux), that it is **one answer that never changes**
 under a live panel (the reporter reads each panel once and reuses what came back), and that a

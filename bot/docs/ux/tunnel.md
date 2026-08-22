@@ -4,15 +4,17 @@ How the VS Code tunnel is presented on a running env. There is **no standalone t
 Stop-tunnel control — the whole feature collapses into one dynamic button on the env-detail keyboard,
 plus a one-off message for the rare device-login step.
 
-The tunnel is not the only way into an env: the **Open** control beside it opens the same pod over
+The tunnel is not the only way into an env: the **Open** control opens the same pod over
 [SSH](../../../docs/platform/ssh-transport.md), and it is simpler because the transport has no
 lifecycle to drive — a URL button, no callback, no start ([button-rows.md](button-rows.md)).
 
 ## The dynamic button
 
-`_tunnel_control(env)` returns a single button whose identity depends on the live tunnel state in the
-env snapshot. It is unconditional on a running env — it gates on the tunnel's **state**, not on
-whether the capability is enabled:
+`_tunnel_control(env)` renders nothing at all unless `capabilities.codeTunnel.enabled`. That flag is
+deployment-wide, so the control is on every running env's keyboard or on none, whatever `state` a
+stale snapshot carries — and where the deployment composes no tunnel the worker holds no tunnel
+capability and answers the start route `409`, so the button could not work. Where it is on, the
+button's identity depends on the live tunnel state in the env snapshot:
 
 - **`active` with a surfaced https `url`** → an **`Open tunnel`** URL button that opens that link
   directly, client-side. No callback, no sub-screen.

@@ -14,23 +14,27 @@ the rest of each keyboard trades on what that env can recover to.
 
 | Status                  | Rows                                                                    |
 | ----------------------- | ----------------------------------------------------------------------- |
-| running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Restart, Rename]` / `[« Back]` |
-| running, ssh reachable  | `[Open, tunnel]` / `[Stop, Delete]` / `[Restart, Rename]` / `[Sessions, « Back]` |
+| running, both entries   | `[Open, tunnel]` / `[Stop, Delete]` / `[Restart, Rename]` / `[Sessions, « Back]` |
+| running, one entry      | `[entry, Sessions]` / `[Stop, Delete]` / `[Restart, Rename]` / `[« Back]` |
+| running, neither entry  | `[Stop, Delete]` / `[Restart, Rename]` / `[Sessions, « Back]`           |
 | stopped                 | `[Start, Delete]` / `[Reset, Rename]` / `[« Back]`                      |
 | error                   | `[Retry, Kill]` / `[Delete, Rename]` / `[« Back]`                       |
 | stopping                | `[Kill, Rename]` / `[« Back]` — no Delete                               |
 | deleting                | `[Delete, « Back]` — no Kill, no Rename                                 |
 | provisioning / starting | `[Kill, Delete]` / `[Rename, « Back]`                                   |
 
-The tunnel control is dynamic — see [tunnel.md](tunnel.md). The **Open** control is the ssh
-transport's, and it renders on a running env only while `capabilities.sshd.url` is surfaced — the
-controller projects that link exactly while the in-pod sshd is running, so an env with the transport
-down carries the row above it instead. It is a URL button on that https redirect, with no callback
-and no start/stop: unlike the tunnel, the transport is deployment-wide and always on. Adding it
-makes the non-back controls **seven**, so the back control pairs off (rule 2 below): Open takes the
-top row beside the tunnel button — the two ways *into* the env — and Sessions, the remaining nav
-control, moves down beside `« Back`. The plain `ssh ubuntu@<host>` target rides the card **body**
-rather than a second button, because a Telegram URL button takes only `http(s)`/`tg`.
+The two **entry** controls — the ways *into* the env — are each conditional, which is what the three
+`running` rows are. The **Open** control is the ssh transport's and renders only while
+`capabilities.sshd.url` is surfaced, the link the controller projects exactly while the in-pod sshd
+is running; it is a URL button on that https redirect, with no callback and no start/stop, because
+the transport has no lifecycle to drive. The tunnel control is dynamic and renders only where the
+deployment composes a tunnel — see [tunnel.md](tunnel.md).
+
+So the non-back controls run **five to seven**, and rule 2 below reads off that count: with both
+entries the pair takes the top row and Sessions moves down beside `« Back`; with one, that entry
+pairs with Sessions and the back control takes its lone row; with neither, Sessions rides the bottom
+row beside `« Back` again. The plain `ssh ubuntu@<host>` target rides the card **body** rather than a
+second button, because a Telegram URL button takes only `http(s)`/`tg`.
 
 **Kill** (force-remove the pod) is the recovery control, offered on two kinds of env. A *stuck* one:
 every transitional state keeps an escape hatch so a stuck env stays recoverable from the bot. And an
@@ -60,9 +64,9 @@ free-text capture. Both are in [confirmations.md](confirmations.md).
 2. **Back pairs with the bottom row where it can.** The back control rides the bottom row beside
    another control when the keyboard's non-back controls come in an **odd** count, and otherwise takes
    a lone bottom row. So `provisioning` / `starting` (Kill, Delete, Rename — three) pair
-   `[Rename, « Back]`, as does a `running` env whose ssh transport is reachable (seven), while
-   `running` without it, `stopped`, `stopping` and `error` leave the back control on the one allowed
-   lone row.
+   `[Rename, « Back]`, as does a `running` env carrying both entry controls (seven) or neither
+   (five), while a `running` env carrying exactly one (six), `stopped`, `stopping` and `error` leave
+   the back control on the one allowed lone row.
 
 The rules fix the row *shape*, not which buttons pair up. `error` is `[Retry, Kill]` /
 `[Delete, Rename]` because that groups the two recovery controls above the two housekeeping ones — a

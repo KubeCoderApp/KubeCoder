@@ -148,7 +148,7 @@ Which buttons you get depends on the status — every verb is offered exactly wh
 
 | Status | Buttons |
 | --- | --- |
-| `running` | *Open* (SSH, while reachable), *Open/Start tunnel*, Sessions, Stop, Delete, Restart, Rename |
+| `running` | *Open* (SSH, while reachable), *Open/Start tunnel* (where the deployment has a tunnel), Sessions, Stop, Delete, Restart, Rename |
 | `stopped` | Start, Delete, Reset, Rename |
 | `provisioning` / `starting` | Kill, Delete, Rename |
 | `stopping` | Kill, Rename |
@@ -223,10 +223,13 @@ otherwise, alongside the `SSH:` line in the card body.
 
 ### The tunnel button
 
-One button, whose label follows the tunnel's state: **Open tunnel** when it is up (tapping opens
-it in your local VS Code), **Start tunnel** when it is not. The first-ever start asks for a
-one-time device login, posted as a separate message with the link and the code — log in, then tap
-**Start tunnel** again. Details: [the tunnel page](../behavior/tunnel.md).
+The tunnel is deployment-wide, so this button is on every running environment's card or on none —
+where your KubeCoder leaves the tunnel off, no card carries it.
+
+Where it is on, one button, whose label follows the tunnel's state: **Open tunnel** when it is up
+(tapping opens it in your local VS Code), **Start tunnel** when it is not. The first-ever start asks
+for a one-time device login, posted as a separate message with the link and the code — log in, then
+tap **Start tunnel** again. Details: [the tunnel page](../behavior/tunnel.md).
 
 ### Rename
 
@@ -359,9 +362,9 @@ on it.
 - **There is no conversation with the agent here.** The bot manages sessions — list, start, stop —
   and shows you no transcript, no thinking, no tool use and no output. A session's
   **title** is the one thing it surfaces out of the conversation, and that is a label, not content.
-  To *talk* to a session, attach to it: the [tunnel](../behavior/tunnel.md) or
-  [SSH](../behavior/ssh.md) in your editor, or
-  [`kc session`](../behavior/sessions.md) in a pod shell.
+  To *talk* to a session, attach to it: [`kc session`](../behavior/sessions.md) in a pod
+  shell, or — where your KubeCoder offers one — the [tunnel](../behavior/tunnel.md) or
+  [SSH](../behavior/ssh.md) in your editor.
 - **No files move through the chat.** The bot uploads and downloads nothing — no logs, no
   artefacts, no documents. Files come off the environment over [the SMB share](files.md), over
   `sftp`, or through the editor you attached.

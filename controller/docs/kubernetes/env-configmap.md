@@ -20,18 +20,18 @@ and nothing here re-spells it. What composition resolves rather than copies:
   entry — first, and relied on as such — comes from `repo_dir_name`, the same
   single derivation the controller actually clones into, so it cannot drift from the on-disk
   checkout. The worker still never clones (D045).
-- **`codeTunnel`** — composed on **every** env, with only `autoStart` resolved
-  (`manifest.codeTunnel.autoStart` when the manifest sets one, else the profile's) and the tunnel
-  name shortened to `kubecoder-<6 hex>` to stay under the VS Code tunnel-name length cap. The field
-  stays optional in `WorkerEnvConfig` — the worker's `409 capability-unavailable` answer is still the
-  right one for a config without it — but the controller never composes one; the absence of a profile
-  capability gate is [config-model.md](../config/config-model.md)'s subject (D161).
+- **`codeTunnel`** — `{autoStart, tunnelName}` where the deployment enables the tunnel
+  (`controllerConfig.codeTunnel`), and the JSON `null` otherwise, so the block is identical on every
+  env of a deployment: neither a manifest nor a profile carries a tunnel setting
+  ([config-model.md](../config/config-model.md), D161). `autoStart` is that same block's, and the
+  tunnel name is shortened to `kubecoder-<6 hex>` to stay under the VS Code tunnel-name length cap.
+  Absence is the wire signal for "capability not composed": the worker runs neither the
+  `retain-vscode-server` nor the `start-tunnel` setup step and answers `409 capability-unavailable`
+  on the tunnel routes.
 - **`sshd`** — `{host: <env-id>.home, port: 44522, authorizedKeys}` where the deployment enables
-  the SSH transport, and the JSON `null` otherwise. It is the deliberate opposite of `codeTunnel`
-  above: composed on a **deployment** switch rather than on every env, so its absence really is the
-  wire signal for "capability not composed" and the worker's `409 capability-unavailable` really is
-  reachable. `host` is the DNS name the worker builds its Remote-SSH deep link on, `port` is the
-  **in-pod** listener rather than the 22 the Service publishes, and `authorizedKeys` passes through
+  the SSH transport, and the JSON `null` otherwise — `codeTunnel`'s shape above, down to what its
+  absence signals. `host` is the DNS name the worker builds its Remote-SSH deep link on, `port` is
+  the **in-pod** listener rather than the 22 the Service publishes, and `authorizedKeys` passes through
   verbatim — read once at env start, so an edited list lands on the next roll like everything else
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over

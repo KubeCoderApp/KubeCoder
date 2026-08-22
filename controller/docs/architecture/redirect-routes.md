@@ -45,10 +45,11 @@ reports. What makes that safe from looping is that the **rewrite lives only at t
 and at the projection seam, so the value this route redirects *to* is always the deep link and never
 itself.
 
-Its 404 conflates deliberately. Unknown env, stopped env, unreachable worker and no active tunnel
-all produce the same empty 404, so an unauthenticated caller cannot use the route as an
-env-existence oracle. The worker half of D089 — the deep link itself — is in the worker docs; the
-bot's Open control is [bot tunnel UX](../../../bot/docs/ux/tunnel.md).
+Its 404 conflates deliberately. Unknown env, stopped env, unreachable worker, a deployment that
+composes no tunnel, and no active tunnel on one that does all produce the same empty 404, so an
+unauthenticated caller cannot use the route as an env-existence oracle. The worker half of D089 —
+the deep link itself — is in the worker docs; the bot's Open control is
+[bot tunnel UX](../../../bot/docs/ux/tunnel.md).
 
 ## `ssh/open` — the same shape over the SSH transport (D089)
 

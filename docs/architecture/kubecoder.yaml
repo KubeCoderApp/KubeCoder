@@ -58,7 +58,8 @@ applicationComponents:
     summary: >-
       In-pod agent (static Go binary), one per env pod, injected as a read-only
       ImageVolume (D121) rather than chart-deployed. Clones repos, sets up and
-      resumes Claude, runs the code-tunnel, and serves a per-env REST surface.
+      resumes Claude, runs the capabilities the deployment composes (the sshd
+      transport, the code tunnel), and serves a per-env REST surface.
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct

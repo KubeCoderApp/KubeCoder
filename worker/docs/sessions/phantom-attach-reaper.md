@@ -1,6 +1,6 @@
 # The phantom-attach reaper (D202)
 
-A VS Code panel showing a session is a `tmux attach` client, and the tunnel's `ptyHost` keeps that
+A VS Code panel showing a session is a `tmux attach` client, and the window's `ptyHost` keeps that
 process running when the connection behind it drops: no reload, no exit, nothing tmux can observe. So
 `tmux list-clients` keeps reporting the client attached indefinitely — `kc session status` says
 `Connected`, the Reconnect tab's hide-already-attached filter hides the session, and a bare
@@ -61,20 +61,23 @@ shippable ahead of the extension.
 ### The jurisdiction fence
 
 Only terminals a VS Code window put on the screen may ever be detached. The worker cannot measure
-liveness for a client it did not parent, and detaching a `kubectl exec` or an SSH attach would kick
-the operator out of a live shell.
+liveness for a client it did not parent, and detaching a `kubectl exec` or a plain `ssh` shell's own
+`tmux attach` would kick the operator out of a live shell.
 
 The fence is **descent from a `ptyHost`** — a process carrying `--type=ptyHost` as a whole argv
 element, matched from a `/proc` snapshot read live per tick (`internal/session/procancestry.go`).
-That is the process which directly parents a window's `tmux attach` clients, several levels below
-`code tunnel` in the live tree (`tini → worker → code tunnel → sh → node server → ptyHost → the
-client`); descent from the tunnel itself would admit every exec shell the tunnel spawns, so the
-tunnel is not the fence. Several ptyHosts may be running — a second VS Code server, or one left from
-a previous connection — and descent from any of them is inside it.
+That is the process which directly parents a window's `tmux attach` clients, and matching on it is
+what makes the fence indifferent to how the window got in: a tunnel window's server sits several
+levels below `code tunnel` (`tini → worker → code tunnel → sh → node server → ptyHost → the
+client`), a Remote-SSH window's under the sshd session instead, and both put a `ptyHost` directly
+above the client. Descent from the tunnel itself would both admit every exec shell the tunnel spawns
+and miss the Remote-SSH window entirely, so the tunnel is not the fence. Several ptyHosts may be
+running — a second VS Code server, or one left from a previous connection — and descent from any of
+them is inside it.
 
 It **fails closed**: no ptyHost found, or a `/proc` that cannot be read, puts nothing in jurisdiction.
-The scan is never cached, because the tunnel's pid moves across a `Stop()`/`Start()` cycle, and the
-parent-chain walk is hop-bounded — a snapshot of a live process table can hold a recycled-pid cycle,
+The scan is never cached, because a server's pid moves across a reconnect — the tunnel's across a
+`Stop()`/`Start()` cycle — and the parent-chain walk is hop-bounded — a snapshot of a live process table can hold a recycled-pid cycle,
 and a daemon loop must not be able to spin on one.
 
 ## The two costs, both accepted
@@ -88,7 +91,8 @@ untouched, so reopening the session returns the operator to it. Do not soften th
 grace window or add a resurrect path to protect the panel — a longer window only delays the
 reconnect this exists to fix.
 
-**A ghost from a force-killed `kubectl exec` or SSH attach is out of jurisdiction by construction**,
+**A ghost from a force-killed `kubectl exec` or plain `ssh` shell is out of jurisdiction by
+construction**,
 so it stays attached until the pod is recycled and bare `kc session` in that cwd still duplicates.
 Clearing it by hand is the operator's move. That is the fence working, not a gap in it.
 

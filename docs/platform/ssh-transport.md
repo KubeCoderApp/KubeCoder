@@ -2,7 +2,8 @@
 
 Every env pod can run its own **unprivileged OpenSSH daemon**, so the operator reaches the
 environment the way they reach any other machine: `ssh`, `sftp`/WinSCP, `-L` port forwarding, and VS
-Code **Remote-SSH**. It is a second way in beside the VS Code tunnel, and unlike the tunnel it
+Code **Remote-SSH**. It is one of the two ways in —
+[the VS Code tunnel](../../worker/docs/capabilities/code-tunnel.md) is the other — and the one that
 depends on nothing outside the LAN.
 
 The pieces live where they belong: the daemon and everything it reads are
@@ -12,7 +13,7 @@ block is [config-model.md](../../controller/docs/config/config-model.md); the op
 `ssh/open` redirect is [redirect-routes.md](../../controller/docs/architecture/redirect-routes.md).
 This page is what only the whole makes true.
 
-## Deployment-wide, like the samba share and unlike the tunnel
+## Deployment-wide, like the samba share and the tunnel
 
 One switch, `controllerConfig.sshd.enabled`: on, and **every** env pod composes the transport; off,
 and pod composition is byte-for-byte what it was. A repo can neither opt in nor out, there is no

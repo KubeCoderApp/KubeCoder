@@ -43,15 +43,15 @@ makes the projection agree with the pod. It is deliberately **not** gated on sta
 the manifest: the value is identical on every env in a snapshot, and a consumer that renders the share
 applies its own reachability gate on top.
 
-`sshd.enabled` mirrors `controllerConfig.sshd.enabled` on the same terms, but the resemblance stops
-at that one field: `state` and `url` ride beside it from source 4, so the block says both "composed"
-and "up" and a consumer needs no reachability gate of its own
+`sshd.enabled` mirrors `controllerConfig.sshd.enabled` on the same terms, and `codeTunnel.enabled`
+with its `autoStart` mirrors `controllerConfig.codeTunnel` — but the resemblance stops at those
+fields: each block's `state` and `url` ride beside them from source 4, so a block says both
+"composed" and "up" and a consumer needs no reachability gate of its own
 ([ssh-transport.md](../../../docs/platform/ssh-transport.md)).
 
 Its neighbours in `Capabilities` come from elsewhere and must not be assimilated to it: `claudeCode`
-and the tunnel and sshd `state` from source 4 (presence-gated), the tunnel's `autoStart` from the
-manifest's override or else the composed profile, `github` from the manifest. The grant is **two-way**: a
-manifest source 2 could read answers it, and every manifest-less env projects `none`. That is exact
+from source 4 (presence-gated), `github` from the manifest. The grant is **two-way**: a manifest
+source 2 could read answers it, and every manifest-less env projects `none`. That is exact
 for an env in [recovery mode](../lifecycle/recovery-mode.md), whose floor pod was composed at
 `github: none`, and it under-reports the one whose `config.yaml` was deleted or went invalid *after*
 compose — that pod holds its compose-time grant, which nothing records (D045). The residual is
@@ -69,10 +69,10 @@ projection guards is the divergence, and it resolves it in the **pod's** favour:
 
 - `profile` → `_composed_profile_name`: the authored name if `config.profiles` holds it, otherwise
   `default_profile`. Absent and empty land on the default too, matching `ControllerConfig.profile`'s
-  `name or default_profile`. `memory_limit` and the tunnel's `autoStart` default then come from
-  **that** profile, so the prospective size `/capacity` reports for a pod-less env is read from the
-  profile its pod would actually be composed from. It is the **dev container's** limit alone,
-  though, where a live pod's committed figure sums every container
+  `name or default_profile`. `memory_limit` then comes from **that** profile, so the prospective
+  size `/capacity` reports for a pod-less env is read from the profile its pod would actually be
+  composed from. It is the **dev container's** limit alone, though, where a live pod's committed
+  figure sums every container
   ([admission.md](../lifecycle/admission.md)) — the two are not the same number. Structurally, the
   fallback is also what makes `EnvironmentBuilder.build`'s deliberate `profiles[…]` subscript safe:
   without it the card raises `KeyError` for exactly the envs a dangling profile puts on the floor —

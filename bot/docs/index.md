@@ -48,8 +48,8 @@ How messages and buttons read to the operator.
 - [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder
   sent before the controller call, and the consume-vs-keep-navigation rule for the message it
   supersedes, including why the tracking must move first.
-- [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the
-  ssh-reachable running variant, the two row-shaping
+- [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the three
+  running variants the two conditional entry controls produce, the two row-shaping
   rules and who is exempt, no-Refresh-on-detail, the other keyboards — including the visible-name
   ordering the env list and `/capacity`'s rows share, and the Sessions list's collision suffix — and
   the minimal-emoji rule.
@@ -76,8 +76,9 @@ How messages and buttons read to the operator.
 - [ux/refusals.md](ux/refusals.md) — how a `problem+json` refusal renders inline, the three
   special-cased types including the `internal` detail suppression, and the leak that suppression does
   **not** cover.
-- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel button, the one-off device-login
-  message, and the URL-scheme rule both transports' controls are shaped by.
+- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel button and the deployment-wide
+  capability flag that gates it, the one-off device-login message, and the URL-scheme rule both
+  transports' controls are shaped by.
 
 ## Style and testing
 
