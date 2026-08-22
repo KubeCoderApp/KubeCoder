@@ -1,0 +1,137 @@
+# Connecting over SSH
+
+An environment runs its own SSH server, so you can reach it the way you reach any other machine:
+`ssh` from a terminal, `sftp` or WinSCP for files, and VS Code's **Remote-SSH** for an editor
+attached to the pod. It needs nothing but the network the environment is on — no sign-in, no
+external service, and no tunnel. It does not wait on the environment's own start-up either: an
+environment that came up but could not finish its
+[setup steps](../reference/config-yaml.md#setup) is still reachable this way, which is often how you
+find out what went wrong.
+
+This is a **deployment-wide** feature: either your KubeCoder runs an SSH server in every
+environment, or it runs one in none. There is no per-repository switch, and nothing in
+`.kubecoder/config.yaml` turns it on or off.
+
+## Is it on?
+
+- **On the environment's Telegram card.** A running environment you can reach carries an **Open**
+  button and an `SSH:` line with the exact command on it, ready to copy. Neither appears while the
+  environment's SSH server is not up.
+- **From inside the environment**, [`kc env describe`](../reference/cli/kc-env-describe.md) lists
+  `sshd` under `capabilities:`, with the state it is in.
+
+## The address
+
+```
+ssh ubuntu@<env-id>.home
+```
+
+That is the environment's own hostname — the same one its [file share](../using/files.md) and its
+[port links](../using/telegram.md#the-environment-list-and-the-card) use — on the standard port 22.
+The user is always `ubuntu`: the environment's own user, the one the agent runs as. Copy the line
+off the card rather than typing it, since an environment id ends in a short random suffix.
+
+## Setting your workstation up, once
+
+**Your key.** Login is by public key, and the accepted keys are the *deployment's*: they are listed
+as [`sshd.authorizedKeys`](../reference/controller-yaml.md#sshd) in the deployment's
+`controller.yaml`, and every one of them can log in to every environment. Hand your public key to
+whoever deployed this KubeCoder. Nothing you write into `~/.ssh/authorized_keys` *inside* an
+environment is read.
+
+**Host trust.** Each environment's host key is signed into a host certificate by the deployment's
+SSH host certificate authority, covering both `<env-id>.home` and `<env-id>`. A single
+`@cert-authority` line in your `~/.ssh/known_hosts`, naming that CA's public key and the host
+pattern it may vouch for, then trusts every environment there will ever be:
+
+```
+@cert-authority *.home ssh-ed25519 AAAA… host-ca
+```
+
+No per-environment entry, no host-key prompt on an environment you have never opened, and no
+`known_hosts` churn when a pod is recreated. If your workstation already trusts that CA for other
+machines on the network, there is nothing to do here. Without the line you answer one unknown-host
+prompt per environment instead — a prompt, not a failure.
+
+**A `~/.ssh/config` stanza is optional.** VS Code needs none: the link it is handed carries the
+user. For plain `ssh`, `sftp` and `scp`, a stanza saves you typing `ubuntu@` and points at the key
+when it is not your default identity:
+
+```
+Host *.home
+  User ubuntu
+  IdentityFile ~/.ssh/id_ed25519
+```
+
+**On Windows, VS Code asks what the remote is.** The first Remote-SSH connection to a host may ask
+you to pick the remote platform — answer **Linux**. It is asked once per host name, so once per
+environment.
+
+**WinSCP** wants the SFTP protocol, the host, the user `ubuntu`, and your key in PuTTY's own format
+(convert an OpenSSH key with PuTTYgen). Host-CA trust is configured under PuTTY's **Host CA**
+settings; on a version that has none, the result is a one-time host-key prompt per environment
+rather than a failure.
+
+## Opening it in VS Code
+
+Tap **Open** on the environment's card. It hands your local VS Code a Remote-SSH link and opens a
+**new** window on the environment's working directory — or, when the project root holds exactly one
+`*.code-workspace` file, that workspace file — leaving whatever you already had open where it was.
+From the editor instead of the card, *Remote-SSH: Connect to Host…* with `ubuntu@<env-id>.home`
+reaches the same place.
+
+The first connection to an environment downloads the VS Code server into the environment's home,
+which [survives a pod restart](persistence.md), so later connections skip it.
+
+**The session-restore extension installs itself.** A Remote-SSH window gets the same extension a
+tunnel window gets — the [restored session terminals](sessions.md#what-vs-code-restores), the
+errors-and-warnings indicator and the KubeCoder commands, all of it described on
+[the tunnel page](tunnel.md#once-you-are-attached). You install nothing. It is installed into a
+freshly downloaded server shortly after that server appears, so the very first window onto a
+brand-new environment may need one reload before the panels are there.
+
+## From a terminal, and from a file manager
+
+- **A shell.** `ssh ubuntu@<env-id>.home` lands you in the environment with its own `PATH` and its
+  own variables, so `kc` and the project's tooling are there exactly as they are in a tunnel
+  terminal.
+- **Files.** `sftp` and `scp` work, and so does any SFTP client. For browsing `/work` in a desktop
+  file manager, [the file share](../using/files.md) is the friendlier route.
+- **Port forwarding.** `ssh -L 8080:localhost:8080 ubuntu@<env-id>.home` brings a port the
+  environment listens on to your own machine, including one that is not in its
+  [`ports:`](../reference/config-yaml.md#ports).
+- **Agent forwarding is refused.** `ssh -A` gets no agent inside the environment. The environment
+  holds the credentials it is meant to hold, and your workstation's keys are not among them.
+- **X11 forwarding is off**, and there are no passwords: public key or nothing.
+
+## SSH or the tunnel?
+
+Both attach your editor to the same pod, and you can use either.
+
+- **SSH is local and self-contained.** It needs only the network the environment is on, so it keeps
+  working when the outside world does not — and it is the only one of the two that also gives you a
+  plain shell, `sftp` and port forwarding.
+- **[The tunnel](tunnel.md) reaches an environment from anywhere**, over VS Code's own tunnel
+  service, which is what you want when you are not on the same network. It is signed in centrally
+  and there is a limit on how many run at once.
+
+## When you cannot get in
+
+- **A stopped environment has no SSH server.** Start it and it comes back at the same address, with
+  the same host identity.
+- **An environment reports its own trouble** on the card, as
+  [warnings](lifecycle.md#errors-and-warnings) — that its SSH transport is *down* (the server in it
+  is not accepting connections; the rest of the environment is unaffected), that it has *no SSH host
+  identity* yet, or that its host key is *not certified*, which costs you an unknown-host prompt and
+  nothing else. A certificate that arrives late is applied without dropping the sessions you already
+  have.
+- **An environment built before the transport was turned on has none of it** until its pod is next
+  built — the deploy's own roll, or a [restart](restart.md).
+
+## A word on exposure
+
+Port 22 on the environment's own address, reachable to anything that can reach it on your network,
+and authenticated by key alone. A login is the environment's own user — the same user the agent
+runs as — so it is full access to the environment: `/work`, the home directory, and every token the
+environment holds. Keep it on the LAN, never expose it beyond, and treat access to it as access to
+the environment.

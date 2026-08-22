@@ -112,6 +112,10 @@ start — logging the problem and exiting — when:
   element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
   `name`;
 - the [`kaniko`](#kaniko) block is present but missing any of its three keys, or carries a fourth;
+- [`sshd`](#sshd) is `enabled` with an empty or absent `authorizedKeys` — an SSH server nobody could
+  log in to;
+- [`sshd`](#sshd) carries a `stepCa` block without the provisioner password in the controller's
+  environment, which would run the transport on uncertified host keys without saying so;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
 
 Everything else — including `timezone` — is taken at face value.
@@ -149,8 +153,9 @@ Two things around this are easy to get wrong:
   [restart](../behavior/restart.md) — or a Stop and a Start — hands that environment everything that
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
   limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
-  `container` and its [`homeOverlays`](#toolchains), and the [`kubeAccess`](#kubeaccess) write
-  defaults an environment does not override itself.
+  `container` and its [`homeOverlays`](#toolchains), the [`kubeAccess`](#kubeaccess) write
+  defaults an environment does not override itself, and the [`sshd`](#sshd) keys that may log in to
+  it.
 
     You will not normally have to do that, because the deploy that delivered the change already
     recreated every running environment. It shows up when one was left behind — the roll skips an
@@ -309,6 +314,16 @@ defaultManifest:
 kubeAccess:
   devWrite: false                     # default false
   prdWrite: false                     # default false
+
+# OPTIONAL. Enabled = every environment pod runs an SSH server on port 22 of its
+# own address. An absent block is exactly `enabled: false`.
+sshd:
+  enabled: true                       # default false
+  authorizedKeys:                     # REQUIRED (non-empty) when enabled
+    - ssh-ed25519 AAAA… you@workstation
+  stepCa:                             # OPTIONAL; absent = a bare host key, so every
+    caUrl: https://ca.home            # client answers one host-key prompt per environment
+    provisioner: kubecoder-jwk        # the provisioner PASSWORD is an env var, not a key here
 ```
 
 ## Key reference
@@ -809,6 +824,42 @@ kubeAccess:
   write-capable one, projected as a second file. Ungranted, that file is **absent** from `~/.kube`
   rather than present and empty — the directory is rebuilt with the pod and holds exactly the
   granted set.
+
+### `sshd`
+
+**Optional.** The SSH transport. Enabled, every environment pod runs an SSH server on port 22 of its
+own address, for `ssh`, `sftp`/WinSCP and VS Code's Remote-SSH — the operator's side of it is [connecting over SSH](../behavior/ssh.md). The block's own `enabled` is the switch, so an absent
+block is exactly `enabled: false` and no environment gets one.
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | whether every environment pod runs an SSH server. Default `false` |
+| `authorizedKeys` | the OpenSSH public-key lines that may log in, handed to every environment verbatim. **Required** and non-empty when `enabled` |
+| `stepCa` | the certificate authority each environment's host key is signed by. **Optional** |
+| `stepCa.caUrl` | that CA's URL. **Required** when `stepCa` is present |
+| `stepCa.provisioner` | the CA provisioner to sign with. **Required** when `stepCa` is present |
+
+- **It is deployment-wide.** There is no per-environment override and no start/stop: every
+  environment gets the transport or none does, and nothing in a repository's
+  [`.kubecoder/config.yaml`](config-yaml.md) turns it on, off or configures it.
+- **`authorizedKeys` is the whole login story.** Authentication is by public key — no passwords, no
+  keyboard-interactive, no PAM — and this list is the only one consulted; an `authorized_keys` file
+  inside an environment is not read. Every key here can log in to every environment, as its own
+  `ubuntu` user, which is the user the agent runs as.
+- **A key you add or remove reaches an environment when its pod is next built** — the deploy's own
+  roll, or a [restart](../behavior/restart.md). The list is handed to an environment as it is
+  composed and read once there; there is no live reload ([when an edit takes
+  effect](#when-an-edit-takes-effect)).
+- **`stepCa` is what keeps clients quiet.** With it, each environment's host key is signed into a
+  host certificate and re-signed before it expires, so a workstation that trusts the CA gets no
+  host-key prompt and no `known_hosts` entry per environment. Without it, environments serve bare
+  host keys: connections still work, and each client answers one unknown-host prompt per
+  environment. The provisioner **password** is not a key here — it reaches the controller as the
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and a `stepCa` block without it
+  refuses startup.
+- **A CA that cannot be reached costs certificates, never access.** The environment comes up on its
+  bare host key, says so as a warning on its card, and takes the certificate when the CA answers
+  again — without dropping the sessions that are already connected.
 
 ## What this file defines, and what selects it
 
