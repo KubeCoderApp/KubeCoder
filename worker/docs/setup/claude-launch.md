@@ -56,8 +56,8 @@ own hook firing again on a resume after a restart.
 
 The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
-exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`
-(the dev image ships `curl` + `jq`), not a `worker` CLI subcommand.
+exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`,
+not a `worker` CLI subcommand — so `curl` in the dev image is a requirement of this path.
 
 ## The launch + survival dance (D049)
 

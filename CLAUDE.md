@@ -64,11 +64,12 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   [`docs/conventions/change-discipline.md`](docs/conventions/change-discipline.md).
 - **No tombstones.** Delete replaced code completely — no commented-out blocks, no "moved to X"
   stubs, no deprecated re-exports.
-- **Document the mechanism, not the toolchains.** What a toolchain image contains and which caches
-  it declares belong to DockerImages and HelmCharts (D217). No doc here asserts it, and nothing
-  KubeCoder ships into an environment whose configuration it cannot know — the per-env preamble,
-  `kc`'s own help, the manual — asserts it or names a toolchain in a command example. Prose whose
-  subject is *this* repo's own environment is where the rule stops, and
+- **Document the mechanism, not the toolchains.** Every image an environment runs — its toolchains
+  and the dev image alike — is user configuration KubeCoder does not own: it states requirements,
+  never contents (D217). No doc here asserts what one contains or which caches it declares, and
+  nothing KubeCoder ships into an environment whose configuration it cannot know — the per-env
+  preamble, `kc`'s own help, the manual — asserts it or names a toolchain in a command example.
+  Prose whose subject is *this* repo's own environment is where the rule stops, and
   [`docs/conventions/toolchain-scope.md`](docs/conventions/toolchain-scope.md) draws that line —
   read it before deciding a sentence is exempt.
 - **Testability is critical.** A feature without a test is incomplete.

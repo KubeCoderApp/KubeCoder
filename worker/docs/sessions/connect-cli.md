@@ -175,8 +175,8 @@ sessions, so on doubt they are shown, never hidden.
 open in another terminal routes to create-fresh instead of putting the operator in front of a picker
 holding nothing. Attaching a second client does not give that session a second independent view: both
 clients share **one** window, and tmux resizes it to fit the newly-attached client (its default
-`window-size latest` — the dev image bakes no tmux config), so the terminal already sitting in the
-session gets reflowed under the operator. The filter is **additional to** the state filter, never a
+`window-size latest`, which KubeCoder ships nothing to override), so the terminal already sitting
+in the session gets reflowed under the operator. The filter is **additional to** the state filter, never a
 replacement: a stopped in-cwd session counts as 0 whether or not it is attached.
 
 **`kc session attach <name>` is the deliberate escape hatch** for a second client on an
