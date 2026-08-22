@@ -341,14 +341,22 @@ class SshHostIdentityService:
             return
         for env_id in sorted(self._worker_status_cache.env_ids()):
             status = self._worker_status_cache.get(env_id)
-            if status is None or status.sshd.state is SshdState.disabled:
-                continue  # the pod carries no sshd block — there is nothing to push into
+            if status is None:
+                continue
+            sshd = status.sshd
+            # ``disabled`` is a pod composed without an sshd block — nothing to push into.
+            # ``starting``/``failed`` already hold an identity and report ``certificateNotAfter``
+            # as null whatever is on their volume (the worker fills it only in ``running``), so a
+            # push decided from here would fire on every tick of a restart backoff and re-exec the
+            # daemon each time. They are skipped and re-examined once the state settles.
+            if sshd.state not in (SshdState.awaiting_identity, SshdState.running):
+                continue
             identity = await self._identity(env_id)
             if identity is None:
                 continue
             if (
-                status.sshd.state is not SshdState.awaiting_identity
-                and certificate_expiry(identity.certificate) == status.sshd.certificate_not_after
+                sshd.state is SshdState.running
+                and certificate_expiry(identity.certificate) == sshd.certificate_not_after
             ):
                 continue  # the worker already holds exactly this identity
             await self._push(env_id, identity)

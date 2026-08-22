@@ -498,6 +498,24 @@ def test_pass_pushes_a_bare_key_while_the_ca_is_down(
     assert harness.worker.calls[0][2].certificate is None
 
 
+@pytest.mark.parametrize("state", ["starting", "failed"])
+def test_pass_leaves_a_worker_mid_transition_alone(
+    settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # The worker fills `certificateNotAfter` only in `running`, so a `starting`/`failed` worker
+    # reports null over a volume that may hold a perfectly good certificate. Deciding a push from
+    # that would re-push — and re-exec sshd — on every tick of a restart backoff.
+    step = FakeStep()
+    harness = _harness(metadata_store, settings, step=step)
+    _seed_reachable(harness, metadata_store)
+    seed_worker_status(harness.statuses, ENV_ID, sshd_state=state)
+
+    asyncio.run(harness.service.run_pass())
+
+    assert harness.worker.calls == []
+    assert step.calls == []
+
+
 def test_pass_skips_a_pod_composed_without_sshd(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
