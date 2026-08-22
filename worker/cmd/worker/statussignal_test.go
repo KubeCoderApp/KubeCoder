@@ -29,9 +29,6 @@ func TestStatusSignalForwardsPayloadlessStatusChanged(t *testing.T) {
 		if f.Message != nil {
 			t.Errorf("Message = %v, want nil (payload-less)", *f.Message)
 		}
-		if f.SessionName != nil {
-			t.Errorf("SessionName = %v, want nil (payload-less)", *f.SessionName)
-		}
 	case <-time.After(time.Second):
 		t.Fatal("subscriber received no forward")
 	}

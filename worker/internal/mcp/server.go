@@ -21,8 +21,6 @@ func handlerFor(name string, rt *runtime.Runtime) mcpsdk.ToolHandler {
 	switch name {
 	case "notification":
 		return notificationHandler(rt)
-	case "clear":
-		return clearHandler(rt)
 	default:
 		return nil
 	}
@@ -55,8 +53,7 @@ func NewServer(rt *runtime.Runtime) (*mcpsdk.Server, error) {
 }
 
 // NewHandler builds the MCP Streamable HTTP handler the worker binds on the loopback MCP
-// listener. The same server instance is served for every request (the per-request HTTP header —
-// the calling-session header — reaches the tool handler via the request's Extra.Header).
+// listener. The same server instance is served for every request.
 func NewHandler(rt *runtime.Runtime) (http.Handler, error) {
 	srv, err := NewServer(rt)
 	if err != nil {

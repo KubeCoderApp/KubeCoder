@@ -131,25 +131,6 @@ func TestManagerStartSuppressEmitsNoSignal(t *testing.T) {
 	}
 }
 
-// TS-07-02 (WK-04): Clear emits ZERO signals (it is a relaunch-in-place, not a new session).
-func TestManagerClearEmitsNoSignal(t *testing.T) {
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{declared: []string{""}}
-	m.openSignaler = sig
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
-
-	if _, err := m.Clear("claude"); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if got := len(sig.snapshot()); got != 0 {
-		t.Errorf("forwards = %d, want 0 (Clear must NOT emit, WK-04)", got)
-	}
-}
-
 // TS-07-03 (WK-04): RestoreAll emits ZERO signals — both the seeded-empty-registry single-restore
 // path and the multi-entry restore path.
 func TestManagerRestoreAllEmitsNoSignal(t *testing.T) {

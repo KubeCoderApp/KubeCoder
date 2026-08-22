@@ -12,7 +12,7 @@ import (
 )
 
 // fakeLauncher is a scripted launcher covering BOTH launch shapes the manager drives: the BLOCKING
-// LaunchSession (Clear / restore — an error means "did not survive"), and the create path's
+// LaunchSession (the boot restore — an error means "did not survive"), and the create path's
 // OPTIMISTIC split, SpawnSession (an error means the tmux spawn itself failed) + AwaitSurvival (the
 // background watch's settle-window poll, scripted per name through dies). Keeping spawn failure and
 // death SEPARATELY scriptable is the point: they are different outcomes now (a failed spawn errors the
@@ -168,22 +168,6 @@ func (f *fakeLauncher) setAlive(name string, v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.alive[name] = v
-}
-
-// isAlive reads the alive set under the launcher's lock (so the shared package-var seams below
-// observe the same map the launcher's skip-if-alive read uses).
-func (f *fakeLauncher) isAlive(name string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.alive[name]
-}
-
-// kill removes the EXACTLY-named session from the alive set under the launcher's lock
-// (modelling `tmux kill-session -t =name`).
-func (f *fakeLauncher) kill(name string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.alive, name)
 }
 
 func (f *fakeLauncher) calls() []launchCall {
@@ -391,6 +375,29 @@ func TestStartNoReportYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	}
 }
 
+// TS-04-04b (stale-prior-report guard, DISTINCT from the absent-report case): the holder still
+// carries a PRIOR session's report for a name being launched fresh; spawnAndRecord's holder.Clear
+// must drop it so the fold reads nothing — never the stale "old-id" — and no stale id is persisted
+// for the next boot's --resume.
+func TestStartStalePriorReportClearedBeforeSpawn(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	// A STALE prior-session report for the name Start will allocate, and NO new one scripted: the
+	// new hook has not reported yet, so the fold must read the (now-cleared) holder as absent.
+	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T14:00:00Z"})
+
+	out, err := m.Start("", "", "", false)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if out.Result.SessionId != "" {
+		t.Errorf("result sessionId = %q, want \"\" (stale report cleared before the spawn)", out.Result.SessionId)
+	}
+	if got := ReadRegistry().Sessions[0].SessionId; got != "" {
+		t.Errorf("registry sessionId = %q, want \"\" (no stale id persisted for next-boot --resume)", got)
+	}
+}
+
 // CT-12: the create failure that SURVIVES the optimistic rewrite — a failing tmux SPAWN. Start errors
 // (the handler's 500) and persists nothing; there is no session to watch. (This test replaces the old
 // TestStartNonSurvivalPersistsNothing: "persist only after survival" is exactly the invariant this
@@ -515,9 +522,8 @@ func TestStartWatchNeverReapsWasRunningRow(t *testing.T) {
 // A DELIBERATE teardown inside the settle window is not a death — and must not be logged as one. The
 // survival poll bails the moment tmux reports the session gone and cannot tell a kill from a collapse,
 // so the REAP is the arbiter: it removes the row only if that row is still the running row we launched
-// and it is still dead. A stop (row already gone) and a clear (the name is live again under a fresh
-// tmux session) therefore reap nothing and emit no ERROR — the worker console this slice is hardening
-// must not carry a false "session died right after launch" for a user-requested stop.
+// and it is still dead. A stop (row already gone) therefore reaps nothing and emits no ERROR — the
+// worker console must not carry a false "session died right after launch" for a user-requested stop.
 func TestStartWatchNoDeathLogOnDeliberateTeardown(t *testing.T) {
 	t.Run("stop inside the settle window", func(t *testing.T) {
 		l := newFakeLauncher()
@@ -539,29 +545,6 @@ func TestStartWatchNoDeathLogOnDeliberateTeardown(t *testing.T) {
 		}
 		if got := ReadRegistry().Sessions; len(got) != 0 {
 			t.Errorf("registry = %+v, want empty (the stop already removed the row)", got)
-		}
-	})
-
-	t.Run("clear inside the settle window", func(t *testing.T) {
-		l := newFakeLauncher()
-		m, _, _ := newManager(t, l)
-		var watch func()
-		m.dispatchWatch = func(w func()) { watch = w }
-
-		if _, err := m.Start("", "", "", false); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		if _, err := m.Clear("claude"); err != nil { // kills and relaunches fresh in the same slot
-			t.Fatalf("Clear: %v", err)
-		}
-		h := captureLogs(t)
-		watch() // the name is live again (the relaunch) — no death, no reap
-
-		if errs := h.errors(); len(errs) != 0 {
-			t.Errorf("error log lines = %v, want none (a clear relaunch is not a launch death)", messages(errs))
-		}
-		if got := ReadRegistry().Sessions; len(got) != 1 {
-			t.Errorf("registry = %+v, want the relaunched row kept (the watch must not reap it)", got)
 		}
 	})
 }
@@ -622,229 +605,6 @@ func TestStartProductionDispatchIsAsync(t *testing.T) {
 	}
 	if got := ReadRegistry().Sessions; len(got) != 0 {
 		t.Errorf("registry = %+v, want empty (the async watch reaped the dead row)", got)
-	}
-}
-
-// --- clear primitive (TS-06-01/02/03) ---
-
-func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-01-05 (V22) + TS-06-01/02
-	l := newFakeLauncher()
-	m, _, kills := newManager(t, l)
-	// The row is recorded with a NON-DEFAULT absolute cwd (e.g. a folded mid-session cd). Clear
-	// must relaunch in that SAME recorded cwd, NOT reset to env.cwd (V22).
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "/work/DesignAssistant", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	// A STALE prior-session report sits in the holder; the relaunch's new SessionStart hook reports
-	// a DISTINCT new-id (modeled by the launcher) carrying no cwd, so the seeded recorded cwd
-	// survives the fold. The fold must yield new-id, proving the worker cleared the stale report
-	// before relaunch and folded only the new session's id.
-	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
-
-	res, err := m.Clear("claude")
-	if err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if len(*kills) != 1 || (*kills)[0] != "claude" {
-		t.Errorf("kills = %v, want [claude]", *kills)
-	}
-	if res.Name != "claude" || res.State != contracts.SessionStateRunning {
-		t.Errorf("result = %+v, want name claude / running", res)
-	}
-	if res.SessionId != "new-id" {
-		t.Errorf("result sessionId = %q, want new-id (relaunch + folded report)", res.SessionId)
-	}
-	// Relaunch was fresh (no prior id passed) and targeted the RECORDED cwd (V22 — the launch cd
-	// target equals the recorded cwd, not env.cwd).
-	calls := l.calls()
-	if len(calls) != 1 || calls[0].name != "claude" || calls[0].sessionID != "" {
-		t.Errorf("launch calls = %+v, want one fresh launch under claude", calls)
-	}
-	if calls[0].cwd != "/work/DesignAssistant" {
-		t.Errorf("launch cwd = %q, want /work/DesignAssistant (Clear reuses the recorded cwd, V22)", calls[0].cwd)
-	}
-	state := ReadRegistry()
-	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" || state.Sessions[0].Cwd != "/work/DesignAssistant" {
-		t.Errorf("registry = %+v, want one fresh entry keeping the recorded cwd in the same slot (V22)", state.Sessions)
-	}
-}
-
-// TS-04-04b (stale-prior-report guard, DISTINCT from the absent-report case): the holder still
-// carries a PRIOR session's report when the name is relaunched fresh; Clear's holder.Clear before
-// relaunch must drop it so the post-survival fold reads nothing — never the stale "old-id".
-func TestClearStalePriorReportClearedBeforeRelaunch(t *testing.T) { // TS-06-05 (clear/reuse)
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	// Stage a STALE prior-session report but DO NOT script a new one: the new hook has not reported
-	// within the survival poll, so the fold must read the (now-cleared) stale report as absent and
-	// yield the defined empty id — never the stale "old-id".
-	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T14:00:00Z"})
-
-	res, err := m.Clear("claude")
-	if err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if res.SessionId != "" {
-		t.Errorf("result sessionId = %q, want \"\" (stale report cleared before relaunch)", res.SessionId)
-	}
-	if got := ReadRegistry().Sessions[0].SessionId; got != "" {
-		t.Errorf("registry sessionId = %q, want \"\" (no stale id persisted for next-boot --resume)", got)
-	}
-}
-
-// newManagerRealKill wires a Manager that drives the PRODUCTION killTmuxSession (not the
-// wholesale m.kill fake), so a Clear test exercises the real liveness-guard -> exact-match-kill
-// sequencing. THREE seams share ONE alive-set map (the launcher's f.alive): the launcher's own
-// TmuxAlive (skip-if-alive read), the package var session.TmuxSessionAlive (killTmuxSession's
-// liveness guard), and the runTmux seam (the kill, exact-matched). All three exact-match the
-// name, so the post-kill skip-if-alive read sees the kill's mutation coherently.
-func newManagerRealKill(t *testing.T, l *fakeLauncher) (*Manager, *config.Config) {
-	t.Helper()
-	useStateDir(t, t.TempDir())
-	cfg := &config.Config{WorkRoot: t.TempDir()}
-	cfg.Env.Cwd = "proj"
-	holder := NewReportHolder()
-	l.holder = holder
-	fixedNow := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	m := NewManager(cfg, l, holder)
-	m.now = func() time.Time { return fixedNow }
-	m.dispatchWatch = func(watch func()) { watch() } // synchronous, like newManager (see its comment)
-	// kill is left as the production killTmuxSession (NewManager's default).
-
-	origAlive := TmuxSessionAlive
-	origRun := runTmux
-	t.Cleanup(func() {
-		TmuxSessionAlive = origAlive
-		runTmux = origRun
-	})
-	// killTmuxSession's liveness guard reads this package var; point it at the shared map,
-	// exact-matched (the fake map is keyed by exact name).
-	TmuxSessionAlive = func(name string) bool { return l.isAlive(name) }
-	// The kill mutates the shared map, exact-matched (kill-session -t =name removes only name).
-	runTmux = func(args ...string) error {
-		if len(args) == 3 && args[0] == "kill-session" && args[1] == "-t" && len(args[2]) > 0 && args[2][0] == '=' {
-			l.kill(args[2][1:])
-		}
-		return nil
-	}
-	return m, cfg
-}
-
-// TS-02-01: Clear of a LIVE claude kills =claude then relaunches fresh (relaunch NOT skipped;
-// new id in the same slot).
-func TestClearLiveSessionKillsThenRelaunchesNewId(t *testing.T) { // WK-02
-	l := newFakeLauncher()
-	m, _ := newManagerRealKill(t, l)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	l.setAlive("claude", true) // a LIVE boot session
-	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
-
-	res, err := m.Clear("claude")
-	if err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	// The real killTmuxSession ran and removed the live session, so LaunchSession's skip-if-alive
-	// saw claude dead and a fresh launch fired (NOT a no-op).
-	calls := l.calls()
-	if len(calls) != 1 || calls[0].name != "claude" || calls[0].sessionID != "" {
-		t.Fatalf("launch calls = %+v, want one fresh launch under claude (relaunch must NOT be skipped)", calls)
-	}
-	if res.SessionId != "new-id" {
-		t.Errorf("result sessionId = %q, want new-id (fresh relaunch + folded report)", res.SessionId)
-	}
-	state := ReadRegistry()
-	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" {
-		t.Errorf("registry = %+v, want one fresh entry with the new id in the same slot", state.Sessions)
-	}
-}
-
-// TS-02-02: Clear of claude with a coexisting LIVE claude-2 kills+relaunches only claude;
-// claude-2 stays alive and is never killed or relaunched (no cross-match through Clear).
-func TestClearDoesNotCrossMatchLiveSibling(t *testing.T) { // WK-02 (direction 1)
-	l := newFakeLauncher()
-	m, _ := newManagerRealKill(t, l)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-		{Name: "claude-2", SessionId: "sib-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	l.setAlive("claude", true)
-	l.setAlive("claude-2", true)
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
-
-	if _, err := m.Clear("claude"); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if !l.isAlive("claude-2") {
-		t.Errorf("claude-2 must stay alive — Clear(claude) must not cross-match it")
-	}
-	for _, c := range l.calls() {
-		if c.name == "claude-2" {
-			t.Errorf("claude-2 was relaunched (%+v); Clear(claude) must never touch it", c)
-		}
-	}
-}
-
-// TS-02-03: Clear of claude when claude itself is NOT alive but a LIVE claude-2 exists — the
-// kill is a no-op (claude absent), claude-2 is untouched, and a fresh claude launches (relaunch
-// fires). Proves the absent-target kill does not match claude-2.
-func TestClearAbsentTargetNoOpKillStillRelaunches(t *testing.T) { // WK-02 (direction 2)
-	l := newFakeLauncher()
-	m, _ := newManagerRealKill(t, l)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-		{Name: "claude-2", SessionId: "sib-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	// claude is registered but NOT alive in tmux; claude-2 is alive.
-	l.setAlive("claude-2", true)
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
-
-	res, err := m.Clear("claude")
-	if err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if !l.isAlive("claude-2") {
-		t.Errorf("claude-2 must stay alive — the absent-target kill must not match it")
-	}
-	// The relaunch still fires (claude was registered; the kill being a no-op does not block it).
-	calls := l.calls()
-	if len(calls) != 1 || calls[0].name != "claude" {
-		t.Fatalf("launch calls = %+v, want one fresh claude launch", calls)
-	}
-	if res.SessionId != "new-id" {
-		t.Errorf("result sessionId = %q, want new-id", res.SessionId)
-	}
-}
-
-func TestClearUnknownNameIsUnknownSession(t *testing.T) { // TS-05-08 backing
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	_, err := m.Clear("nope")
-	if !IsUnknownSession(err) {
-		t.Errorf("Clear(unknown) err = %v, want unknown-session sentinel", err)
-	}
-}
-
-// CT-11: Clear keeps the BLOCKING survival poll — it drives LaunchSession (whose error means "did not
-// survive"), still fails on a non-surviving relaunch, and dispatches NO background watch. Only the
-// create path is optimistic. (If Clear were rewired onto the optimistic spawn, launchErr would never
-// fire and this test would see a nil error.)
-func TestClearNonSurvivalErrors(t *testing.T) { // TS-05-09 backing
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	m.dispatchWatch = func(func()) { t.Error("Clear must not dispatch a survival watch — it blocks on the poll (CT-11)") }
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	l.launchErr["claude"] = fmt.Errorf("did not survive")
-	if _, err := m.Clear("claude"); err == nil || IsUnknownSession(err) {
-		t.Errorf("Clear non-survival err = %v, want a plain (non-404) error", err)
 	}
 }
 
@@ -1232,7 +992,7 @@ func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 }
 
 // TS-05-01 (WK-06): a status=running entry sampled dead lock-free but ALIVE by the in-lock reap
-// (a Clear/Start relaunch went live in the gap) survives — reapDead's in-lock TmuxAlive re-check
+// (a Start relaunch went live in the gap) survives — reapDead's in-lock TmuxAlive re-check
 // sees it alive and skips the delete.
 func TestReapDeadSkipsAliveSession(t *testing.T) {
 	l := newFakeLauncher()

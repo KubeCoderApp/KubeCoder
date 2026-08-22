@@ -46,7 +46,7 @@ func loadRoutes(t *testing.T) []routeSpec {
 
 // routeInventoryRuntime builds the single ready runtime every route in the fixture is drivable to
 // its declared success status from: tunnel enabled, a valid token, a FakeSessions with an OpResult
-// so POST /sessions and clear succeed, and a hermetic EnvNamePath under t.TempDir() so the no-body
+// so POST /sessions succeeds, and a hermetic EnvNamePath under t.TempDir() so the no-body
 // POST /env-name Remove path never touches a real system path.
 func routeInventoryRuntime(t *testing.T) http.Handler {
 	t.Helper()

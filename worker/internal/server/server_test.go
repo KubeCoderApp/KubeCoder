@@ -13,7 +13,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 )
 
@@ -520,53 +519,6 @@ func TestDeleteSessionIdempotent(t *testing.T) { // TS-05-06
 	}
 }
 
-func TestClearSession(t *testing.T) { // TS-05-07
-	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
-		Name: "claude", SessionId: "fresh-id", State: contracts.SessionStateRunning,
-	}}
-	h := server.New(readyRuntimeWith(defaultOpts(), fake))
-	rec := do(t, h, "POST", "/sessions/claude/clear", authToken)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	var op contracts.SessionOpResult
-	decode(t, rec, &op)
-	if op.Name != "claude" || op.SessionId != "fresh-id" || op.State != contracts.SessionStateRunning {
-		t.Errorf("op = %+v, want claude/fresh-id/running", op)
-	}
-}
-
-func TestClearSessionUnknown404(t *testing.T) { // TS-05-08
-	fake := &internaltest.FakeSessions{ClearErr: session.ErrUnknownSession}
-	h := server.New(readyRuntimeWith(defaultOpts(), fake))
-	rec := do(t, h, "POST", "/sessions/nope/clear", authToken)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
-		t.Errorf("content-type = %q, want problem+json", ct)
-	}
-	var prob contracts.Problem
-	decode(t, rec, &prob)
-	if prob.Type != "not-found" {
-		t.Errorf("problem type = %q, want not-found", prob.Type)
-	}
-}
-
-func TestClearSessionNonSurvival500(t *testing.T) { // TS-05-09
-	fake := &internaltest.FakeSessions{ClearErr: fmt.Errorf("did not survive")}
-	h := server.New(readyRuntimeWith(defaultOpts(), fake))
-	rec := do(t, h, "POST", "/sessions/claude/clear", authToken)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
-	}
-	var prob contracts.Problem
-	decode(t, rec, &prob)
-	if prob.Type != "internal" {
-		t.Errorf("problem type = %q, want internal", prob.Type)
-	}
-}
-
 func TestSessionsRequireToken(t *testing.T) { // TS-05-10
 	h := server.New(readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{}))
 	for _, tc := range []struct{ method, path string }{
@@ -574,7 +526,6 @@ func TestSessionsRequireToken(t *testing.T) { // TS-05-10
 		{"GET", "/sessions/cwds"},
 		{"POST", "/sessions"},
 		{"DELETE", "/sessions/claude"},
-		{"POST", "/sessions/claude/clear"},
 	} {
 		rec := do(t, h, tc.method, tc.path, "") // no token
 		if rec.Code != http.StatusUnauthorized {

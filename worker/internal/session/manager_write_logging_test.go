@@ -65,7 +65,7 @@ func captureLogs(t *testing.T) *recordingHandler {
 // atomic write's temp path is occupied by a DIRECTORY, so its os.WriteFile fails (EISDIR) and the
 // rename is never reached. It stands in for the prd EACCES on a root-owned state dir (#197) but is
 // deterministic and uid-independent (a chmod-based denial is a no-op for a root test runner), and it
-// leaves the registry FILE readable — which is what the Stop / Clear / reap / restore paths need to
+// leaves the registry FILE readable — which is what the Stop / reap / restore paths need to
 // find their entry before they write.
 func breakRegistryWrites(t *testing.T) {
 	t.Helper()
@@ -142,23 +142,6 @@ func TestStartRegistryWriteFailureLoggedOnce(t *testing.T) {
 	if len(ReadRegistry().Sessions) != 0 {
 		t.Errorf("registry = %+v, want no persisted entry", ReadRegistry().Sessions)
 	}
-}
-
-// TS-02-02: Clear's relaunch persists through the same launchAndRecord funnel — a failed write there
-// is logged once and still returned (500).
-func TestClearRegistryWriteFailureLoggedOnce(t *testing.T) {
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	if _, err := m.Start("", "", "", false); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	h := captureLogs(t)
-	breakRegistryWrites(t)
-
-	if _, err := m.Clear("claude"); err == nil {
-		t.Fatal("Clear must still return the registry-write error")
-	}
-	assertOneWriteFailureLogged(t, h, "launch", "claude")
 }
 
 // TS-02-03: Stop's entry removal was silent before — a failed write now logs once and is still

@@ -143,8 +143,8 @@ type SessionReport struct {
 
 // Sessions is the registry-backed session-manager surface: the single reusable seam the
 // server, the launch-claude setup step, the monitor, and the SIGTERM handler all reach through
-// (so tests inject a fake). Start/Clear return the affected session's identity; Clear on an
-// unknown name returns the unknown-session sentinel (session.IsUnknownSession) which the server
+// (so tests inject a fake). Start returns the affected session's identity; an unknown name on a
+// name-taking op returns the unknown-session sentinel (session.IsUnknownSession) which the server
 // maps to 404; a non-surviving launch returns a plain error the server maps to 500.
 //
 // List and ListLocal are the two INTERACTIVE halves the cross-kind Drive coordinator merges the
@@ -170,7 +170,6 @@ type Sessions interface {
 	// localhost map it to 500) with no emit.
 	Start(cwd, windowId, launchId string, suppressEmit bool) (StartOutcome, error)
 	Stop(name string) error
-	Clear(name string) (contracts.SessionOpResult, error)
 	// OpenExisting requests the extension open an EXISTING session by name (signal-only — creates no
 	// session): it emits one open-session signal carrying the name, the registry's recorded cwd,
 	// windowId (the originating VS Code window, empty when there is none) and launchId (the

@@ -59,25 +59,6 @@ func TestManagerStopUntrackedFiresNothing(t *testing.T) {
 	}
 }
 
-// TS-01-04 (WK-02): clearing a session fires exactly once (the relaunch-in-place write).
-func TestManagerClearFiresStatusSignalOnce(t *testing.T) {
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
-	}})
-	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
-	fires := 0
-	m.statusSignal = func() { fires++ }
-
-	if _, err := m.Clear("claude"); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if fires != 1 {
-		t.Errorf("status fires = %d, want exactly 1 (WK-02)", fires)
-	}
-}
-
 // TS-01-05 (WK-03): a late ReportStarted that folds an authoritative sessionId into an ALREADY-created
 // entry fires once; a ReportStarted for a name with no entry yet returns before write() → zero.
 func TestManagerReportStartedFoldFiresStatusSignal(t *testing.T) {

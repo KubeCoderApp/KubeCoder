@@ -149,8 +149,8 @@ func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; retu
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
 // returns StatusView unless StatusErr is set (the interactive unified status); Start returns
-// OpResult+StartDeliverable unless StartErr is set; Clear returns OpResult unless ClearErr is set;
-// OpenExisting returns OpenDeliverable unless OpenErr is set; Stop records its calls.
+// OpResult+StartDeliverable unless StartErr is set; OpenExisting returns OpenDeliverable unless
+// OpenErr is set; Stop records its calls.
 type FakeSessions struct {
 	ListReport      contracts.SessionListResponse
 	ListLocalReport contracts.SessionListResponse
@@ -158,7 +158,6 @@ type FakeSessions struct {
 	StatusErr       error
 	OpResult        contracts.SessionOpResult
 	StartErr        error
-	ClearErr        error
 	StopErr         error
 	StopCalls       []string
 	// StartCwds records the cwd each Start call received (server-side cwd-forwarding tests).
@@ -220,13 +219,6 @@ func (f *FakeSessions) OpenExisting(name, windowId, launchId string) (bool, erro
 func (f *FakeSessions) Stop(name string) error {
 	f.StopCalls = append(f.StopCalls, name)
 	return f.StopErr
-}
-
-func (f *FakeSessions) Clear(name string) (contracts.SessionOpResult, error) {
-	if f.ClearErr != nil {
-		return contracts.SessionOpResult{}, f.ClearErr
-	}
-	return f.OpResult, nil
 }
 
 func (f *FakeSessions) ReportStarted(report runtime.SessionReport) {

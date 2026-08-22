@@ -118,25 +118,3 @@ func TestRestoreClearsEvidenceWhenSessionAlreadyAlive(t *testing.T) {
 	}
 	assertNoWasWorkingClaim(t, "claude")
 }
-
-// Clear is a deliberate operator action that relaunches FRESH in the slot: it never nudges, whatever
-// the cleared row claimed.
-func TestClearNeverNudges(t *testing.T) {
-	l := newFakeLauncher()
-	m, _, _ := newManager(t, l)
-	l.setAlive("claude", true)
-	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning, WasWorking: boolPtr(true)},
-	}})
-
-	if _, err := m.Clear("claude"); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	call := lastLaunch(t, l, "claude")
-	if call.sessionID != "" {
-		t.Errorf("Clear relaunched with sessionID %q, want a fresh launch", call.sessionID)
-	}
-	if call.nudge {
-		t.Errorf("Clear must never nudge")
-	}
-}

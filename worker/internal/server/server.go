@@ -13,7 +13,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	"github.com/pvginkel/KubeCoder/worker/internal/problem"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // New builds the surface ③ handler for the given runtime.
@@ -135,23 +134,6 @@ func New(rt *runtime.Runtime) http.Handler {
 	mux.HandleFunc("GET /sessions/headless/{name}/response", requireToken(token, responseSSE(rt)))
 	mux.HandleFunc("GET /sessions/headless/{name}/log", requireToken(token, logHeadless(rt)))
 	mux.HandleFunc("POST /sessions/headless/{name}/interrupt", requireToken(token, interruptHeadless(rt)))
-
-	mux.HandleFunc("POST /sessions/{name}/clear", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
-		result, err := rt.Sessions.Clear(r.PathValue("name"))
-		if err != nil {
-			if session.IsUnknownSession(err) {
-				problem.Write(w, problem.New(
-					http.StatusNotFound,
-					contracts.ProblemTypeNotFound,
-					"no session with that name",
-				))
-				return
-			}
-			writeInternal(w, "failed to clear session")
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	}))
 
 	// The live-rename push (slice 052, EP-02): the controller pushes the env's new display name on
 	// a rename so the running pod's /run/kubecoder/env-name file (which feeds the in-pod shell

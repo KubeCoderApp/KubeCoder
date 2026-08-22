@@ -20,11 +20,8 @@ const mcpServerKey = "kubecoder-worker"
 // mergeMCPServer folds the worker's localhost MCP-server registration into the ~/.claude.json
 // mcpServers map (the read-modify-write merge), preserving the operator's existing MCP config and
 // every other key (the map[string]any merge-site rule). The entry is a Streamable HTTP MCP server
-// pointing at the loopback MCP URL, carrying the calling-session header under the shared
-// mcp.HeaderSessionName constant (the SAME key the clear handler reads — never a repeated literal)
-// with the default-expansion value ${KUBECODER_SESSION_NAME:-}. Byte-identical per pod → the
-// merge is idempotent and a freshly launched in-pod Claude discovers both tools with no operator
-// action.
+// pointing at the loopback MCP URL. Byte-identical per pod → the merge is idempotent and a freshly
+// launched in-pod Claude discovers the tool with no operator action.
 func mergeMCPServer(data map[string]any) {
 	servers, ok := data["mcpServers"].(map[string]any)
 	if !ok {
@@ -34,9 +31,6 @@ func mergeMCPServer(data map[string]any) {
 	servers[mcpServerKey] = map[string]any{
 		"type": "http",
 		"url":  mcp.MCPURL,
-		"headers": map[string]any{
-			mcp.HeaderSessionName: "${" + session.EnvVarSessionName + ":-}",
-		},
 	}
 }
 

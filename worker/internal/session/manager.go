@@ -19,14 +19,14 @@ import (
 // quit is fine, so it is deliberately decoupled from any other cadence in the worker.
 const MonitorInterval = 3 * time.Second
 
-// launcher is the per-named-session launch primitive the manager drives for start / clear /
-// restore. It is an interface so the manager (package session) never imports package setup
-// (which holds the concrete *setup.Launcher); that keeps the import direction setup -> session.
+// launcher is the per-named-session launch primitive the manager drives for start / restore. It is
+// an interface so the manager (package session) never imports package setup (which holds the
+// concrete *setup.Launcher); that keeps the import direction setup -> session.
 type launcher interface {
 	// LaunchSession starts or resumes the named session (empty id => fresh) in the resolved
 	// absolute cwd (used verbatim as the launch cd target, never WorkRoot-joined), doing the
 	// survival-poll + fresh-fallback dance, and returns an error when it does not survive. It BLOCKS
-	// through the poll — Clear and the boot restore drive it; the create path does not.
+	// through the poll — the boot restore drives it; the create path does not.
 	// nudge gives the resumed session the restore nudge as its initial prompt; it is honoured on the
 	// resume alone (never on a fresh launch, nor on the resume's fresh fallback).
 	LaunchSession(name, sessionID, cwd string, nudge bool) error
@@ -70,7 +70,7 @@ func (noopSignaler) ShutdownC() <-chan struct{}                { return nil }
 // mutex (handlers, monitor, SIGTERM handler, and the restore step all mutate it), so the state
 // machine is race-free under -race. The worker is the sole on-disk writer of runtime-state.json.
 //
-// Built so slice 004's MCP reuses these same primitives (Start / Stop / Clear).
+// Built so slice 004's MCP reuses these same primitives (Start / Stop).
 type Manager struct {
 	cfg      *config.Config
 	launcher launcher
@@ -102,7 +102,7 @@ type Manager struct {
 	openSignaler runtime.OpenSignaler
 	// statusSignal is the worker-status freshness poke (status-changed) fired from inside write() — the
 	// session half of the whole-/status signal (D126). Coupling it to the sole registry writer means
-	// every mutation (create / stop / clear / late fold / reap / restore / SIGTERM flip) pokes the
+	// every mutation (create / stop / late fold / reap / restore / SIGTERM flip) pokes the
 	// controller without a separate call at each op; it fires ONLY on a successful persist, so a failed
 	// write never signals state that did not land (WK-08). It is field-injected (the openSignaler
 	// idiom): NewManager defaults it to a no-op so the signature stays stable; production wires the
@@ -254,7 +254,7 @@ func (m *Manager) resolveCwd(requested string) string {
 	return config.ResolveLaunchCwd(m.cfg.WorkRoot, requested)
 }
 
-// --- start / stop / clear primitives ---
+// --- start / stop primitives ---
 
 // Start auto-assigns the lowest-free name, launches a fresh Claude in the resolved cwd (an empty
 // cwd defaults to the env's configured launch cwd, so the surface-③ / bot path is unchanged; a
@@ -262,8 +262,8 @@ func (m *Manager) resolveCwd(requested string) string {
 // the open-session signal and RETURNS — all as soon as tmux has SPAWNED Claude. The create path is
 // OPTIMISTIC: it does not block on the ~3 s launch-settle survival poll (that was ~3 s of the ~4 s
 // create latency); survival is decided afterwards by a background watch (watchLaunch), which logs a
-// death and reaps the row it optimistically persisted. Clear and the boot restore keep the BLOCKING
-// poll — only create is optimistic.
+// death and reaps the row it optimistically persisted. The boot restore keeps the BLOCKING poll —
+// only create is optimistic.
 //
 // The one create failure that survives is a failing tmux SPAWN (or a failing registry write): it
 // returns an error (surface-③ maps it to 500) with no entry persisted AND no open-session signal
@@ -327,15 +327,14 @@ func (m *Manager) startLocked(cwd, windowId, launchId string, suppressEmit bool)
 // It runs OFF the manager mutex (Start dispatches it after unlocking) and touches the registry only
 // through reapDead, which locks internally and whose in-lock re-checks are the safety guard: a
 // was-running row (the SIGTERM flip landed in the gap) is never reaped, nor is a name that went
-// re-alive (a Clear relaunch). The monitor stays the backstop, unchanged.
+// re-alive (a restore relaunch). The monitor stays the backstop, unchanged.
 //
-// The poll bails the moment tmux reports the session gone, which is EXACTLY what a deliberate Stop or
-// Clear inside the settle window also looks like — the launcher cannot tell them apart. So the reap,
-// not the poll, decides whether this was a death: reapDead removes the row only if it is still the
+// The poll bails the moment tmux reports the session gone, which is EXACTLY what a deliberate Stop
+// inside the settle window also looks like — the launcher cannot tell them apart. So the reap, not
+// the poll, decides whether this was a death: reapDead removes the row only if it is still the
 // running row we launched and it is still dead, and the ERROR line is keyed off that removal. A stop
-// (row already gone), a Clear relaunch (re-alive) and a SIGTERM flip (was-running) therefore reap
-// nothing and log nothing — the console must not carry a "died" ERROR for a deliberate teardown, on
-// the very surface this slice is hardening.
+// (row already gone), a restore relaunch (re-alive) and a SIGTERM flip (was-running) therefore reap
+// nothing and log nothing — the console must not carry a "died" ERROR for a deliberate teardown.
 func (m *Manager) watchLaunch(name string) {
 	if m.launcher.AwaitSurvival(name) {
 		return // survived — the optimistic row was right; nothing to do
@@ -423,35 +422,6 @@ func (m *Manager) emitOpenSignal(name, cwd, windowId, launchId string) bool {
 	return deliverable
 }
 
-// Clear is the single reusable primitive (REQ-23): kill the named tmux session, relaunch
-// Claude fresh under the SAME name in the SAME cwd with a new id, force status running, and
-// fold any waiting hook report before building the result — leaving exactly one fresh session in
-// the slot. "The SAME cwd" means the cleared row's RECORDED per-session cwd (which may reflect a
-// mid-session cd folded from a report — the drift is intended), NOT a reset to env.cwd (V22).
-// An unknown name returns errUnknownSession (surface-③ maps it to 404); a relaunch that does not
-// survive returns an error (mapped to 500).
-func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	state := m.read()
-	idx := findIndex(state, name)
-	if idx < 0 {
-		return contracts.SessionOpResult{}, ErrUnknownSession
-	}
-	// Read the recorded per-session cwd BEFORE relaunch so the fresh session lands in the same
-	// directory (a mid-session cd is preserved). resolveCwd returns it verbatim (it is absolute);
-	// an empty recorded cwd falls back to the env.cwd default rather than launching in "".
-	recorded := state.Sessions[idx].Cwd
-	if err := m.kill(name); err != nil {
-		return contracts.SessionOpResult{}, err
-	}
-	// Clear is a relaunch-in-place, NOT a new session — it never emits an open-session signal
-	// (WK-04). It funnels through launchAndRecord (which never emits), not Start.
-	result, _, err := m.launchAndRecord(name, m.resolveCwd(recorded))
-	return result, err
-}
-
 // Stop kills the named tmux session and removes its registry entry. It is idempotent: an
 // unknown / already-stopped name is a no-op (kill of an absent session and remove of an absent
 // entry both succeed), so the surface-③ DELETE always returns 204.
@@ -487,26 +457,13 @@ func (m *Manager) spawnAndRecord(name, cwd string) (contracts.SessionOpResult, s
 	return m.record(name, cwd)
 }
 
-// launchAndRecord is Clear's launch step: relaunch the named session fresh through the BLOCKING
-// LaunchSession (which waits out the survival poll and errors when it does not survive), then persist
-// + fold. Clear stays blocking by design — only the create path is optimistic. Caller must hold the
-// mutex.
-func (m *Manager) launchAndRecord(name, cwd string) (contracts.SessionOpResult, string, error) {
-	m.holder.Clear(name)
-	if err := m.launcher.LaunchSession(name, "", cwd, false); err != nil {
-		return contracts.SessionOpResult{}, "", err
-	}
-	return m.record(name, cwd)
-}
-
 // record persists the running entry for a just-launched session (seeded with the launch cwd), folds
 // any waiting hook report from the holder, and returns the op result PLUS the RECORDED entry cwd (the
 // seeded cwd after any FoldReport overwrite) so Start can emit the open-session signal carrying the
-// exact cwd the registry holds. It NEVER emits a signal itself — the emit lives in Start (so Clear,
-// which also records, never emits, WK-04).
+// exact cwd the registry holds. It NEVER emits a signal itself — the emit lives in Start (WK-04).
 //
-// The holder is cleared before every fresh launch (both callers above) because a reused name may still
-// carry a PRIOR session's report: the fold then reads either the NEW hook's report or nothing (a
+// The holder is cleared before every fresh launch (spawnAndRecord above) because a reused name may
+// still carry a PRIOR session's report: the fold then reads either the NEW hook's report or nothing (a
 // defined empty id) — never the stale prior id. The lock is held continuously from the holder clear
 // through this fold, so no ReportStarted for the prior session can interleave to re-seed the holder.
 // On the create path the row is now persisted BEFORE the hook has had time to report, so the fold
@@ -646,8 +603,8 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd, "nudge", nudge)
 	// Launch in the row's recorded absolute cwd, routed through resolveCwd: an absolute recorded
 	// cwd is returned verbatim (the normal path), while an (unexpected) empty recorded cwd falls
-	// back to the env.cwd default rather than launching in "" — mirroring Clear's guard and keeping
-	// resolveCwd the single resolution point. The row keeps entry.Cwd as recorded; a later report
+	// back to the env.cwd default rather than launching in "", keeping resolveCwd the single
+	// resolution point. The row keeps entry.Cwd as recorded; a later report
 	// fold may update it to a mid-session cd (WK-02).
 	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd), nudge); err != nil {
 		return contracts.SessionEntry{}, err
@@ -875,13 +832,13 @@ func (m *Manager) FlipRunningToWasRunning() error {
 // status is still running AND it is not (re-)alive in tmux. Both the status re-read and the tmux
 // LIVENESS re-check happen INSIDE the lock (the in-lock re-checks are the real guard, M2): a
 // was-running entry is never reaped, even if it was sampled running lock-free, because the in-lock
-// re-read sees the SIGTERM flip; and a Clear/Start relaunch that went live between the lock-free
+// re-read sees the SIGTERM flip; and a relaunch that went live between the lock-free
 // dead-sample and the reap survives, because the in-lock TmuxAlive re-check sees it alive (WK-06).
 // Caller must NOT hold the lock.
 //
 // It reports whether it actually REMOVED the row. That makes this one locked decision the arbiter of
 // "was this a genuine death?" for callers that sampled liveness outside the lock: a false means the
-// row was already gone (a Stop removed it), or the name went re-alive (a Clear relaunched it), or the
+// row was already gone (a Stop removed it), or the name went re-alive (a restore relaunched it), or the
 // pod is shutting down (was-running) — none of which is a session dying on its own. watchLaunch keys
 // its death log off it; monitorTick ignores it (a reaper has nothing to say either way).
 func (m *Manager) reapDead(name string) (bool, error) {
@@ -961,7 +918,7 @@ func (m *Manager) RunMonitor(ctx context.Context) {
 	}
 }
 
-// ErrUnknownSession is returned by Clear for an unknown name; surface-③ maps it to 404.
+// ErrUnknownSession is returned by Status for an unknown name; surface-③ maps it to 404.
 var ErrUnknownSession = errors.New("unknown session")
 
 // IsUnknownSession reports whether err is the unknown-session sentinel (surface-③ 404 mapping).

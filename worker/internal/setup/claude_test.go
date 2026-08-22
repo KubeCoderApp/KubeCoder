@@ -184,14 +184,6 @@ func TestSeedLauncherConfigMergesMCPServer(t *testing.T) {
 	if entry["url"] != mcp.MCPURL {
 		t.Errorf("url = %v, want %q", entry["url"], mcp.MCPURL)
 	}
-	headers, ok := entry["headers"].(map[string]any)
-	if !ok {
-		t.Fatalf("headers missing: %v", entry["headers"])
-	}
-	want := "${" + session.EnvVarSessionName + ":-}"
-	if headers[mcp.HeaderSessionName] != want {
-		t.Errorf("header %q = %v, want %q", mcp.HeaderSessionName, headers[mcp.HeaderSessionName], want)
-	}
 }
 
 // TS-07-02: a second run is byte-identical (idempotent merge on the shared home).
@@ -226,20 +218,6 @@ func TestSeedLauncherConfigMCPCreatedWhenAbsent(t *testing.T) {
 	entry := workerMCPEntry(t, data)
 	if entry["url"] != mcp.MCPURL {
 		t.Errorf("url = %v, want %q", entry["url"], mcp.MCPURL)
-	}
-}
-
-// TS-07-04: the registered header KEY equals the shared mcp.HeaderSessionName constant the clear
-// handler reads — the M-2 cross-file equality guard. A rename of the constant updates both sites
-// atomically and can never silently make clear always-error.
-func TestSeedLauncherConfigMCPHeaderKeyIsSharedConstant(t *testing.T) {
-	home := t.TempDir()
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	SeedLauncherConfig(cfg)
-	data := readJSON(t, filepath.Join(home, ".claude.json"))
-	headers := workerMCPEntry(t, data)["headers"].(map[string]any)
-	if _, ok := headers[mcp.HeaderSessionName]; !ok {
-		t.Errorf("registered headers %v missing the shared constant key %q", headers, mcp.HeaderSessionName)
 	}
 }
 
