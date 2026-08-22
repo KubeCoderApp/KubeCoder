@@ -9,7 +9,7 @@ import (
 )
 
 // TS-05-01 (WK-09 shape): the closure statusSignal builds forwards EXACTLY ONE payload-less
-// AgentNotificationForward{EnvId, Kind: status-changed} (nil Message/SessionName) on the hub.
+// AgentNotificationForward{EnvId, Kind: status-changed} (nil Message) on the hub.
 func TestStatusSignalForwardsPayloadlessStatusChanged(t *testing.T) {
 	hub := notify.New()
 	ch := hub.Subscribe()
