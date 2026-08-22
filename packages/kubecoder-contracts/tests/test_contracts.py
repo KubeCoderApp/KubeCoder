@@ -114,7 +114,7 @@ def _sample_environment() -> Environment:
         mode=EnvMode.normal,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(session_state="running"),
-            code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
+            code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
             sshd=SshdCapability(enabled=True, state=SshdState.running),
@@ -164,19 +164,21 @@ def test_environment_mode_is_required_and_closed() -> None:
         Environment.model_validate({**env.model_dump(by_alias=True), "mode": "degraded"})
 
 
-def test_capabilities_wire_shape_drops_the_value_free_enabled_flags() -> None:
-    # CT-10 / CT-11 (slice 090): the two constant `enabled` booleans are gone from the *wire*,
-    # while every value-bearing member of the `capabilities` object is retained and populated.
+def test_capabilities_wire_shape_drops_the_value_free_enabled_flag() -> None:
+    # CT-10 / CT-11 (slice 090): `claudeCode.enabled` was a constant true and is gone from the
+    # *wire*, while every value-bearing member of the `capabilities` object is retained and
+    # populated. `codeTunnel.enabled` is NOT that flag — slice 171 made the tunnel a
+    # deployment-wide opt-in, so the boolean carries information again and rides the wire.
     # Asserted on the serialized dict, not the model, so the wire shape itself is what is pinned.
     env = _sample_environment()
     env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
     caps = env.model_dump(by_alias=True)["capabilities"]
 
     assert "enabled" not in caps["claudeCode"]
-    assert "enabled" not in caps["codeTunnel"]
 
     assert caps["claudeCode"] == {"sessionState": "running"}
     assert caps["codeTunnel"] == {
+        "enabled": True,
         "autoStart": False,
         "state": "inactive",
         "url": "https://kubecoder.home/environments/env-1/tunnel/open",
@@ -184,18 +186,29 @@ def test_capabilities_wire_shape_drops_the_value_free_enabled_flags() -> None:
     assert caps["github"] == {"level": "rw"}
 
 
-def test_capabilities_reject_the_removed_enabled_field() -> None:
+def test_claude_code_capability_rejects_the_removed_enabled_field() -> None:
     # CT-10 / CT-19 (slice 090): the proof the clean break happened rather than the field being
-    # silently ignored — `CamelModel` is extra="forbid", so a payload still carrying `enabled`
-    # is REJECTED on both models.
-    for model in (ClaudeCodeCapability, CodeTunnelCapability):
-        with pytest.raises(ValidationError) as exc:
-            model.model_validate({"enabled": True})
-        assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
+    # silently ignored — `CamelModel` is extra="forbid", so a payload still carrying
+    # `claudeCode.enabled` is REJECTED.
+    with pytest.raises(ValidationError) as exc:
+        ClaudeCodeCapability.model_validate({"enabled": True})
+    assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
 
     # ClaudeCodeCapability is left with a single optional field, so the empty object is valid —
     # the member is the extension point and must not be collapsed into its parent (CT-11).
     assert ClaudeCodeCapability.model_validate({}).session_state is None
+
+
+def test_code_tunnel_capability_enabled_is_required() -> None:
+    # 171: `enabled` is the deployment-wide switch, declared required with no default like its
+    # siblings `samba` and `sshd` — a capabilities payload omitting it is rejected rather than
+    # defaulting to a silent "the tunnel is off" (or on) nobody authored.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True)
+    del wire["capabilities"]["codeTunnel"]["enabled"]
+    with pytest.raises(ValidationError) as exc:
+        Environment.model_validate(wire)
+    assert [e["loc"] for e in exc.value.errors()] == [("capabilities", "codeTunnel", "enabled")]
 
 
 def test_environment_name_absent_is_none() -> None:
@@ -3201,16 +3214,14 @@ def test_port_type_rejects_removed_other_value() -> None:
 def test_code_tunnel_capability_state_rejects_out_of_set_value() -> None:
     # TS-04-01: CodeTunnelCapability.state is now typed TunnelState — an out-of-set string
     # is a loud ValidationError, while a valid slug (and the enum member) still coerces and
-    # the default is TunnelState.inactive.
-    # Slice 090 pins the *reason*: with `enabled` removed, an argument left in one of these
-    # constructors would be rejected as an extra field before the enum check ran — pytest.raises
-    # would still pass and this guard would be silently vacated.
+    # the default is TunnelState.inactive. The errors list is asserted whole so a second
+    # complaint (a missing required field, an extra one) can never let this guard pass vacantly.
     with pytest.raises(ValidationError) as exc:
-        CodeTunnelCapability(state="bogus")
+        CodeTunnelCapability(enabled=True, state="bogus")
     assert [(e["type"], e["loc"]) for e in exc.value.errors()] == [("enum", ("state",))]
-    assert CodeTunnelCapability().state is TunnelState.inactive
-    assert CodeTunnelCapability(state="inactive").state is TunnelState.inactive
-    assert CodeTunnelCapability(state=TunnelState.active).state is TunnelState.active
+    assert CodeTunnelCapability(enabled=True).state is TunnelState.inactive
+    assert CodeTunnelCapability(enabled=True, state="inactive").state is TunnelState.inactive
+    assert CodeTunnelCapability(enabled=True, state=TunnelState.active).state is TunnelState.active
 
 
 def test_claude_code_capability_session_state_rejects_out_of_set_value() -> None:

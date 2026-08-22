@@ -136,12 +136,18 @@ class TunnelReservationService:
         storage: StorageManager,
         sidecar: ReclaimSidecarClient,
         *,
+        tunnel_enabled: bool,
         max_tunnels: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._meta = metadata_store
         self._storage = storage
         self._sidecar = sidecar
+        # ``controllerConfig.codeTunnel.enabled`` (slice 171). Gates R4 only: a deployment that
+        # composes no tunnel claims no slot at start. The reaper, the orphan sweep and the
+        # wipe-time reclaim run regardless — the reservations envs took while the tunnel was on
+        # are exactly what they exist to free.
+        self._tunnel_enabled = tunnel_enabled
         self._max_tunnels = max_tunnels
         # Wall-clock seam (injected for tests): the R2 age compare is ``clock() - op_set_at``,
         # both wall-clock datetimes on one timebase — the ``stuck_env`` shape.
@@ -201,6 +207,11 @@ class TunnelReservationService:
 
         Only shut-down (``op == stop``) envs are candidates — never a live env's reservation. The
         caller runs after its own ``set_op(start)``, so the starting env cannot pick itself."""
+        if not self._tunnel_enabled:
+            # The env is composed with no ``codeTunnel`` block, so it registers no tunnel and needs
+            # no slot: nothing is recycled and no §10b degrade is recorded for a tunnel the
+            # environment was never going to get.
+            return None
         if self.reservation_path(env_id).is_file():
             # A restart: the env's persisted identity is reused (design §4), so it already holds
             # its slot and the cap needs no headroom for it.

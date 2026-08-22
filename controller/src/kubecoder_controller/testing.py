@@ -897,6 +897,7 @@ def make_context(
         metadata_store,
         storage,
         reclaim_client or RecordingReclaimClient(),
+        tunnel_enabled=config.code_tunnel.enabled,
         max_tunnels=config.max_tunnels,
     )
     tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)

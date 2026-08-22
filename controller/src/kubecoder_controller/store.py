@@ -747,7 +747,11 @@ class EnvironmentBuilder:
             claude_code=ClaudeCodeCapability(
                 session_state=ws.claude_code.session_state if ws else None,
             ),
+            # Deployment-wide like samba and sshd, and on sshd's shape: the block's own `enabled`
+            # is the switch (`config.code_tunnel` is never None), so the flag is identical on every
+            # env and says a tunnel is composed rather than that one is up.
             code_tunnel=CodeTunnelCapability(
+                enabled=self._config.code_tunnel.enabled,
                 auto_start=self._config.code_tunnel.auto_start,
                 state=ws.code_tunnel.state if ws else TunnelState.inactive,
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep

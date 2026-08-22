@@ -99,7 +99,7 @@ def env_json(
         "mode": mode,
         "capabilities": {
             "claudeCode": {},
-            "codeTunnel": {"state": "inactive"},
+            "codeTunnel": {"enabled": True, "state": "inactive"},
             "github": {"level": "rw"},
             "samba": {"enabled": True},
             "sshd": {"enabled": False, "state": "disabled"},

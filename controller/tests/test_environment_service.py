@@ -184,7 +184,11 @@ class Harness:
         self.storage = StorageManager(config)
         self.reclaim = reclaim or RecordingReclaimClient()
         self.reservations = TunnelReservationService(
-            self.meta, self.storage, self.reclaim, max_tunnels=config.max_tunnels
+            self.meta,
+            self.storage,
+            self.reclaim,
+            tunnel_enabled=config.code_tunnel.enabled,
+            max_tunnels=config.max_tunnels,
         )
         self.service = EnvironmentService(
             config=config,
@@ -3260,8 +3264,14 @@ def _stopped_holder(h: Harness, env_id: str, stopped_at: datetime, payload: byte
 
 def _cap_overrides(max_tunnels: int) -> dict[str, Any]:
     """Squeeze maxTunnels so a couple of seeded reservations reach the cap, and raise the node's
-    env cap so the reservation-holding envs never trip admission (two independent caps)."""
-    return {"maxTunnels": max_tunnels, "nodes": {"srvk8s4": {"maxEnvironments": 10}}}
+    env cap so the reservation-holding envs never trip admission (two independent caps). The
+    deployment enables the tunnel: an env composed without one claims no slot at all (slice 171),
+    so the funnel below only exists on a deployment that turned it on."""
+    return {
+        "codeTunnel": {"enabled": True},
+        "maxTunnels": max_tunnels,
+        "nodes": {"srvk8s4": {"maxEnvironments": 10}},
+    }
 
 
 def test_start_at_cap_recycles_the_oldest_stopped_reservation(tmp_path: Path) -> None:
@@ -3308,6 +3318,23 @@ def test_start_at_cap_with_no_stopped_holder_degrades_with_a_warning(tmp_path: P
     assert h.reclaim.calls == [] and held.exists()  # the live env keeps its reservation
     warnings = [i for i in h.meta.read(env_id).issues if i.severity is IssueSeverity.warning]
     assert [w.title for w in warnings] == ["no code-tunnel slot is available"]
+
+
+def test_start_takes_no_slot_where_the_deployment_composes_no_tunnel(tmp_path: Path) -> None:
+    # Slice 171 through the funnel: the tunnel switch is off (the SAMPLE_CONFIG default), so the
+    # env is composed with no `codeTunnel` block, takes no slot, and — at the cap with only a live
+    # holder — records no §10b degrade for a tunnel it was never going to get.
+    h, env_id = _stopped_env(
+        tmp_path, overrides={"maxTunnels": 1, "nodes": {"srvk8s4": {"maxEnvironments": 10}}}
+    )
+    live_holder = "pvginkel-live-cccccc"
+    h.meta.write(new_metadata(live_holder, REPO, EnvOp.start))
+    held = _reservation_file(h, live_holder)
+
+    h.service.start(env_id)
+
+    assert h.reclaim.calls == [] and held.exists()
+    assert not any(issue.severity is IssueSeverity.warning for issue in h.meta.read(env_id).issues)
 
 
 class OrderProbeReclaim(RecordingReclaimClient):

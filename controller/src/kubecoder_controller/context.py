@@ -172,6 +172,7 @@ def build_context(
         metadata_store,
         storage,
         tunnel_reclaim_client,
+        tunnel_enabled=config.code_tunnel.enabled,
         max_tunnels=config.max_tunnels,
     )
     tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)

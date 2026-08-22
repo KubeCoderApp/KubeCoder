@@ -989,19 +989,22 @@ def test_catalog_exposed_port_url_unchanged_by_offload_param(
     assert minio.exposed_ports[0].url == f"http://{env_id}.home:9000"
 
 
-def test_tunnel_auto_start_is_projected_from_the_deployment_block(
+def test_tunnel_capability_is_projected_from_the_deployment_block(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Slice 171: `capabilities.codeTunnel.autoStart` mirrors `controllerConfig.codeTunnel.autoStart`
-    # and nothing else — no manifest and no profile feeds it, so it is identical on every env in a
-    # snapshot. SAMPLE_CONFIG declares no block, which is the default-off half.
+    # Slice 171: both `capabilities.codeTunnel.enabled` and `.autoStart` mirror
+    # `controllerConfig.codeTunnel` and nothing else — no manifest and no profile feeds either, so
+    # they are identical on every env in a snapshot. SAMPLE_CONFIG declares no block, which is the
+    # default-off half; `enabled` is what a consumer gates its tunnel control on.
     env_id = "e-tunnel-auto-start"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     off, _cache, _wsc = _store(
         ControllerConfig.model_validate(SAMPLE_CONFIG), settings, metadata_store
     )
     env = off.get(env_id)
-    assert env is not None and env.capabilities.code_tunnel.auto_start is False
+    assert env is not None
+    assert env.capabilities.code_tunnel.enabled is False
+    assert env.capabilities.code_tunnel.auto_start is False
 
     on, _cache, _wsc = _store(
         ControllerConfig.model_validate(
@@ -1011,7 +1014,9 @@ def test_tunnel_auto_start_is_projected_from_the_deployment_block(
         metadata_store,
     )
     env = on.get(env_id)
-    assert env is not None and env.capabilities.code_tunnel.auto_start is True
+    assert env is not None
+    assert env.capabilities.code_tunnel.enabled is True
+    assert env.capabilities.code_tunnel.auto_start is True
 
 
 # --- slice 027: code_tunnel.url projection is the https redirect link (D089) ------------

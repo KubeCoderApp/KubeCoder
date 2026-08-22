@@ -920,12 +920,18 @@ class PodComposer:
     def _worker_env(
         self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
     ) -> WorkerEnvConfig:
-        # ``autoStart`` comes from the deployment block and nowhere else (slice 171): neither the
-        # manifest nor the profile carries a tunnel setting. ``codeTunnel`` is OPTIONAL on the wire
-        # — a config carrying no block is the worker's 409 capability-unavailable signal.
-        tunnel = WorkerCodeTunnel(
-            auto_start=self._config.code_tunnel.auto_start,
-            tunnel_name=short_tunnel_name(env_id),
+        # The tunnel block is composed iff the DEPLOYMENT enabled it (slice 171) — neither the
+        # manifest nor the profile carries a tunnel setting, and ``autoStart`` comes from that same
+        # block. Absence is the wire signal for "capability not composed": the worker runs neither
+        # tunnel setup step and answers 409 capability-unavailable on the tunnel routes, which the
+        # controller's proxy routes relay unchanged.
+        tunnel = (
+            WorkerCodeTunnel(
+                auto_start=self._config.code_tunnel.auto_start,
+                tunnel_name=short_tunnel_name(env_id),
+            )
+            if self._config.code_tunnel.enabled
+            else None
         )
         # The sshd block (slice 170) is composed iff the DEPLOYMENT enables the transport — there is
         # no per-env override and no start/stop. Absence is the wire signal for "capability not

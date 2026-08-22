@@ -42,7 +42,7 @@ def _env(*, name: str | None = None, status: EnvStatus = EnvStatus.running) -> E
         setup_running=False,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(session_state=None),
-            code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
+            code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),
             sshd=SshdCapability(enabled=False),

@@ -135,16 +135,24 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["envId"] == ENV_ID
     assert env["cwd"] == "DesignAssistant"
     assert env["github"]["level"] == "rw"
-    assert env["codeTunnel"]["autoStart"] is False
-    assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
     assert env["controlPort"] == 44555
 
 
+def test_env_config_map_carries_no_tunnel_where_the_deployment_disabled_it() -> None:
+    # Slice 171: with `controllerConfig.codeTunnel.enabled` false — the default SAMPLE_CONFIG runs
+    # on — no `codeTunnel` block is composed. The absent block is the wire signal the worker reads
+    # for "capability not composed" (409 on the tunnel routes, both setup steps skipped), and it
+    # composes as null exactly like the sshd block's absence.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["codeTunnel"] is None
+
+
 def test_env_config_map_composes_the_tunnel_whatever_the_profile_carries() -> None:
-    # The tunnel block is composed on EVERY env and the profile has nothing to say about it: a
-    # profile carrying nothing but `mainContainer` yields a fully populated block on the
-    # deployment's own defaults.
+    # An enabled deployment composes the block on EVERY env and the profile has nothing to say
+    # about it: a profile carrying nothing but `mainContainer` yields a fully populated block on
+    # the deployment's own defaults.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["codeTunnel"] = {"enabled": True}
     bare = {"mainContainer": config_dict["profiles"]["claude-dev"]["mainContainer"]}
     config_dict["profiles"]["claude-dev"] = bare
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
@@ -4642,8 +4650,8 @@ def _compose_recovery(*, config_dict=None, catalog=None, name=None):
 
 def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     # R3's list, asserted item by item: the dev container from the DEPLOYMENT's default profile
-    # (image + resources), the env's own dataset (work/ + state/), the tokens Secret, the worker
-    # daemon and the tunnel — and nothing else. No sidecars, no Service, no ports.
+    # (image + resources), the env's own dataset (work/ + state/), the tokens Secret and the worker
+    # daemon — and nothing else. No sidecars, no Service, no ports.
     composed = _compose_recovery()
     pod = composed.pod
     main = SAMPLE_CONFIG["profiles"]["claude-dev"]["mainContainer"]
@@ -4681,6 +4689,17 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     assert composed.front_services == []
     assert "svc-postgres" not in vols
 
+    # Slice 171: a recovery env is manifest-less by construction, so its tunnel follows the
+    # DEPLOYMENT switch like every other env's — the floor guarantees a pod and a checkout, never
+    # a tunnel.
+    assert worker_env["codeTunnel"] is None
+
+
+def test_the_recovery_pod_carries_the_tunnel_where_the_deployment_enabled_it() -> None:
+    # The other half of slice 171 on the floor: nothing about recovery mode opts an env out, so an
+    # enabled deployment composes the block there exactly as on a normal env.
+    composed = _compose_recovery(config_dict={**SAMPLE_CONFIG, "codeTunnel": {"enabled": True}})
+    worker_env = json.loads(composed.config_map["data"]["env.json"])
     assert worker_env["codeTunnel"]["tunnelName"] == short_tunnel_name(ENV_ID)
 
 

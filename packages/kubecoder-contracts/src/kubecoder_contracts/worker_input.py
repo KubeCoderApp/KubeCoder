@@ -25,7 +25,11 @@ class WorkerGithub(CamelModel):
 
 
 class WorkerCodeTunnel(CamelModel):
-    auto_start: bool = True  # always-on by default (D057)
+    # Composed iff ``controllerConfig.codeTunnel.enabled`` (slice 171), and ``autoStart`` is that
+    # same block's — deployment-wide, with no per-manifest and no per-profile override. The
+    # controller always writes the field explicitly, so the non-Go-zero wire default below only
+    # decides what a block omitting the key decodes to, on both sides of the Go projection.
+    auto_start: bool = True
     tunnel_name: str
 
 
@@ -78,9 +82,9 @@ class WorkerEnvConfig(CamelModel):
     env_id: str
     cwd: str  # relative to /work; Claude launches here (D041)
     github: WorkerGithub
-    # Composed on EVERY env since D161 — the controller gates it on no capability list. Optional
-    # on the wire because an env config carrying no block stays a legal shape, one the worker
-    # answers with 409 capability-unavailable on the tunnel endpoints; nothing produces it today.
+    # Composed iff the deployment enabled the tunnel (slice 171). Absence means the capability is
+    # not composed — the worker runs neither the `retain-vscode-server` nor the `start-tunnel`
+    # setup step and answers 409 capability-unavailable on the tunnel endpoints.
     code_tunnel: WorkerCodeTunnel | None = None
     # Absence means the capability is not composed — the worker answers 409 capability-unavailable
     # on both sshd routes and reports `state: disabled` on /status. Same reasoning as

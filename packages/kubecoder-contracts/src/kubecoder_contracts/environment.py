@@ -127,6 +127,16 @@ class ClaudeCodeCapability(CamelModel):
 
 
 class CodeTunnelCapability(CamelModel):
+    """The env's VS Code tunnel, as surfaces ① and ② report it (slice 171).
+
+    ``enabled`` is **deployment-wide** and mirrors ``controllerConfig.codeTunnel.enabled``, so it
+    is identical on every environment in a snapshot and says a tunnel is *composed*, not that one
+    is up — neither a repository nor a profile can ask for one. ``autoStart`` mirrors that same
+    block's. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence, so
+    every env of a deployment that composes no tunnel reads the resting ``inactive``, no ``url``.
+    """
+
+    enabled: bool
     auto_start: bool = False
     state: TunnelState = TunnelState.inactive  # inactive | starting | login_required | active
     # an https link that 307-redirects (through the controller) to the vscode://

@@ -33,13 +33,25 @@ PAST_DELAY = NOW - timedelta(seconds=RECLAIM_DELAY + 1)
 
 
 def _service(
-    tmp_path: Path, client: RecordingReclaimClient | None = None, *, max_tunnels: int = 10
+    tmp_path: Path,
+    client: RecordingReclaimClient | None = None,
+    *,
+    tunnel_enabled: bool = True,
+    max_tunnels: int = 10,
 ) -> tuple[MetadataStore, TunnelReservationService, RecordingReclaimClient]:
+    # `tunnel_enabled` defaults to True — a deployment that composes tunnels, which is the only
+    # deployment with reservations to recycle (slice 171). The reaper and the sweep run whatever
+    # the switch says, so only the R4 tests care.
     config = storage_aligned_config(ControllerConfig.model_validate(SAMPLE_CONFIG), tmp_path)
     meta = MetadataStore(tmp_path)
     client = client or RecordingReclaimClient()
     service = TunnelReservationService(
-        meta, StorageManager(config), client, max_tunnels=max_tunnels, clock=lambda: NOW
+        meta,
+        StorageManager(config),
+        client,
+        tunnel_enabled=tunnel_enabled,
+        max_tunnels=max_tunnels,
+        clock=lambda: NOW,
     )
     return meta, service, client
 
@@ -219,6 +231,31 @@ def test_recycle_never_touches_a_live_envs_reservation(tmp_path: Path) -> None:
     assert warning is not None and warning.severity is IssueSeverity.warning
     assert warning.title == "no code-tunnel slot is available"
     assert client.calls == [] and held.exists()
+
+
+def test_recycle_claims_nothing_where_the_deployment_composes_no_tunnel(tmp_path: Path) -> None:
+    # Slice 171: with `controllerConfig.codeTunnel.enabled` false the env is composed with no
+    # tunnel block, so it registers no tunnel and needs no slot — at the cap, with every
+    # reservation held by a live env, the start neither recycles nor degrades.
+    meta, service, client = _service(tmp_path, tunnel_enabled=False, max_tunnels=1)
+    held = _holder(meta, service, "pvginkel-live-aaaaaa", op=EnvOp.start)
+    meta.write(new_metadata("pvginkel-new-bbbbbb", REPO, EnvOp.start))
+
+    assert service.recycle_for_start("pvginkel-new-bbbbbb") is None
+
+    assert client.calls == [] and held.exists()
+
+
+def test_the_reaper_reclaims_a_stopped_env_with_the_tunnel_switched_off(tmp_path: Path) -> None:
+    # Slice 171: turning the deployment switch off strands the reservations envs took while it was
+    # on. The reaper is what frees them (the operator's ruling: no cut-over cleanup), so it runs on
+    # the same R2 window whatever the switch says.
+    meta, service, client = _service(tmp_path, tunnel_enabled=False)
+    held = _holder(meta, service, "pvginkel-old-aaaaaa", op=EnvOp.stop, op_set_at=PAST_DELAY)
+
+    service.run_reaper_pass()
+
+    assert client.calls == [PAYLOAD] and not held.exists()
 
 
 def test_recycle_skips_an_env_holding_its_own_reservation(tmp_path: Path) -> None:

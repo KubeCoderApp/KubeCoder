@@ -366,6 +366,10 @@ def make_env(
     *,
     name: str | None = None,
     ports: list[Port] | None = None,
+    # The env's VS Code tunnel (slice 171). `tunnel_enabled` is deployment-wide and defaults to
+    # True — the shape every existing render test means, a deployment that composes tunnels; pass
+    # False to build an env from a deployment that composes none.
+    tunnel_enabled: bool = True,
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
     # The env's one error/warning channel (D165) and the actionability its entries deliberately do
@@ -405,7 +409,9 @@ def make_env(
         mode=mode,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(session_state="running"),
-            code_tunnel=CodeTunnelCapability(state=tunnel_state, url=tunnel_url),
+            code_tunnel=CodeTunnelCapability(
+                enabled=tunnel_enabled, state=tunnel_state, url=tunnel_url
+            ),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=samba_enabled),
             sshd=SshdCapability(enabled=sshd_enabled, state=sshd_state, url=sshd_url),
