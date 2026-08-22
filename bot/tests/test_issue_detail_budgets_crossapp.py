@@ -9,11 +9,17 @@ more, which is what leaves a producer's prose free to outgrow them.
 
 What the two budgets guarantee is different, so each gets its own measurement:
 
-* :data:`render._ISSUE_DETAIL_BUDGET` (400) — every producer's worst case renders **whole**, with
-  no elision at all. For a producer whose variable part is unbounded (a joined command list, a
-  refusal, a list of repo names) "worst case" is its fixed prose, and what is pinned is the
-  headroom that prose leaves the variable part — plus, past that headroom, that the two-ended cut
-  still puts the **lead and the remedy** on the card and takes the middle.
+* :data:`render._ISSUE_DETAIL_BUDGET` (400) — every producer renders **whole**, with no elision at
+  all, at the worst case modelled here: a variable part at its cap, and a capped cause of PLAIN
+  text (:data:`CAPPED_CAUSE`). That is not the true worst case for the four producers that
+  interpolate a cause — ``errors.cause_text`` cuts at ``CAUSE_CAP`` in RAW characters where this
+  budget counts RENDERED ones, so a quote-dense cause escapes past the cap and pushes two of them
+  over 400 (measured in ``upgrade_roll._start_refused_error``'s docstring). What reaches the
+  operator then is what the overrun measurement pins below. For a producer whose variable part is
+  unbounded (a joined command list, a refusal, a list of repo names) "worst case" is its fixed
+  prose, and what is pinned is the headroom that prose leaves the variable part — plus, past that
+  headroom, that the two-ended cut still puts the **lead and the remedy** on the card and takes
+  the middle.
 * :data:`render._STATUS_REASON_BUDGET` (200) — a stored ``error``'s detail is promoted onto the
   header rider (``store._curated_status_reason``), where nothing keeps a 400-char detail whole.
   What must survive there is the **closing sentence**: the control the operator reaches for.
@@ -41,8 +47,10 @@ from kubecoder_controller import (
 )
 from kubecoder_controller.errors import CAUSE_CAP
 
-# The widest text ``errors.cause_text`` can hand a producer: it cuts at CAUSE_CAP and appends an
-# ellipsis to the cut, so a capped cause costs CAUSE_CAP + 1 rendered chars, not CAUSE_CAP.
+# A capped cause of PLAIN text: ``errors.cause_text`` cuts at CAUSE_CAP and appends an ellipsis to
+# the cut, so this costs CAUSE_CAP + 1 rendered chars, not CAUSE_CAP. It cuts in RAW characters
+# though, where the budgets below count rendered ones — a cause dense in ``<``/``&``/quotes renders
+# wider than anything here models, and the details carrying one take the two-ended cut instead.
 CAPPED_CAUSE = "c" * CAUSE_CAP + "…"
 
 # The deployment default for the one warning that interpolates a count (``config.max_tunnels``).
@@ -73,12 +81,18 @@ class DetailCase:
     ``headroom`` is the rendered chars the site's fixed prose must leave inside
     ``_ISSUE_DETAIL_BUDGET`` for a variable part this codebase caps nowhere — the only three such
     producers. Every other site's ``detail`` is the whole worst case, so its headroom is 0.
+
+    ``closing`` is the sentence a promoted detail must still end on after the rider's cut, spelled
+    out here for the reason :class:`OverrunCase` spells its remedy out: derived off ``detail``, the
+    expectation would follow a producer that reworded its instruction out of the last sentence and
+    pass while the rider elided the instruction.
     """
 
     site: str
     detail: str
     headroom: int = 0
     promoted: bool = False  # a stored `error`, so `_curated_status_reason` puts it on the rider
+    closing: str = ""  # required of a promoted site: the sentence the 200-char rider must keep
 
 
 DETAIL_CASES: list[DetailCase] = [
@@ -100,27 +114,51 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._SSHD_NO_CERT_DETAIL", store._SSHD_NO_CERT_DETAIL),
     DetailCase("store._dead_weight_detail", store._dead_weight_detail(""), headroom=326),
     # --- departure.py: the four recorded pod-departure errors ---------------------------
-    DetailCase("departure.departure_error", departure.departure_error(_T).detail, promoted=True),
+    DetailCase(
+        "departure.departure_error",
+        departure.departure_error(_T).detail,
+        promoted=True,
+        closing=(
+            "The environment is down and will not come back on its own; Start it to bring it "
+            "back up."
+        ),
+    ),
     DetailCase(
         "departure.failed_pod_error(evicted)",
         departure.failed_pod_error(departure._EVICTED, None, _T).detail,
         promoted=True,
+        closing=(
+            "The pod is dead and nothing will restart it; Start the environment to bring it "
+            "back up."
+        ),
     ),
     DetailCase(
         "departure.failed_pod_error(named cause)",
         departure.failed_pod_error(None, "OOMKilled", _T).detail,
         promoted=True,
+        closing=(
+            "The environment is down and will not come back on its own; Start it to bring it "
+            "back up."
+        ),
     ),
     DetailCase(
         "departure.failed_pod_error(no cause)",
         departure.failed_pod_error(None, None, _T).detail,
         promoted=True,
+        closing=(
+            "The environment is down and will not come back on its own; Start it to bring it "
+            "back up."
+        ),
     ),
     # --- environment_service.py: the three recorder sites, at the prose their callers pass
     DetailCase(
         "environment_service._restart_refused_detail",
         environment_service._restart_refused_detail(CAPPED_CAUSE),
         promoted=True,
+        closing=(
+            "The environment is down and will not come back on its own; Start it once the cause "
+            "is cleared."
+        ),
     ),
     DetailCase(
         "environment_service._STATE_CHOWN_WARNING", environment_service._STATE_CHOWN_WARNING[1]
@@ -132,33 +170,54 @@ DETAIL_CASES: list[DetailCase] = [
         "environment_service._BRING_UP_FAILED_DETAIL",
         environment_service._BRING_UP_FAILED_DETAIL,
         promoted=True,
+        closing="What failed is internal to KubeCoder, and its own log holds the particulars.",
     ),
     DetailCase(
         "environment_service._TEARDOWN_FAILED_DETAIL",
         environment_service._TEARDOWN_FAILED_DETAIL,
         promoted=True,
+        closing="What failed is internal to KubeCoder, and its own log holds the particulars.",
     ),
     # --- the remaining three modules ----------------------------------------------------
     DetailCase(
         "tunnel_reservations._no_tunnel_slot_detail",
         tunnel_reservations._no_tunnel_slot_detail(MAX_TUNNELS),
     ),
-    DetailCase("metadata._QUARANTINE_DETAIL", metadata._QUARANTINE_DETAIL, promoted=True),
-    DetailCase("stuck_env._no_pod_error", stuck_env._no_pod_error(_T).detail, promoted=True),
+    DetailCase(
+        "metadata._QUARANTINE_DETAIL",
+        metadata._QUARANTINE_DETAIL,
+        promoted=True,
+        closing="Repair it on the share, or delete the environment.",
+    ),
+    DetailCase(
+        "stuck_env._no_pod_error",
+        stuck_env._no_pod_error(_T).detail,
+        promoted=True,
+        closing="Retry to bring the environment back up.",
+    ),
     DetailCase(
         "stuck_env._bring_back_failed_error",
         stuck_env._bring_back_failed_error(CAPPED_CAUSE, _T).detail,
         promoted=True,
+        closing="Start the environment once the cause is cleared.",
     ),
     DetailCase(
         "upgrade_roll._start_refused_error",
         upgrade_roll._start_refused_error(CAPPED_CAUSE, _T).detail,
         promoted=True,
+        closing=(
+            "The environment is down and will not come back on its own; Start it once the cause "
+            "is cleared."
+        ),
     ),
     DetailCase(
         "upgrade_roll._undeletable_pod_error",
         upgrade_roll._undeletable_pod_error(CAPPED_CAUSE, _T).detail,
         promoted=True,
+        closing=(
+            "Kill the environment and then Start it: a plain Start cannot replace a pod that is "
+            "still there."
+        ),
     ),
 ]
 
@@ -247,8 +306,8 @@ def test_every_issue_detail_renders_whole_on_the_env_card(case: DetailCase) -> N
     # The real renderer at the real budget: `_clamp_escaped` returns the escaped value UNCHANGED
     # exactly when it fits, so equality here is "nothing was elided" — a producer whose prose grows
     # past 400 fails on its own id, naming itself. The headroom check is what keeps a case with an
-    # unbounded variable part from passing vacuously: the fixed prose alone must leave the room the
-    # producer's docstring promises the refusal / the commands / the repo names.
+    # unbounded variable part from passing vacuously: the fixed prose alone must leave room for the
+    # refusal / the commands / the repo names, in the amount its `DetailCase.headroom` names.
     rendered = render._clamp_escaped(case.detail, render._ISSUE_DETAIL_BUDGET, keep="both")
     assert rendered == esc(case.detail)
     assert render._ISSUE_DETAIL_BUDGET - len(rendered) >= case.headroom
@@ -260,9 +319,9 @@ def test_every_promoted_detail_keeps_its_closing_sentence_on_the_rider(case: Det
     # half what the card's entry gets, and less than several of these details run to. The two-ended
     # cut is what keeps the closing sentence there; this pins that the sentence each producer
     # actually closes on fits the share that cut gives the tail.
-    closing = case.detail.rstrip().rsplit(". ", 1)[-1]
+    assert case.detail.rstrip().endswith(case.closing)  # the producer still closes on it
     rendered = render._clamp_escaped(case.detail, render._STATUS_REASON_BUDGET, keep="both")
-    assert rendered.endswith(esc(closing))
+    assert rendered.endswith(esc(case.closing))
 
 
 def test_the_recovery_refusals_the_controller_really_writes_render_whole() -> None:
@@ -292,6 +351,14 @@ def test_an_overrunning_detail_still_delivers_its_lead_and_its_remedy(case: Over
     assert rendered.endswith(esc(case.remedy))
     middle = rendered[len(esc(case.lead)) : len(rendered) - len(esc(case.remedy))]
     assert "…" in middle
+
+
+def test_every_unbounded_producer_is_measured_past_its_headroom() -> None:
+    # The two lists name the same three producers and nothing above says so. A non-zero `headroom`
+    # is this file's marker for a variable part nothing caps, and that is exactly the producer whose
+    # clamped regime `OVERRUN_CASES` pins — a fourth one added with a headroom and no overrun case
+    # would leave that regime unmeasured for it while this file stayed green.
+    assert {c.site for c in DETAIL_CASES if c.headroom} == {c.site for c in OVERRUN_CASES}
 
 
 def test_every_env_issue_construction_site_is_measured() -> None:

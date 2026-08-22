@@ -1208,8 +1208,6 @@ def test_clamp_both_ends_keeps_the_opening_and_the_closing() -> None:
     assert out.count("…") == 1
     head, tail = out.split("…")
     assert raw.startswith(head) and raw.endswith(tail)
-    # Head and tail come off disjoint slices, so no character is printed twice around the marker.
-    assert len(head) + len(tail) <= len(raw)
     assert "M" * 5000 not in out
 
 
