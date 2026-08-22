@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
 )
@@ -194,6 +195,17 @@ func TestListTmuxClientsNoServerErrors(t *testing.T) {
 	}
 }
 
+// detachSettleTimeout bounds the wait for a detached client to drop out of `list-clients`.
+// `detach-client` returns once the server has QUEUED the detach message to the target client; the
+// client only leaves the server's list once it has received that message and disconnected, and the
+// server notices — so the deadline is a poll bound for that async settle, not a fixed sleep. Modelled
+// on the launcher's sessionSurvived / waitForSession poll idiom (a deadline, a sleep between checks,
+// a trailing re-check).
+const (
+	detachSettleTimeout  = 2 * time.Second
+	detachSettlePollStep = 10 * time.Millisecond
+)
+
 // TS-01-13: detachTmuxClient detaches a REAL client by its tmux client name — the reap primitive.
 // The surviving client set is read from tmux itself, not through the seam under test, and the
 // session it was on outlives the detach: a reap costs the viewer, never the work.
@@ -206,7 +218,16 @@ func TestDetachTmuxClientDetachesRealClient(t *testing.T) {
 	if err := detachTmuxClient(name); err != nil {
 		t.Fatalf("detachTmuxClient(%q): %v", name, err)
 	}
-	if got := strings.TrimSpace(srv.Run("list-clients", "-F", "#{client_name}")); got != "" {
+	deadline := time.Now().Add(detachSettleTimeout)
+	var got string
+	for {
+		got = strings.TrimSpace(srv.Run("list-clients", "-F", "#{client_name}"))
+		if got == "" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(detachSettlePollStep)
+	}
+	if got != "" {
 		t.Errorf("clients after the detach = %q, want none", got)
 	}
 	if got := srv.Sessions(); len(got) != 1 || got[0] != "claude" {
