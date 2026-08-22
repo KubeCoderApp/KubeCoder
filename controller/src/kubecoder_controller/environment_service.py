@@ -144,6 +144,17 @@ _TEARDOWN_FAILED_DETAIL = (
 )
 
 
+def _restart_refused_detail(cause: str) -> str:
+    """The prose :meth:`EnvironmentService._record_start_refused` records — the plain-restart twin
+    of ``upgrade_roll._start_refused_error``, down to its closing sentence pair, so the two read
+    alike on the same card."""
+    return (
+        "the environment was being restarted to apply its configuration: its pod was removed, but "
+        f"it could not be started again — {cause}. The environment is down and will not come back "
+        "on its own; Start it once the cause is cleared."
+    )
+
+
 class EnvironmentService:
     def __init__(
         self,
@@ -407,12 +418,7 @@ class EnvironmentService:
                     EnvIssue(
                         severity=IssueSeverity.error,
                         title="the environment could not be restarted",
-                        detail=(
-                            "the environment was being restarted to apply its configuration: its "
-                            f"pod was removed, but it could not be started again — {cause}. The "
-                            "environment is down and will not come back on its own; Start it once "
-                            "the cause is cleared."
-                        ),
+                        detail=_restart_refused_detail(cause),
                         time=datetime.now(UTC),
                     ),
                 )

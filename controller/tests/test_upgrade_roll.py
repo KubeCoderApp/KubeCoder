@@ -576,7 +576,7 @@ def test_an_undeletable_pod_ends_in_error_and_the_pass_moves_on(
     assert meta.op is EnvOp.start  # the bring-up op — the truth-table trap (an error under op=stop
     assert meta.has_error  # would be invisible and the env would read `stopped`)
     detail = meta.latest_error.detail
-    assert "KubeCoder was deployed" in detail  # names the upgrade roll…
+    assert "KubeCoder upgrade" in detail  # names the upgrade roll…
     assert "Kill" in detail and "Start" in detail  # …and the escape hatch
     assert env.status_reason == detail  # it is what the operator's error card says
     assert _types(emitter).count(EventType.error) == 1  # exactly one loud notification
@@ -608,7 +608,7 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     meta = metadata_store.read("env-a")
     assert meta.op is EnvOp.start  # under a BRING-UP op, or the recorded error is invisible
     assert "limit" in meta.latest_error.detail  # the admission cause rides the message
-    assert "KubeCoder was deployed" in meta.latest_error.detail
+    assert "newly deployed KubeCoder version" in meta.latest_error.detail
     assert _cluster_pod(core, "env-a") is None  # down…
     # …and env-b behind it is refused too, on env-a's own Terminating pod: the pod is what holds the
     # slot (slice 144's union), and it holds it until the grace expires — long after this pass ends.
@@ -680,7 +680,7 @@ def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
     meta = metadata_store.read("env-live")
     assert meta.op is EnvOp.start  # the bring-up op — or the recorded error would be invisible
     assert "limit" in meta.latest_error.detail  # the admission refusal is what it names…
-    assert "KubeCoder was deployed" in meta.latest_error.detail  # …in the roll's prose
+    assert "newly deployed KubeCoder version" in meta.latest_error.detail  # …the roll's prose
     assert _types(emitter).count(EventType.error) == 1  # the operator hears about it
     assert _cluster_pod(core, "env-live") is None  # down, and loud about it
     assert _cluster_pod(core, "env-corpse") is not None  # the corpse is untouched — gate 1 skipped
@@ -1004,14 +1004,14 @@ def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: 
 
 
 def _roll_only_write_fails(store: MetadataStore) -> Any:
-    """``append_issue`` that fails **only** the roll's own record-write (recognised by its
-    detail), so
-    the store is healthy again for anything that writes later — e.g. the stuck-env pass. Without
-    that, a test could never tell "nothing revisits this env" from "the store was still broken"."""
+    """``append_issue`` that fails **only** the roll's own record-write (recognised by its title,
+    which both roll producers share), so the store is healthy again for anything that writes later
+    — e.g. the stuck-env pass. Without that, a test could never tell "nothing revisits this env"
+    from "the store was still broken"."""
     writable = store.append_issue
 
     def unwritable(env_id: str, error: EnvIssue) -> Any:
-        if "KubeCoder was deployed" in (error.detail or ""):
+        if "for the new KubeCoder version" in error.title:
             raise OSError("the metadata store is unwritable")
         return writable(env_id, error)
 
@@ -1162,7 +1162,7 @@ def test_the_stuck_env_pass_is_the_backstop_for_an_env_the_roll_could_not_record
     writable = metadata_store.append_issue
 
     def unwritable(env_id: str, error: EnvIssue) -> Any:
-        if env_id == "env-a" and "KubeCoder was deployed" in (error.detail or ""):
+        if env_id == "env-a" and "for the new KubeCoder version" in error.title:
             raise OSError("the metadata store is unwritable")  # the ROLL's write, and only it
         return writable(env_id, error)
 
@@ -1659,6 +1659,6 @@ def test_a_roll_failure_replaces_an_older_error_the_env_arrived_with(
     issues = metadata_store.read("env-a").issues
     assert len(issues) == 1  # the roll's stop took the older one with it
     assert older not in issues
-    assert "KubeCoder was deployed" in issues[0].detail
+    assert "newly deployed KubeCoder version" in issues[0].detail
     # The card explains THIS failure, not the one it superseded.
     assert context.store.get("env-a").status_reason == issues[0].detail

@@ -299,10 +299,10 @@ def _recovery_mode_detail(refusal: str) -> str:
     — a key a selected service's own catalog entry declares — is the catalog's miss, not the
     operator's file.
 
-    The fixed text is held to 307 escaped characters, leaving 93 of the bot's keep-start 400-char
-    per-entry clamp (``render._ISSUE_DETAIL_BUDGET``) for the refusal, so a short one renders whole
-    instead of costing the remedy — pinned by
-    ``test_the_recovery_prose_leaves_the_refusal_room_under_the_bot_clamp``."""
+    The fixed text is held to 307 escaped characters, leaving 93 of the bot's 400-char per-entry
+    clamp (``render._ISSUE_DETAIL_BUDGET``) for the refusal, so a short one renders whole instead
+    of spending the budget on itself — pinned with every other producer's headroom in the bot's
+    ``test_issue_detail_budgets_crossapp``."""
     return (
         "KubeCoder refused this environment's configuration, so it is in recovery mode — a minimal "
         "pod with the repository checkout and none of its services, ports or tools: "
@@ -350,6 +350,18 @@ def _setup_failed_detail(commands: list[str]) -> str:
         "is missing from the environment. Fix .kubecoder/config.yaml, then restart the environment "
         "to run setup again."
     )
+
+
+def _dead_weight_detail(names: str) -> str:
+    """The dead-weight warning's prose, naming the leftover copies.
+
+    The entry carries no action and no payload — ``cleanup_pending`` carries the actionability — so
+    the prose is the operator's only route to it: it names the copies, and says they go away by an
+    operation rather than by hand (nothing removes them automatically — ``repo_cleanup_service`` is
+    the only path, CT-13). It names NO control on purpose: this one producer feeds two bot surfaces
+    through the same generic renderer, and only the proactive notification carries a Clean up
+    button — the env card never has — so an imperative naming one would lie on the card."""
+    return f"Left over and no longer used: {names}. Cleaning up this environment removes them."
 
 
 def _assemble_issues(
@@ -568,22 +580,12 @@ def _assemble_issues(
                 )
             )
 
-    # The entry carries no action and no payload — `cleanup_pending` carries the actionability — so
-    # the PROSE is the operator's only route to it: it names the copies, and says they go away by an
-    # operation rather than by hand (nothing removes them automatically — repo_cleanup_service is
-    # the only path, CT-13). It names NO control on purpose: this one producer feeds two bot
-    # surfaces through the same generic renderer, and only the proactive notification carries a
-    # Clean up button — the env card never has — so an imperative naming one would lie on the card.
     if dead_weight_copies:
-        names = ", ".join(copy.repo for copy in dead_weight_copies)
         live.append(
             EnvIssue(
                 severity=IssueSeverity.warning,
                 title=_DEAD_WEIGHT_TITLE,
-                detail=(
-                    f"Left over and no longer used: {names}. "
-                    f"Cleaning up this environment removes them."
-                ),
+                detail=_dead_weight_detail(", ".join(copy.repo for copy in dead_weight_copies)),
             )
         )
 

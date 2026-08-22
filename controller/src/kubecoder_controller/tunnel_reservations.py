@@ -116,6 +116,17 @@ class ReclaimSidecarClient:
         self._http.close()
 
 
+def _no_tunnel_slot_detail(max_tunnels: int) -> str:
+    """The degrade warning's prose (§10b): the env starts normally and only its code tunnel goes
+    short, so the entry says what is missing without claiming the environment is broken."""
+    return (
+        f"all {max_tunnels} tunnel reservations KubeCoder may hold are taken and none belongs to a "
+        "shut-down environment, so no slot could be recycled for this environment's code tunnel. "
+        "The environment starts normally; its code tunnel may not get a reservation until a slot "
+        "frees up."
+    )
+
+
 class TunnelReservationService:
     """The reclaim brain over the persisted ``code_tunnel.json`` ledger (module docstring)."""
 
@@ -222,12 +233,7 @@ class TunnelReservationService:
         return EnvIssue(
             severity=IssueSeverity.warning,
             title="no code-tunnel slot is available",
-            detail=(
-                f"all {self._max_tunnels} tunnel reservations KubeCoder may hold are taken and "
-                "none belongs to a shut-down environment, so no slot could be recycled for this "
-                "environment's code tunnel. The environment starts normally; its code tunnel may "
-                "not get a reservation until a slot frees up."
-            ),
+            detail=_no_tunnel_slot_detail(self._max_tunnels),
             time=self._clock(),
         )
 

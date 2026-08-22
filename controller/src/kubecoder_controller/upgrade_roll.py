@@ -136,15 +136,19 @@ def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
 
     Without this record the env would sit at ``op=stop`` with no pod and derive a silent
     ``stopped``: a running env taken down and left down, indistinguishable from an operator
-    ``/stop`` and carrying no notification at all. That is the end-state Q5 forbids."""
+    ``/stop`` and carrying no notification at all. That is the end-state Q5 forbids.
+
+    Both this detail and :func:`_undeletable_pod_error`'s are held short enough that a ``cause``
+    at :data:`errors.CAUSE_CAP` still fits the bot's 400-char per-entry clamp
+    (``render._ISSUE_DETAIL_BUDGET``) whole — pinned with every other producer in the bot's
+    ``test_issue_detail_budgets_crossapp``."""
     return EnvIssue(
         severity=IssueSeverity.error,
         title="the environment could not be restarted for the new KubeCoder version",
         detail=(
-            "a new version of KubeCoder was deployed, so this environment was being restarted onto "
-            "the new worker: its pod was removed, but it could not be started again — "
-            f"{cause}. The environment is down and will not come back on its own; Start it once "
-            "the cause is cleared."
+            "the environment was being restarted onto a newly deployed KubeCoder version: its pod "
+            f"was removed, but it could not be started again — {cause}. The environment is down "
+            "and will not come back on its own; Start it once the cause is cleared."
         ),
         time=time,
     )
@@ -161,11 +165,9 @@ def _undeletable_pod_error(cause: str, time: datetime) -> EnvIssue:
         severity=IssueSeverity.error,
         title="the environment could not be restarted for the new KubeCoder version",
         detail=(
-            "a new version of KubeCoder was deployed, so this environment was being restarted onto "
-            "the new worker — but its pod could not be deleted, not even by a force delete "
-            f"({cause}), so it may still be running the old worker against the new controller. "
-            "Kill the environment and then Start it: a plain Start cannot replace a pod that is "
-            "still there."
+            f"a KubeCoder upgrade could not delete this pod, not even by force ({cause}). It may "
+            "still be running the old worker against the new controller. Kill the environment and "
+            "then Start it: a plain Start cannot replace a pod that is still there."
         ),
         time=time,
     )
