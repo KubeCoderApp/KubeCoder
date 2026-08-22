@@ -863,13 +863,19 @@ def _headlamp_link(logs_url: str | None) -> list[str]:
     return [line]
 
 
-def _tunnel_control(env: Environment) -> InlineKeyboardButton:
+def _tunnel_control(env: Environment) -> InlineKeyboardButton | None:
     """The dynamic tunnel control on a running env's detail keyboard (D089). When the snapshot
     tunnel is ``active`` AND a surfaced https ``url`` is present, it is an "Open tunnel" URL
     button that opens that link directly (no callback, no sub-screen). Otherwise it is a
-    "Start tunnel" callback button carrying :data:`CB_TUNNEL`. Gated on tunnel state only —
-    unconditional on a running env."""
+    "Start tunnel" callback button carrying :data:`CB_TUNNEL`.
+
+    The outer gate is ``capabilities.codeTunnel.enabled`` (slice 171) — deployment-wide, so a
+    deployment that composes no tunnel offers the control on no env, whatever ``state`` a stale
+    snapshot carries. There the worker holds no tunnel capability and answers the start route 409,
+    so the button could not work."""
     tunnel = env.capabilities.code_tunnel
+    if not tunnel.enabled:
+        return None
     if tunnel.state == TunnelState.active and tunnel.url:
         return url_button("Open tunnel", tunnel.url)
     return button("Start tunnel", cb(CB_TUNNEL, env.env_id))
@@ -895,23 +901,27 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     rename = button("Rename", cb(CB_RENAME, eid))
     if env.status == EnvStatus.running:
-        # Four rows (BT-01): nav (tunnel control + Sessions), destructive (Stop + Delete), then
-        # Restart + Rename, then the back control on its own bottom row (one lone row, allowed —
-        # the six non-back controls come in an even count). Restart is running-only — the
-        # controller refuses it on anything else — so it never appears on the stopped/error
-        # keyboards.
+        # The ways INTO the env lead — the ssh Open button, the tunnel control — then the
+        # destructive pair (Stop + Delete), then Restart + Rename, then Sessions and the back
+        # control. Restart is running-only — the controller refuses it on anything else — so it
+        # never appears on the stopped/error keyboards.
         #
-        # A reachable ssh transport adds a seventh control and so flips that parity: Open pairs
-        # with the tunnel button on the top row — the two ways INTO the env — and Sessions, the
-        # remaining nav control, rides the bottom row beside the back control it reads with. The
-        # destructive and housekeeping pairs are untouched either way.
+        # Both entry controls are conditional: Open on a reachable ssh transport (slice 170), the
+        # tunnel on a deployment that composes one (slice 171). So the non-back control count runs
+        # 4..6, and the back control pairs off with Sessions exactly when that count is odd —
+        # leaving at most one lone row on every combination:
+        #   both entries → [Open, tunnel] / destructive / housekeeping / [Sessions, « Back]
+        #   one entry    → [entry, Sessions] / destructive / housekeeping / [« Back]
+        #   neither      → destructive / housekeeping / [Sessions, « Back]
         sessions = button("Sessions", cb(CB_SESSIONS, eid))
         destructive = [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))]
         housekeeping = [button("Restart", cb(CB_RESTART, eid)), rename]
-        ssh = _sshd_control(env)
-        if ssh is not None:
-            return [[ssh, _tunnel_control(env)], destructive, housekeeping, [sessions, _BACK]]
-        return [[_tunnel_control(env), sessions], destructive, housekeeping, [_BACK]]
+        entries = [c for c in (_sshd_control(env), _tunnel_control(env)) if c is not None]
+        if len(entries) == 2:
+            return [entries, destructive, housekeeping, [sessions, _BACK]]
+        if entries:
+            return [[entries[0], sessions], destructive, housekeeping, [_BACK]]
+        return [destructive, housekeeping, [sessions, _BACK]]
     if env.status == EnvStatus.stopped:
         # Reset (wipe the env's storage + rebuild, reusing the env-id) is offered only on a stopped
         # env; Reset now pairs with Rename and the back control takes its own bottom row (one lone

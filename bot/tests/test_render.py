@@ -894,6 +894,97 @@ def test_env_detail_ssh_line_absent_when_dns_name_empty() -> None:  # slice 170
     assert "ssh ubuntu@" not in msg.text
 
 
+# --- slice 171: the tunnel control follows the deployment switch ------------------------
+
+
+def _tunnel_texts(msg: render.RenderedMessage) -> list[str]:
+    return [t for t in _flat_text(msg) if "tunnel" in t.lower()]
+
+
+def test_running_detail_without_the_tunnel_offers_no_control() -> None:  # slice 171 (V06)
+    # A deployment that composes no tunnel — the default both stages run after this slice —
+    # renders no tunnel control on any env card: the start route would answer 409 there, so the
+    # button could not work. The four remaining controls plus Sessions come to an odd count, so
+    # Sessions pairs off with « Back and the keyboard is three rows.
+    msg = render.env_detail(make_env("e-1", status=EnvStatus.running, tunnel_enabled=False))
+    assert cb(render.CB_TUNNEL, "e-1") not in _flat_data(msg)
+    assert _tunnel_texts(msg) == []
+    assert [[b.text for b in row] for row in msg.buttons] == [
+        ["Stop", "Delete"],
+        ["Restart", "Rename"],
+        ["Sessions", "« Back"],
+    ]
+
+
+@pytest.mark.parametrize("state", list(TunnelState))
+def test_disabled_tunnel_hides_the_control_in_every_state(state: TunnelState) -> None:  # V06
+    # The deployment switch is the outer gate: a stale snapshot carrying any tunnel state — an
+    # `active` one with a surfaced url included — still renders no control once the deployment
+    # composes none.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        tunnel_enabled=False,
+        tunnel_state=state.value,
+        tunnel_url="https://kubecoder-a3efb1.home/tunnel",
+    )
+    msg = render.env_detail(env)
+    assert _tunnel_texts(msg) == []
+    assert cb(render.CB_TUNNEL, "e-1") not in _flat_data(msg)
+    # non-vacuous: the same snapshot on an enabled deployment does render a control
+    enabled = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        tunnel_state=state.value,
+        tunnel_url="https://kubecoder-a3efb1.home/tunnel",
+    )
+    assert _tunnel_texts(render.env_detail(enabled)) != []
+
+
+def test_running_detail_without_the_tunnel_keeps_open_beside_sessions() -> None:  # slice 171
+    # With the ssh transport up and no tunnel, Open is the single entry control, so it takes the
+    # top row beside Sessions — the shape the tunnel control held before this slice — and « Back
+    # goes back to its lone bottom row.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        tunnel_enabled=False,
+        sshd_enabled=True,
+        sshd_state="running",
+        sshd_url=_SSH_OPEN_URL,
+    )
+    msg = render.env_detail(env)
+    assert [[b.text for b in row] for row in msg.buttons] == [
+        ["Open", "Sessions"],
+        ["Stop", "Delete"],
+        ["Restart", "Rename"],
+        ["« Back"],
+    ]
+
+
+@pytest.mark.parametrize("ssh_up", [True, False])
+@pytest.mark.parametrize("tunnel_enabled", [True, False])
+def test_running_keyboard_never_has_two_lone_rows(ssh_up: bool, tunnel_enabled: bool) -> None:
+    # The layout invariant across all four entry-control combinations (slice 170's Open × slice
+    # 171's tunnel switch): at most one row holds a single button, and every non-back control is
+    # still offered exactly once.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        tunnel_enabled=tunnel_enabled,
+        sshd_enabled=ssh_up,
+        sshd_state="running" if ssh_up else "disabled",
+        sshd_url=_SSH_OPEN_URL if ssh_up else None,
+    )
+    msg = render.env_detail(env)
+    assert len([row for row in msg.buttons if len(row) == 1]) <= 1
+    texts = _flat_text(msg)
+    assert len(texts) == len(set(texts))
+    assert {"Stop", "Delete", "Restart", "Rename", "Sessions", "« Back"} <= set(texts)
+    assert ("Open" in texts) is ssh_up
+    assert bool(_tunnel_texts(msg)) is tunnel_enabled
+
+
 def test_stopped_detail_has_start_delete() -> None:
     msg = render.env_detail(make_env(status=EnvStatus.stopped))
     data = _flat_data(msg)
