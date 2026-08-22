@@ -54,7 +54,7 @@ The `cexecd` exec daemon loads nothing at all: its socket path is its single arg
 
 ## Path seams, not env vars
 
-Two container-local paths are plain `Config` fields defaulted to single-literal consts rather than
+Three container-local paths are plain `Config` fields defaulted to single-literal consts rather than
 delivered env vars, so production reads one value and tests point them at a `t.TempDir()`:
 
 - **`EnvNamePath`** (`/run/kubecoder/env-name`) — the per-pod file the in-pod shell prompt reads. At
@@ -65,6 +65,11 @@ delivered env vars, so production reads one value and tests point them at a `t.T
   cannot drift.
 - **`ManagedClaudeMdDir`** (`/etc/claude-code`) — where the per-env preamble renders
   ([setup/claude-md-template.md](setup/claude-md-template.md)).
+- **`SshdDir`** (`/run/kubecoder-sshd`) — where the sshd capability renders its config,
+  `authorized_keys`, host key and host certificate
+  ([capabilities/sshd.md](capabilities/sshd.md)). Deliberately **not** under `/run/kubecoder`: that
+  one is node-backed and mounted read-only on every parity sidecar, while this is a dev-container-only
+  tmpfs, because the env's SSH host private key lives here.
 
 The worker's **private state dir** is neither: it is the fixed literal `/var/lib/kubecoder-worker`
 that the controller provisions and mounts ([sessions/registry-and-tmux.md](sessions/registry-and-tmux.md)).
@@ -74,7 +79,10 @@ that the controller provisions and mounts ([sessions/registry-and-tmux.md](sessi
 `Config` exposes the derived locations the rest of the worker uses, so the join rules live in one
 place: `LaunchCwd()` (the default launch directory, see [cwd-resolution.md](cwd-resolution.md)),
 `VscodeSharedDir()` and `VscodeServerDir()` (the tunnel's persisted auth and server dirs, see
-[capabilities/code-tunnel.md](capabilities/code-tunnel.md)), and `TunnelEnabled()`. Both join onto
+[capabilities/code-tunnel.md](capabilities/code-tunnel.md)), `VscodeRemoteDir()` (`~/.vscode-server`
+— the Remote server's own per-env data dir, where a Remote-SSH client downloads its server and where
+the extension installer polls, see [vscode-extension.md](vscode-extension.md)), and
+`TunnelEnabled()`. The three VS Code dirs join onto
 the home path — the system-level [shared ZFS home](../../docs/platform/shared-home.md) — but only
-the auth dir is actually shared: the controller mounts the server dir as a per-env persistent
-overlay.
+the auth dir is actually shared: the controller mounts the two server dirs as per-env persistent
+overlays.

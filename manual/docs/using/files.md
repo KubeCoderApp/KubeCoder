@@ -58,9 +58,14 @@ It is the right tool for moving *files*: dropping a large fixture into a reposit
 artefact or a report off an environment, opening something in a desktop application that has no
 business being in a terminal.
 
-It is the wrong tool for editing code. Use [the VS Code tunnel](../behavior/tunnel.md) for that —
-it attaches your editor to the pod itself, so extensions, the language server and the running
-processes are all the environment's rather than your laptop's.
+It is the wrong tool for editing code. Use [the VS Code tunnel](../behavior/tunnel.md) or
+[Remote-SSH](../behavior/ssh.md) for that — either attaches your editor to the pod itself, so
+extensions, the language server and the running processes are all the environment's rather than
+your laptop's.
+
+Where this KubeCoder runs [an SSH server](../behavior/ssh.md), `sftp` and `scp` reach the same files
+from a terminal, and an SFTP client such as WinSCP reaches them from a desktop. The share is the
+friendlier route for browsing; SFTP is the one that needs no mount.
 
 ## A word on exposure
 

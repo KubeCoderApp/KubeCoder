@@ -28,7 +28,7 @@ the root [`docs/`](../../docs/index.md).
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the three families of shape deliberately kept worker-local.
-- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the five background
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the seven background
   goroutines, the three listeners, and the SIGTERM shutdown order (no preStop).
 
 ## The tools it runs
@@ -63,7 +63,8 @@ the root [`docs/`](../../docs/index.md).
 - [env-describe.md](env-describe.md) — `kc env describe`: the local D147 instruction feeds joined with
   the controller env self-read (D186).
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
-  executable (never Go-embedded), the install gating, and the packaging script the image build needs.
+  executable (never Go-embedded), the two ways it reaches a VS Code server (the tunnel's argv flag and
+  the Remote-SSH poller), and the packaging script the image build needs.
 - [vscode-machine-settings.md](vscode-machine-settings.md) — the Remote server's Machine
   `settings.json` symlinked onto one fleet-shared file: the two home tiers that make it work, the
   seed-only-when-absent rule, and why the establish is ungated and non-fatal.
@@ -71,8 +72,8 @@ the root [`docs/`](../../docs/index.md).
 ## HTTP surfaces (`api/`)
 
 - [api/surface-3.md](api/surface-3.md) — the control API: the route inventory (the shared fixture is
-  authoritative), the thin-route convention, forgiving decodes, and the remote project surface's
-  deliberately `repoDirs`-only fan-out (D203).
+  authoritative), the thin-route convention, forgiving decodes and the one write body that is
+  validated instead, and the remote project surface's deliberately `repoDirs`-only fan-out (D203).
 - [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
   and why it is not the self-action token.
 - [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
@@ -157,6 +158,9 @@ the root [`docs/`](../../docs/index.md).
   `Status()`-only interface surfaced on `/status` alone.
 - [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
   enablement-vs-autostart split, the deep-link URL, shared auth and server retention.
+- [capabilities/sshd.md](capabilities/sshd.md) — the unprivileged in-pod OpenSSH daemon: its state
+  machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
+  pushed host identity applied over SIGHUP, and the Remote-SSH deep link.
 
 ## Process docs
 

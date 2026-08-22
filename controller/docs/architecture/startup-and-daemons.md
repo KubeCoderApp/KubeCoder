@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings six subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -26,7 +26,12 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 5. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
-6. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+6. **The SSH host-identity loop** starts after them, because its pass walks the worker-status cache
+   and only the subscribers fill it — a pass before them would find nothing. Starting it is
+   non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
+   `/status` re-pull carries those
+   ([ssh-host-identity.md](../state/ssh-host-identity.md)).
+7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
@@ -41,7 +46,7 @@ stamp — three of the roll's five gates, in that order. Its position relative t
 subscribers carries nothing: that set converges through `on_env_changed`.
 
 Steps 2–4 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
-slow initial list never blocks the event loop the server is about to serve on; step 6 does the same
+slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
 from inside its task.
 
 `GET /readyz` reports the truth of this sequence rather than a flag: config loaded, the cluster
@@ -67,7 +72,10 @@ wrong one is how the event loop stalls:
   directly-callable pass for deterministic tests. Both tick every minute.
 - **The notification subscribers are `asyncio` tasks** on the lifespan's loop, one per running
   environment. They are the exception because they consume `httpx` streams; the watch thread pokes
-  them through `loop.call_soon_threadsafe` rather than touching a task directly.
+  them through `loop.call_soon_threadsafe` rather than touching a task directly. **The SSH
+  host-identity loop is a task for the sibling reason** — its pass ends in a call on the shared
+  async worker client — and hops its own blocking work (the share, the `step` subprocess) off the
+  loop from inside the pass.
 
 ## The bring-up executor
 
@@ -87,7 +95,9 @@ issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor and emit through the emitter, both of which the lines below shut
-down. The watch stops next, then the stuck-env and tunnel-reservation loops. The notification
+down. The watch stops next, then the stuck-env and tunnel-reservation loops. The SSH host-identity
+loop is cancelled after them and **ahead of the notification subscribers**, because an in-flight
+pass holds the worker client the teardown goes on to close. The notification
 subscribers are then cancelled and joined under a bounded wait. The emitter stops next
 — after every producer, so a final envelope still drains — by queueing a sentinel and joining its
 thread for up to its post timeout. The bring-up executor is then shut down **without waiting**: a

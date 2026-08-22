@@ -1,8 +1,8 @@
 # The worker control client (surface ③, outbound)
 
 Everything the controller sends *south* into a per-env worker goes through `WorkerClient`
-(`worker_client.py`) and the four services that wrap it — `tunnel.py`, `sessions.py`,
-`projects.py`, `rename_service.py`. The `httpx` clients it rides and their timeout regimes are
+(`worker_client.py`) and the five services that wrap it — `tunnel.py`, `sessions.py`,
+`projects.py`, `rename_service.py`, `ssh_identity.py`. The `httpx` clients it rides and their timeout regimes are
 [wiring.md](../architecture/wiring.md); the inbound ① half of the boundary is
 [api-boundary.md](../architecture/api-boundary.md).
 
@@ -12,10 +12,17 @@ The worker serves a small control API on a dedicated in-pod port (`44555` — hi
 never collides with a catalog or app port) on the pod IP, and every request carries the env's control
 token as a bearer (D004, D063 — [auth.md](../architecture/auth.md)). The controller reaches it
 **only** for things that must happen while the pod runs: the code-tunnel proxy, the session proxy,
-the project-command proxy, the live display-name push, and a `/status` read
-([notifications.md](notifications.md)). It never tells the worker what it did with an answer: the
-surface is a read and a command surface, not a handshake. It never polls the
-worker for env state — that comes from the [watch](../state/watch.md).
+the project-command proxy, the live display-name push, the SSH host-identity push, and a `/status`
+read ([notifications.md](notifications.md)). It never tells the worker what it did with an answer:
+the surface is a read, a command and — for the two pushes — a state-delivery surface, never a
+handshake. It never polls the worker for env state — that comes from the
+[watch](../state/watch.md).
+
+The two pushes differ in what a failure costs. The display-name push is cosmetic and swallowed.
+The host-identity `PUT` carries state only the controller has, so it is retried on the identity
+loop's next tick until the worker holds it
+([ssh-host-identity.md](../state/ssh-host-identity.md)); the whole identity goes every time, so a
+retry needs no read-back and a partial delivery cannot exist.
 
 The reverse direction does not exist: there is **no worker→controller surface** (D002). The one
 server-push channel is still a stream the *controller* dials ([notifications.md](notifications.md)),

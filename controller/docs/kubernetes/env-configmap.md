@@ -26,6 +26,16 @@ and nothing here re-spells it. What composition resolves rather than copies:
   stays optional in `WorkerEnvConfig` — the worker's `409 capability-unavailable` answer is still the
   right one for a config without it — but the controller never composes one; the absence of a profile
   capability gate is [config-model.md](../config/config-model.md)'s subject (D161).
+- **`sshd`** — `{host: <env-id>.home, port: 44522, authorizedKeys}` where the deployment enables
+  the SSH transport, and the JSON `null` otherwise. It is the deliberate opposite of `codeTunnel`
+  above: composed on a **deployment** switch rather than on every env, so its absence really is the
+  wire signal for "capability not composed" and the worker's `409 capability-unavailable` really is
+  reachable. `host` is the DNS name the worker builds its Remote-SSH deep link on, `port` is the
+  **in-pod** listener rather than the 22 the Service publishes, and `authorizedKeys` passes through
+  verbatim — read once at env start, so an edited list lands on the next roll like everything else
+  in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
+  here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
+  surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
 - **`claudeCode.autoStart`** — profile-only, never per-manifest, and set explicitly so a profile's
   `true` reaches the worker instead of riding the contract's suppressed default.
 - **`kubeDevWrite` / `kubePrdWrite`** — the *effective* grants, resolved once and reused for both

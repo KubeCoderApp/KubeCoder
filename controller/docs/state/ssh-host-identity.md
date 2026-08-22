@@ -1,0 +1,111 @@
+# SSH host identity (D218)
+
+Each env's sshd presents a host key the **controller** owns end to end: it generates the key, keeps
+it on the share, signs it against the homelab step-ca, and pushes key + certificate to the worker
+over surface ③. Nothing CA-related reaches the pod — no `step`, no provisioner token, no CA url and
+no root certificate — so the env pod's blast radius stays what it was. `ssh_identity.py` is the
+whole path; the daemon it renders the material for is
+[the worker's sshd capability](../../../worker/docs/capabilities/sshd.md).
+
+**D218 — the controller owns each env's SSH host identity.** The alternative was
+split issuance: hand the pod a one-time provisioner token and let it call the CA itself. That puts a
+CA credential inside every env, where the autonomous agent runs as the same uid, to save a push the
+controller already has the plumbing for. One path serves first issuance, pod start, renewal and the
+no-CA mode alike.
+
+## Where it lives
+
+`<env-dir>/ssh_host_key` (0600) and `<env-dir>/ssh_host_key-cert.pub`, beside `metadata.json` on the
+share ([storage-and-metadata.md](storage-and-metadata.md)). The certificate's name is exactly what
+`step ssh certificate --sign` writes beside the public key it signs, so one pair of constants names
+both ends. No pod mounts the env dir, so the private key exists on the share and on the env's own
+tmpfs and nowhere else.
+
+**The key and the certificate obey opposite failure rules**, and that asymmetry is the design:
+
+- The **key** is durable state nothing can re-derive. Absence is the only thing that mints; a read
+  that failed for any other reason raises rather than minting over a value the env's clients may
+  already trust — the control Secret's rule
+  ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). It is generated once
+  (ed25519) and stable for the env's life, which is what keeps a client's TOFU prompt to once per
+  env when no certificate is in play, and what makes a pod recreate prompt-free.
+- The **certificate** is derived. One that does not parse is re-signed rather than raised on, and a
+  signing failure is a warning, never an error.
+
+The mint runs under the metadata store's per-env lock so a renewal pass and a pod-start push cannot
+both generate one. Signing stays **outside** it: a certificate is interchangeable, and the lock
+would otherwise hold an env's metadata for the length of a CA call.
+
+## Signing
+
+`StepCaClient` shells out to `step ssh certificate --host --sign` against
+`controllerConfig.sshd.stepCa` ([config-model.md](../config/config-model.md)). Its runner is
+injectable for `gitclient`'s reason — the CI image carries no `step`, so a CA client that is not
+injectable could not be unit-tested here at all.
+
+- **`--root` is explicit.** `step` has no system-trust fallback, so the call names
+  `/usr/local/share/ca-certificates/homelab-root.crt`. `controller/Dockerfile` puts the committed
+  `controller/homelab-root.crt` there and runs `update-ca-certificates`, which serves every *other*
+  TLS client in the process; `step-cli` is installed in the same layer. That PEM is an out-of-repo
+  copy of the homelab root and carries a row in Ansible's step-ca root-rotation inventory under
+  exactly that path, so moving or renaming it makes the inventory wrong.
+- **The provisioner password is never on disk.** It arrives as
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` ([settings.md](../config/settings.md)) and is written
+  into a per-call scratch dir under the **controller's own** memory-backed `/run/kubecoder`, which a
+  `finally` removes on every path, signed or not.
+- **168h of validity, re-signed under 48h remain.** The certificate carries the env's DNS name and
+  its bare id as principals, and its key id is the DNS name.
+- **This client's only call is SSH host-certificate signing, never an X.509 leaf.** The deployed
+  step-ca loads no per-provisioner policy from its file-based `ca.json`, so that scope is a property
+  of this code or of nothing.
+
+No `stepCa` block configured is a supported mode, not a degradation: `build_step_ca_client` returns
+`None`, the env gets a bare host key, and clients TOFU once per env.
+
+## Two triggers, one path
+
+**Pod start** is the notification subscriber's `/status` re-pull: after it seeds the worker-status
+cache it calls `ensure_pushed`, which acts **only** on a worker reporting `awaiting-identity`
+([notifications.md](../surfaces/notifications.md)). So a pod that comes up without a key is reachable
+within a poke rather than within a tick, and a poke about anything else costs no CA call.
+
+**Renewal** is `SshHostIdentityLoop`, a 60s tick over `run_pass`. The pass walks the worker-status
+cache's env ids — that cache *is* the running-and-reachable set, seeded by the subscriber and
+evicted on every exit from it, so the pass structurally skips a stopped or unreachable env with no
+status check of its own.
+
+`run_pass` acts on `awaiting-identity` and `running` and skips everything else. `starting` and
+`failed` already hold an identity and report `certificateNotAfter` as null whatever is on their
+volume — the worker fills that field only in `running` — so a push decided from there would fire on
+every tick of a restart backoff and re-exec the daemon each time. For a `running` worker the pass
+compares the certificate's expiry against the reported `certificateNotAfter` and pushes only on a
+mismatch, which is what makes a steady-state tick free.
+
+## The push, and what a failure costs
+
+`PUT /capabilities/sshd/host-identity` carries the **whole** identity every time — no partial update
+and no read-back, so a certificate that arrives after the key is a second full push
+([worker-client.md](../surfaces/worker-client.md)). It is sent without `exclude_none`: a null
+`certificate` is the "no certificate in play" signal the worker acts on, not an omission.
+
+Every failure on this path is contained and retried on the next tick, because **availability is the
+point of the transport and the certificate is an upgrade on top**:
+
+| Failure | What happens |
+| --- | --- |
+| the CA is unreachable or refuses | whatever is in hand goes out — a still-valid certificate, or none at all — and the env's sshd runs on a bare key |
+| the key cannot be read or minted | the env is skipped for this pass and logged; there is no fallback for this one |
+| no pod IP, or the control Secret is unreadable | the push is skipped |
+| the PUT itself fails | logged at warning; the identity on the share is unchanged |
+
+None of these blocks the env, gates readiness, or moves its status. What the operator sees is a
+[warning on the env's issue channel](issues-channel.md).
+
+## Where the loop sits
+
+`SshHostIdentityLoop` is an **`asyncio` task**, not one of the daemon threads the other periodic
+subsystems run on — the notification subscribers' reason: its pass ends in a call on the shared
+async worker client. It starts after the subscribers (its pass walks the cache only they fill) and
+is stopped ahead of them, because an in-flight pass holds the client the teardown goes on to close
+([startup-and-daemons.md](../architecture/startup-and-daemons.md)). Everything blocking inside it —
+the share, the `step` subprocess — hops off the loop through `anyio.to_thread.run_sync`.

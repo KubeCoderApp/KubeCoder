@@ -3,7 +3,7 @@
 KubeCoder gives a project its own development environment inside the homelab Kubernetes cluster.
 One environment is one pod: your repositories checked out on a durable shared home, Claude Code
 sessions running against them, the services and toolchains the project needs alongside, and — when
-you want to look over its shoulder — a VS Code tunnel you attach to from your laptop.
+you want to look over its shoulder — a VS Code window you attach to from your laptop.
 
 Nothing about an environment is hand-built. You describe it in a file, KubeCoder creates it, and you
 drive it from wherever you happen to be.
@@ -19,8 +19,10 @@ uses to get work done: `kc session` to open and drive Claude sessions, `kc proje
 project's own setup/build/test/lint commands, `kc env restart` to apply a change to the
 environment's configuration, `kc cexec` to reach into a sidecar container.
 
-**Your editor.** The VS Code tunnel attaches your local editor to the running pod, so the code you
-are looking at is the code the agent is changing.
+**Your editor.** [SSH](behavior/ssh.md) or [the VS Code tunnel](behavior/tunnel.md) attaches your
+local editor to the running pod, so the code you are looking at is the code the agent is changing.
+SSH also gives you a plain shell and a file transfer; the tunnel reaches an environment from
+anywhere.
 
 ## The two files you write
 

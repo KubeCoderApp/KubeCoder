@@ -19,7 +19,7 @@ problem document is always `{type, title, status}`.
 | --- | --- | --- |
 | `unauthenticated` | 401 | missing, invalid, or no configured control token ([auth.md](auth.md)) |
 | `not-found` | 404 | a `{name}` op on an unknown session name, **and** an unknown project verb or component |
-| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability |
+| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, or an sshd route on an env with no sshd block |
 | `session-busy` | 409 | a headless `send` to a session already busy with an in-flight turn |
 | `internal` | 500 | see below |
 
@@ -31,7 +31,9 @@ which render the sentinel's own message as the title.
 a busy 409 through distinctly from its own env-not-running 409.
 
 The 500 sources are wider than a session launch: a failed drive op, a failed `POST /env-name` write or
-remove, the project list and run routes, `POST /local/sessions/{name}/open`, and a response writer that
+remove, a host-identity `PUT` whose body the sshd capability cannot use (a decode failure and a
+key or certificate that does not parse map alike), the project list and run routes,
+`POST /local/sessions/{name}/open`, and a response writer that
 is not an `http.Flusher` on any of the three SSE handlers.
 
 A mutation targeting an already-absent resource is **not** an error: `DELETE /sessions/{name}` returns

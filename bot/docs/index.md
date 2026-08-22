@@ -48,7 +48,8 @@ How messages and buttons read to the operator.
 - [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder
   sent before the controller call, and the consume-vs-keep-navigation rule for the message it
   supersedes, including why the tracking must move first.
-- [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards, the two row-shaping
+- [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the
+  ssh-reachable running variant, the two row-shaping
   rules and who is exempt, no-Refresh-on-detail, the other keyboards — including the visible-name
   ordering the env list and `/capacity`'s rows share, and the Sessions list's collision suffix — and
   the minimal-emoji rule.
@@ -61,7 +62,8 @@ How messages and buttons read to the operator.
   drop it entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
-  three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues
+  three gates, the SSH target line and why its first gate is a url rather than a capability bit —
+  plus the bodies of the two bot-rendered standalone broadcasts, the issues
   notification and the restart broadcast.
 - [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
   and its three cuts — including the two-ended one that keeps a producer's remedy on an over-long
@@ -74,8 +76,8 @@ How messages and buttons read to the operator.
 - [ux/refusals.md](ux/refusals.md) — how a `problem+json` refusal renders inline, the three
   special-cased types including the `internal` detail suppression, and the leak that suppression does
   **not** cover.
-- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel button and the one-off device-login
-  message.
+- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel button, the one-off device-login
+  message, and the URL-scheme rule both transports' controls are shaped by.
 
 ## Style and testing
 

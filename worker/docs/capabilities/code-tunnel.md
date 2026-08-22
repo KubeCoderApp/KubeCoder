@@ -44,7 +44,9 @@ The reported `url` is a `vscode://vscode-remote/tunnel+<tunnel-name>/<path>?wind
 link the worker builds from the tunnel name + a workspace rule — **not** the web URL. The path is
 rooted at the *relative* form of the working dir (`work/<project>`); when exactly one
 `*.code-workspace` file sits in the project root the path points at that file, otherwise (zero or
-two-plus) at the folder. The `?windowId=_blank` query parameter opens the project in a **new** local
+two-plus) at the folder. That path rule is shared code: the
+[sshd capability](sshd.md)'s `ssh-remote+ubuntu@<host>` deep link carries the identical path, so the
+two transports open the same thing. The `?windowId=_blank` query parameter opens the project in a **new** local
 window; without it VS Code obeys the operator's own `window.openFoldersInNewWindow` setting. The
 operator-facing https redirect that fronts this deep link is controller/bot-scoped (D089); the worker
 only emits the `vscode://` link.
@@ -88,6 +90,11 @@ sibling `../share/extension.vsix`; see [../vscode-extension.md](../vscode-extens
 `--install-extension <path>` to the `code tunnel` argv **only when that read-only file exists** —
 never on a compile-time presence check — so the flag can't point at a missing file. There is no
 runtime write; a dev build with no vsix omits the flag (a loud `slog.Warn`).
+
+This flag is the tunnel's half only. A Remote-SSH client downloads a **server tree** of its own
+under `~/.vscode-server`, which this argv never brings up, so the worker installs into those by
+polling instead ([../vscode-extension.md](../vscode-extension.md)). The installed extension itself
+lands in the one per-home `~/.vscode-server/extensions/` either way.
 
 ## Stale tunnel lock cleared on Start (B2)
 

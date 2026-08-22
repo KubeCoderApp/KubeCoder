@@ -5,9 +5,11 @@ controller (south). It is a plain `net/http` mux bound on the control port (`0.0
 Routes hold **no logic**: each delegates to the runtime's capability, setup, or session seam and
 serialises the result. The contract is `api/worker-api.md`.
 
-Two conventions bind every route here. Write bodies are decoded **forgivingly** everywhere, so a
-malformed body is never a 4xx — it falls back to defaults. And the bearer wrap is applied **per
-route**, not as mux middleware, so a newly added route is unauthenticated until its author wraps it
+Two conventions bind every route here. Write bodies are decoded **forgivingly**, so a malformed
+body is never a 4xx — it falls back to defaults. The host-identity `PUT` is the deliberate
+exception: it carries secret material, so a body it cannot use is refused (a 500) rather than
+defaulted into a broken identity. And the bearer wrap is applied **per route**, not as mux
+middleware, so a newly added route is unauthenticated until its author wraps it
 ([auth.md](auth.md)).
 
 ## The routes
@@ -23,6 +25,8 @@ the same fixture. Add a route there, not only here.
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
 | `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup), plus `setupFinal` — whether that `setup` block is the advisory sequence's last one |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
+| `GET /capabilities/sshd` | bearer | the sshd capability's `SshdStatus` |
+| `PUT /capabilities/sshd/host-identity` | bearer | the controller's host key + certificate push → 204 |
 | `POST /sessions` | bearer | start an interactive session at an optional `cwd` |
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
@@ -44,9 +48,10 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
 
 ## Conventions
 
-- **Capability shape.** A capability is a runtime interface (`ClaudeCode`, `CodeTunnel`, `Sessions`)
-  fronted by a thin route; a tunnel route first calls `requireTunnelEnabled`, which 409s
-  `capability-unavailable` when the env carries no tunnel.
+- **Capability shape.** A capability is a runtime interface (`ClaudeCode`, `CodeTunnel`, `Sshd`,
+  `Sessions`) fronted by a thin route; each capability's routes first call their own enablement
+  check — `requireTunnelEnabled`, `requireSshdEnabled` — which 409s `capability-unavailable` when
+  the env config carries no such block.
 - **Idempotent mutations.** `DELETE /sessions/{name}` returns 204 even for an unknown/already-stopped
   name, and tunnel `stop` is a no-op when inactive — mirroring the controller's idempotent-lifecycle
   contract.
@@ -73,6 +78,14 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   problem+json, but that 500 is **worker-internal best-effort** — the controller treats the push as
   best-effort and swallows any failure (CT-07), so it is an honest internal-failure code we report,
   **not** a controller-relied-on contract guarantee (the wire contract lists `[204, 401]`).
+- **The host-identity push (`PUT /capabilities/sshd/host-identity`).** The worker's only `PUT`, and
+  the only write route whose body is validated rather than defaulted: the controller sends the
+  env's **whole** SSH host identity every time — no partial update, no read-back — and the
+  capability parses both halves before anything on its volume moves
+  ([../capabilities/sshd.md](../capabilities/sshd.md)). A body that does not decode, or a key or
+  certificate that does not parse, is a **500** over an untouched identity, so the two failures map
+  the same way. Success is **204**. `certificate: null` is meaningful — it means "no certificate in
+  play" — so an empty string is a rejection, not an omission.
 
 ## The headless session drive
 

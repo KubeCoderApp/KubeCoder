@@ -20,7 +20,8 @@ about it depends on the configuration that broke. You get:
   there even on a *create* that never got past the file.
 - **Everything else on the environment's disk** — the rest of `/work`, and the environment's home
   directory, with whatever was in them.
-- **The VS Code tunnel**, so you can attach and edit.
+- **The VS Code tunnel**, so you can attach and edit — and, where this KubeCoder runs one,
+  **[the SSH server](ssh.md)**, since that is a property of the deployment rather than of your file.
 - **The [file share](../using/files.md)** where this KubeCoder serves one, so you can reach the files
   from your desktop too.
 - **The deployment's default profile** — its image, and its CPU and memory limits.

@@ -28,6 +28,7 @@ means, and how it is compared, belongs to the scope that enforces it.
 | MCP client → mcp-server | a static inbound bearer gating every HTTP request ([authorization.md](../../mcp-server/docs/authorization.md)) |
 | operator → bot | no token — a Telegram user-id allowlist (D040) |
 | in-pod caller → worker loopback listeners | none; the `127.0.0.1` bind is the boundary ([pod-internal-trust.md](../platform/pod-internal-trust.md)) |
+| operator → env pod's sshd | the operator's **own SSH key**, listed deployment-wide in `controllerConfig.sshd.authorizedKeys`; the host authenticates back with a controller-signed host certificate ([ssh-transport.md](../platform/ssh-transport.md)) |
 
 ## Why a controller API at all
 
@@ -69,14 +70,20 @@ and `GET /readyz` for kubelet probes. The MCP adapter is the deliberate exceptio
 The controller also drives the worker **declaratively**, through a per-env ConfigMap plus pod-spec env
 (catalog secrets projected by `secretKeyRef`, see [secrets.md](../conventions/secrets.md)) and a
 per-env Secret carrying both the surface-③ control token and the surface-① self-action token. That
-non-HTTP input contract is documented alongside the worker API.
+non-HTTP input contract is documented alongside the worker API. The one thing it delivers *over* ③
+instead is the env's SSH host key and certificate: they are secrets that must not ride a ConfigMap
+and must be re-deliverable without a roll, so the controller PUTs them
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).
 
-Two in-pod channels are **additions to the worker surface**, not new top-level surfaces, and both are
-covered by the worker contract: the unauthenticated localhost sub-path on `127.0.0.1:44556` that the
-`kc` session CLI and the VS Code extension use (D071/D103,
-[localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)), and the loopback MCP server on
+Three in-pod listeners are **additions to the worker surface**, not new top-level surfaces, and all
+are covered by the worker contract: the unauthenticated localhost sub-path on `127.0.0.1:44556` that
+the `kc` session CLI and the VS Code extension use (D071/D103,
+[localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)), the loopback MCP server on
 `127.0.0.1:44557` that the in-pod Claude calls (D074,
-[worker mcp-server.md](../../worker/docs/api/mcp-server.md)).
+[worker mcp-server.md](../../worker/docs/api/mcp-server.md)), and the **sshd** on `44522`, which is
+the one that is deliberately *not* loopback-bound: the env Service publishes it on port 22 and the
+operator reaches it from their workstation, authenticated by key
+([ssh-transport.md](../platform/ssh-transport.md)).
 
 The MCP adapter's own north-facing tool surface is **not** one of the `api/*.md` contracts. It is
 defined by the code — the tool signatures' type hints *are* its schema — and documented in

@@ -48,8 +48,10 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
 
 ## Once you are attached
 
-- The **session-restore extension** is installed into the tunnel automatically and reopens a terminal
-  panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
+- The **session-restore extension** is installed automatically into whichever VS Code server you
+  attach to — the tunnel's, or the one a [Remote-SSH](ssh.md) window brings up — and reopens a
+  terminal panel per live Claude session, attached — see
+  [what VS Code restores](sessions.md#what-vs-code-restores). You install nothing either way.
 - The same extension carries the environment's **errors and warnings** into the window. When the
   environment reports any, a **status-bar indicator** appears — *KubeCoder:
   1 error and 2 warnings*, or *KubeCoder: Recovery mode* when the environment is in

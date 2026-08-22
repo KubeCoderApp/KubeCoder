@@ -262,7 +262,7 @@ Which buttons the bot offers depends on the status:
 
 | Status | What it means | Controls |
 | --- | --- | --- |
-| `running` | pod up and ready | Sessions, tunnel, **Restart**, **Stop**, **Delete**, Rename |
+| `running` | pod up and ready | Sessions, tunnel, Open ([over SSH](ssh.md), while the environment is reachable that way), **Restart**, **Stop**, **Delete**, Rename |
 | `stopped` | no pod, everything on disk | **Start**, **Reset**, **Delete**, Rename |
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |

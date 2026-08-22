@@ -14,6 +14,7 @@ header word, so every call site is identical and there is nothing to configure p
 5. **The setup section** — when the snapshot carries a `setup` block.
 6. **The port links** — on a `running` env only.
 7. **The samba share line** — under three gates.
+8. **The SSH target line** — under three of its own.
 
 ## The issues section — one renderer for every problem
 
@@ -121,6 +122,31 @@ Three gates, all required:
 
 The capability bit means *composed*, not *up*, which is why gates 2 and 3 sit on top of it rather than
 being folded into it.
+
+## The SSH target line
+
+`SSH: <code>ssh ubuntu@<dns_name></code>` — the samba line's structural twin, and body text for the
+same reason: a Telegram inline URL button takes only `http(s)`/`tg`, so an `ssh://` target is not
+tappable ([tunnel.md](tunnel.md)). The **Open** button beside it carries the controller's https
+redirect instead, which is a URL Telegram accepts ([button-rows.md](button-rows.md)).
+
+Where it diverges from samba is the username, and deliberately: it bakes `ubuntu` in, because
+[the transport accepts no other login](../../../docs/platform/ssh-transport.md) — there is no
+per-operator account to get wrong.
+
+Three gates, and the first is a different kind from samba's:
+
+1. **`capabilities.sshd.url`** — not `.enabled`. The controller surfaces that link exactly while the
+   in-pod sshd is *running*, so the gate says "reachable now", where samba's bit says "composed".
+   Gating on `enabled` would print a command for an environment whose daemon is down.
+2. **The env is `running`** — the pod has to be up for the target to resolve.
+3. **`dns_name` is populated** — a blank host would print a command that goes nowhere.
+
+The **Open** button is on gate 1 alone, so the card shows the button and the target together or
+neither, and both move on the one sshd field the detail-re-render trigger tracks
+([events.md](../../../controller/docs/surfaces/events.md)). Gates 2 and 3 are the line's own: the
+`running` gate is also what keeps the error branch's
+[length budget](length-budgets.md) free of it.
 
 ## The standalone issues notification
 

@@ -27,7 +27,7 @@ and the in-memory started-session report holder.
 
 The interface is a **single `Status()` method** — no `Enabled()`, no lifecycle, nothing to start or
 stop — and it is surfaced on exactly one route, `GET /status`. There is no `/capabilities/claude-code`
-route; the tunnel is the only capability with one.
+route; it is the only capability without one.
 
 This is the single-session view; the full multi-session picture is the session list (see
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)).

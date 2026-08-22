@@ -24,9 +24,13 @@ operator authored ([config-model.md](../config/config-model.md)) — and fills i
   name `worker`, with no subcommand ([worker-delivery.md](worker-delivery.md)).
 - **`env`** — the platform block, the merged user `env` and the manifest's secret refs
   ([pod-env.md](pod-env.md)); **`volumeMounts`** — [mounts.md](mounts.md).
-- **`ports`** — the control port (`CONTROL_PORT = 44555`, named `control`) then one entry per
-  manifest app port. That port is deliberately high and reserved: every container shares the pod's
-  network namespace, so it must not collide with a catalog service's port or an app port.
+- **`ports`** — the control port (`CONTROL_PORT = 44555`, named `control`), then the in-pod sshd
+  listener (`44522`, named `ssh`) where the deployment enables the SSH transport, then one entry per
+  manifest app port. Both platform ports are deliberately high and reserved: every container shares
+  the pod's network namespace, so neither may collide with a catalog service's port or an app port.
+  44522 rather than the conventional 2222 for that reason — a project could legitimately expose
+  2222 — and the env Service publishes 22 onto it, so nothing in the pod binds a privileged port and
+  the pod-level `runAsUser` is untouched ([the sshd capability](../../../worker/docs/capabilities/sshd.md)).
 - **`readinessProbe`** — `GET /readyz` on the control port, 5 s delay, 5 s period,
   `failureThreshold: 60`. What lets a slow first setup finish is that the composer adds **no**
   liveness and **no** startup probe: a readiness probe never restarts a container, and the pod

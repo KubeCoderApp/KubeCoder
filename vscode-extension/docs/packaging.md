@@ -27,9 +27,11 @@ packages with an explicit `0.0.<build-number>` plus `--no-update-package-json` /
 `--no-git-tag-version`, so the committed manifest stays clean while every image carries a distinct
 version.
 
-That distinctness is what drives the install: VS Code's extension scanner is authoritative and
-version-keyed, so a new build number is an upgrade and a repeat install of the same version is a
-no-op. There is no separate idempotency gate anywhere.
+That distinctness is what drives the tunnel-side install: VS Code's extension scanner is
+authoritative and version-keyed, so a new build number is an upgrade and a repeat install of the
+same version is a no-op. The Remote-SSH path cannot lean on that, because it installs with
+`--force`; it carries an idempotency gate of its own, a per-server stamp of the vsix's sha256
+(`worker/docs/vscode-extension.md`).
 
 ## Packaging rules
 
@@ -53,10 +55,11 @@ no-op. There is no separate idempotency gate anywhere.
 
 `engines.vscode` is evaluated against the **env pod's VS Code Remote server**, never the operator's
 local editor: the extension is `extensionKind: ["workspace"]` ([conventions.md](conventions.md)) and
-the worker installs it with `code tunnel --install-extension`, which hands the vsix to the server to
-preload.
+the worker installs it into the server, which preloads it.
 
-That server is not something the operator picks. The env image fetches the `latest` stable VS Code
+That server is not something the operator picks — with one caveat that arrived with Remote-SSH,
+where the *client* downloads the server and so its version follows the operator's local VS Code
+rather than the env image. On the tunnel path the env image fetches the `latest` stable VS Code
 CLI at build time and the CLI downloads the server matching its own commit, so a rebuilt image
 tracks current stable — an env on the 2026-07 image reports `Visual Studio Code Tunnel v1.129.1`,
 some 36 minor versions above the floor. **KubeCoder therefore assumes the server is latest or
@@ -80,8 +83,10 @@ belong to the scopes named:
 3. The controller mounts that image into the env pod as a read-only **ImageVolume** at
    `/opt/kubecoder/share`, on the **dev container only** (D121,
    `controller/docs/kubernetes/worker-delivery.md`). Tool sidecars do not get it.
-4. On every `code tunnel` start the worker resolves the file relative to its own executable and
-   passes `--install-extension` when it is present (D095).
+4. The worker resolves the file relative to its own executable and installs it into every VS Code
+   server that appears (D095) — over the tunnel by passing `--install-extension` on the `code
+   tunnel` argv, and over Remote-SSH by polling `~/.vscode-server` and running each server's own
+   `code-server --install-extension … --force`.
 
 The worker binaries arrive on a *separate* ImageVolume, mounted as the sibling `/opt/kubecoder/bin`,
 which is why the extension can launch `kc` as a bare `PATH` name

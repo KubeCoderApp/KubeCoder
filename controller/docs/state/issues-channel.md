@@ -88,6 +88,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
+| the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of three, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
 The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
@@ -132,6 +133,27 @@ as the `kaniko` client's refusal, which names no cause and points at `kc status`
 the broken-manifest warning above: reading the key off requires a parsed manifest, and an invalid
 one projects as no manifest at all — as does a recovery env's, whose file is not read.
 
+**The SSH-transport entry is one of three, chosen from disjoint worker states**, so at most one
+derives and they cannot coincide. `failed` and `starting` are deliberately **one** entry — the
+transport is not accepting connections — because the worker's supervisor alternates them for the
+whole of a restart backoff, and an entry keyed on `failed` alone would appear and clear on every
+pass of that loop ([the sshd capability](../../../worker/docs/capabilities/sshd.md)).
+`awaiting-identity` gets its own, because the fix there is the controller's and not the
+environment's. A `running` transport with no `certificateNotAfter` warns only where a `stepCa` is
+configured, since a bare host key is a working sshd and costs an unknown-host prompt, not access.
+None of the three is an `error`: the transport is a second way in, it gates no readiness and no
+lifecycle, and the environment runs its workload without it. Like the setup entry above, all three
+ride the worker-status entry and take no `running` gate — so none of their prose claims a status.
+
+The two pod-start states carry a **2-minute grace anchored on the pod's `started_at`**, which every
+healthy env passes through on the way up. That is the one age condition on this channel, and it
+conditions whether an entry derives rather than appearing *inside* one — the prose still carries no
+per-read-varying value, so the D166 detail comparison
+([../surfaces/events.md](../surfaces/events.md)) stays quiet across repeat reads. A fault that
+appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
+an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
+next roll composes it, and nothing about it is degraded.
+
 **A transient fact does not file here.** An entry on this channel stands until something clears it —
 a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that
 is already over by the time it is read has no honest home on it. An **involuntary pod restart** is
@@ -144,7 +166,8 @@ The advisory/fact line that licenses a field there rather than an entry here is
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order — stored entries in append order, then the live ones in the fixed
-order they derive — so identical state re-reads identically and the card never reshuffles.
+order they derive (the SSH-transport entry sits after the setup failure and before dead weight) — so
+identical state re-reads identically and the card never reshuffles.
 
 `cleanup_pending` is the separate field the wire model reserves for actionability, and the controller
 derives it from the **same** detection that produces the dead-weight warning, so flag and prose can

@@ -30,9 +30,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   the default-deny self-action guard, why the open surface is wider than the routes this API
   declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus the
   per-hop outbound tokens (D004).
-- [architecture/redirect-routes.md](architecture/redirect-routes.md) — the two open 307s a browser
-  follows from Telegram with no bearer: `tunnel/open` (D089) and the root-level `/logs/{envId}`
-  (D171), why neither may emit problem+json, and why the logs link is derived by the controller and
+- [architecture/redirect-routes.md](architecture/redirect-routes.md) — the three open 307s a browser
+  follows from Telegram with no bearer: `tunnel/open` and `ssh/open` (D089) and the root-level
+  `/logs/{envId}` (D171), why none may emit problem+json, why `ssh/open` reads the worker-status
+  cache rather than a service, and why the logs link is derived by the controller and
   surfaced as `Environment.logsUrl` rather than configured on the bot.
 - [architecture/errors.md](architecture/errors.md) — the problem+json envelope: the full
   `ProblemType` slug catalog with each slug's status and the condition that raises it, `title` /
@@ -42,8 +43,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, stuck-env,
-  notifications, then the upgrade roll spawned behind the socket bind), the three kinds of
-  concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown order.
+  notifications, the SSH host-identity loop, then the upgrade roll spawned behind the socket bind),
+  the three kinds of concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown
+  order.
 
 ## Configuration (`config/`)
 
@@ -51,7 +53,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   why config models are not wire models, `extra="forbid"` and what it couples — including the
   standing optional-with-default rule for a chart-delivered key (D191) — profiles and the
   raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
-  composition gate (D161), the Samba block (D139), the image-builder block and its required
+  composition gate (D161), the Samba block (D139), the SSH transport block and why `enabled` rather
+  than presence is its switch, the image-builder block and its required
   `executorFlags` (D199), and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
   YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
@@ -139,13 +142,18 @@ changing. Plan-writers assemble a slice's required reading from here.
   a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
   suppression step (D092/D099).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
-  (D165): `error` means the environment can't start, the stored and live producers, how a `detail`
+  (D165): `error` means the environment can't start, the stored and live producers, the three
+  SSH-transport warnings and the grace that keeps bring-up quiet, how a `detail`
   is written to the budget that clamps it and where that is measured, the
   `status == error` always-explains-itself invariant, why `errored` does not read the projected
   channel, and the clear rules.
 - [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
   `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the repo MRU.
+- [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
+  its step-ca certificate (D218): where the pair lives beside `metadata.json` and why the key raises
+  where the certificate re-signs, the `step` call and the password that leaves with its scratch dir,
+  the pod-start poke and the renewal tick that share one path, and what each failure costs.
 - [state/shared-home-provisioning.md](state/shared-home-provisioning.md) — what the controller
   creates and owns in `<zfs>/system/home`: the reconciling top-directory chown, the per-env overlay
   mountpoints pre-created there, the empty-root-owned stub sweep, and why a mountpoint that cannot
@@ -181,14 +189,16 @@ changing. Plan-writers assemble a slice's required reading from here.
   `enableServiceLinks: false` D105, D136), the deployment-stamp annotation, and the memory-request
   zeroing that makes the count cap the only scheduling gate (D124).
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
-  input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, the per-in-use instruction
+  input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, what composition resolves
+  rather than copies — including the deployment-gated `sshd` block — the per-in-use instruction
   projection (D147), and the `tool-activation.json` second key.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
   read-only `scratch` ImageVolume with no staging init (D121), the image root that *is* `bin` and
   the two paths it lands at, the VS Code extension as a second dev-container-only ImageVolume
   (D095), and every config-image container declaring `imagePullPolicy: Always` (D145).
 - [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
-  mounts and which are shared onward, shared runtime scratch and the exec sockets in it, service
+  mounts and which are shared onward, its two conditional dev-only ones (the builder socket and the
+  memory-backed sshd volume), shared runtime scratch and the exec sockets in it, service
   data, the shared-repo overmounts (D122) and the three container classes that carry them, why no
   container holds a Kubernetes credential (D136), and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
@@ -227,9 +237,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   recovery path.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
-  proxy (D149/D150) and the project-command proxy (D152), and the error mapping.
+  proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
+  and the error mapping.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
-  (D074): the two forwards, this channel's ownership of the worker-status cache entry (D097/D099),
+  (D074): the two forwards and the refresh's second consumer (the pod-start SSH host-identity push),
+  this channel's ownership of the worker-status cache entry (D097/D099),
   and the per-env subscriber and its manager.
 
 ## Design owned by adjacent scopes

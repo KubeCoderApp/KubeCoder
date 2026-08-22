@@ -13,7 +13,7 @@ is [storage-and-metadata.md](../state/storage-and-metadata.md). Every hostPath v
 
 ## The dev container's base mounts
 
-Seven mounts, in the order the composer emits them:
+Seven mounts, in the order the composer emits them, plus two conditional ones below:
 
 | Mount | Volume | What it is |
 | --- | --- | --- |
@@ -33,17 +33,29 @@ Four are shared onward. Every tool sidecar mounts `/work` identically, `/run/kub
 tool prompt can still read it — the worker ImageVolume read-only at the same `/opt/kubecoder/bin`,
 which is where its exec daemon comes from, and the env ConfigMap at the same `/etc/kubecoder`, byte
 for byte the dev container's mount, so the activation map a `cexec` resolves a target against is
-readable from inside a sidecar too ([sidecars.md](sidecars.md)). The vsix volume, `state` and
-`/etc/claude-code` reach nothing else.
+readable from inside a sidecar too ([sidecars.md](sidecars.md)). The vsix volume, `state`,
+`/etc/claude-code` and the two conditional mounts below reach nothing else.
 
-The dev container additionally mounts the **image builder's socket `emptyDir`**, at
-`/run/kubecoder-exec/kaniko`, in an environment that composes a builder — without it the `kaniko`
-client could not reach the build daemon at all. Parity sidecars need no counterpart: their sockets
-sit in the shared runtime scratch below ([sidecars.md](sidecars.md)).
+Two more reach the dev container and nothing else, each on its own condition.
+
+The **image builder's socket `emptyDir`**, at `/run/kubecoder-exec/kaniko`, in an environment that
+composes a builder — without it the `kaniko` client could not reach the build daemon at all. Parity
+sidecars need no counterpart: their sockets sit in the shared runtime scratch below
+([sidecars.md](sidecars.md)).
+
+The **sshd volume**, at `/run/kubecoder-sshd`, in a deployment that enables the SSH transport. Here
+the dev-only scope is the point rather than a consequence: the worker renders the env's SSH **host
+private key** into it alongside `sshd_config`, `authorized_keys` and the host certificate
+([the sshd capability](../../../worker/docs/capabilities/sshd.md)). So it is `medium: Memory` with a
+`1Mi` cap — the key never reaches node disk, and a tmpfs page counts against the pod's memory limit,
+which four short files can afford — and it is mounted on no sidecar at all, unlike its near-namesake
+below.
 
 `/run/kubecoder` exists because `/run` is root-owned `0755` and the dev container is non-root, so the
 worker cannot create a path there directly. It is not a home overlay — the path is outside `$HOME` —
-so it is a standalone `emptyDir` plus a fixed-literal mount, the same shape `/etc/claude-code` uses.
+so it is a standalone `emptyDir` plus a fixed-literal mount, the same shape `/etc/claude-code` and
+the sshd volume use. Nothing SSH-related goes in it: it is node-backed and every parity sidecar
+mounts it read-only, which is exactly what the host key must avoid.
 
 ## Shared runtime scratch
 
@@ -117,7 +129,7 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 ## Volume names are disjoint by construction
 
 The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
-`home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
+`sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
 cannot collide, because each derived name is built from an already-unique service name,
 container name, overlay dirname or repo slug. No admission guard is needed for them — only the

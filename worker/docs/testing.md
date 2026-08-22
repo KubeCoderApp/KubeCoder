@@ -26,8 +26,8 @@ full module, so there is no reason to run the plain form.
   `SettingsOpts`.
 - **`MakeRuntime(opts)`** and its variants → a wired `*runtime.Runtime` with the fake capabilities,
   used by anything needing the capabilities tied together.
-- Fakes for every injected seam: claude-code, code-tunnel, sessions, drive, notifier, open-signaler,
-  cwds and projects.
+- Fakes for every injected seam: claude-code, code-tunnel, sshd, sessions, drive, notifier,
+  open-signaler, cwds and projects.
 
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
 directories whenever a test touches the filesystem, and **assume no host path exists beyond the one
@@ -116,6 +116,10 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 - **the tunnel** — the parse and state core is exercised by feeding raw CLI stdout lines to the
   unexported line handler and asserting the resulting state. The process is never spawned; the
   re-entry guard and the poll loop go through an injectable spawner and clock.
+- **sshd** — the same shape: a fake process yields the daemon's log lines, so the banner parse, the
+  state transitions, the restart backoff and the SIGHUP a host-identity push sends are driven
+  without OpenSSH. The rendered `sshd_config` and `authorized_keys` are asserted as real files under
+  a `t.TempDir()` the config's `SshdDir` points at.
 - **the headless turn's `claude`** — the engine drives a fake process through its spawn seam, and
   that fake **honours the turn context exactly as the real spawn does**: it installs the
   cancel-kills-the-process watcher before the process is published, so a cancel landing at any point

@@ -77,10 +77,11 @@ wins. The real security control is the env-scoped guard, whichever token carries
 
 ## The open surface is larger than the routes this API declares
 
-Five declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are
-machine-called Kubernetes probes; `GET .../tunnel/open` (D089) and `GET /logs/{envId}` (D171) are
-browser-followed operator links ([redirect-routes.md](redirect-routes.md)); and `GET /catalog`
-(D182) is the in-pod-facing catalog read.
+Six declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are
+machine-called Kubernetes probes; `GET .../tunnel/open`, `GET .../ssh/open` (both D089) and
+`GET /logs/{envId}` (D171) are browser-followed operator links
+([redirect-routes.md](redirect-routes.md)); and `GET /catalog` (D182) is the in-pod-facing catalog
+read.
 
 **Why `/catalog` is open.** An env principal *cannot* authenticate on it — the route has no
 `{env_id}` path param, so the guard resolves no route env and would `403` every env principal — and
@@ -91,16 +92,16 @@ Being open, it also accepts one keys-only cluster read per anonymous request, an
 unreadable catalog to an empty `secrets` list while still answering `200` — `/catalog` never returns
 an error status. The principal model and the whitelist are untouched by it.
 
-Those five are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
+Those six are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
 serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc`, and the app factory overrides
-none of them, so the LAN-exposed open surface is **nine** routes: the five this API declares plus
+none of them, so the LAN-exposed open surface is **ten** routes: the six this API declares plus
 the four the framework adds, of which `/openapi.json` publishes every documented path, parameter and
 schema. The ingress catch-all carries them
 ([controller-ingress.md](../../../docs/platform/controller-ingress.md)). Both sets are pinned by
 `test_unauthenticated_surface_is_exactly_the_known_routes`, which probes every declared route
 without a token rather than inspecting its dependencies.
 
-Of the five, `/logs/{envId}` is the one that takes arbitrary unvalidated caller input; evaluate it
+Of the six, `/logs/{envId}` is the one that takes arbitrary unvalidated caller input; evaluate it
 on the two properties that bound its `Location` header rather than on a principal it deliberately
 has none of ([redirect-routes.md](redirect-routes.md)), and evaluate the framework's documentation
 routes separately, on what `/openapi.json` discloses.

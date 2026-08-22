@@ -50,6 +50,11 @@ so a `~/.claude.json` merge that declines to write (see
   a failure there must not hold a pod out of Ready, and it applies to every env pod rather than to
   the tunnel-gated set the two tunnel steps key off.
   [../vscode-machine-settings.md](../vscode-machine-settings.md).
+- **The sshd supervisor** — an env's workload does not need the transport, and a CA outage upstream
+  of it must never hold an env not-ready. It runs as a background goroutine, not a step.
+  [../capabilities/sshd.md](../capabilities/sshd.md).
+- **The VS Code extension installer** — it acts only once a Remote server appears, which may be
+  never. [../vscode-extension.md](../vscode-extension.md).
 
 ## Reading the state
 

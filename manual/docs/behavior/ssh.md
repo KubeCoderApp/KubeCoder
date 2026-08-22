@@ -39,19 +39,28 @@ as [`sshd.authorizedKeys`](../reference/controller-yaml.md#sshd) in the deployme
 whoever deployed this KubeCoder. Nothing you write into `~/.ssh/authorized_keys` *inside* an
 environment is read.
 
-**Host trust.** Each environment's host key is signed into a host certificate by the deployment's
-SSH host certificate authority, covering both `<env-id>.home` and `<env-id>`. A single
-`@cert-authority` line in your `~/.ssh/known_hosts`, naming that CA's public key and the host
-pattern it may vouch for, then trusts every environment there will ever be:
+**Host trust — where the deployment has a host CA.** A KubeCoder can be configured to sign each
+environment's host key into a host certificate, covering both `<env-id>.home` and `<env-id>`
+([`sshd.stepCa`](../reference/controller-yaml.md#sshd)); it is optional, and without it environments
+serve bare host keys. Whoever deployed this KubeCoder knows which it is — and so does the card,
+since an environment that *should* be certified and is not
+[says so as a warning](#when-you-cannot-get-in).
+
+Where there is one, a single `@cert-authority` line in your `~/.ssh/known_hosts`, naming that CA's
+public key and the host pattern it may vouch for, trusts every environment there will ever be:
 
 ```
 @cert-authority *.home ssh-ed25519 AAAA… host-ca
 ```
 
 No per-environment entry, no host-key prompt on an environment you have never opened, and no
-`known_hosts` churn when a pod is recreated. If your workstation already trusts that CA for other
-machines on the network, there is nothing to do here. Without the line you answer one unknown-host
-prompt per environment instead — a prompt, not a failure.
+`known_hosts` churn when a pod is recreated — or when a [Reset](lifecycle.md#reset) gives an
+environment a new host key, which the same CA signs. If your workstation already trusts that CA for other
+machines on the network, there is nothing to do here.
+
+Without the line — or on a deployment that signs nothing — you answer one unknown-host prompt per
+environment instead. That is a prompt, not a failure, and on an unsigned deployment it is that
+deployment's normal behaviour rather than a fault.
 
 **A `~/.ssh/config` stanza is optional.** VS Code needs none: the link it is handed carries the
 user. For plain `ssh`, `sftp` and `scp`, a stanza saves you typing `ubuntu@` and points at the key

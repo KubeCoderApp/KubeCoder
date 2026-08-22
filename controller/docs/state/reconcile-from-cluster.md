@@ -43,9 +43,14 @@ makes the projection agree with the pod. It is deliberately **not** gated on sta
 the manifest: the value is identical on every env in a snapshot, and a consumer that renders the share
 applies its own reachability gate on top.
 
+`sshd.enabled` mirrors `controllerConfig.sshd.enabled` on the same terms, but the resemblance stops
+at that one field: `state` and `url` ride beside it from source 4, so the block says both "composed"
+and "up" and a consumer needs no reachability gate of its own
+([ssh-transport.md](../../../docs/platform/ssh-transport.md)).
+
 Its neighbours in `Capabilities` come from elsewhere and must not be assimilated to it: `claudeCode`
-and the tunnel `state` from source 4 (presence-gated), the tunnel's `autoStart` from the manifest's
-override or else the composed profile, `github` from the manifest. The grant is **two-way**: a
+and the tunnel and sshd `state` from source 4 (presence-gated), the tunnel's `autoStart` from the
+manifest's override or else the composed profile, `github` from the manifest. The grant is **two-way**: a
 manifest source 2 could read answers it, and every manifest-less env projects `none`. That is exact
 for an env in [recovery mode](../lifecycle/recovery-mode.md), whose floor pod was composed at
 `github: none`, and it under-reports the one whose `config.yaml` was deleted or went invalid *after*

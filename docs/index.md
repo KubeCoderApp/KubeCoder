@@ -95,10 +95,14 @@ Code and product conventions:
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
   with what (D136): why no container holds a Kubernetes credential, the shared network + PID
   namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, and the
-  two accepted residuals.
+  three accepted residuals.
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
   exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
   root + shared-PID exposure the LAN-narrow mitigates.
+- [platform/ssh-transport.md](platform/ssh-transport.md) — the in-pod sshd as a whole: the
+  one deployment-wide switch, port 22 on the env's own Service and the port-less-env consequence it
+  shares with samba, and what an SSH login is — the env's own user — with the three things that
+  bound it.
 - [platform/image-builder.md](platform/image-builder.md) — the per-env kaniko build sidecar (D199):
   the chart block plus the manifest `imageBuilder` key that both have to be set, the warning an env
   carries when it asked and the deployment cannot provide, why the builder mounts nothing of the
@@ -117,7 +121,7 @@ Code and product conventions:
   release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
-- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the five recurring deploy failure
+- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the six recurring deploy failure
   modes and the one silent no-op, all following from two structural facts: the strict config-key
   coupling in both directions, and the rollout skew window between independently-rolling Deployments.
 - [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled

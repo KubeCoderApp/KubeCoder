@@ -3,7 +3,7 @@
 An env pod runs the dev container beside whatever sidecars the manifest and config select — catalog
 **service** sidecars, **tool**/**toolchain** sidecars, an optional **image-builder** sidecar, an
 optional **Samba** sidecar — plus init containers, all sharing one network namespace and one PID
-namespace. This is who inside that pod is trusted with what, and why the two residuals that leaves
+namespace. This is who inside that pod is trusted with what, and why the three residuals that leaves
 are accepted rather than closed (D136).
 
 ## The premise: single-operator trust
@@ -19,14 +19,20 @@ hostile tenant.
 The composer hands each container only what it needs, so the crown jewels concentrate in the dev
 container:
 
-| Container | `KUBECODER_*` tokens | catalog secrets | shared home | `/work` |
-| --- | :---: | :---: | :---: | :---: |
-| dev | ✓ | the manifest's, plus `GH_TOKEN` | ✓ | ✓ |
-| tool / toolchain sidecar | ✓ | — | ✓ | ✓ |
-| catalog service sidecar | — | its own entry's `secrets:` | — | — |
-| image-builder sidecar | — | — | — | — |
-| Samba sidecar | — | — | — | ✓ |
-| init containers | — | — | — | — |
+| Container | `KUBECODER_*` tokens | catalog secrets | shared home | `/work` | SSH host key |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| dev | ✓ | the manifest's, plus `GH_TOKEN` | ✓ | ✓ | ✓ |
+| tool / toolchain sidecar | ✓ | — | ✓ | ✓ | — |
+| catalog service sidecar | — | its own entry's `secrets:` | — | — | — |
+| image-builder sidecar | — | — | — | — | — |
+| Samba sidecar | — | — | — | ✓ | — |
+| init containers | — | — | — | — | — |
+
+The **SSH host key** column is the sshd capability's material — the private key, its certificate,
+`sshd_config` and `authorized_keys`. It rides a `medium: Memory` emptyDir mounted on the dev
+container and on nothing else, deliberately not the node-backed `/run/kubecoder` every parity
+sidecar mounts read-only ([mounts.md](../../controller/docs/kubernetes/mounts.md)), so the key
+reaches neither node disk nor a third-party image's mount namespace.
 
 - **No container holds a Kubernetes credential at all.** Automount is off pod-wide and nothing
   projects a ServiceAccount token by any other route, because nothing in the pod calls the API
@@ -69,7 +75,10 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   the worker's unauthenticated session (`:44556`) and MCP (`:44557`) listeners are reachable from
   **every** co-pod container. What the loopback bind buys is exclusion of **off-pod** callers — the
   same request against the pod IP is a 404 (D071/D074); what it does not buy is isolation of the dev
-  container from its sidecars. Neither surface hands back a projected secret — the session routes
+  container from its sidecars. The **sshd** listener on `44522` is the deliberate exception to the
+  bind rule rather than to the trust rule: it binds the pod IP and the env Service publishes it on
+  port 22, so it is reachable off-pod — and it is the one in-pod listener that authenticates its
+  caller ([ssh-transport.md](ssh-transport.md)). Neither surface hands back a projected secret — the session routes
   return session and cwd data, the MCP tools only forward a notification onto the hub — but a co-pod
   caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
   the phantom-attach reaper may detach them) and forge notification forwards
@@ -87,7 +96,7 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   grant it hands out is "run a build" rather than a root shell
   ([image-builder-daemon.md](../../worker/docs/image-builder-daemon.md)).
 
-## The two accepted residuals
+## The three accepted residuals
 
 Under the single-operator model these are documented rather than fixed:
 
@@ -105,8 +114,15 @@ Under the single-operator model these are documented rather than fixed:
 2. **Co-pod-reachable loopback surfaces.** The two unauthenticated listeners trust every co-pod
    container by construction. This stays a documentation boundary: no per-pod auth, token or uid is
    written on either surface.
+3. **A LAN-reachable shell into the dev container.** Where the deployment enables the SSH transport,
+   anything that can reach the env's address can attempt a login, and a successful one *is* the dev
+   container's own user — every token in the table above included. What bounds it is key curation
+   and the network, nothing else, and both are the operator's
+   ([ssh-transport.md](ssh-transport.md)). Unlike the two above this is not a supply-chain scenario:
+   it is a door the deployment opens on purpose, and the residual is that its only lock is the
+   deployment-wide `authorizedKeys` list.
 
-Both are supply-chain scenarios against operator-chosen images, and the mitigation D136 leans on is
+The first two are supply-chain scenarios against operator-chosen images, and the mitigation D136 leans on is
 **version-pinning the catalog service images** (D145) so an operator-chosen image is not silently
 replaced. That mitigation is **not in force**: the `controllerConfig`-sourced images run
 `imagePullPolicy: Always` as a logged interim override, which for the five third-party images on

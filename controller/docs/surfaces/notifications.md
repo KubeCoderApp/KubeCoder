@@ -18,6 +18,13 @@ manager sits in the lifespan is
   source — the data is always the pull — because the worker's daemon state is private and reachable
   only through its own endpoints (D099).
 
+The refreshed status has a **second consumer**, after the reconcile: a worker reporting
+`awaiting-identity` is handed its SSH host identity there and then, so a pod that came up without a
+key is reachable within a poke rather than within the renewal loop's tick
+([ssh-host-identity.md](../state/ssh-host-identity.md)). It reads the entry the refresh just seeded
+and acts on nothing else, so a poke about a session or a setup step costs no CA call. Like every
+other step on this path it is contained — the refresh never raises.
+
 The poke exists because nothing else would notice an in-pod status change: the
 [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
 worker pokes over the channel the controller already holds open. Every producer of the `/status`
@@ -29,8 +36,9 @@ the operator's card stays fresh during normal operation rather than just the set
 ## This channel owns the worker-status cache entry
 
 The cache entry's presence *is* the projection's rule for worker-derived detail
-([status-derivation.md](../state/status-derivation.md)), so every write and every eviction happens
-here:
+([status-derivation.md](../state/status-derivation.md)), so every **write** and every **eviction**
+happens here. Reads are unrestricted — the projection is one, and so is the host-identity pass,
+which walks the entry set precisely because it is the running-and-reachable set:
 
 - **Seeded on connect** — the subscriber pulls `/status` immediately after the stream establishes,
   so a setup that completed before the subscriber attached, or a short setup whose pokes were all

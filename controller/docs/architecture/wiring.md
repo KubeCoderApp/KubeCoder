@@ -30,8 +30,8 @@ than memorising the roster:
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the upgrade roll, the pod-alive observer, the departure detector, the event emitter and the
-  notification manager;
+  the SSH host-identity service and its loop, the upgrade roll, the pod-alive observer, the
+  departure detector, the event emitter and the notification manager;
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
 Everything from the environment service onward defaults to `None`, so a read-only context is
@@ -51,7 +51,8 @@ kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle g
 `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
-periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`; and the outbound
+periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`;
+and the outbound
 `events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
 (`notifications.py`) and the `EnvStateHub` the reconciler feeds (`env_state_stream.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
 Kubernetes objects the environment service applies.

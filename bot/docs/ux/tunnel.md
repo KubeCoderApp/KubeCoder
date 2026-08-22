@@ -4,6 +4,10 @@ How the VS Code tunnel is presented on a running env. There is **no standalone t
 Stop-tunnel control — the whole feature collapses into one dynamic button on the env-detail keyboard,
 plus a one-off message for the rare device-login step.
 
+The tunnel is not the only way into an env: the **Open** control beside it opens the same pod over
+[SSH](../../../docs/platform/ssh-transport.md), and it is simpler because the transport has no
+lifecycle to drive — a URL button, no callback, no start ([button-rows.md](button-rows.md)).
+
 ## The dynamic button
 
 `_tunnel_control(env)` returns a single button whose identity depends on the live tunnel state in the
@@ -17,6 +21,8 @@ whether the capability is enabled:
 A Telegram inline URL button accepts only `http(s)` and `tg` schemes, so `Open tunnel` is possible only
 because the surfaced URL is an https link: the controller offloads a tokenless redirect to the
 `vscode://` deep link. The bot is a pure renderer of the URL it is handed — it constructs nothing.
+That scheme restriction is why the SSH transport's plain `ssh ubuntu@<host>` target rides the card
+**body** rather than a second button ([env-card.md](env-card.md)).
 
 ## Starting one
 

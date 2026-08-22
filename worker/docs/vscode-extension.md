@@ -1,10 +1,10 @@
 # Shipping and installing the VS Code extension
 
-The worker ships KubeCoder's VS Code extension and installs it into the per-pod VS Code server, so
-that the window an operator attaches to the pod can see the environment and reach its verbs (D095) —
-most visibly, the already-restored Claude sessions coming back as terminal panels. This page is the
-worker's side of the feature: packaging, delivery, resolution and install. What the extension then
-does is the [vscode-extension](../../vscode-extension/docs/index.md) subproject's.
+The worker ships KubeCoder's VS Code extension and installs it into every VS Code server an operator
+can attach to the pod, so that window can see the environment and reach its verbs (D095) — most
+visibly, the already-restored Claude sessions coming back as terminal panels. This page is the
+worker's side of the feature: packaging, delivery, resolution and the two installs. What the
+extension then does is the [vscode-extension](../../vscode-extension/docs/index.md) subproject's.
 
 ## An image file, resolved at runtime — not Go-embedded
 
@@ -21,10 +21,47 @@ from `os.Executable()` behind an overridable seam so tests can drive it against 
 layout, and reports whether that path stats as a regular file. An `os.Executable()` failure reports
 absent rather than crashing.
 
-A composed env pod puts the file there; a dev `go build` does not, so `present` is false there. The tunnel
-start path **gates the `--install-extension` argv on that presence** — present installs from the
-read-only path, absent omits the flag entirely with a loud warning — so the flag and the file can never
-diverge ([capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
+A composed env pod puts the file there; a dev `go build` does not, so `present` is false there. Both
+install paths gate on that one bool.
+
+## Two servers, two install paths
+
+There are two VS Code servers an operator can end up attached to, and only one of them has an
+install hook.
+
+**Over the tunnel**, the CLI owns the server, so the tunnel start path appends
+`--install-extension <path>` to the `code tunnel` argv **only when the vsix is present** — absent
+omits the flag entirely with a loud warning, so the flag and the file can never diverge
+([capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
+
+**Over Remote-SSH**, the *client* downloads its own server into `~/.vscode-server` and there is no
+such hook — `remote.SSH.defaultExtensions` takes marketplace ids only. The two paths install into
+**disjoint server trees**: the tunnel's servers live under the per-pod CLI data dir (redirected to
+`~/.vscode-cli-servers`), so the globs below can never select one. What is *not* disjoint is where
+an installed extension ends up — `~/.vscode-server/extensions/` is one shared per-home directory
+every server under that home reads, so a tunnel window's copy and a Remote-SSH window's copy are the
+same files. So `vscodeext.Installer` polls instead: every 30s it globs both Remote server layouts
+(`cli/servers/*/server/bin/code-server` and the legacy `bin/*/bin/code-server`) under
+`~/.vscode-server` and runs each server's own `code-server --install-extension <vsix> --force`. It
+makes one pass immediately, so a pod that comes back to a server the home tier kept does not wait
+out an interval, and it runs off the readiness path — an env is Ready whether or not a window ever
+connects ([startup-and-lifecycle.md](startup-and-lifecycle.md)). An absent vsix makes it return at
+once.
+
+**What "already installed" means here is the vsix's own sha256**, recorded in a
+`.kubecoder-extension` stamp inside each server's directory. The worker cannot read the version
+inside the package — the resolver yields a path and a presence bool, and the version is baked in at
+package time — so the file's content stands in for it. No stamp ⇒ install; a deploy shipping a
+different vsix ⇒ digest mismatch ⇒ reinstall with `--force`; every other pass is one file read. The
+stamp rides the tree it describes, so a removed server forgets by itself, and a failed install
+writes none, so the next pass retries it — which is also what covers a server whose tree is still
+being unpacked. The stamp is **derived state, not a fact about the extensions dir**: it records
+that this worker installed this vsix for this server, and it says nothing about whether the shared
+extensions dir still holds the result.
+
+The operator installs nothing either way. Over SSH the install lands within 30s of the server
+appearing, which is mid-connect, so the first window onto a brand-new server is the one that may
+need a reload before the panels are there.
 
 ## What it runs of the worker's
 

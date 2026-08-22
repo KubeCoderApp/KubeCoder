@@ -3,7 +3,7 @@
 Every route `create_app` declares — 37 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
-[auth.md](auth.md); the two open redirects have their own doc,
+[auth.md](auth.md); the three open redirects have their own doc,
 [redirect-routes.md](redirect-routes.md).
 
 The **auth** column names the principal class a route admits (D102). *operator* is the global token
@@ -52,6 +52,16 @@ The three guarded routes are a per-env proxy to the worker; the surfaced `url` i
 open redirect above at this route layer and in the projection, never in the service
 ([redirect-routes.md](redirect-routes.md), [worker-client.md](../surfaces/worker-client.md)).
 
+## SSH transport
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments/{envId}/ssh/open` | redirect to the worker's `vscode://…/ssh-remote+ubuntu@…` deep link (D089) | open | `307`, or a bare `404` |
+
+The transport carries no guarded route at all: it is deployment-wide with no start/stop, so the only
+thing surface ① offers is this redirect and the `capabilities.sshd` block on the env snapshot
+([redirect-routes.md](redirect-routes.md), [ssh-host-identity.md](../state/ssh-host-identity.md)).
+
 ## Sessions
 
 Every route here is a stateless proxy to the worker; `mode` rides through the response models, so
@@ -99,6 +109,6 @@ sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) a
 
 FastAPI serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` on its own, and the
 app factory overrides none of them, so the LAN-exposed unauthenticated surface is larger than the
-five *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
+six *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
 `test_unauthenticated_surface_is_exactly_the_known_routes` pins both sets by probing every declared
 route without a token.

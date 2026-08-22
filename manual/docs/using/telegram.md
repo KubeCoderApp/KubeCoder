@@ -107,9 +107,11 @@ The card is the environment's home screen:
   Each line is led by its own mark — ❌ for an error, ⚠️ for a warning — and a **running** environment
   carrying a warning swaps the green tick at the top of the card for that same ⚠️, so the header
   cannot read healthy while the body says otherwise;
-- on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
-  serves the file share at all — a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
-  [mounting its `/work` from your desktop](files.md);
+- on a running environment, the exposed **port links** (tap to open); where this KubeCoder
+  serves the file share at all, a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
+  [mounting its `/work` from your desktop](files.md); and, while the environment is reachable
+  [over SSH](../behavior/ssh.md), an `SSH:` line carrying the exact `ssh ubuntu@<env-id>.home`
+  command, ready to copy;
 - when a build failed, which setup step failed and the tail of its output, and (where the
   controller offers one) an **Open in Headlamp** link to the pod's logs.
 
@@ -125,7 +127,8 @@ exhaustive listing.
 
 The card is **live**: the bot edits it in place rather than flooding the chat — both as the
 environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever one of the
-moving parts it watches changes underneath it: the tunnel coming up, setup progress, the Claude
+moving parts it watches changes underneath it: the tunnel coming up, the SSH server becoming
+reachable or going away, setup progress, the Claude
 session opening or ending, a warning appearing or clearing. When something happens to an environment the chat has no
 card for (one created by automation, say), the bot posts a fresh one.
 
@@ -145,7 +148,7 @@ Which buttons you get depends on the status — every verb is offered exactly wh
 
 | Status | Buttons |
 | --- | --- |
-| `running` | *Open/Start tunnel*, Sessions, Stop, Delete, Restart, Rename |
+| `running` | *Open* (SSH, while reachable), *Open/Start tunnel*, Sessions, Stop, Delete, Restart, Rename |
 | `stopped` | Start, Delete, Reset, Rename |
 | `provisioning` / `starting` | Kill, Delete, Rename |
 | `stopping` | Kill, Rename |
@@ -209,6 +212,14 @@ The bot shows no transcript and no live output — see
 
 The full story of sessions — the two kinds, what survives a restart, what VS Code reopens — is
 [the sessions page](../behavior/sessions.md).
+
+### The Open button
+
+**Open** attaches your local VS Code to the environment over
+[SSH](../behavior/ssh.md) — one tap, a new window. It has no start and no stop, because the SSH
+server is not something you turn on: it is either part of how this KubeCoder builds environments or
+it is not. The button appears while the environment is reachable that way and is simply absent
+otherwise, alongside the `SSH:` line in the card body.
 
 ### The tunnel button
 
@@ -348,11 +359,12 @@ on it.
 - **There is no conversation with the agent here.** The bot manages sessions — list, start, stop —
   and shows you no transcript, no thinking, no tool use and no output. A session's
   **title** is the one thing it surfaces out of the conversation, and that is a label, not content.
-  To *talk* to a session, attach to it: the [tunnel](../behavior/tunnel.md) in your editor, or
+  To *talk* to a session, attach to it: the [tunnel](../behavior/tunnel.md) or
+  [SSH](../behavior/ssh.md) in your editor, or
   [`kc session`](../behavior/sessions.md) in a pod shell.
 - **No files move through the chat.** The bot uploads and downloads nothing — no logs, no
-  artefacts, no documents. Files come off the environment over [the SMB share](files.md) or the
-  tunnel.
+  artefacts, no documents. Files come off the environment over [the SMB share](files.md), over
+  `sftp`, or through the editor you attached.
 - **No command takes an argument.** You cannot type an environment id, a repository URL, a branch
   or a profile at it. Create picks a repository from the controller's own recents-or-search list,
   so an arbitrary git URL is not something you can paste.

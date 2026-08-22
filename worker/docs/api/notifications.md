@@ -43,12 +43,15 @@ no caller to answer to, and a dropped one self-heals, because the controller pul
 as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Four producers, seven sites:
+signal are one operation and cannot drift apart. Five producers, eight sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
 - the **tunnel status setters** — both of them, the direct set and the identity-gated one that the
   asynchronous stdout reader uses;
+- the **sshd status setter** — the capability's sole status writer, so every transition of the
+  supervised daemon pokes without a call at each site
+  ([../capabilities/sshd.md](../capabilities/sshd.md));
 - the **advisory setup-status holder's** replace, under its own mutex, after the store;
 - the **gating setup state machine's** three writers — the per-step status write, the failure, and the
   completion that flips the phase to `ready`.

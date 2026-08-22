@@ -1,6 +1,6 @@
 # Deploy hazards — the failure modes that recur
 
-Five ways a KubeCoder deploy goes wrong, and one way it silently does not stick. All of them follow
+Six ways a KubeCoder deploy goes wrong, and one way it silently does not stick. All of them follow
 from two structural facts, so start there. The deploy paths themselves are
 [deploy-operations.md](deploy-operations.md); how to sequence a coupled config-key change through
 them is [config-key-rollout.md](config-key-rollout.md).
@@ -22,7 +22,7 @@ and the chart *value* that supplies it two-sided and strict:
   this direction is the same outage for every key, defaulting or not.
 - **Missing key** — new controller image + old ConfigMap → pydantic rejects the **required** field
   that is absent → the controller refuses to start. A field that **defaults** does not reach this at
-  all: it boots on its default.
+  all: it boots on its default — unless a startup guard refuses it, which is its own hazard below.
 
 Removing a key is the same pair mirrored, and its two orderings fail differently. **App first** (new
 image without the field, ConfigMap still carrying the key) is the unknown-key direction — an outage
@@ -101,9 +101,30 @@ no clean order in either direction ([config-key-rollout.md](config-key-rollout.m
 healing deploy may sit for minutes; that is queueing, not a hang.
 
 **Verify the heal explicitly**: the new controller ReplicaSet pod is `1/1 Running`, and the live
-`kubecoder-controller-config` ConfigMap in the stage's namespace carries the change. On prd the two
+`kubecoder-controller-config` ConfigMap in the stage's namespace carries the change. Where the key
+changes what an env **pod** carries — a mount, a port, an `env.json` field — a healthy controller is
+only half of it: the running env pods keep the shape they were composed with until each is next
+recreated. On prd the two
 halves move through two separately-triggered pipelines and cannot land in one action at all — which
 is the whole subject of [config-key-rollout.md](config-key-rollout.md).
+
+## A defaulting key can still refuse startup, when a guard pairs it with something outside the file
+
+The missing-key rule above is about pydantic. A **startup guard** is a second gate, and it can refuse
+a config every model accepted ([config-model.md](../../controller/docs/config/config-model.md)). One
+of them reads *outside* the config file: `sshd.stepCa` requires
+`KUBECODER_STEP_CA_PROVISIONER_PASSWORD` in the controller's environment, which is an ESO leaf, not a
+chart value in the same tree.
+
+That makes a **third** axis a coupled change can be half-landed on. `sshd` itself defaults, so the
+key is safe to add in either order — but landing the ConfigMap half of `stepCa` before the ESO leaf
+has materialised crashloops the controller under `Recreate` exactly as a half-deploy does, with the
+same green build over it. The ESO half is also the slowest to observe: a leaf reaches the namespace
+Secret on ESO's refresh, not on a push.
+
+So when a `controllerConfig` change names a secret, the playbook below gains a step before the chart
+push: **confirm the Secret carries the key in that stage's namespace.** A guard that reads only the
+file needs no such step.
 
 ## Concurrent slice sessions share dev
 

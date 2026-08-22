@@ -79,16 +79,18 @@ first seen in a state that cannot emit be swallowed silently.
   running reconcile fires it exactly once.
 - **Detail re-render** (`_last_detail`) — one value-comparison over a per-env tuple of the projected
   env-detail fields: `setup`, `setupRunning`, `status_reason`, `mode`, the tunnel state and url, the
-  session state, `issues` and `cleanupPending` (D166, below) → one `environment.updated` carrying
+  session state, the sshd url, `issues` and `cleanupPending` (D166, below) → one
+  `environment.updated` carrying
   the full refreshed detail. This is what keeps the card moving where the status is pinned — an advancing
   setup line on a `running`→`running` env (D097), the curated bring-up phrase (`Downloading
-  <image>` → `Starting pod`) during a long image pull, the tunnel coming up, a session opening or
+  <image>` → `Starting pod`) during a long image pull, the tunnel coming up, the SSH transport
+  becoming reachable, a session opening or
   dying, an issue appearing, an env entering or leaving
   [recovery mode](../lifecycle/recovery-mode.md).
 
 The **absence** of worker detail is itself a tracked value — a stopped or unreachable env has no
-worker-status cache entry, so it projects no setup, session or tunnel detail (`None`) and no running
-setup (`false`). Absence is a state, not a missing observation.
+worker-status cache entry, so it projects no setup, session, tunnel or sshd detail (`None`) and no
+running setup (`false`). Absence is a state, not a missing observation.
 
 ## One comparison over the projected env-detail fields (D166)
 
@@ -101,14 +103,20 @@ tunnel" until a manual re-render (#233). The collapsed gate widens D092 and comp
 receive side: **every** projected env-detail field is in the tuple, so the next projected field
 joins a comparison instead of needing a block someone forgets to write.
 
-Name the set accurately — never "the worker-status projection". Five members are
-worker-status-derived (`setup`, `setupRunning`, tunnel state, tunnel url, session state);
+Name the set accurately — never "the worker-status projection". Six members are
+worker-status-derived (`setup`, `setupRunning`, tunnel state, tunnel url, session state, sshd url);
 `status_reason`, `mode`, `issues` and `cleanupPending` are pod/metadata-derived. `mode` earns its
 place in its own right rather than riding the entry it derives: consumers render it as a card fact
 and key their banner off that field, so a card whose mode moved is a card to re-render.
 `setupRunning` earns its own for the same kind of reason rather than riding the `setup` blob beside
 it: it moves the moment a worker-status cache entry arrives, a pass on which the blob can still be
 absent.
+
+**The sshd member is its `url`, not its `state`** — the one place this tuple takes half a
+capability. The url is present exactly while the transport is up, which is the only sshd fact a card
+renders, while the state alternates `failed`/`starting` for as long as a crashing sshd's supervisor
+keeps restarting it: tracking it would re-render every card on every backoff step. Any consumer
+control gated on something else — a state, a certificate fact — therefore would not move live.
 
 Tracking `issues` and `cleanupPending` **overrules D165's rule that the issues channel adds no
 trigger of its own** ([below](#the-envelope-carries-the-whole-projection)). It also means the gate
@@ -117,6 +125,9 @@ env re-derives an identical list: live entries carry no `time` and the ordering 
 That dependency is pinned both ways — a test that a repeat reconcile of an unchanged env with a
 non-empty `issues` stays quiet, and the comment at the tracked-tuple site — because an entry that
 ever embedded a count, an age or any per-read-varying value would turn the gate into a spammer. The
+SSH-transport entries read like such values and are not: their grace window
+([../state/issues-channel.md](../state/issues-channel.md)) decides *whether* an entry derives and
+never appears in its prose. The
 setup-failure entry reads like such a value and is not one: the commands it names move only when a
 step's outcome does, and `setup` is tracked beside `issues`, so the blob's own change is what fires
 that event anyway.

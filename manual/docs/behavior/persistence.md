@@ -60,7 +60,7 @@ KubeCoder builds in five, and every environment gets all of them:
 | Directory | What it holds |
 | --- | --- |
 | `.cache` | the generic cache directory — general enough that every environment benefits |
-| `.vscode-server` | the VS Code Remote server (the big download), so reconnecting does not re-fetch it — your Machine settings are *not* in here, see above |
+| `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it — your Machine settings are *not* in here, see above |
 | `.vscode-cli-servers` | the servers the VS Code CLI installs |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
 | `.vscode-cli-data` | the tunnel's own identity, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |

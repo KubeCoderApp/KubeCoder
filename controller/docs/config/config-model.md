@@ -24,8 +24,8 @@ ConfigMap the chart renders from its values and mounts. It holds the versioned, 
 definitions: the profiles and `defaultProfile`; the service and toolchain catalogs; the namespace
 `whitelist` and `github.apiBaseUrl` ([repo-discovery.md](repo-discovery.md)); env-pod `placement`
 ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
-paths, the shared home's user and uid), `images` and the optional `samba` and `kaniko` blocks; the
-per-node
+paths, the shared home's user and uid), `images`, the optional `samba` and `kaniko` blocks and the
+always-present `sshd` one; the per-node
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeAccess`
 write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`;
 `maxTunnels` ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected
@@ -88,8 +88,10 @@ branch on it. Two things follow:
   `409 capability-unavailable` is still the right answer to an env config carrying no tunnel block —
   that shape is legal; the controller simply never composes one.
 - **The env `capabilities` object is live state, not a listing** — `claudeCode.sessionState`,
-  `codeTunnel.autoStart` / `state` / `url`, `github.level`, and `samba` (D170). It carries no
+  `codeTunnel.autoStart` / `state` / `url`, `github.level`, `samba` (D170) and `sshd`. It carries no
   value-free `enabled` booleans, and `ProfileItem` on `GET /profiles` carries no capability array.
+  `sshd.enabled` mirrors the deployment switch on samba's terms, but it is not the whole block: the
+  worker-derived `state` and the projected `url` ride beside it.
 
 Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (github
 level plus the per-cluster kube write grants, D085) and the **worker's** capability routes.
@@ -107,6 +109,26 @@ catalog `container`, and is limits-only by convention because the composer books
 container's memory request at 0 (D124, [pod-composition.md](../kubernetes/pod-composition.md)).
 `assert_memory_limits` still guards its `limits.memory` — wrapped in a container-shaped dict so one
 extractor serves every guarded container, and skipped when the block is absent.
+
+## The SSH transport block
+
+`sshd: SshdConfig`, and unlike the two blocks around it **presence is not the switch** — its own
+`enabled: bool = False` is, so the field is `Field(default_factory=SshdConfig)` and never `None`.
+That shape is D191's, not samba's: the key ships one release ahead of the chart values that set it,
+so prd genuinely runs on the default in between and the default has to be a working resting value,
+not a placeholder. Every reader gets an `SshdConfig` and none writes a presence check.
+
+Three keys. `enabled` composes the transport into **every** env pod or none — deployment-wide, no
+per-env override and no start/stop ([pod-composition.md](../kubernetes/pod-composition.md)).
+`authorizedKeys` is OpenSSH public-key lines passed to the worker verbatim, read once at env start,
+so an edited list takes effect on the next roll like every other value in this file. `stepCa`
+(`caUrl` + `provisioner`) is optional: with it the controller signs each env's host key against the
+homelab step-ca, without it sshd runs on a bare key and clients TOFU once per env
+([ssh-host-identity.md](../state/ssh-host-identity.md)).
+
+`stepCa` carries **no root PEM and no password**. `step` is handed the root the controller image
+already trusts, and the provisioner password is ESO-backed and arrives as an environment variable —
+a plain ConfigMap is no place for either ([settings.md](settings.md)).
 
 ## The image-builder block (D199)
 
@@ -140,6 +162,14 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   repeat a name within its profile, or use a name that is not a valid POSIX environment-variable
   name (D167, [pod-env.md](../kubernetes/pod-env.md)). Offenders accumulate per rule, so an operator
   fixing chart values gets every offending entry at once, not one more per redeploy.
+- **`assert_sshd_config`** — an `sshd` block with `enabled: true` and an empty `authorizedKeys`
+  (a listener nobody can authenticate to), and an `sshd.stepCa` block with no
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` in the pod environment. Both offences accumulate into one
+  error. The second is why `load_config` takes an `environ` mapping at all: it is the one guard that
+  reads outside the file, because a `stepCa` with no password would otherwise fall back to the
+  bare-key path that exists for a **CA outage** — the operator would see a working transport and
+  never learn the certificate was never requested. A disabled block with no keys is the resting
+  default and refuses nothing.
 - **`assert_service_secret_env_names`** — a catalog service's `secrets` key becomes its sidecar's
   env-var name verbatim, so it must be a valid POSIX environment-variable name and must not repeat a
   name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). The

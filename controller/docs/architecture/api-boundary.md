@@ -3,7 +3,7 @@
 Surface ① — the controller's inbound REST API — is the single way anything orchestrates an
 environment (D043). This doc carries that principle, the shape every route holds to, and the status
 codes the API answers with. The complete route table is [route-inventory.md](route-inventory.md),
-the bearer mechanics are [auth.md](auth.md), the two unauthenticated redirects are
+the bearer mechanics are [auth.md](auth.md), the three unauthenticated redirects are
 [redirect-routes.md](redirect-routes.md), and the problem+json body behind every non-2xx is
 [errors.md](errors.md).
 

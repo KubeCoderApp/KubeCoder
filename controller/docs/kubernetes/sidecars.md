@@ -81,7 +81,10 @@ shared helper, so parity cannot drift between them:
   mounts it at (D121, [worker-delivery.md](worker-delivery.md)) — that is where the exec daemon this
   sidecar runs as its container command comes from, so the mount and the composed argv have to agree
   or the container cannot start. The vsix ImageVolume is **not** part of parity: it is
-  dev-container-only, since no sidecar runs the tunnel that installs the extension.
+  dev-container-only, since no sidecar runs the tunnel that installs the extension. Neither is the
+  sshd volume, and there the exclusion is load-bearing rather than merely unnecessary — it holds the
+  env's SSH host private key, so no third-party image's mount namespace may see it
+  ([mounts.md](mounts.md)).
 - **The env ConfigMap at the same `/etc/kubecoder`** ([env-configmap.md](env-configmap.md)) — so
   `env.json` and the per-tool activation map are readable from inside a sidecar, which is what a
   `cexec` issued *there* resolves its target against. Neither pointer variable is projected onto a
@@ -97,7 +100,8 @@ shared helper, so parity cannot drift between them:
 - **`/work` plus each shared repo's `/work/<path>` overmount, and `/run/kubecoder` read-only** — the
   same volumes the dev container mounts, so a shared checkout resolves in a tool prompt rather than
   reading as an empty directory, the env-name file is readable there, and a rename of a running env
-  is live in-tool with no extra machinery ([mounts.md](mounts.md)).
+  is live in-tool with no extra machinery ([mounts.md](mounts.md)). Read `/run/kubecoder` exactly:
+  the sshd volume's `/run/kubecoder-sshd` is a different volume and is **not** here.
 - **`HOME` plus the `KUBECODER_*` platform block**, merged over the tool's declared env
   ([pod-env.md](pod-env.md), D181).
 - **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)) — which is also where this

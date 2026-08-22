@@ -20,12 +20,20 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_CALLBACK_URLS` | Comma-separated surface-② fan-out URLs; blanks are stripped, an unset value is no fan-out ([events.md](../surfaces/events.md)). |
 | `KUBECODER_CALLBACK_SECRET` | The bearer the controller sends those callbacks with. |
+| `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
 
-Nothing here refuses startup. The config path, the namespace and the catalog Secret name carry
+The config path, the namespace and the catalog Secret name carry
 literal defaults; every other name resolves to `None` or an empty list when unset, and the surface
 that needs it answers for itself — an absent operator token denies every operator bearer rather than
 opening surface ① ([auth.md](../architecture/auth.md)).
+
+**One of them can refuse startup, and it is a *pairing* that does so, not the variable.**
+`load_config` takes the same environment mapping and `assert_sshd_config` refuses a config whose
+`sshd.stepCa` block has no `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` beside it — an empty string
+counts as absent, which is how an ESO leaf that materialised empty arrives
+([config-model.md](config-model.md)). Missing the password with no `stepCa` configured is a
+deployment that signs nothing, which is a supported mode and boots.
 
 ## `KUBECODER_DEPLOYMENT_ID` — the controller's deployment identity
 

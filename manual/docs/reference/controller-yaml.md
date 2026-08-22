@@ -115,7 +115,8 @@ start — logging the problem and exiting — when:
 - [`sshd`](#sshd) is `enabled` with an empty or absent `authorizedKeys` — an SSH server nobody could
   log in to;
 - [`sshd`](#sshd) carries a `stepCa` block without the provisioner password in the controller's
-  environment, which would run the transport on uncertified host keys without saying so;
+  environment, which would leave every environment permanently reporting an uncertified host key
+  and nothing pointing at the missing password;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
 
 Everything else — including `timezone` — is taken at face value.

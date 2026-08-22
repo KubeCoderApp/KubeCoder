@@ -29,7 +29,7 @@ These fields do not reach the eager preamble; the preamble carries a short point
 
 The command reads `GET /environments/{envId}` with this env's self-action token (D184) to add the
 facts `env.json` does not carry: each service's state and exposed ports, the application ports, the
-DNS name, the capabilities (GitHub level, code-tunnel, samba), the status, the environment's **mode**
+DNS name, the capabilities (GitHub level, code-tunnel, samba, sshd), the status, the environment's **mode**
 and its **issues channel**, and the memory limit. A section's ports come from the self-read service
 that shares its name.
 
@@ -47,6 +47,14 @@ structured credentials field, and nothing is sourced from ESO or Secrets.
 
 The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then
 the `issues:` block, then the capabilities, the env-level instructions, and the three joined
+sections. The two worker-derived capabilities — code-tunnel and sshd — share one projection, a
+lifecycle state plus the controller's https link where the snapshot carries one, so they render
+identically and `(none)` means the controller sent no such block at all. For sshd that is distinct
+from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled` flag is
+deliberately not decoded: the state already answers the in-pod reader's question, and showing both
+would be two switches for one capability.
+
+The three joined
 sections — tool/service blurbs, services with their state, application ports. The issues block sits
 directly under the header, ahead of the rundown it explains, and renders `(none)` when the channel is
 empty, like every other section.

@@ -17,7 +17,9 @@ never `parse_mode=HTML`, so it clamps without escaping — an escaped label woul
 `&amp;` on the button. Same visible contract otherwise: keep the start, mark the cut with one
 trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}` row (with
 its ` · recovery` suffix), the repo picker's repo name and the launch-folder picker's candidate path
-are all unbounded by the render layer.
+are all unbounded by the render layer. So are the two `dns_name`-derived body lines, the samba UNC
+path and the SSH target — the host is the controller's own generated name, so the worst case is
+measured rather than clamped.
 
 Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
 the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And what it
@@ -99,7 +101,7 @@ top of it.
 This is not tidiness. A per-section budget only adds up while the sections are **mutually exclusive** —
 the port links render under `running` only, so they never share a card with an error-only section. The
 issues channel is not gated on status at all, which is the entire point of it, so the running branch
-carries the port links, the samba line *and* the issues at once. Adding the issues on top of the setup
+carries the port links, the samba line, the SSH target line *and* the issues at once. Adding the issues on top of the setup
 ceiling, or the Headlamp link on top of it, puts both branches past the 4096 limit.
 
 Charging both against the setup ceiling inverts what gives way: however long the surfaced link and the
@@ -114,8 +116,9 @@ renderer can produce: a link sized exactly at `_HEADLAMP_LINK_BUDGET` (the longe
 emitted, since anything past it is dropped whole), the realistic ~85-character link the controller
 mints, and no link at all.
 
-The branch maxima are **3110** (error) and **3637** (running), reachable with a link and without one
-alike — so a link never *raises* the bound. The guards are non-vacuous: a link genuinely renders where
+The branch maxima are **3110** (error) and **3729** (running), reachable with a link and without one
+alike — so a link never *raises* the bound, and the exact-length guards sit at **3095** and **3714**.
+The guards are non-vacuous: a link genuinely renders where
 one is passed. The worst-case env is a **recovery** one, which is what makes those the maxima: the
 mode rider is 23 rendered characters of fixed chrome on the header that a normal env does not pay.
 
