@@ -3,8 +3,8 @@
 This is the source of truth for an environment's *shape*. The controller reads it
 from the on-disk checkout on every (re)constitution (it clones the repos itself and
 reconciles services + the pod from this file). Authoring keys are plain/lowercase, so
-this model uses field names directly; only multi-word keys are aliased (`codeTunnel`,
-`autoStart`, `workingDir`).
+this model uses field names directly; only multi-word keys are aliased (`workingDir`,
+`sslOffload`, `homeOverlays`).
 """
 
 from __future__ import annotations
@@ -250,10 +250,6 @@ class ManifestCapabilities(ManifestBase):
     kube_prd_write: bool | None = Field(default=None, alias="kubePrdWrite")
 
 
-class ManifestCodeTunnel(ManifestBase):
-    auto_start: bool = Field(default=True, alias="autoStart")  # always-on by default (D057)
-
-
 class ManifestPort(ManifestBase):
     name: str
     port: int
@@ -420,7 +416,6 @@ class Manifest(ManifestBase):
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)  # hooks run after clone, in cwd
-    code_tunnel: ManifestCodeTunnel | None = Field(default=None, alias="codeTunnel")
     preamble: Preamble = Field(default_factory=Preamble)
     ports: list[ManifestPort] = Field(default_factory=list)
     # Extra direct-child directories of the env home to persist per-env, unioned with the

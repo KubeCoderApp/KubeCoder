@@ -95,7 +95,7 @@ def test_reconstructs_running_environment(
     assert env.pod is not None and env.pod.ready and env.pod.node_name == "srvk8s4"
 
     assert env.capabilities.claude_code.session_state == "running"
-    assert env.capabilities.code_tunnel.auto_start
+    assert env.capabilities.code_tunnel.auto_start is False
     assert env.capabilities.code_tunnel.state == "active"
     # slice 027: the surfaced url is the https redirect link, NOT the raw worker vscode:// value.
     assert (
@@ -987,6 +987,31 @@ def test_catalog_exposed_port_url_unchanged_by_offload_param(
     env = store.get(env_id)
     minio = next(s for s in env.services if s.name == "minio")
     assert minio.exposed_ports[0].url == f"http://{env_id}.home:9000"
+
+
+def test_tunnel_auto_start_is_projected_from_the_deployment_block(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 171: `capabilities.codeTunnel.autoStart` mirrors `controllerConfig.codeTunnel.autoStart`
+    # and nothing else — no manifest and no profile feeds it, so it is identical on every env in a
+    # snapshot. SAMPLE_CONFIG declares no block, which is the default-off half.
+    env_id = "e-tunnel-auto-start"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    off, _cache, _wsc = _store(
+        ControllerConfig.model_validate(SAMPLE_CONFIG), settings, metadata_store
+    )
+    env = off.get(env_id)
+    assert env is not None and env.capabilities.code_tunnel.auto_start is False
+
+    on, _cache, _wsc = _store(
+        ControllerConfig.model_validate(
+            {**SAMPLE_CONFIG, "codeTunnel": {"enabled": True, "autoStart": True}}
+        ),
+        settings,
+        metadata_store,
+    )
+    env = on.get(env_id)
+    assert env is not None and env.capabilities.code_tunnel.auto_start is True
 
 
 # --- slice 027: code_tunnel.url projection is the https redirect link (D089) ------------
@@ -2792,11 +2817,10 @@ def test_a_stored_error_still_precedes_the_setup_warning(
 # not hold. Slice 153 refuses such a config at the compose seams, and that changes nothing here —
 # the projection still has to claim only what the environment is actually running.
 #
-# The default profile here is UNLIKE the fallbacks the projection used to fall through to, in every
+# The default profile here is UNLIKE the fallback the projection used to fall through to in the
 # field it feeds: 4Gi (production's figure — HelmCharts values.yaml) rather than the old
-# ``DEFAULT_MEMORY_LIMIT`` "8Gi", and ``autoStart: false`` rather than the old ``auto_start = True``
-# initialiser. Under SAMPLE_CONFIG's own 8Gi/true profile every assertion below passes on the
-# pre-fix projection, which is exactly why the bug survived the suite.
+# ``DEFAULT_MEMORY_LIMIT`` "8Gi". Under SAMPLE_CONFIG's own 8Gi profile every assertion below
+# passes on the pre-fix projection, which is exactly why the bug survived the suite.
 _DIVERGENCE_CONFIG: dict[str, Any] = {
     **SAMPLE_CONFIG,
     "profiles": {
@@ -2806,7 +2830,6 @@ _DIVERGENCE_CONFIG: dict[str, Any] = {
                 "image": "registry:5000/kube-coder-dev:latest",
                 "resources": {"limits": {"memory": "4Gi"}},
             },
-            "codeTunnel": {"autoStart": False},
         }
     },
 }
@@ -2840,9 +2863,8 @@ def test_the_card_names_the_profile_the_env_is_composed_on(
     env = store.get(env_id)
     assert env is not None
     assert env.profile == expected
-    # The fallback profile's OWN limit and tunnel default, not a constant standing in for them.
+    # The fallback profile's OWN limit, not a constant standing in for it.
     assert env.memory_limit == "4Gi"
-    assert env.capabilities.code_tunnel.auto_start is False
 
 
 def test_a_dropped_service_is_not_projected_as_a_running_one(

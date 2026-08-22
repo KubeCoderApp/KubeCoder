@@ -569,7 +569,7 @@ def _config_with_profile_env(env: object, *, profile: str = "claude-dev") -> dic
 def test_profile_env_parses_the_operator_authoring_shape(tmp_path: Path) -> None:
     # CT-01 (R1): the operator's verbatim chart shape parses off a profile, through the real
     # load_config, and lands on the snake_case field. `env` is a field OF THE PROFILE — a sibling
-    # of mainContainer, at the same indent as codeTunnel — not a key inside mainContainer, whose
+    # of mainContainer, at the same indent as claudeCode — not a key inside mainContainer, whose
     # own env podcomposer._dev_container overwrites wholesale.
     data = _config_with_profile_env([{"name": "KEYCLOAK_REALM", "value": "homelab-dev"}])
     config = load_config(_write(tmp_path, data))
@@ -1110,3 +1110,40 @@ def test_step_ca_password_is_carried_on_settings() -> None:
     wired = load_settings({STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"})
     assert wired.step_ca_provisioner_password == "provisioner-secret"
     assert load_settings({}).step_ca_provisioner_password is None
+
+
+# --- slice 171: the codeTunnel configuration surface, the tunnel's only authoring level ---
+
+
+def test_code_tunnel_parses(tmp_path: Path) -> None:
+    # The camelCase key the chart would deliver maps onto the snake_case field.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["codeTunnel"] = {"enabled": True, "autoStart": True}
+    config = load_config(_write(tmp_path, data), {})
+    assert config.code_tunnel.enabled is True
+    assert config.code_tunnel.auto_start is True
+
+
+def test_code_tunnel_absent_is_off(tmp_path: Path) -> None:
+    # No values file declares the block on either stage, so this default is what both deployments
+    # run on — an absent block must parse AND must be off on both fields.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG), {})
+    assert config.code_tunnel.enabled is False
+    assert config.code_tunnel.auto_start is False
+
+
+def test_code_tunnel_extra_key_rejected(tmp_path: Path) -> None:
+    # extra=forbid: a typo in chart values refuses startup rather than silently configuring nothing.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["codeTunnel"] = {"enabled": True, "bogus": 1}
+    with pytest.raises(ConfigError, match="bogus"):
+        load_config(_write(tmp_path, data), {})
+
+
+def test_profile_no_longer_carries_a_code_tunnel_block(tmp_path: Path) -> None:
+    # The clean break at the profile level: `ProfileConfig` is extra=forbid, so a ConfigMap still
+    # declaring `profiles.<name>.codeTunnel` refuses startup rather than parsing the key away.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"]["claude-dev"]["codeTunnel"] = {"autoStart": True}
+    with pytest.raises(ConfigError, match="codeTunnel"):
+        load_config(_write(tmp_path, data), {})

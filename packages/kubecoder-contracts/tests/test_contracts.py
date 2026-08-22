@@ -1294,6 +1294,14 @@ def test_manifest_preamble_instructions_default_empty() -> None:
     assert Preamble.model_validate({}).instructions == ""
 
 
+def test_manifest_rejects_retired_code_tunnel_block() -> None:
+    # Slice 171: the tunnel is configured deployment-wide only, so the repo-authored `codeTunnel:`
+    # block is gone — under extra="forbid" a repo still carrying one fails manifest parse rather
+    # than having the key silently ignored (the intended breaking change).
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"profile": "claude-dev", "codeTunnel": {"autoStart": True}})
+
+
 def test_manifest_preamble_rejects_retired_facts_key() -> None:
     # SC-01: the retired `facts` key is now an unknown key under extra="forbid" — a manifest still
     # carrying `preamble.facts` must fail validation (the intended breaking change).

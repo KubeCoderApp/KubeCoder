@@ -730,13 +730,6 @@ class EnvironmentBuilder:
         lb_ip = service.load_balancer_ip if service else None
         ws = worker_status
 
-        # The manifest's own override wins; otherwise the profile decides.
-        auto_start = (
-            manifest.code_tunnel.auto_start
-            if (manifest and manifest.code_tunnel is not None)
-            else profile_cfg.code_tunnel.auto_start
-        )
-
         # The trust level the env's POD holds — TWO-WAY, not three (slice 151, R6): a manifest the
         # projection could read answers it, and every manifest-less env is `none`. A RECOVERY env is
         # manifest-less by construction (`_load_manifest` never reads its file) and `none` is the
@@ -755,7 +748,7 @@ class EnvironmentBuilder:
                 session_state=ws.claude_code.session_state if ws else None,
             ),
             code_tunnel=CodeTunnelCapability(
-                auto_start=auto_start,
+                auto_start=self._config.code_tunnel.auto_start,
                 state=ws.code_tunnel.state if ws else TunnelState.inactive,
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep
                 # link (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.

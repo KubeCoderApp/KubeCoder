@@ -32,7 +32,6 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
-    CodeTunnelProfile,
     CreateEnvironmentRequest,
     Environment,
     EnvStatus,
@@ -621,7 +620,6 @@ def create_app(context: ControllerContext) -> FastAPI:
             ProfileItem(
                 name=name,
                 default_memory_limit=profile_memory_limit(profile),
-                code_tunnel=CodeTunnelProfile(auto_start=profile.code_tunnel.auto_start),
             )
             for name, profile in context.config.profiles.items()
         ]

@@ -45,14 +45,9 @@ class ScoredRepoItem(RepoItem):
     distance: int
 
 
-class CodeTunnelProfile(CamelModel):
-    auto_start: bool = False
-
-
 class ProfileItem(CamelModel):
     name: str
     default_memory_limit: str  # from the profile's main-container YAML (D030)
-    code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
 
 
 class CapacityEnvironment(CamelModel):

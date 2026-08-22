@@ -107,10 +107,6 @@ class WhitelistNamespace(ConfigModel):
     kind: NamespaceKind  # selects /users/<u>/repos vs /orgs/<o>/repos (D047)
 
 
-class CodeTunnelProfile(ConfigModel):
-    auto_start: bool = True  # always-on by default (D057)
-
-
 class ClaudeCodeProfile(ConfigModel):
     # Suppressed by default: an env does not auto-start a default `claude` session unless a
     # profile opts in (deployment-wide; never a per-manifest override).
@@ -132,7 +128,6 @@ class ProfileConfig(ConfigModel):
     # validates nothing beyond the pair's shape, exactly as ``ManifestEnv`` does at the other
     # level (its rules live on the parent ``Manifest``).
     env: list[ManifestEnv] = Field(default_factory=list)
-    code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
     claude_code: ClaudeCodeProfile = Field(default_factory=ClaudeCodeProfile)
 
 
@@ -456,6 +451,20 @@ class SshdConfig(ConfigModel):
     step_ca: StepCaConfig | None = None
 
 
+class CodeTunnelConfig(ConfigModel):
+    """The VS Code tunnel (slice 171) — deployment-wide only, the single place the tunnel is
+    configured: neither a repo manifest nor a profile can ask for one.
+
+    Shaped like :class:`SshdConfig` rather than :class:`SambaConfig`: ``enabled`` is the switch,
+    not the block's presence, so an absent block is exactly ``enabled: false`` (hence the
+    default_factory on :attr:`ControllerConfig.code_tunnel` rather than an optional)."""
+
+    enabled: bool = False
+    # Meaningful only under an enabled tunnel: true ⇒ the tunnel starts with the pod, false ⇒ the
+    # on-demand "Start tunnel" flow.
+    auto_start: bool = False
+
+
 class KubeAccessConfig(ConfigModel):
     # The controller-global write-grant defaults (D085). An env's effective grant is the
     # manifest's tri-state per-cluster capability when set, else this default. Drives both
@@ -535,6 +544,11 @@ class ControllerConfig(ConfigModel):
     # has to stay a disabled one — the config key ships one release ahead of the chart values that
     # set it (D191), so prd runs on this default in between.
     sshd: SshdConfig = Field(default_factory=SshdConfig)
+    # The VS Code tunnel (slice 171), on the ``sshd`` shape for the same reason: the block's own
+    # ``enabled`` is the switch, so an absent block parses as a disabled tunnel and every reader
+    # gets a ``CodeTunnelConfig`` without a None check. No values file declares it on either
+    # stage, so this default is what both deployments actually run on.
+    code_tunnel: CodeTunnelConfig = Field(default_factory=CodeTunnelConfig)
 
     @field_validator("external_base_url")
     @classmethod

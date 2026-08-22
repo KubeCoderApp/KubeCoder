@@ -135,45 +135,32 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["envId"] == ENV_ID
     assert env["cwd"] == "DesignAssistant"
     assert env["github"]["level"] == "rw"
-    assert env["codeTunnel"]["autoStart"] is True
+    assert env["codeTunnel"]["autoStart"] is False
     assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
     assert env["controlPort"] == 44555
 
 
-def test_env_config_map_composes_the_tunnel_without_a_profile_gate() -> None:
-    # CT-14 (slice 090): the tunnel block is composed on EVERY env. The removed
-    # `if "code-tunnel" in profile.capabilities` gate meant a profile not listing the capability
-    # composed no block at all; a profile carrying nothing but `mainContainer` now still yields a
-    # fully populated one, defaulting `autoStart` on (D057).
+def test_env_config_map_composes_the_tunnel_whatever_the_profile_carries() -> None:
+    # The tunnel block is composed on EVERY env and the profile has nothing to say about it: a
+    # profile carrying nothing but `mainContainer` yields a fully populated block on the
+    # deployment's own defaults.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     bare = {"mainContainer": config_dict["profiles"]["claude-dev"]["mainContainer"]}
     config_dict["profiles"]["claude-dev"] = bare
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
     env = json.loads(composed.config_map["data"]["env.json"])
-    assert env["codeTunnel"] == {"autoStart": True, "tunnelName": "kubecoder-abc123"}
+    assert env["codeTunnel"] == {"autoStart": False, "tunnelName": "kubecoder-abc123"}
 
 
-def test_env_config_map_tunnel_auto_start_from_profile_default() -> None:
-    # The `autoStart` resolution the gate used to wrap is unchanged: with no manifest `codeTunnel`
-    # block, the profile's default reaches the worker — including when it is off.
+def test_env_config_map_tunnel_auto_start_comes_from_the_deployment_block() -> None:
+    # `controllerConfig.codeTunnel` is the only authoring level left, and its `autoStart` reaches
+    # the worker verbatim.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["profiles"]["claude-dev"]["codeTunnel"] = {"autoStart": False}
+    config_dict["codeTunnel"] = {"enabled": True, "autoStart": True}
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
     env = json.loads(composed.config_map["data"]["env.json"])
-    assert env["codeTunnel"]["autoStart"] is False
-    # Still composed — a profile default of `false` suppresses the auto-start, not the block.
-    assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
-
-
-def test_env_config_map_tunnel_auto_start_manifest_overrides_profile() -> None:
-    # The other half of the resolution: a manifest `codeTunnel` block wins over the profile.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["profiles"]["claude-dev"]["codeTunnel"] = {"autoStart": False}
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "codeTunnel": {"autoStart": True}}, config_dict=config_dict
-    )
-    env = json.loads(composed.config_map["data"]["env.json"])
     assert env["codeTunnel"]["autoStart"] is True
+    assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
 
 
 def test_env_config_map_claude_auto_start_from_profile() -> None:

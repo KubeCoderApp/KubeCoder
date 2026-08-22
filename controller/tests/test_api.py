@@ -139,10 +139,9 @@ def test_profiles(client: TestClient) -> None:
     profile = resp.json()["items"][0]
     assert profile["name"] == "claude-dev"
     assert profile["defaultMemoryLimit"] == "8Gi"
-    assert profile["codeTunnel"]["autoStart"] is True
-    # CT-09 (slice 090): the value-free capabilities listing is gone from the profile surface;
-    # everything else the route carries is untouched.
-    assert "capabilities" not in profile
+    # The profile surface carries the name and the memory limit and nothing else: the value-free
+    # capabilities listing went in slice 090, the tunnel default in slice 171.
+    assert set(profile) == {"name", "defaultMemoryLimit"}
 
 
 def test_capacity(client: TestClient) -> None:
