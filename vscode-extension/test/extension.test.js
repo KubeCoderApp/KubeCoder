@@ -383,7 +383,7 @@ test('the snapshot on connect stands the item up and fires the notification once
     const item = harness.host.item;
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.command, WARNINGS_COMMAND);
-    assert.strictEqual(item.name, 'KubeCoder Environment Warnings');
+    assert.strictEqual(item.name, 'KubeCoder Environment');
     assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
     assert.strictEqual(item.shown, 1);
     assert.strictEqual(harness.host.notifications.length, 1);
@@ -889,7 +889,7 @@ test('an entry landing while the window is attached stands the surface up from n
     const item = harness.host.item;
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.command, WARNINGS_COMMAND);
-    assert.strictEqual(item.name, 'KubeCoder Environment Warnings');
+    assert.strictEqual(item.name, 'KubeCoder Environment');
     assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
     assert.strictEqual(item.shown, 1);
     assert.strictEqual(

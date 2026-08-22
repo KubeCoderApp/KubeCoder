@@ -524,7 +524,7 @@ function buildWarningItem(context, presentation) {
   }
 
   warningItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-  warningItem.name = 'KubeCoder Environment Warnings';
+  warningItem.name = 'KubeCoder Environment';
   warningItem.command = WARNINGS_COMMAND;
   applyWarningPresentation(presentation);
   warningItem.show();
