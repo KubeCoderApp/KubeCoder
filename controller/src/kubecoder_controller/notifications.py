@@ -6,8 +6,6 @@ introduced) and acts on the forwards the worker pushes:
 
 - a ``notification`` forward → re-emit the message verbatim as the surface-② ``agent.notification``
   event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
-- a ``clear`` forward → drive slice-003's surface-③ Clear (``SessionService.clear``) for the
-  forward's ``sessionName``;
 - a ``status-changed`` poke (the worker's status changed — setup / session / tunnel) → invalidate +
   re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044).
@@ -22,7 +20,7 @@ Two collaborators:
 - :class:`NotificationSubscriber` — a cleanly injectable per-env unit. It resolves the env's
   ``(pod_ip, control-token)`` off-thread (the read touches k8s/disk), opens the SSE stream,
   parses it line-by-line (httpx does not parse SSE), dispatches each frame, and reconnects with
-  bounded exponential backoff. All collaborators (stream source, emit/clear sinks, the blocking
+  bounded exponential backoff. All collaborators (stream source, the emit sink, the blocking
   resolve helper, ``sleep``, the backoff) are injected, so it runs with no network and no live
   loop dependency.
 
@@ -51,7 +49,6 @@ from kubecoder_contracts import (
 )
 
 from .auth import read_control_token
-from .errors import ProblemException
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .store import EnvironmentStore
@@ -73,7 +70,6 @@ ResolveResult = tuple[str, str]
 # A stream source: given (pod_ip, token), an async context manager yielding SSE text lines.
 StreamSource = Callable[[str, str], AbstractAsyncContextManager["AsyncIterator[str]"]]
 EmitSink = Callable[[str, str], None]
-ClearSink = Callable[[str, str], Awaitable[object]]
 # A ``status-changed`` wire poke drives a reconcile of the env: the injected synchronous,
 # disk-reading EventReconciler.reconcile (run off-thread). Named distinctly from the manager's
 # watch-driven on_env_changed/_reconcile_env task-lifecycle plumbing (slice 031, D097).
@@ -118,7 +114,6 @@ class NotificationSubscriber:
         open_stream: StreamSource,
         resolve: Callable[[str], ResolveResult | None],
         emit: EmitSink,
-        clear: ClearSink,
         refresh: RefreshSink,
         evict: EvictSink,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -128,7 +123,6 @@ class NotificationSubscriber:
         self._open_stream = open_stream
         self._resolve = resolve
         self._emit = emit
-        self._clear = clear
         # ``refresh``: invalidate + re-pull /status into the cache, then reconcile (on connect +
         # on each status-changed poke). ``evict``: drop the cache entry on a stream-down
         # (slice 044).
@@ -243,26 +237,6 @@ class NotificationSubscriber:
             # off-thread.
             await self._refresh(forward.env_id)
             return
-        if forward.kind == NotificationKind.clear:
-            if forward.session_name is None:
-                logger.warning("clear forward without sessionName env=%s", forward.env_id)
-                return
-            try:
-                await self._clear(forward.env_id, forward.session_name)
-            except ProblemException as exc:
-                logger.warning(
-                    "clear forward failed env=%s session=%s: %s %s",
-                    forward.env_id,
-                    forward.session_name,
-                    exc.problem.status,
-                    exc.problem.title,
-                )
-            except Exception:  # noqa: BLE001 — drop on any clear failure; never crash the subscriber
-                logger.exception(
-                    "clear forward errored env=%s session=%s",
-                    forward.env_id,
-                    forward.session_name,
-                )
 
 
 def open_worker_stream(
@@ -311,7 +285,6 @@ class NotificationSubscriptionManager:
         client: httpx.AsyncClient,
         worker_client: WorkerClient,
         emit: EmitSink,
-        clear: ClearSink,
         reconcile: ReconcileSink,
         *,
         open_stream: StreamSource | None = None,
@@ -322,7 +295,6 @@ class NotificationSubscriptionManager:
         self._k8s = k8s
         self._worker_client = worker_client
         self._emit = emit
-        self._clear = clear
         self._reconcile = reconcile
         self._open_stream = open_stream or open_worker_stream(client)
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -402,7 +374,6 @@ class NotificationSubscriptionManager:
             open_stream=self._open_stream,
             resolve=self._resolve,
             emit=self._emit,
-            clear=self._clear,
             refresh=self._refresh,
             evict=self._worker_status_cache.pop,
         )

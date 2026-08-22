@@ -1,10 +1,10 @@
 """SessionService — the per-env Claude-session proxy (slice 003 + 075, controller-api.md).
 
-``GET/POST/DELETE /environments/{id}/sessions`` (and ``.../sessions/{name}/clear``) forward
-to the worker's surface-③ session ops on the pod IP + control port, exactly mirroring the
-code-tunnel proxy. The env must be ``running`` (else ``409``); the worker being unreachable is
-``502 worker-unreachable``. The control token is read back from the per-env Secret (the
-controller generated it at bring-up but keeps no copy — no DB, D019).
+``GET/POST/DELETE /environments/{id}/sessions`` forward to the worker's surface-③ session ops on
+the pod IP + control port, exactly mirroring the code-tunnel proxy. The env must be ``running``
+(else ``409``); the worker being unreachable is ``502 worker-unreachable``. The control token is
+read back from the per-env Secret (the controller generated it at bring-up but keeps no copy — no
+DB, D019).
 
 Slice 075 extends the proxy with the **headless drive** ops — create / send / response-stream /
 log / interrupt / unified status — still a **stateless** proxy (no per-session state; the pod IP
@@ -134,11 +134,6 @@ class SessionService:
     async def stop(self, env_id: str, name: str) -> None:
         await self._proxy(
             env_id, lambda pod_ip, token: self._worker.stop_session(pod_ip, token, name)
-        )
-
-    async def clear(self, env_id: str, name: str) -> SessionOpResult:
-        return await self._proxy(
-            env_id, lambda pod_ip, token: self._worker.clear_session(pod_ip, token, name)
         )
 
     # --- headless drive (slice 075) — the buffered ops proxy through _proxy exactly like the

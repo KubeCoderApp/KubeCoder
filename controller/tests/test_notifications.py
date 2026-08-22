@@ -6,7 +6,6 @@ Fakes only — no network, no cluster, no real worker/bot:
   raising httpx.ReadTimeout/ConnectError on demand) in place of httpx;
 - the emit sink is an injected recording callable (the subscriber takes emit(env_id, message),
   not an EventReconciler);
-- the clear sink is an injected recording (optionally raising) callable;
 - sleep is injected so backoff is instant;
 - the manager tests drive make_context + FakeCoreV1 + LiveCache directly with an injected
   stream factory, so no env ever opens a socket.
@@ -27,13 +26,11 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import (
     ClaudeCodeStatus,
-    ProblemType,
     TunnelState,
     TunnelStatus,
     WorkerStatus,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.notifications import (
@@ -124,18 +121,6 @@ class RecordingEmit:
         self.calls.append((env_id, message))
 
 
-class RecordingClear:
-    def __init__(self, exc: Exception | None = None) -> None:
-        self.calls: list[tuple[str, str]] = []
-        self._exc = exc
-
-    async def __call__(self, env_id: str, name: str) -> object:
-        self.calls.append((env_id, name))
-        if self._exc is not None:
-            raise self._exc
-        return None
-
-
 class RecordingReconcile:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -195,17 +180,13 @@ def _frame(payload: str) -> str:
 def _subscriber(
     stream: FakeStream,
     emit: RecordingEmit | None = None,
-    clear: RecordingClear | None = None,
     refresh: RecordingRefresh | None = None,
     evict: RecordingEvict | None = None,
     *,
     backoff: Backoff | None = None,
     sleep: Any = _instant_sleep,
-) -> tuple[
-    NotificationSubscriber, RecordingEmit, RecordingClear, RecordingRefresh, RecordingEvict
-]:
+) -> tuple[NotificationSubscriber, RecordingEmit, RecordingRefresh, RecordingEvict]:
     emit = emit or RecordingEmit()
-    clear = clear or RecordingClear()
     refresh = refresh or RecordingRefresh()
     evict = evict or RecordingEvict()
     sub = NotificationSubscriber(
@@ -213,13 +194,12 @@ def _subscriber(
         open_stream=stream,
         resolve=lambda _env_id: ("10.0.0.1", "tok"),
         emit=emit,
-        clear=clear,
         refresh=refresh,
         evict=evict,
         sleep=sleep,
         backoff=backoff,
     )
-    return sub, emit, clear, refresh, evict
+    return sub, emit, refresh, evict
 
 
 async def _wait_for(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
@@ -242,7 +222,7 @@ def test_notification_forward_emits_exactly_once_verbatim() -> None:
         stream = FakeStream(
             [[_frame('{"envId":"e-1","kind":"notification","message":"build green"}'), ""]]
         )
-        sub, emit, clear, _refresh, _evict = _subscriber(stream)
+        sub, emit, _refresh, _evict = _subscriber(stream)
         # consume the single frame, then let the next dial hang on instant-sleep loop: cancel.
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
@@ -254,60 +234,6 @@ def test_notification_forward_emits_exactly_once_verbatim() -> None:
         except asyncio.CancelledError:
             pass
         assert emit.calls == [("e-1", "build green")]
-        assert clear.calls == []
-
-    asyncio.run(scenario())
-
-
-def test_clear_forward_drives_exactly_one_clear_for_session() -> None:
-    async def scenario() -> None:
-        stream = FakeStream(
-            [[_frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'), ""]]
-        )
-        sub, emit, clear, _refresh, _evict = _subscriber(stream)
-        task = asyncio.create_task(sub.run())
-        await _wait_for(lambda: bool(clear.calls))
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        assert clear.calls == [("e-1", "claude")]
-        assert emit.calls == []
-
-    asyncio.run(scenario())
-
-
-def test_clear_failure_is_logged_and_dropped_without_crash() -> None:
-    async def scenario() -> None:
-        # first dial: a failing clear, then a valid notification — both on the same stream,
-        # proving the subscriber keeps consuming after the clear failure.
-        stream = FakeStream(
-            [
-                [
-                    _frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'),
-                    "",
-                    _frame('{"envId":"e-1","kind":"notification","message":"after"}'),
-                    "",
-                ]
-            ]
-        )
-        emit = RecordingEmit()
-        clear = RecordingClear(
-            exc=ProblemException(
-                502, ProblemType.worker_unreachable, "the environment is not responding"
-            )
-        )
-        sub, _emit, _clear, _refresh, _evict = _subscriber(stream, emit=emit, clear=clear)
-        task = asyncio.create_task(sub.run())
-        await _wait_for(lambda: bool(emit.calls))
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        assert clear.calls == [("e-1", "claude")]  # the clear was attempted
-        assert emit.calls == [("e-1", "after")]  # subscriber survived, kept consuming
 
     asyncio.run(scenario())
 
@@ -328,7 +254,7 @@ def test_keepalive_and_invalid_frame_are_skipped_without_dropping_stream() -> No
                 ]
             ]
         )
-        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
+        sub, emit, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -342,21 +268,14 @@ def test_keepalive_and_invalid_frame_are_skipped_without_dropping_stream() -> No
     asyncio.run(scenario())
 
 
-def test_none_fields_warn_and_produce_no_action() -> None:
+def test_a_message_less_notification_warns_and_produces_no_action() -> None:
     async def scenario() -> None:
         stream = FakeStream(
-            [
-                [
-                    _frame('{"envId":"e-1","kind":"notification"}'),  # message None
-                    "",
-                    _frame('{"envId":"e-1","kind":"clear"}'),  # sessionName None
-                    "",
-                ]
-            ]
+            [[_frame('{"envId":"e-1","kind":"notification"}'), ""]]  # message None
         )
-        sub, emit, clear, _refresh, _evict = _subscriber(stream)
+        sub, emit, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        # both no-op frames are processed once the subscriber drains the first dial and re-dials.
+        # the no-op frame is processed once the subscriber drains the first dial and re-dials.
         await _wait_for(lambda: len(stream.opened) >= 2)
         task.cancel()
         try:
@@ -364,7 +283,6 @@ def test_none_fields_warn_and_produce_no_action() -> None:
         except asyncio.CancelledError:
             pass
         assert emit.calls == []
-        assert clear.calls == []
 
     asyncio.run(scenario())
 
@@ -372,14 +290,13 @@ def test_none_fields_warn_and_produce_no_action() -> None:
 # --- TS-01: status-changed dispatch (CT-07) --------------------------------------------
 
 
-def test_status_changed_forward_refreshes_without_emit_or_clear() -> None:
+def test_status_changed_forward_refreshes_without_emitting() -> None:
     async def scenario() -> None:
-        # A payload-less status-changed poke (no message / no sessionName — the normal shape) must
-        # drive a refresh (invalidate + re-pull + reconcile) and neither emit nor clear. The
-        # subscriber also refreshes once on connect (seed-on-connect), so two refresh calls land:
-        # the connect seed, then the poke.
+        # A payload-less status-changed poke (no message — the normal shape) must drive a refresh
+        # (invalidate + re-pull + reconcile) and no emit. The subscriber also refreshes once on
+        # connect (seed-on-connect), so two refresh calls land: the connect seed, then the poke.
         stream = FakeStream([[_frame('{"envId":"e-1","kind":"status-changed"}'), ""]])
-        sub, emit, clear, refresh, _evict = _subscriber(stream)
+        sub, emit, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(refresh.calls) >= 2)
         task.cancel()
@@ -389,7 +306,6 @@ def test_status_changed_forward_refreshes_without_emit_or_clear() -> None:
             pass
         assert refresh.calls == ["e-1", "e-1"]  # connect seed, then the poke
         assert emit.calls == []
-        assert clear.calls == []
 
     asyncio.run(scenario())
 
@@ -399,7 +315,7 @@ def test_status_changed_forward_logs_no_validation_warning(
 ) -> None:
     async def scenario() -> None:
         stream = FakeStream([[_frame('{"envId":"e-1","kind":"status-changed"}'), ""]])
-        sub, _emit, _clear, refresh, _evict = _subscriber(stream)
+        sub, _emit, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(refresh.calls) >= 2)
         task.cancel()
@@ -417,33 +333,28 @@ def test_status_changed_forward_logs_no_validation_warning(
 
 def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
     async def scenario() -> None:
-        # A notification, a clear and a status-changed frame on one stream: each sink fires for
-        # exactly its own kind, no cross-talk. refresh fires on connect (seed) AND on the
-        # status-changed poke → two refresh calls; emit/clear fire once each for their own kind.
+        # A notification and a status-changed frame on one stream: each sink fires for exactly its
+        # own kind, no cross-talk. refresh fires on connect (seed) AND on the status-changed poke
+        # → two refresh calls; emit fires once, for its own kind.
         stream = FakeStream(
             [
                 [
                     _frame('{"envId":"e-1","kind":"notification","message":"hi"}'),
-                    "",
-                    _frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'),
                     "",
                     _frame('{"envId":"e-1","kind":"status-changed"}'),
                     "",
                 ]
             ]
         )
-        sub, emit, clear, refresh, _evict = _subscriber(stream)
+        sub, emit, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        await _wait_for(
-            lambda: bool(emit.calls) and bool(clear.calls) and len(refresh.calls) >= 2
-        )
+        await _wait_for(lambda: bool(emit.calls) and len(refresh.calls) >= 2)
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
         assert emit.calls == [("e-1", "hi")]
-        assert clear.calls == [("e-1", "claude")]
         assert refresh.calls == ["e-1", "e-1"]  # connect seed, then the poke
 
     asyncio.run(scenario())
@@ -461,7 +372,7 @@ def test_clean_drop_eof_reconnects_and_processes_next_frame() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"second"}'), ""],
             ]
         )
-        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
+        sub, emit, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(emit.calls) >= 2)
         task.cancel()
@@ -486,7 +397,7 @@ def test_stalled_half_open_read_timeout_reconnects() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"recovered"}'), ""],
             ]
         )
-        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
+        sub, emit, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -516,7 +427,7 @@ def test_backoff_is_bounded_and_resets_on_successful_connect() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"up"}'), ""],
             ]
         )
-        sub, emit, _clear, _refresh, _evict = _subscriber(
+        sub, emit, _refresh, _evict = _subscriber(
             stream, backoff=Backoff(base=0.5, cap=2.0), sleep=record_sleep
         )
         task = asyncio.create_task(sub.run())
@@ -539,7 +450,7 @@ def test_cancellation_is_clean() -> None:
     async def scenario() -> None:
         # a stream that yields nothing and hangs in the backoff loop forever until cancelled.
         stream = FakeStream([httpx.ConnectError("refused")])
-        sub, _emit, _clear, _refresh, _evict = _subscriber(stream)
+        sub, _emit, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
         task.cancel()
@@ -900,7 +811,7 @@ def test_sse_stream_down_evicts_cache_entry() -> None:
             # eviction recorded by dial 1's failure path.
             stream = FakeStream([drop, httpx.ConnectError("hold")])
             evict = RecordingEvict()
-            sub, _emit, _clear, _refresh, _evict = _subscriber(stream, evict=evict)
+            sub, _emit, _refresh, _evict = _subscriber(stream, evict=evict)
             task = asyncio.create_task(sub.run())
             await _wait_for(lambda: bool(evict.calls))
             task.cancel()
@@ -976,7 +887,6 @@ def test_seed_on_connect_pulls_and_reconciles(
             open_stream=stream,
             resolve=manager._resolve,
             emit=RecordingEmit(),
-            clear=RecordingClear(),
             refresh=manager._refresh,
             evict=manager._worker_status_cache.pop,
             sleep=_instant_sleep,
@@ -1053,7 +963,6 @@ def test_pull_failure_evicts_for_transport_and_malformed_body(
             open_stream=stream,
             resolve=lambda _e: ("10.0.0.1", "tok"),
             emit=emit,
-            clear=RecordingClear(),
             refresh=manager._refresh,  # the same failing refresh on connect
             evict=manager._worker_status_cache.pop,
             sleep=_instant_sleep,

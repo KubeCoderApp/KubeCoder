@@ -208,10 +208,6 @@ class ControllerClient:
     async def stop_session(self, env_id: str, name: str) -> None:
         await self._request("DELETE", f"/environments/{env_id}/sessions/{name}")
 
-    async def clear_session(self, env_id: str, name: str) -> SessionOpResult:
-        resp = await self._request("POST", f"/environments/{env_id}/sessions/{name}/clear")
-        return SessionOpResult.model_validate(resp.json())
-
     # --- repos -------------------------------------------------------------------------
 
     async def recent_repos(self) -> list[RepoItem]:

@@ -220,7 +220,6 @@ def build_context(
         notifications_http_client,
         worker_client,
         emit=reconciler.emit_agent_notification,
-        clear=session_service.clear,
         reconcile=reconciler.reconcile,
     )
 

@@ -117,12 +117,6 @@ class WorkerClient:
         # any failure (CT-07).
         await self._request("POST", pod_ip, "/env-name", token, json_body={"name": name})
 
-    async def clear_session(self, pod_ip: str, token: str, name: str) -> SessionOpResult:
-        resp = await self._request(
-            "POST", pod_ip, f"/sessions/{quote(name, safe='')}/clear", token
-        )
-        return SessionOpResult.model_validate(resp.json())
-
     # --- headless drive (slice 075) — the buffered ops; the response SSE is streamed by
     # SessionService on a dedicated client, not through this buffered client.
 

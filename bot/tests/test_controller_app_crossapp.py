@@ -304,18 +304,6 @@ def test_stop_session_round_trip(tmp_path: Path) -> None:
     assert seen["name"] == "claude-2"
 
 
-def test_clear_session_round_trip(tmp_path: Path) -> None:
-    built = build_controller_app(root=tmp_path)
-    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
-
-    async def _clear(_env_id: str, _name: str) -> SessionOpResult:
-        return SessionOpResult(name="claude", state=SessionState.running, session_id="9d2a")
-
-    built.context.session_service.clear = _clear
-    result = _drive(built, lambda c: c.clear_session(ENV_ID, "claude"))
-    assert result.name == "claude" and result.session_id == "9d2a"
-
-
 # --- repos + capacity -------------------------------------------------------------------
 
 

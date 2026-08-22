@@ -728,7 +728,6 @@ def test_session_routes_are_wired(
         client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH),
         client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH),
         client.delete("/environments/pvginkel-da-abc/sessions/claude", headers=AUTH),
-        client.post("/environments/pvginkel-da-abc/sessions/claude/clear", headers=AUTH),
     ):
         assert resp.status_code == 409
         assert resp.json()["type"] == "conflict"

@@ -102,7 +102,7 @@ _RENAME_MSG = "rename_msg"
 
 # --- token-keyed per-chat stashes (D146) ------------------------------------------------
 #
-# The two-argument ``cb2`` buttons (session stop/clear, launch-cwd pick) carry ``<envtok>:<index>``
+# The two-argument ``cb2`` buttons (session stop, launch-cwd pick) carry ``<envtok>:<index>``
 # — the env id is OUT of the ≤64-byte callback_data. Each rendered list stashes its
 # ``(env_id, items)`` under its own ``render.envtok(env_id)`` key here, captured at render so the
 # ``index`` resolves against the list the operator SAW (not a fresh GET, whose membership may have
@@ -110,8 +110,8 @@ _RENAME_MSG = "rename_msg"
 # token up: a hit yields that env's ``(env_id, items)``; a miss (stale / evicted / post-restart)
 # degrades gracefully and NEVER mis-resolves to another env — the token-keyed dict is exactly what
 # closes the wrong-env hole a single slot would open (env B's list would overwrite the slot and a
-# stale env-A tap would then stop/clear env B). Each stash is a dict keyed by the token and bounded
-# LRU: an evicted token misses and degrades, it never mis-resolves.
+# stale env-A tap would then stop a session in env B). Each stash is a dict keyed by the token and
+# bounded LRU: an evicted token misses and degrades, it never mis-resolves.
 _SESSION_STASH = "session_stash"  # chat_data: {envtok: (env_id, list[SessionView])}
 _CWD_CANDIDATES = "cwd_candidates"  # chat_data: {envtok: (env_id, list[str])} — picker candidates
 
@@ -725,14 +725,6 @@ async def _dispatch_callback(
     elif verb == render.CB_SESSION_STOP_OK:
         token, _, idx_str = arg.partition(":")
         await _session_op(context, chat_id, message_id, token, idx_str, controller.stop_session)
-    elif verb == render.CB_SESSION_CLEAR:  # confirm only — no controller call
-        token, _, idx_str = arg.partition(":")
-        await _session_confirm(
-            context, chat_id, message_id, token, idx_str, render.session_clear_confirm
-        )
-    elif verb == render.CB_SESSION_CLEAR_OK:
-        token, _, idx_str = arg.partition(":")
-        await _session_op(context, chat_id, message_id, token, idx_str, controller.clear_session)
     elif verb == render.CB_RESTART:  # confirm only — GET to label, no lifecycle call
         await _confirm(context, chat_id, message_id, arg, render.restart_confirm)
     elif verb == render.CB_RESTART_OK:
@@ -998,7 +990,7 @@ async def _session_confirm(
     idx_str: str,
     render_fn,
 ) -> None:
-    """Render a session stop/clear confirm in place (no controller call). Resolves the session off
+    """Render a session stop confirm in place (no controller call). Resolves the session off
     the token-keyed stash: a token miss recovers (``view_expired``); a hit whose session is gone
     re-renders that env's list; otherwise the confirm names the exact session and re-uses the same
     ``<envtok>:<index>`` addressing so the affirmative resolves the item the operator saw (D146)."""
@@ -1022,12 +1014,12 @@ async def _session_op(
     idx_str: str,
     action,
 ) -> None:
-    """The confirmed Stop/Clear (``sessok`` / ``sescok`` tap): resolve the exact session off the
-    stash and call ``action`` (``stop_session`` / ``clear_session``) with its name intact, then
-    re-list and land the operator back on **that session's detail**, re-rendered from the fresh
-    list so it reflects the new state (a cleared session keeps its slot). A session the op removed
-    is not in the fresh list, so that falls back to the list itself — the only screen left. A token
-    miss recovers; a hit whose session is already gone re-renders the list and calls nothing."""
+    """The confirmed Stop (the ``sessok`` tap): resolve the exact session off the stash and call
+    ``action`` with its name intact, then re-list and land the operator back on **that session's
+    detail**, re-rendered from the fresh list so it reflects the new state. A session the op
+    removed is not in the fresh list, so that falls back to the list itself — the only screen
+    left. A token miss recovers; a hit whose session is already gone re-renders the list and
+    calls nothing."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)

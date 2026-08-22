@@ -184,35 +184,11 @@ def test_session_name_is_percent_encoded_in_path() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["raw_path"] = request.url.raw_path.decode()
-        return httpx.Response(200, json={"name": "a/b c", "state": "running", "sessionId": "x"})
+        return httpx.Response(204)
 
-    asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "a/b c"))
+    asyncio.run(_client(handler).stop_session("10.2.0.9", "t", "a/b c"))
 
-    assert seen["raw_path"] == "/sessions/a%2Fb%20c/clear"
-
-
-def test_clear_session_posts_and_parses_op_result() -> None:
-    seen: dict[str, str] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        seen["method"] = request.method
-        return httpx.Response(200, json={"name": "claude", "state": "running", "sessionId": "9d2a"})
-
-    result = asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "claude"))
-
-    assert seen["url"] == "http://10.2.0.9:44555/sessions/claude/clear"
-    assert seen["method"] == "POST"
-    assert result.name == "claude"
-    assert result.session_id == "9d2a"
-
-
-def test_clear_session_raises_on_non_2xx() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404)
-
-    with pytest.raises(httpx.HTTPStatusError):
-        asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "claude"))
+    assert seen["raw_path"] == "/sessions/a%2Fb%20c"
 
 
 def test_start_session_raises_on_non_2xx() -> None:

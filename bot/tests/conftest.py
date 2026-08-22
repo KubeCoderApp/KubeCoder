@@ -775,13 +775,6 @@ class FakeController:
         if "stop_session" in self.raise_on:
             raise self.raise_on["stop_session"]
 
-    async def clear_session(self, env_id: str, name: str) -> SessionOpResult:
-        self._record(("clear_session", env_id, name))
-        if "clear_session" in self.raise_on:
-            raise self.raise_on["clear_session"]
-        assert self.session_op is not None
-        return self.session_op
-
     async def restart_environment(self, env_id: str) -> Environment:
         self._record(("restart_environment", env_id))
         if "restart_environment" in self.raise_on:

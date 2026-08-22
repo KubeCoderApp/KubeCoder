@@ -101,10 +101,6 @@ class FakeWorker:
     async def stop_session(self, pod_ip: str, token: str, name: str) -> None:
         self._do("stop", pod_ip, token, name)
 
-    async def clear_session(self, pod_ip: str, token: str, name: str) -> SessionOpResult:
-        self._do("clear", pod_ip, token, name)
-        return SessionOpResult(name=name, state=SessionState.running, session_id="9d2a")
-
     async def create_headless(
         self, pod_ip: str, token: str, request: HeadlessCreateRequest | None
     ) -> StatusSnapshot:
@@ -255,20 +251,15 @@ def test_start_without_cwd_carries_none(
     assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
 
 
-def test_stop_and_clear_proxy_with_name(
+def test_stop_proxies_with_name(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     worker = FakeWorker()
     svc = _service(config, settings, metadata_store, worker)
 
     asyncio.run(svc.stop(ENV_ID, "claude-2"))
-    result = asyncio.run(svc.clear(ENV_ID, "claude"))
 
-    assert result.name == "claude"
-    assert worker.calls == [
-        ("stop", "10.0.0.7", TOKEN, "claude-2"),
-        ("clear", "10.0.0.7", TOKEN, "claude"),
-    ]
+    assert worker.calls == [("stop", "10.0.0.7", TOKEN, "claude-2")]
 
 
 def test_sessions_404_when_unknown_env(
@@ -347,16 +338,6 @@ def test_cwds_502_when_worker_unreachable(
         asyncio.run(svc.list_cwds(ENV_ID))
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"
-
-
-def test_clear_unknown_session_passes_through_404(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.clear(ENV_ID, "ghost"))
-    assert exc.value.problem.status == 404
-    assert exc.value.problem.type == "not-found"
 
 
 def test_start_launch_failed_passes_through_500(
@@ -765,7 +746,7 @@ def test_worker_404_keeps_its_curated_copy(
     """The curated branches are untouched by the leak fix."""
     svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.clear(ENV_ID, "ghost"))
+        asyncio.run(svc.stop(ENV_ID, "ghost"))
     assert exc.value.problem.status == 404
     assert exc.value.problem.type == "not-found"
     assert exc.value.problem.title == "session not found"

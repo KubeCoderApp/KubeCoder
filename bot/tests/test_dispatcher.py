@@ -1158,7 +1158,7 @@ def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
 
 
 def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-01b / CT-13
-    # Tapping a row opens that session's detail — name, title, and Stop / Clear / « Back — with NO
+    # Tapping a row opens that session's detail — name, title, and Stop / « Back — with NO
     # second controller call: the session is the stashed row itself (surface ①'s per-session GET
     # returns a StatusSnapshot with no `state` — the field this screen leads with — and a session
     # started or ended since the render would shift the rows under the index), so the screen shows
@@ -1179,10 +1179,9 @@ def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-0
         assert "claude-2" in text  # the session name
         assert "Rework the Sessions UX" in text  # its title
         assert "Port the resume algorithm" not in text  # row 1, not row 0
-        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
+        assert d.rec.last_button_text() == ["Stop", "« Back"]
         assert d.rec.last_callback_data() == [
             cb2(render.CB_SESSION_STOP, tok, "1"),
-            cb2(render.CB_SESSION_CLEAR, tok, "1"),
             cb(render.CB_SESSIONS, "e-1"),
         ]
 
@@ -1403,10 +1402,12 @@ def test_pick_folder_out_of_range_index_reopens_that_envs_picker(controller) -> 
     drive(controller, body)
 
 
-def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04
+def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04 + TD-05
     # The full operator path: list → the session's detail → Stop → confirm → yes. The stop removes
     # the session, so the fresh list has no detail to return to and the list is what's rendered.
-    controller.sessions = [make_session("claude", title="Port the resume algorithm")]
+    # The session name is hyphenated, so a name that rode on the callback_data rather than the
+    # stash would arrive at the controller truncated at the hyphen.
+    controller.sessions = [make_session("claude-2", title="Port the resume algorithm")]
 
     async def body(d) -> None:
         tok = render.envtok("e-1")
@@ -1417,7 +1418,7 @@ def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD
         data = d.rec.last_callback_data()
         assert cb2(render.CB_SESSION_STOP_OK, tok, "0") in data  # Yes, same envtok:index
         assert cb2(render.CB_SESSION, tok, "0") in data  # Cancel → back to the detail
-        assert "claude" in d.rec.last_text()  # the name is resolved from the stash for display
+        assert "claude-2" in d.rec.last_text()  # the name is resolved from the stash for display
         assert not any(c[0] == "stop_session" for c in controller.calls)
 
         controller.sessions = []  # the stop removed it
@@ -1426,71 +1427,12 @@ def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD
         # the exact name is resolved off the stash and handed to the controller intact
         assert ops == [
             ("list_sessions", "e-1"),  # the initial list render
-            ("stop_session", "e-1", "claude"),
+            ("stop_session", "e-1", "claude-2"),
             ("list_sessions", "e-1"),  # the post-op re-render
         ]
         # the session is gone from the fresh list, so the operator lands on the list itself
         assert "no session" in d.rec.last_text().lower()
         assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
-
-    drive(controller, body)
-
-
-def test_clear_confirm_then_yes_round_trips_hyphenated_name(controller) -> None:  # TD-05
-    # Clear keeps the session's slot, so the confirmed op lands the operator back on that
-    # session's detail, re-rendered from the fresh list.
-    controller.session_op = _op("claude-2")
-    controller.sessions = [make_session("claude-2", title="Rework the Sessions UX")]
-
-    async def body(d) -> None:
-        tok = render.envtok("e-1")
-        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list (claude-2 @ 0)
-        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # open its detail
-        await d.tap(cb2(render.CB_SESSION_CLEAR, tok, "0"), message_id=80)
-        data = d.rec.last_callback_data()
-        assert cb2(render.CB_SESSION_CLEAR_OK, tok, "0") in data
-        assert not any(c[0] == "clear_session" for c in controller.calls)
-
-        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, tok, "0"), message_id=80)
-        ops = [c for c in controller.calls if c[0] in ("clear_session", "list_sessions")]
-        # the hyphenated name round-trips intact via the stash (never on the callback_data)
-        assert ops == [
-            ("list_sessions", "e-1"),
-            ("clear_session", "e-1", "claude-2"),
-            ("list_sessions", "e-1"),
-        ]
-        # back on the detail, re-rendered from the fresh list
-        assert "claude-2" in d.rec.last_text()
-        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
-
-    drive(controller, body)
-
-
-def test_post_op_detail_index_comes_from_the_fresh_list(controller) -> None:  # D146
-    # The post-op detail is addressed by the session's index in the FRESH list, not the index the
-    # tap carried: the op can shift the rows, and the detail's own buttons index the new stash.
-    controller.session_op = _op("claude-2")
-    controller.sessions = [
-        make_session("claude", title="Port the resume algorithm"),
-        make_session("claude-2", title="Rework the Sessions UX"),
-    ]
-
-    async def body(d) -> None:
-        tok = render.envtok("e-1")
-        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
-        await d.tap(cb2(render.CB_SESSION, tok, "1"), message_id=80)  # claude-2 is row 1
-        # while the confirm is on screen the first session goes away, so the clear's re-list
-        # returns claude-2 at row 0
-        controller.sessions = [make_session("claude-2", title="Rework the Sessions UX")]
-        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, tok, "1"), message_id=80)
-        assert ("clear_session", "e-1", "claude-2") in controller.calls
-        assert d.rec.last_callback_data() == [
-            cb2(render.CB_SESSION_STOP, tok, "0"),  # re-derived: row 0 in the fresh list
-            cb2(render.CB_SESSION_CLEAR, tok, "0"),
-            cb(render.CB_SESSIONS, "e-1"),
-        ]
-        # and the stash the new buttons index was refreshed alongside it
-        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][tok][1]] == ["claude-2"]
 
     drive(controller, body)
 
@@ -1509,7 +1451,7 @@ def test_cancel_on_confirm_makes_no_op_call_and_returns_to_the_detail(controller
         assert [c for c in controller.calls if c[0] == "list_sessions"] == [
             ("list_sessions", "e-1")
         ]
-        assert d.rec.last_button_text() == ["Stop", "Clear", "« Back"]
+        assert d.rec.last_button_text() == ["Stop", "« Back"]
         assert "Port the resume algorithm" in d.rec.last_text()
 
     drive(controller, body)

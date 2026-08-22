@@ -442,14 +442,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         await context.session_service.stop(env_id, name)
         return Response(status_code=204)
 
-    @app.post(
-        "/environments/{env_id}/sessions/{name}/clear",
-        response_model=SessionOpResult,
-        dependencies=operator_only,
-    )
-    async def clear_session(env_id: str, name: str) -> SessionOpResult:
-        return await context.session_service.clear(env_id, name)
-
     # --- headless session drive (per-env proxy to the worker, slice 075) ----------------
     # Stateless proxy, mirroring the lifecycle ops above. Headless-only ops carry `headless`
     # in the path; status/end/list stay on the unified `/sessions/…` block (end is the DELETE

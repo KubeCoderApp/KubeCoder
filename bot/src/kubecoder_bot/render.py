@@ -8,7 +8,7 @@ Click-first (D040): everything actionable is a button carrying a compact ``callb
 generation token plus an index into the chat's ephemeral candidate list (repo names can be long, and
 a superseded picker's tap must miss rather than resolve its index against a rewritten list, #269);
 single-arg env actions embed the bounded ``envId``
-directly; and the two-argument env sub-item actions (session detail, session stop/clear,
+directly; and the two-argument env sub-item actions (session detail, session stop,
 launch-cwd pick) are addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
 (:func:`envtok`) plus an index into a per-chat stash keyed by that token, so a max-slug env id
 never overflows 64 bytes and a stale/foreign tap can never resolve to another env (D146).
@@ -78,8 +78,6 @@ CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the laun
 CB_SESSION_CWD = "sescw"  # sescw:<envtok>:<index> — pick a launch folder by stash index
 CB_SESSION_STOP = "sess"  # sess:<envtok>:<index> — ask to confirm stop (session by stash index)
 CB_SESSION_STOP_OK = "sessok"  # sessok:<envtok>:<index> — confirmed stop
-CB_SESSION_CLEAR = "sesc"  # sesc:<envtok>:<index> — ask to confirm clear (session by stash index)
-CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envtok>:<index> — confirmed clear
 CB_RESTART = "rt"  # rt:<envId> — ask to confirm a restart (apply the on-disk config)
 CB_RESTART_OK = "rtok"  # rtok:<envId> — confirmed restart
 CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
@@ -1361,11 +1359,11 @@ def session_detail(
     env_id: str, index: str, session: SessionView, *, now: datetime
 ) -> RenderedMessage:
     """One session's detail screen, opened from a Sessions-list row (#346): the session's name and
-    state, its title, its cwd and last-activity age, then Stop / Clear / « Back to the list. It is
+    state, its title, its cwd and last-activity age, then Stop / « Back to the list. It is
     to :func:`sessions_view` what :func:`env_detail` is to :func:`env_list`, with one difference —
     a :class:`SessionView` only ever arrives as a list element, so this screen is addressed by the
-    same ``<envtok>:<index>`` pair as the row it came from and hands that pair to both of its
-    actions (D146), keeping the operator's row resolvable through the confirm and back again.
+    same ``<envtok>:<index>`` pair as the row it came from and hands that pair to its action
+    (D146), keeping the operator's row resolvable through the confirm and back again.
 
     The name and the title are separate lines because they answer different questions: which slot
     (``claude``, ``claude-2``, …) and which conversation. ``title`` is the wire value itself, only
@@ -1382,10 +1380,7 @@ def session_detail(
         f"{esc(_relative_age(session.last_activity_at, now))}",
     ]
     rows = [
-        [
-            button("Stop", cb2(CB_SESSION_STOP, token, index)),
-            button("Clear", cb2(CB_SESSION_CLEAR, token, index)),
-        ],
+        [button("Stop", cb2(CB_SESSION_STOP, token, index))],
         [button("« Back", cb(CB_SESSIONS, env_id))],
     ]
     return RenderedMessage("\n".join(lines), rows)
@@ -1426,22 +1421,6 @@ def session_stop_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
     buttons = [
         [
             button("Yes, stop", cb2(CB_SESSION_STOP_OK, envtok(env_id), index)),
-            button("« Back", cb2(CB_SESSION, envtok(env_id), index)),
-        ]
-    ]
-    return RenderedMessage(text, buttons)
-
-
-def session_clear_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
-    """Confirm clearing the session at ``index`` in the stashed list (its ``name`` resolved from
-    the stash for display); addressing mirrors :func:`session_stop_confirm` (D146)."""
-    text = (
-        f"Clear session <b>{esc(name)}</b>?\n"
-        "This abandons the conversation and starts a fresh one with a new id."
-    )
-    buttons = [
-        [
-            button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, envtok(env_id), index)),
             button("« Back", cb2(CB_SESSION, envtok(env_id), index)),
         ]
     ]

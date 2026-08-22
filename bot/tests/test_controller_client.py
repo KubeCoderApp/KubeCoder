@@ -428,25 +428,6 @@ def test_stop_session_deletes_named_path_returns_none() -> None:  # TC-03
     assert seen["auth"] == "Bearer api-token"
 
 
-def test_clear_session_posts_named_clear_path_and_parses_result() -> None:  # TC-04
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["method"] = request.method
-        seen["url"] = str(request.url)
-        seen["auth"] = request.headers.get("authorization")
-        seen["body"] = request.content
-        return httpx.Response(200, json={"name": "claude", "state": "running", "sessionId": "9d2a"})
-
-    result = asyncio.run(_client(handler).clear_session("e-1", "claude"))
-    assert seen["method"] == "POST"
-    assert seen["url"] == "http://controller:8080/environments/e-1/sessions/claude/clear"
-    assert seen["auth"] == "Bearer api-token"
-    assert seen["body"] == b""  # no request body
-    assert result.name == "claude"
-    assert result.session_id == "9d2a"
-
-
 def test_session_404_raises_not_swallowed() -> None:  # TC-05
     """Unlike delete_environment, a 404 from a session call is a real refusal — it raises
     ControllerError carrying the parsed problem (status 404 preserved) and never returns None.
@@ -493,7 +474,7 @@ def test_session_409_and_502_map_to_controller_error() -> None:  # TC-05/TC-06
         return httpx.Response(502, text="bad gateway")
 
     try:
-        asyncio.run(_client(bad_gateway).clear_session("e-1", "claude"))
+        asyncio.run(_client(bad_gateway).stop_session("e-1", "claude"))
         raise AssertionError("expected ControllerError")
     except ControllerError as exc:
         assert exc.status == 502

@@ -922,7 +922,6 @@ def make_context(
         httpx.AsyncClient(),
         worker_client,
         emit=reconciler.emit_agent_notification,
-        clear=session_service.clear,
         reconcile=reconciler.reconcile,
         open_stream=notifications_stream,
     )
