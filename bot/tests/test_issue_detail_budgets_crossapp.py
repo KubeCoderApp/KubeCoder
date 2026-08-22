@@ -59,7 +59,7 @@ _CONSTRUCTION_SITES = {
     "departure.py": 4,
     "environment_service.py": 3,
     "metadata.py": 1,
-    "store.py": 9,
+    "store.py": 12,
     "stuck_env.py": 2,
     "tunnel_reservations.py": 1,
     "upgrade_roll.py": 2,
@@ -82,7 +82,7 @@ class DetailCase:
 
 
 DETAIL_CASES: list[DetailCase] = [
-    # --- store.py: the nine live producers of `_assemble_issues` ------------------------
+    # --- store.py: the twelve live producers of `_assemble_issues` ----------------------
     *(
         DetailCase(f"store._WEDGED_POD_DETAILS[{reason}]", detail)
         for reason, detail in store._WEDGED_POD_DETAILS.items()
@@ -95,6 +95,9 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._IMAGE_BUILDER_UNAVAILABLE_DETAIL", store._IMAGE_BUILDER_UNAVAILABLE_DETAIL),
     DetailCase("store._STALE_WORKER_DETAIL", store._STALE_WORKER_DETAIL),
     DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=225),
+    DetailCase("store._SSHD_DOWN_DETAIL", store._SSHD_DOWN_DETAIL),
+    DetailCase("store._SSHD_NO_IDENTITY_DETAIL", store._SSHD_NO_IDENTITY_DETAIL),
+    DetailCase("store._SSHD_NO_CERT_DETAIL", store._SSHD_NO_CERT_DETAIL),
     DetailCase("store._dead_weight_detail", store._dead_weight_detail(""), headroom=326),
     # --- departure.py: the four recorded pod-departure errors ---------------------------
     DetailCase("departure.departure_error", departure.departure_error(_T).detail, promoted=True),
