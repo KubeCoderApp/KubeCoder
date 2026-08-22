@@ -12,7 +12,8 @@ What the two budgets guarantee is different, so each gets its own measurement:
 * :data:`render._ISSUE_DETAIL_BUDGET` (400) — every producer's worst case renders **whole**, with
   no elision at all. For a producer whose variable part is unbounded (a joined command list, a
   refusal, a list of repo names) "worst case" is its fixed prose, and what is pinned is the
-  headroom that prose leaves the variable part.
+  headroom that prose leaves the variable part — plus, past that headroom, that the two-ended cut
+  still puts the **lead and the remedy** on the card and takes the middle.
 * :data:`render._STATUS_REASON_BUDGET` (200) — a stored ``error``'s detail is promoted onto the
   header rider (``store._curated_status_reason``), where nothing keeps a 400-char detail whole.
   What must survive there is the **closing sentence**: the control the operator reaches for.
@@ -159,6 +160,85 @@ DETAIL_CASES: list[DetailCase] = [
 ]
 
 
+@dataclass(frozen=True)
+class OverrunCase:
+    """One of the three unbounded producers, entered with a variable part that overruns the budget.
+
+    ``lead`` and ``remedy`` are spelled out here rather than sliced off ``detail``: the failure this
+    guards against is a producer moving its instruction out of the closing sentence, and an
+    expectation derived from the value under test moves with it.
+    """
+
+    site: str
+    detail: str
+    lead: str
+    remedy: str
+
+
+# Variable parts at the size their own callers really reach: a D208 multi-fault catalog refusal
+# (`podcomposer.validate_catalog_names` joins every miss into one message), a config's expanded
+# `packages:` + `setup:` steps, and the repo set an env dropped from its config.
+_MULTI_FAULT_REFUSAL = (
+    "profile 'ml' is not in the catalog; service 'postgres' is not in the catalog; "
+    "service 'redis' needs the catalog key 'redis/password', which the catalog does not hold; "
+    "toolchain 'cuda' is not in the catalog; secret DATABASE_URL names the catalog key "
+    "'postgres/url', which the catalog does not hold"
+)
+_FAILED_SETUP_COMMANDS = [
+    "apt-get install -y build-essential libpq-dev libssl-dev pkg-config",
+    "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -",
+    "npm ci --prefix vscode-extension",
+    "uv sync --all-packages --frozen",
+    "go build ./... && go test ./worker/...",
+]
+_DEAD_WEIGHT_REPOS = ", ".join(
+    f"pvginkel/{name}"
+    for name in (
+        "KubeCoder",
+        "HelmCharts",
+        "DockerImages",
+        "Ansible",
+        "AIWorkflow",
+        "KubeCoderSpecs",
+        "KubeCoderTestRepo",
+        "ElectronicsInventory",
+        "ZigbeeControl",
+        "DHCPApp",
+        "HomeAssistantConfig",
+        "SmartMeter",
+        "NetworkTools",
+        "PhotoIndex",
+        "ZWaveGateway",
+        "GrafanaDashboards",
+        "MediaLibrary",
+    )
+)
+
+OVERRUN_CASES: list[OverrunCase] = [
+    OverrunCase(
+        "store._recovery_mode_detail",
+        store._recovery_mode_detail(_MULTI_FAULT_REFUSAL),
+        lead="KubeCoder refused this environment's configuration, so it is in recovery mode",
+        remedy=(
+            "Fix that in .kubecoder/config.yaml or in the catalog, then restart the environment "
+            "(or stop and start it again) to leave recovery mode."
+        ),
+    ),
+    OverrunCase(
+        "store._setup_failed_detail",
+        store._setup_failed_detail(_FAILED_SETUP_COMMANDS),
+        lead="These setup commands failed:",
+        remedy="Fix .kubecoder/config.yaml, then restart the environment to run setup again.",
+    ),
+    OverrunCase(
+        "store._dead_weight_detail",
+        store._dead_weight_detail(_DEAD_WEIGHT_REPOS),
+        lead="Left over and no longer used:",
+        remedy="Cleaning up this environment removes them.",
+    ),
+]
+
+
 @pytest.mark.parametrize("case", DETAIL_CASES, ids=lambda c: c.site)
 def test_every_issue_detail_renders_whole_on_the_env_card(case: DetailCase) -> None:
     # The real renderer at the real budget: `_clamp_escaped` returns the escaped value UNCHANGED
@@ -195,6 +275,20 @@ def test_the_recovery_refusals_the_controller_really_writes_render_whole() -> No
         assert render._clamp_escaped(detail, render._ISSUE_DETAIL_BUDGET, keep="both") == esc(
             detail
         )
+
+
+@pytest.mark.parametrize("case", OVERRUN_CASES, ids=lambda c: c.site)
+def test_an_overrunning_detail_still_delivers_its_lead_and_its_remedy(case: OverrunCase) -> None:
+    # The other three tests all measure a detail that FITS. This is the regime the slice exists for:
+    # a variable part past the headroom above, where something has to give. What must reach the
+    # operator is the lead (which fault) and the remedy (what to do); what may go is the middle.
+    assert len(esc(case.detail)) > render._ISSUE_DETAIL_BUDGET, "the case no longer overruns"
+    rendered = render._clamp_escaped(case.detail, render._ISSUE_DETAIL_BUDGET, keep="both")
+    assert len(rendered) <= render._ISSUE_DETAIL_BUDGET
+    assert rendered.startswith(esc(case.lead))
+    assert rendered.endswith(esc(case.remedy))
+    middle = rendered[len(esc(case.lead)) : len(rendered) - len(esc(case.remedy))]
+    assert "…" in middle
 
 
 def test_every_env_issue_construction_site_is_measured() -> None:
