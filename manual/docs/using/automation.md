@@ -8,8 +8,8 @@ Machines get their own doors into KubeCoder — three of them:
   Claude conversations with them.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
   session with no terminal, sends it a prompt, and reads the answer from stdout.
-- **The in-pod MCP tools** — two small tools an agent *inside* an environment already has, for
-  reaching you and for resetting itself.
+- **The in-pod MCP tool** — the one small tool an agent *inside* an environment already has, for
+  reaching you.
 
 The first two compose: an MCP client can itself create and drive headless sessions through the
 adapter — the same headless sessions `kc` drives from within the pod.
@@ -17,7 +17,7 @@ adapter — the same headless sessions `kc` drives from within the pod.
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, bearer-token gated, twenty-five tools for driving
 environments *from outside*. The **in-pod server** is a loopback service inside each environment,
-wired into that environment's own Claude automatically, carrying exactly two tools. You never
+wired into that environment's own Claude automatically, carrying exactly one tool. You never
 configure the second, and neither one carries the other's tools — so keep them apart when reading
 anything about "KubeCoder's MCP tools".
 
@@ -233,16 +233,15 @@ Two lifetime rules to design around, both covered in depth on
 never reaped), and **headless sessions do not survive a pod restart** — the conversation does,
 under its session id, which `--resume` picks back up.
 
-## The two tools an agent inside an environment already has
+## The tool an agent inside an environment already has
 
 Every Claude session in an environment — interactive or headless — is wired to a small MCP server
 running in that same pod. You do not configure it, point anything at it, or turn it on: it is part
-of the environment. It offers exactly two tools.
+of the environment. It offers exactly one tool.
 
 | Tool | What it does |
 | --- | --- |
 | `notification` | sends you a push message. Takes one `message` string; Telegram's HTML-style markup is allowed in it |
-| `clear` | resets the calling session's own conversation — the same thing the **Clear** button does in Telegram |
 
 **`notification` is how an agent reaches you.** The message is delivered to your Telegram chat as
 the agent wrote it, under the environment's name, with a button that jumps to that environment's
@@ -255,8 +254,4 @@ and nothing is sent, and a notification nobody took — nothing was listening, o
 had fallen too far behind to accept it — is refused with an explicit *retry* rather than silently
 dropped.
 
-**`clear` starts the calling session's conversation over**, in the same folder, under the same name.
-It only works for a session that can identify itself, which every KubeCoder-launched session can, and
-it reports back the same way `notification` does — an explicit *retry* when nothing took it.
-
-Neither tool appears on the MCP adapter above, and the adapter's twenty-five do not appear here.
+It does not appear on the MCP adapter above, and the adapter's twenty-five do not appear here.

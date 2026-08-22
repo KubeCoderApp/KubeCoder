@@ -229,7 +229,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150) and the project-command proxy (D152), and the error mapping.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
-  (D074): the three forwards, this channel's ownership of the worker-status cache entry (D097/D099),
+  (D074): the two forwards, this channel's ownership of the worker-status cache entry (D097/D099),
   and the per-env subscriber and its manager.
 
 ## Design owned by adjacent scopes

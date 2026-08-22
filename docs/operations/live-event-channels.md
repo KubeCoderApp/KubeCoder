@@ -23,7 +23,7 @@ curl -sN -H "Authorization: Bearer $CTL" http://127.0.0.1:44555/notifications
 ([live-verification.md](live-verification.md)).
 
 **Frames carry no `event:` name** — each is a bare `data: <json>`, and the discriminator is the
-payload's `kind`, a closed set of exactly three: `clear`, `notification`, `status-changed`.
+payload's `kind`, a closed set of exactly two: `notification`, `status-changed`.
 (Grepping the stream for an `agent.` prefix finds nothing; `AgentNotificationForward` is the model
 name, not the wire value.) A `: keepalive` comment every 20 seconds holds the connection open.
 Delivery is best-effort with no replay, so subscribe *before* driving the action you want to see.
@@ -59,9 +59,9 @@ final, and flips to `false` on the pull that carries the last one. Adding a pack
 not exist to a throwaway env's `.kubecoder/config.yaml` `packages:` list and restarting makes that
 sequence fail its advisory step, so `issues` gains the setup-failure warning on the way past.
 
-## Driving the worker's MCP tools directly
+## Driving the worker's MCP tool directly
 
-The worker's mid-session MCP tools can be exercised **without a working in-pod Claude** by speaking
+The worker's mid-session MCP tool can be exercised **without a working in-pod Claude** by speaking
 MCP to its loopback server. It binds `127.0.0.1:44557` with no bearer — the loopback bind excludes
 off-pod callers but not co-pod ones ([pod-internal-trust.md](../platform/pod-internal-trust.md)) —
 and serves the Streamable-HTTP transport. `/mcp` is the registration convention; the handler is
@@ -76,8 +76,8 @@ From inside the env pod's `dev` container:
 Every POST must send `Accept: application/json, text/event-stream` — the transport rejects a
 request that offers only one of the two.
 
-The server advertises exactly two tools, driven from `worker/internal/contracts/tooldefs.json`:
-`notification` (one required `message` argument, Telegram HTML-style markup allowed) and `clear` (no
-arguments). Both handlers do nothing but forward onto the same hub the SSE stream above subscribes
-to, so a raw `tools/call` here exercises the whole worker→controller→bot chain, standing in for
-Claude. The tool surface itself is [mcp-server.md](../../worker/docs/api/mcp-server.md).
+The server advertises exactly one tool, driven from `worker/internal/contracts/tooldefs.json`:
+`notification`, taking one required `message` argument with Telegram HTML-style markup allowed. Its
+handler does nothing but forward onto the same hub the SSE stream above subscribes to, so a raw
+`tools/call` here exercises the whole worker→controller→bot chain, standing in for Claude. The tool
+surface itself is [mcp-server.md](../../worker/docs/api/mcp-server.md).

@@ -23,7 +23,7 @@ the same fixture. Add a route there, not only here.
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
 | `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup), plus `setupFinal` — whether that `setup` block is the advisory sequence's last one |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
-| `POST /sessions`, `POST /sessions/{name}/clear` | bearer | the interactive session primitives |
+| `POST /sessions` | bearer | start an interactive session at an optional `cwd` |
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |

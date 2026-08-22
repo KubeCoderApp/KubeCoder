@@ -77,9 +77,8 @@ change-gate suppresses the no-op re-render.
 The **headless engine fires nothing** — headless state is not part of `WorkerStatus`. The consequence
 is worth knowing: the surface-③ session list can change with no poke behind it.
 
-**Agent notifications and clears** — forwarded by the MCP tool handlers
-([mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification or a session
-clear.
+**Agent notifications** — forwarded by the MCP `notification` tool handler
+([mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification.
 
 ## The other two SSE channels
 

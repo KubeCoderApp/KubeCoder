@@ -64,7 +64,6 @@ interactive and headless sessions share the list, status and end operations.
 | `POST /environments/{envId}/sessions` | start an interactive session at an optional `cwd` (D104) | operator | `200` `SessionOpResult` |
 | `GET /environments/{envId}/sessions/{name}` | unified status snapshot; optional `waitMs` wake-on-idle | operator | `200` `StatusSnapshot` |
 | `DELETE /environments/{envId}/sessions/{name}` | end it | operator | `204` |
-| `POST /environments/{envId}/sessions/{name}/clear` | clear its scrollback | operator | `200` `SessionOpResult` |
 | `POST /environments/{envId}/sessions/headless` | create a headless session; the create fields forward verbatim | operator | `200` `StatusSnapshot` |
 | `POST /environments/{envId}/sessions/headless/{name}/messages` | send a turn | operator | `202`, no body |
 | `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset` | operator | `200` `text/event-stream` |

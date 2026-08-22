@@ -293,8 +293,7 @@ Claude Session* on the command palette — [the KubeCoder commands](tunnel.md#th
 From Telegram, the **Sessions** view on a running environment lists them one row per session, each
 labelled with its [title](#titles), plus **Start new** and **Refresh**. Tapping a row opens that
 session's own screen — its name and state, its title, its folder and how long ago it was last active
-— and that is where **Stop** and **Clear** live. *Clear* relaunches the session under the same name
-in the same directory with a clean context — one fresh session in the same slot.
+— and that is where **Stop** lives.
 
 **Start new** does ask **where**, and it asks almost always — unlike `kc`, where the folder list only
 appears on `kc session --ui`'s **New** tab. Tapping it opens a **Launch folder** screen listing the

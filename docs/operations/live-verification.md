@@ -116,7 +116,10 @@ behaviour is [connect-cli.md](../../worker/docs/sessions/connect-cli.md).
 (D125) — `worker` is the env daemon, `cexecd` the tool sidecar's exec daemon, `kanikod` the image
 builder's daemon, `cexec` the exec short-circuit, `kaniko` the image-builder client, anything else
 the user CLI. They resolve on the dev container's PATH via `/opt/kubecoder/bin` and its
-`imagebuilder` subdirectory ([binary-modes.md](../../worker/docs/binary-modes.md)).
+`imagebuilder` subdirectory ([binary-modes.md](../../worker/docs/binary-modes.md)). Every name but
+`kaniko` also resolves inside a tool sidecar, for the commands the exec daemon there starts — so a
+nested `cexec go sh -c 'cexec python …'` is an ordinary check to run
+([exec-socket.md](../../worker/docs/exec-socket.md)).
 
 ## Never copy Claude credentials between envs
 

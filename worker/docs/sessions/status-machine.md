@@ -18,8 +18,8 @@ way to tell the two apart once tmux is gone (D069), and it is what makes restore
   critical section** (`reapDead`). Inside the lock it re-checks **both** the persisted status **and**
   tmux liveness before deleting: it removes the entry only if its persisted status is still `running`
   **and** it is not (re-)alive in tmux. A `was-running` entry is never reaped — even if it was sampled
-  running lock-free — because the in-lock re-read sees the SIGTERM flip; and a `Clear`/`Start`
-  relaunch that went live between the lock-free dead-sample and the reap survives, because the in-lock
+  running lock-free — because the in-lock re-read sees the SIGTERM flip; and a `Start` that went live
+  between the lock-free dead-sample and the reap survives, because the in-lock
   liveness re-check sees it alive. Those in-lock re-checks are the real guard; stopping the monitor
   first on shutdown is belt-and-braces.
 
@@ -41,7 +41,7 @@ the **same** `reapDead`, and for the same reason — a session that went live in
 flipped by SIGTERM, must not be removed.
 
 That is why `reapDead` returns a **`reaped` bool** rather than just an error. The launch watch keys its
-loud "session died right after launch" error log off that flag, so a deliberate `Stop`, `Clear` or
+loud "session died right after launch" error log off that flag, so a deliberate `Stop` or a
 SIGTERM landing inside the settle window logs nothing. The monitor discards the flag deliberately: an
 autonomous reap is routine, not an event.
 

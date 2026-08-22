@@ -1,13 +1,19 @@
 # cexec — exec into a sibling container
 
 `cexec` runs a command in a sibling container in the **same** env pod, so the operator and the in-pod
-agent can drive a tool sidecar (`cexec esp-idf idf.py build`) from the dev container against the same
-`/work` and the same home (D079). It is a foreground mode of the worker binary, reached either as
-`kc cexec …` or through the bare `cexec` symlink ([binary-modes.md](binary-modes.md)).
+agent can drive a tool sidecar (`cexec esp-idf idf.py build`) against the same `/work` and the same
+home (D079). It is a foreground mode of the worker binary, reached either as `kc cexec …` or through
+the bare `cexec` symlink ([binary-modes.md](binary-modes.md)).
 
 Three companion topics: the transport it runs over ([exec-socket.md](exec-socket.md)), the
 environment it carries across ([cexec-env-mirror.md](cexec-env-mirror.md)), and the per-tool shell,
 activation wrapper and preflight ([cexec-tool-activation.md](cexec-tool-activation.md)).
+
+It runs **from a tool or toolchain sidecar as it does from the dev container**: the exec daemon there
+leads a spawned command's `PATH` with its own bin directory, so the name resolves, and the sidecar
+mounts the activation channel a target is resolved against. Nothing about the target set, the
+transport or the messages turns on where the client ran; the one thing that does is the ambient
+environment it mirrors, which is the calling container's.
 
 ## How it reaches the sibling
 
@@ -134,8 +140,9 @@ text or onto the tool process's argv.
 
 The local working directory is mirrored into the remote command, which is valid only because `/work`
 and the home are identical paths on both sides. A pwd under `/work` or under the home is sent
-verbatim as the request's working directory; anything else — a dev-container-only path, or a failed
-`getwd` — falls back to the remote home with a stderr warning. The command degrades; it never fails.
+verbatim as the request's working directory; anything else — a path the calling container alone has,
+or a failed `getwd` — falls back to the remote home with a stderr warning. The command degrades; it
+never fails.
 The containment test is a plain string-prefix check with no symlink resolution and no filesystem
 probe.
 

@@ -149,7 +149,10 @@ two paths: `/opt/kubecoder/bin` on the dev container and on every parity tool si
 ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)). It launches
 `/opt/kubecoder/bin/worker` from the dev container with `/opt/kubecoder/bin` and its `imagebuilder`
 subdirectory on PATH, which is where the operator's `kc …`, `cexec …` and `kaniko …` invocations
-resolve the symlinks. The mount root, the launched argv[0] and both PATH leads derive from one
+resolve the symlinks. Inside a tool sidecar the exec daemon supplies the lead itself, for the
+commands it starts, out of its own executable's directory ([exec-socket.md](exec-socket.md)) — that
+directory only and not its `imagebuilder` subdirectory, so `kaniko` is the one mode that does not
+resolve by bare name there. The mount root, the launched argv[0] and both PATH leads derive from one
 controller constant, so they cannot drift; the composition side is
 [pod-composition.md](../../controller/docs/kubernetes/pod-composition.md).
 

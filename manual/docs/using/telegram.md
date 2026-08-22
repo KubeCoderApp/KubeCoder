@@ -192,19 +192,17 @@ already are left alone.
 Tapping a row opens that **session's own screen** — the list → detail shape the environment list and
 its card already have, one level down. It shows the session's name and state, its title, its working
 directory (written relative to `/work`) and how long ago it was last active, and it is where the
-session's verbs live: **Stop**, **Clear** and **« Back** to the list. A session with no title of its
+session's verbs live: **Stop** and **« Back** to the list. A session with no title of its
 own carries its name, so its screen reads that name twice.
 
 - **Start new** asks *where* — a **Launch folder** picker with one row per candidate folder. It
   appears whenever the environment reports at least one candidate, so the ordinary single-repo
   environment still gets a one-row picker; only an environment with *no* candidate skips it and
   starts straight away. Mind that the picker's **« Back** cancels — it is not "start it anyway".
-- **Stop** ends the session for good — the slot is not restored. **Clear** abandons the
-  conversation and starts a fresh one under the same name, in the same folder. Both confirm first,
-  and the confirm text says exactly that: *This removes the session and its slot; it won't be
-  restored* / *This abandons the conversation and starts a fresh one with a new id.* Each confirm's
-  **« Back** returns you to that session's screen, and a confirmed tap lands you back on it,
-  re-rendered — or on the Sessions list when the session is gone from it.
+- **Stop** ends the session for good — the slot is not restored. It confirms first, and the confirm
+  text says exactly that: *This removes the session and its slot; it won't be restored.* The
+  confirm's **« Back** returns you to that session's screen; a confirmed Stop lands you on the
+  Sessions list, since the session's own screen is gone with the session.
 
 The bot shows no transcript and no live output — see
 [what the bot does not do](#what-the-bot-does-not-do).
@@ -347,8 +345,8 @@ on it.
 
 ## What the bot does not do
 
-- **There is no conversation with the agent here.** The bot manages sessions — list, start, stop,
-  clear — and shows you no transcript, no thinking, no tool use and no output. A session's
+- **There is no conversation with the agent here.** The bot manages sessions — list, start, stop —
+  and shows you no transcript, no thinking, no tool use and no output. A session's
   **title** is the one thing it surfaces out of the conversation, and that is a label, not content.
   To *talk* to a session, attach to it: the [tunnel](../behavior/tunnel.md) in your editor, or
   [`kc session`](../behavior/sessions.md) in a pod shell.

@@ -79,7 +79,7 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 | Rename prompt, and its retired form           | that env's detail               |
 | Sessions list                                 | that env's detail               |
 | Session detail                                | the **Sessions list**           |
-| Session stop / clear confirm                  | that **session's detail**       |
+| Session stop confirm                          | that **session's detail**       |
 | Launch-folder picker                          | the **Sessions list**           |
 
 Two views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is

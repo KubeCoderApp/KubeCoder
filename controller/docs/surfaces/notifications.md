@@ -7,7 +7,7 @@ buffered leg of the same surface is [worker-client.md](worker-client.md); where 
 manager sits in the lifespan is
 [startup-and-daemons.md](../architecture/startup-and-daemons.md).
 
-## Three forwards
+## Two forwards
 
 - **`notification`** → re-emit the message verbatim as the surface-② `agent.notification` event,
   through the [event reconciler](events.md) chokepoint. A forward with no message is logged and
@@ -17,9 +17,6 @@ manager sits in the lifespan is
   `WorkerStatusCache`, then reconciles so the env detail re-renders. The poke is never the data
   source — the data is always the pull — because the worker's daemon state is private and reachable
   only through its own endpoints (D099).
-- **`clear`** → drive the session `clear` for the named session. A clear that fails is logged and
-  dropped — a mapped problem at `warning`, anything else with its traceback — and never propagates,
-  because a subscriber that died on it would stop re-rendering the env entirely.
 
 The poke exists because nothing else would notice an in-pod status change: the
 [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
@@ -70,5 +67,5 @@ check and the `call_soon_threadsafe` itself. The watch runs on daemon threads th
 [nothing joins](../state/watch.md), so a poke can still arrive after shutdown; a change nobody is
 left to schedule is a no-op, not an error.
 
-Every collaborator (stream source, emit and clear sinks, the blocking resolve, sleep, backoff) is
+Every collaborator (stream source, emit sink, the blocking resolve, sleep, backoff) is
 injected, so the whole subsystem runs in tests with no network and no live event loop.

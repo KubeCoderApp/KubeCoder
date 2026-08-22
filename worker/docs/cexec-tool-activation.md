@@ -9,9 +9,11 @@ mutes the diagnostics an image whose passwd database the operator does not contr
 
 It is **not** a `WorkerEnvConfig` field and never touches the codegen closure. The controller folds
 each tool's manifest or catalog entry into a flat JSON object keyed by container name, writes it as a
-second key of the env ConfigMap, and mounts it at `/etc/kubecoder/tool-activation.json`. `cexec`
-reads the path from `KUBECODER_TOOL_ACTIVATION_JSON`, defaulting to that literal, behind an injected
-seam; the parse and normalize steps are pure helpers.
+second key of the env ConfigMap, and mounts it at `/etc/kubecoder/tool-activation.json` — on the dev
+container and on every tool and toolchain sidecar alike, which is what lets a `cexec` issued inside a
+sidecar resolve a target. `cexec` reads the path from `KUBECODER_TOOL_ACTIVATION_JSON`, defaulting to
+that literal; a sidecar is projected no such variable and takes the default. The read is behind an
+injected seam; the parse and normalize steps are pure helpers.
 
 ```json
 {

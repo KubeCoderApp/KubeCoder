@@ -23,18 +23,18 @@ on the shared home.
 A malformed or unhandled tool definition is a **startup** failure: the handler is built before any
 listener binds, so the process exits rather than serving a broken toolset.
 
-## The two tools
+## The one tool
 
 Names, descriptions and input schemas are served **verbatim** from the tool-definition artifact
 embedded in the generated contracts package ([../contracts.md](../contracts.md)) — no consumer
-re-lists them, and a definition with no matching handler fails startup.
+re-lists them, and a definition with no matching handler fails startup. The served set is therefore
+whatever the contracts define, never a worker-side list.
 
 - **`notification`** — takes a required `message` string and forwards an agent notification.
-- **`clear`** — takes **no arguments**; it clears the calling session, reading which session is calling
-  from the per-request `X-Kubecoder-Session-Name` header. That header name is the same constant the
-  `~/.claude.json` registration writes, so a rename cannot silently break it, and Claude expands its
-  value from `${KUBECODER_SESSION_NAME}` at connect time. A blank or absent header is a tool error and
-  forwards nothing.
+
+A call carries no per-request identity: the tool says nothing about which session made it, and the
+`~/.claude.json` registration is a URL and a transport type with no headers
+([../setup/claude-launch.md](../setup/claude-launch.md)).
 
 The SDK's low-level registration path performs **no argument validation against the served schema**,
 which is why the `notification` handler validates by hand: an empty or missing message is a tool error
@@ -46,13 +46,13 @@ A tool call performs **no local action and decides nothing** — it forwards ont
 
 ## Honest delivery
 
-The tool **result is honest about delivery**. After validating its arguments, each handler forwards
+The tool **result is honest about delivery**. After validating its arguments, the handler forwards
 best-effort onto the hub and answers from **the fan-out's own count**: `Forward` reports how many
 subscribers enqueued the value, and the handler returns **success** when that count is non-zero, a
-**tool error** when it is zero. Each tool words its own — *the notification was not delivered to the
-operator; retry*, *the clear was not carried out; retry* — naming what did not happen rather than
-the subscriber machinery that did not take it, since the reader is a language model with no way to
-act on the bus. Both of the hub's drop routes therefore reach the agent as a retryable failure
+**tool error** when it is zero. The wording names what did not happen — *the notification was not
+delivered to the operator; retry* — rather than the subscriber machinery that did not take it, since
+the reader is a language model with no way to act on the bus. Both of the hub's drop routes therefore
+reach the agent as a retryable failure
 rather than a false success — no subscriber connected at all, and a live subscriber whose buffer is
 full. A mixed fan-out, one subscriber taking it while another is full, is a success: the value
 reached someone.

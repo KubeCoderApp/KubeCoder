@@ -92,8 +92,10 @@ and an author or toolchain `HOME` never wins. An inline tool's entries are re-em
 `valueFrom` preserved.
 
 Three of the dev container's variables are deliberately left out. `KUBECODER_ENV_JSON` and
-`KUBECODER_TOOL_ACTIVATION_JSON` point into `/etc/kubecoder`, which a tool sidecar does not mount —
-dev-container plumbing, not platform identity. `KUBECODER_ENVIRONMENT_NAME` is **stale by
+`KUBECODER_TOOL_ACTIVATION_JSON` are pointers, not identity: both readers fall back to the
+`/etc/kubecoder` paths when the variable is unset, and a tool sidecar mounts that ConfigMap through
+the parity stack ([sidecars.md](sidecars.md)), so the channels are readable there without them.
+`KUBECODER_ENVIRONMENT_NAME` is **stale by
 construction**: baked into the pod spec it can never learn a rename, and no worker runs in the
 sidecar to refresh it, so projecting it would put a knowingly-wrong value right beside the live
 source — the worker-maintained `/run/kubecoder/env-name` file (D113), which every parity sidecar

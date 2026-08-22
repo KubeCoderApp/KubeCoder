@@ -16,18 +16,17 @@ Anything destructive or expensive raises a confirm dialog first. The affirmative
 | Restart an env                | `Yes, restart`| `restart_confirm`       |
 | Kill a stuck or errored env   | `Yes, kill`   | `kill_confirm`          |
 | Stop a session                | `Yes, stop`   | `session_stop_confirm`  |
-| Clear a session               | `Yes, clear`  | `session_clear_confirm` |
 | Create an env (any repo pick) | `Yes, create` | `repo_create_confirm`   |
 
 Mechanically each is a **two-verb pair**: the trigger verb renders the dialog and calls nothing, and
 the `…ok` verb does the work. The env-level triggers GET the env purely to resolve the display label
-for the copy, so a GET failure refuses with no dialog and no side effect; the session ones resolve the
+for the copy, so a GET failure refuses with no dialog and no side effect; the session one resolves the
 name from the stash instead ([../runtime/callback-data.md](../runtime/callback-data.md)).
 
 A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
-that env's detail, the session confirms to that **session's** detail. A confirmed session stop or clear
-lands there too — re-listed, so the screen reflects the new state — unless the op removed the session,
-which leaves the Sessions list as the only screen to return to.
+that env's detail, the session confirm to that **session's** detail. A confirmed session stop re-lists
+and would land there too, but the stop removes the session — so the fresh list has no detail to render
+and the Sessions list is what comes back.
 
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:
@@ -47,8 +46,8 @@ the operator is never surprised:
 - `kill_confirm` gates the *force*-kill; its copy is stronger and distinct, naming that the pod is
   **force-removed** to recover a stuck env. It stays generic across both of its callers
   ([button-rows.md](button-rows.md)).
-- The session confirms name what is lost: a stop removes the session and its slot; a clear abandons
-  the conversation and starts a fresh one with a new id.
+- `session_stop_confirm` names what is lost: the stop removes the session and its slot, and it will
+  not be restored.
 
 ### Confirm every create
 

@@ -54,8 +54,8 @@ across restarts (it self-heals when the resumed session's hook re-fires).
 
 `session.Manager` (`internal/session/manager.go`) is the single reusable seam over the registry,
 serialising every read-modify-write behind one mutex (handlers, the monitor, the SIGTERM handler, and
-the restore step all mutate it), so the state machine is race-free. Its primitives are reused by both
-surface ③ and the MCP `clear` tool:
+the restore step all mutate it), so the state machine is race-free. Surface ③ and the localhost
+sub-path drive the same primitives:
 
 **Every mutation funnels through one writer, `Manager.write`** — which is therefore also the single
 place a failed persist is *observed*. On success it fires the status-changed freshness poke (never on
@@ -99,8 +99,6 @@ step's record, not a second log of the write, and it stays.
   deliberately degrades to an empty set.) The cross-kind Drive coordinator
   (`internal/drive`) dispatches a `{name}` status/end to this manager or to the headless engine by
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
-- **Clear** kills and relaunches under the **same name in the same recorded cwd** with a new id —
-  leaving exactly one fresh session in the slot.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
   fresh-fallback keeping the slot, force `running`, and consume the row's restore-nudge evidence

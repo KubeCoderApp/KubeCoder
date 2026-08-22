@@ -1,9 +1,9 @@
 # The env ConfigMap — the worker input contract
 
-One ConfigMap per environment, mounted at `/etc/kubecoder` on the dev container
-([mounts.md](mounts.md)), carrying two data keys: `env.json` — the declarative half of the
-controller→worker contract (D003) — and `tool-activation.json`. The worker reads them at startup and
-fetches nothing; the HTTP control API is the contract's other half
+One ConfigMap per environment, mounted at `/etc/kubecoder` on the dev container and on every tool
+and toolchain sidecar ([mounts.md](mounts.md)), carrying two data keys: `env.json` — the declarative
+half of the controller→worker contract (D003) — and `tool-activation.json`. The worker reads them at
+startup and fetches nothing; the HTTP control API is the contract's other half
 ([worker-client.md](../surfaces/worker-client.md)). The Pod that mounts them is
 [pod-composition.md](pod-composition.md).
 
@@ -79,8 +79,10 @@ toolchain by its selector's `.use` — the same effective-name convention every 
 uses ([sidecars.md](sidecars.md)). Each value is an **object**, written for **every** inline tool and
 selected toolchain rather than only for wrapper-declaring ones:
 
-- `execSocket` is **always** present — where that container's exec daemon listens, as the *dev*
-  container sees it. It is what makes the container a `cexec` target at all, so the map's membership
+- `execSocket` is **always** present — where that container's exec daemon listens. The socket sits in
+  the shared runtime scratch every parity container mounts at the same path
+  ([mounts.md](mounts.md)), so one string serves a dev-container client and a sidecar one alike. It
+  is what makes the container a `cexec` target at all, so the map's membership
   and the set of containers that get a daemon are the same set by construction
   ([sidecars.md](sidecars.md));
 - `skipParityChecks` is **always** present — the operator-curated run property, folding to `false`
@@ -90,5 +92,6 @@ selected toolchain rather than only for wrapper-declaring ones:
 
 The key itself is always present, and is `{}` when the manifest declares no `tools` at all. The dev
 container finds the file through `KUBECODER_TOOL_ACTIVATION_JSON`, a plain path
-pointer paralleling `KUBECODER_ENV_JSON` ([pod-env.md](pod-env.md)); a tool sidecar does not mount
-`/etc/kubecoder` and gets neither.
+pointer paralleling `KUBECODER_ENV_JSON` ([pod-env.md](pod-env.md)). A tool sidecar is projected
+neither pointer and does not need one: both readers fall back to the `/etc/kubecoder` path, which is
+where the sidecar mounts the same ConfigMap.

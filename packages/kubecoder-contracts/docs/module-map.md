@@ -41,7 +41,7 @@ module rather than being filed under whichever surface came first.
 - **`worker_input.py`** — `WorkerEnvConfig`, the per-env ConfigMap the controller authors and the
   worker reads at startup. The worker never fetches it (D003).
 - **`notifications.py`** — the worker→controller SSE forward. Modelled **flat**, with a closed `kind`
-  discriminator field and per-kind optional fields rather than a discriminated union, because it must
+  discriminator field and a per-kind optional field rather than a discriminated union, because it must
   project cleanly to Go and keep the drift gate green.
 - **`mcp.py`** — the MCP tool definitions the worker serves to the in-pod Claude. Each tool's
   argument schema is *derived* from its pydantic arg model, so no consumer re-lists a name,

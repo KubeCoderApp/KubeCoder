@@ -58,16 +58,16 @@ a `CB_*` constant, one branch, and a render function; do not grow a second route
 
 Four shapes recur in that ladder and are worth naming, because a new verb should pick one:
 
-- **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`, `sesc`) make no lifecycle call.
+- **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`) make no lifecycle call.
   The env-level ones GET the env purely to resolve its display label for the dialog copy; the session
-  ones resolve the name from the stash instead.
+  one resolves the name from the stash instead.
 - **Lifecycle verbs** (`stopok`, `killok`, `start`, `rstok`, `rtok`) call the controller, which
   returns the updated `Environment`, then track the message and render the detail into it. Restart
   needs no shape of its own: it answers `202` + the env like the rest.
-- **Op → GET → render verbs** (`tnl`, session ops) exist because the operation's own result is
+- **Op → GET → render verbs** (`tnl`, the session stop) exist because the operation's own result is
   not an `Environment`: they call the op, then GET or re-list, then render. A confirmed session stop
-  or clear re-lists and renders **that session's detail** from the fresh list, falling back to the
-  list when the op removed the session from it.
+  re-lists and looks for **that session's detail** in the fresh list, and falls back to the list —
+  which is what the operator gets, the stop having removed the session from it.
 - **Render-only verbs** (`sesd`, the session detail) call the controller not at all: the session is
   the row the list already stashed. Surface ①'s per-session GET returns a `StatusSnapshot`, which
   carries no `state` — the field this screen leads with — and a `SessionView` only ever arrives as

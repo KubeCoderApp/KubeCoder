@@ -339,7 +339,8 @@ and 65535**. **Takes effect on the next restart** — both adding/removing a ser
 ### `tools`
 
 Tool sidecars: extra containers in the same pod, sharing `/work` — shared repositories included —
-and the home directory, and ready for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a
+and the home directory, and ready for [`kc cexec <name> <command>`](cli/kc-cexec.md) — including
+[from inside another tool](../behavior/cexec.md#where-you-can-run-it). This is how a
 repository gets a heavyweight toolchain (a browser stack, a compiler, a document renderer) without
 bloating the dev image.
 
@@ -432,7 +433,8 @@ Two things follow from the block being the platform's:
   environment is mounted into it.
 
 These are set on the container itself, not carried in by `kc cexec`. What `cexec` mirrors is the
-*dev container's* environment, layered on top and minus the `KUBECODER_*` names — the full rule is
+environment of *the container it was run in* — normally the dev container's — layered on top and
+minus the `KUBECODER_*` names; the full rule is
 on [how `kc cexec` behaves](../behavior/cexec.md#the-environment-it-runs-in), and the trap in it is
 [the caveat below](#the-cexec-name-caveat-some-names-never-reach-a-tool).
 

@@ -153,8 +153,8 @@ no second registry/tmux implementation.
 
 A session **create** (`POST /local/sessions`, and the surface-③ `POST /sessions` Telegram path —
 both funnel through `session.Manager.Start`) and an **open-existing** request emit exactly **one**
-open-session signal so a connected extension opens its terminal panel; relaunch-in-place (`clear`)
-and boot-restore (`RestoreAll`) emit **none** (they are not new sessions). The signal carries the
+open-session signal so a connected extension opens its terminal panel; the boot restore
+(`RestoreAll`) emits **none** — it opens no new session. The signal carries the
 session's name, the **recorded** registry cwd (so the terminal opens in the right directory), the
 **originating window id** and the **launch id**. The Telegram path passes neither id — the bot has no
 VS Code window and no panel, so its signal is unscoped and opens everywhere, and

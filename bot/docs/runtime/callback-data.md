@@ -32,8 +32,8 @@ and bulk, so there is nothing to select and nothing to stash.
 
 ## Form 2 — `<verb>:<envtok>:<index>`, resolved through a token-keyed stash
 
-Used by the six verbs that address an item **inside** an env: the session detail, session stop and
-clear plus their two confirms, and the launch-cwd pick. Embedding the env id inline alongside a
+Used by the four verbs that address an item **inside** an env: the session detail, the session stop
+and its confirm, and the launch-cwd pick. Embedding the env id inline alongside a
 sub-item would overflow 64 bytes at a max-slug env id.
 
 - **`envtok(env_id)`** is the `_ENVTOK_HEX`-wide prefix of the SHA-256 of the **full** env id.
@@ -55,7 +55,7 @@ sub-item would overflow 64 bytes at a max-slug env id.
   silently to the wrong row instead of degrading.
 
 A dict keyed by the token is what makes this safe; a single slot would let env B's list overwrite it
-and a stale env-A tap would then stop or clear a session in env B.
+and a stale env-A tap would then stop a session in env B.
 
 ## Form 3 — `<verb>:<gentoken>:<index>`, the `/create` picker
 

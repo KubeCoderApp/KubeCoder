@@ -94,9 +94,10 @@ Anything else that goes wrong on the connection is a transport failure (125). Th
 
 ## The request's environment layers over the container's
 
-The daemon starts from **its own container environment** and applies the request's `K=V` pairs on
-top: a name the container already sets is replaced in place, a new one is appended, everything else
-carries through. It never replaces the environment.
+The daemon starts from **its own container environment, with its own bin directory on the front of
+`PATH`**, and applies the request's `K=V` pairs on top: a name the container already sets is
+replaced in place, a new one is appended, everything else carries through. It never replaces the
+environment.
 
 That is the rule the whole transport rests on. `cexec` sends a deliberate subset and cannot know what
 the container holds — `PATH` is denylisted from the mirror precisely so the tool image's own
@@ -105,6 +106,23 @@ block reaches tool sidecars natively, and image- or catalog-declared variables a
 daemon that handed the child only the request's variables would strand `cexec frontend npm run build`
 with no way to resolve `npm` at all, and strip every tool sidecar's self-action token. The executable
 itself is resolved against the **daemon's** `PATH`, for the same reason.
+
+### The bin-directory lead
+
+The directory is derived once at bind time from `os.Executable`, so it is whichever directory the
+running daemon was launched from — `/opt/kubecoder/bin` in an env pod. A derivation failure is a
+startup error rather than a per-command one. The directory is **added** to `PATH`, not substituted
+for it, so the image's own entries all still resolve and the toolchain the sidecar exists for is
+untouched; a login shell that prepends in its own profile still lands ahead of it. A container
+environment carrying no `PATH` at all yields `PATH=<bin dir>`.
+
+That lead is what makes `cexec` resolve **by name inside a tool sidecar** — the worker binary answers
+to that name through argv[0] ([binary-modes.md](binary-modes.md), D125) — so a command the daemon
+starts there can drive another sidecar exactly as one in the dev container does. It reaches the
+daemon's children alone: a shell obtained some other way, a `kubectl exec` into the sidecar included,
+keeps the image's own `PATH` and resolves nothing new. The **builder** mode is out — its request is
+a build of the daemon's own composition rather than a caller's command, so a build runs on the
+container's own `PATH` ([image-builder-daemon.md](image-builder-daemon.md)).
 
 Nothing in the request is rendered into shell text, which is the point: no mirrored value reaches the
 tool process's argv or its world-readable `/proc/<pid>/cmdline`. It is still in that process's own

@@ -1,7 +1,7 @@
 # The cexec environment mirror
 
-`cexec` mirrors the dev container's **ambient environment** into the tool container. The rule, in full
-(D118):
+`cexec` mirrors **the calling container's ambient environment** into the tool container — usually
+the dev container's, and a sidecar's own when the client ran there. The rule, in full (D118):
 
 > **the ambient environment, minus `KUBECODER_*`, minus a curated denylist.**
 
@@ -14,8 +14,10 @@ process's argv.
 ## The login profile wins over a mirrored value
 
 The remote command runs under `bash -lc`, so the login profile is sourced **over** the environment
-the daemon set up. A profile that assigns a name the mirror also carries therefore overrides the
-mirrored value, and the `PATH` the login shell ends up with is what resolves the command. That is the
+the daemon set up — the tool container's own, its `PATH` led by the daemon's bin directory
+([exec-socket.md](exec-socket.md)), plus this mirror. A profile that assigns a name the mirror also
+carries therefore overrides the mirrored value, and the `PATH` the login shell ends up with is what
+resolves the command. That is the
 outcome `PATH`'s place on the denylist below is chosen for — the tool image's own login-shell `PATH`
 is meant to win. Both halves are pinned against a real shell ([cexec.md](cexec.md)).
 
@@ -76,5 +78,4 @@ block it has **no container-side value to shadow**, because it cannot join the p
 pod-spec env, and this variable is per-session.
 
 A tool container therefore simply loses a variable it never read — its only consumers are
-dev-container paths, the Claude session-start hook and the MCP calling-session header. A tool that
-needs it is a separate change.
+dev-container paths and the Claude session-start hook. A tool that needs it is a separate change.

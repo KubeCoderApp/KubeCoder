@@ -82,6 +82,11 @@ shared helper, so parity cannot drift between them:
   sidecar runs as its container command comes from, so the mount and the composed argv have to agree
   or the container cannot start. The vsix ImageVolume is **not** part of parity: it is
   dev-container-only, since no sidecar runs the tunnel that installs the extension.
+- **The env ConfigMap at the same `/etc/kubecoder`** ([env-configmap.md](env-configmap.md)) — so
+  `env.json` and the per-tool activation map are readable from inside a sidecar, which is what a
+  `cexec` issued *there* resolves its target against. Neither pointer variable is projected onto a
+  sidecar's env: the worker falls back to the `/etc/kubecoder` paths when they are unset
+  ([pod-env.md](pod-env.md)).
 - **The full home stack** — the shared `home` base, the `.local` ImageVolume, the per-pod `.kube`
   `emptyDir`, every per-env persistent overlay, and the read-only per-file kubeconfig projections
   that land inside `.kube` ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for

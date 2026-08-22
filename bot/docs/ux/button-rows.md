@@ -61,7 +61,7 @@ choice, not a derivation.
 The invariant is asserted **only** for env-detail keyboards; a test iterates every status. Every other
 keyboard below is exempt.
 The session detail is the second detail screen and is exempt too, though it is laid out to the same
-rules by hand: `[Stop, Clear]` over a lone `[« Back]`.
+rules by hand: a lone `[Stop]` over a lone `[« Back]`.
 
 ## No Refresh on env-detail
 
@@ -71,7 +71,7 @@ events ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — incl
 Refresh would have been for — making a Refresh redundant chrome. The Sessions **list** *does* carry
 one, because it is not push-updated. The session **detail** carries none: it renders from the row the
 list stashed, so refreshing it would mean re-listing — which is what the list's own Refresh does, and
-what a confirmed Stop or Clear already does on its own.
+what a confirmed Stop already does on its own.
 
 ## The other keyboards
 
@@ -100,8 +100,8 @@ what a confirmed Stop or Clear already does on its own.
   apart. A row that collides with nothing keeps its bare title. The rows
   are token-addressed against the list's stash; Start new / Refresh / « Back carry the env id
   inline. With no sessions the rows drop and the text says so over `[Start new, Refresh]` / `[« Back]`.
-- **Session detail** (`session_detail`): `[Stop, Clear]`, then `[« Back]` to the Sessions list. Both
-  actions carry the same `<envtok>:<index>` pair the row that opened the screen did, so the whole
+- **Session detail** (`session_detail`): `[Stop]`, then `[« Back]` to the Sessions list. Stop carries
+  the same `<envtok>:<index>` pair the row that opened the screen did, so the whole
   flow — row, detail, confirm, confirmed op — addresses one stashed session.
 - **Launch-folder picker** (`launch_cwd_picker`): one single-button row per candidate, labelled with
   the candidate path **verbatim** (the controller already hands them over `/work`-relative), then

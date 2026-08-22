@@ -6,8 +6,8 @@ It is installed as a bare `cexec` too, so `cexec <container> go build ./...` and
 `kc cexec <container> go build ./...` are the same command.
 
 The flags it takes are on [its reference page](../reference/cli/kc-cexec.md). This page is the rest:
-which containers it reaches, how your command crosses, what directory and environment it lands in,
-what a terminal changes, and what comes back.
+which containers it reaches, where you can run it from, how your command crosses, what directory and
+environment it lands in, what a terminal changes, and what comes back.
 
 ## Which containers you can reach
 
@@ -77,6 +77,23 @@ A name that resolves to a container that will not answer fails one step further 
 lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
 could not reach the container either; the second one is the failure.
 
+## Where you can run it
+
+From the dev container, and from **inside a tool container**: a command `kc cexec` starts in a tool
+container finds `cexec` on its own `PATH` and reaches the same containers, by the same rules, as one
+typed in the dev container. That is what lets one tool drive another —
+`kc cexec go sh -c 'cexec python ./generate.py'` runs the second hop in the `python` container.
+
+- **The environment it carries across is the calling container's.**
+  [What crosses](#the-environment-it-runs-in) is the ambient environment of the container the command
+  was typed in, and a tool container does not hold what the dev container does — no `GH_TOKEN`, none
+  of your [`secrets:`](../reference/config-yaml.md#secrets), none of your top-level
+  [`env:`](../reference/config-yaml.md#env). A command that authenticates off one of those works from
+  the dev container and fails, unauthenticated, from a tool container.
+- **`cexec` is on the command's `PATH`, not the container's.** It resolves in what `kc cexec` starts
+  in a tool container; a shell you get into that container by some other route does not find it under
+  that name.
+
 ## Your command crosses exactly as you typed it
 
 Everything after the container name reaches the tool **verbatim**, argument by argument, the way
@@ -143,7 +160,8 @@ no per-tool override. A [toolchain image therefore has to carry
 `bash`](../reference/controller-yaml.md#toolchains); one that does not fails to start the command,
 exit **1**.
 
-On top of the tool container's own environment, `kc cexec` layers **the dev container's**: every
+On top of the target container's own environment, `kc cexec` layers **the environment of the
+container you ran it in**, normally the dev container's: every
 ambient variable except the `KUBECODER_*` platform block — [the tool carries its
 own](../reference/config-yaml.md#the-variables-every-tool-sidecar-carries) — and a curated set of
 names that never cross. Those names, and the `_PORT` trap among them, are [on `config.yaml`'s
@@ -152,8 +170,9 @@ crosses. That linked table is the whole of the block a tool carries: a `KUBECODE
 `KUBECODER_SESSION_NAME`, `KUBECODER_ENVIRONMENT_NAME` — crosses neither way, so a command run in a
 tool reads it as unset.
 
-**Your secrets cross with it.** `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
-your [`env:`](../reference/config-yaml.md#env) all reach the tool: a tool sidecar is part of the same
+**Your secrets cross with it.** Run from the dev container, which is where they live, `kc cexec`
+carries `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
+your [`env:`](../reference/config-yaml.md#env) into the tool: a tool sidecar is part of the same
 pod and is trusted with what the dev container holds. Values are applied to the remote process
 directly and never written into its command line, so nothing mirrored shows up in the tool's process
 list.

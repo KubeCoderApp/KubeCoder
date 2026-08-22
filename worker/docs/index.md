@@ -36,12 +36,13 @@ the root [`docs/`](../../docs/index.md).
 - [cexec.md](cexec.md) — run a command in a sibling container: the two-phase grammar and the shell a
   bare invocation opens, the argv-exact remote command (D214), how the activation channel's socket
   path decides which containers are reachable at all and how its three failures are told apart, the
-  cwd mirror, and terminal/signal handling (D079).
+  cwd mirror, terminal/signal handling (D079), and its equivalence when run from inside a sidecar.
 - [exec-socket.md](exec-socket.md) — the transport under it (D192): the `cexecd` daemon as the tool
   container's command and `kanikod` as its second mode, one-connection-one-command, stdio as passed
   descriptors (`SCM_RIGHTS`) with the pty master coming back, the bounded wait for `started`, the
-  request environment layered over the container's, `0666` + mount reachability as the whole
-  boundary, and the disconnect-kills-the-process-group rule.
+  request environment layered over the container's — its `PATH` led by the daemon's own bin
+  directory, which is what makes `cexec` resolve inside a sidecar — `0666` + mount reachability as
+  the whole boundary, and the disconnect-kills-the-process-group rule.
 - [image-builder-daemon.md](image-builder-daemon.md) — `kanikod` (D199): why every request runs the
   kaniko executor and nothing else, the two flags the daemon appends last, the pre-build root reset
   (D210) and boot-snapshot sweep that together keep one build from corrupting the next, and what it
@@ -82,8 +83,8 @@ the root [`docs/`](../../docs/index.md).
   window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
-- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
-  forward-only tools, the calling-session header, and honest delivery reporting.
+- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its one
+  forward-only tool, and honest delivery reporting.
 
 ## Setup (`setup/`)
 

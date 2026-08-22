@@ -52,7 +52,7 @@ conversation's own id and cwd under the outer session's name, and the fold overw
 them, so a pod restart resumes the wrong conversation. Start such a `claude` as
 `env -u KUBECODER_SESSION_NAME claude …` and the hook no-ops on the guard above, leaving the registry
 alone. A row already taken over is corrected by the next report under that name — the outer session's
-own hook firing again on a `Clear` relaunch or a resume after a restart.
+own hook firing again on a resume after a restart.
 
 The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
@@ -79,7 +79,7 @@ separator) and `wexec` runs tmux directly (no shell), so the `;` and `#T` pass t
 says nothing about whether Claude survived. The launcher therefore **polls** liveness across a 3s
 settle window, bailing the moment the session dies — and its two callers take that poll differently:
 
-- **`Clear` and the boot restore** drive `LaunchSession`, which **blocks** on the poll. Resume by
+- **The boot restore** drives `LaunchSession`, which **blocks** on the poll. Resume by
   recorded id is the only robust unattended resume — a bare `--continue` would need a TTY or guess —
   so a non-surviving `--resume` falls back to a **fresh** launch keeping the slot (D049). Only a
   genuinely failing fresh launch raises (failing setup → `/readyz` not ready, the correct loud
@@ -101,14 +101,14 @@ decided afterwards on a background watch (`watchLaunch` → `AwaitSurvival`). Th
 the latency over the guarantee.
 
 What still holds: the failures that strike **before the row exists** — a failing tmux **spawn** or a
-failing registry write — still error with **no row and no emit** (a 500 on surface ③), and **`Clear`
-and the boot restore keep the blocking poll** and D049's resume→fresh fallback — only create is
+failing registry write — still error with **no row and no emit** (a 500 on surface ③), and **the
+boot restore keeps the blocking poll** and D049's resume→fresh fallback — only create is
 optimistic.
 
 The accepted consequence: a fresh Claude that dies instantly now yields a **successful** create whose
 session then disappears from the list once reaped, instead of a 500. The **reap**, not the poll, is
 the arbiter of a death — a deliberate teardown inside the settle window (a `Stop`, whose row is
-already gone; a `Clear` relaunch, which is re-alive; a SIGTERM flip, which is was-running) is
+already gone; a SIGTERM flip, which is was-running) is
 indistinguishable from a death to the poll, so it reaps nothing and logs nothing. A real launch death
 is reaped and logged by whichever reaper gets there first: the watch (its `slog.Error` *session died
 right after launch* plus the reap's `slog.Info`) or, when the 3s monitor tick wins the race, the
