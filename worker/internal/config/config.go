@@ -140,11 +140,18 @@ func (c *Config) VscodeServerDir() string {
 	return filepath.Join(c.Home, VscodeServerDirname)
 }
 
+// VscodeRemoteDir is the VS Code Remote server's own per-env data dir on the home tier
+// (~/.vscode-server) — the root a Remote-SSH client downloads its server under, and the one place the
+// tunnel's own --install-extension never reaches.
+func (c *Config) VscodeRemoteDir() string {
+	return filepath.Join(c.Home, VscodeRemoteDirname)
+}
+
 // MachineSettingsLink is the per-pod path the VS Code Remote server reads and writes its
 // Machine-level settings at, inside its per-env data dir. Bring-up makes it an absolute symlink onto
 // MachineSettingsShared.
 func (c *Config) MachineSettingsLink() string {
-	return filepath.Join(c.Home, VscodeRemoteDirname, "data", "Machine", "settings.json")
+	return filepath.Join(c.VscodeRemoteDir(), "data", "Machine", "settings.json")
 }
 
 // MachineSettingsShared is the fleet-shared Machine-settings file in the shared ZFS home — the ONE

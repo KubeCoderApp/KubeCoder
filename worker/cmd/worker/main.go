@@ -64,6 +64,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/setup"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
+	"github.com/pvginkel/KubeCoder/worker/internal/vscodeext"
 )
 
 // shutdownTimeout bounds the graceful http.Server.Shutdown; the kubelet default 30s grace is
@@ -344,6 +345,12 @@ func run() error {
 	// container restart left on the volume), then keeps the daemon running, restarting it with
 	// backoff. It is deliberately NOT a setup step — an env whose sshd is down still reaches Ready.
 	go sshd.Run(bgCtx)
+
+	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
+	// ~/.vscode-server, where the tunnel's --install-extension never reaches, so the worker polls for a
+	// server that has newly appeared and installs the shipped vsix into it once. Like the supervisor
+	// above it is no setup step — an env is Ready whether or not a window ever connects.
+	go vscodeext.NewInstaller(cfg, runner).Run(bgCtx)
 
 	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +
 	// on-disk log + name release); it honours bgCtx for shutdown.

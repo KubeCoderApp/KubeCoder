@@ -1,5 +1,8 @@
 // Package vscodeext resolves the packaged VS Code session-restore extension (slice 034) that the
-// worker installs into the per-pod VS Code server via `code tunnel --install-extension`. The `.vsix`
+// worker installs into the per-pod VS Code server, and installs it into the servers a Remote-SSH
+// client brings up for itself. Over the tunnel the install rides `code tunnel --install-extension`;
+// over SSH there is no such hook, so Installer polls the home tier and runs `code-server
+// --install-extension` per server (slice 170). The `.vsix`
 // is shipped as a plain file in its own read-only ImageVolume (D121), a sibling of the binaries
 // one: the controller mounts the worker image at /opt/kubecoder/bin and the vsix image at
 // /opt/kubecoder/share, so the running daemon finds the extension as the sibling
