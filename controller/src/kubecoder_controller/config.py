@@ -11,8 +11,9 @@ Two layers (slices/controller.md "Config model"):
   ``codeTunnel``, ``defaultProfile`` …).
 - **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
   surface ① API token, the controller's read-only GitHub token (R5), the ESO catalog
-  Secret name, the event callback fan-out, the node the controller (and every env pod)
-  runs on (downward API ``spec.nodeName``), and this controller's own deployment identity
+  Secret name, the step-ca provisioner password the controller signs env SSH host keys
+  with, the event callback fan-out, the node the controller (and every env pod) runs on
+  (downward API ``spec.nodeName``), and this controller's own deployment identity
   (downward API ``metadata.annotations['deployment']`` → ``KUBECODER_DEPLOYMENT_ID``; see
   :func:`_resolve_deployment_id`).
 
@@ -23,7 +24,9 @@ error, not a silent default. It likewise refuses a profile whose setup-wide ``en
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
 name or one its own container ``env`` already carries — or whose container ``env`` holds a
-non-mapping entry (see :func:`assert_service_secret_env_names`).
+non-mapping entry (see :func:`assert_service_secret_env_names`). The SSH transport adds the last
+pair: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block with no
+``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` in the environment (see :func:`assert_sshd_config`).
 """
 
 from __future__ import annotations
@@ -65,6 +68,11 @@ DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
 # The controller's own deployment identity, handed in by the chart's Downward API from the
 # controller pod's per-render `deployment` annotation (slice 083).
 DEPLOYMENT_ID_ENV = "KUBECODER_DEPLOYMENT_ID"
+
+# The step-ca provisioner password the controller feeds `step` when it signs an env's SSH host key
+# (slice 170). ESO-backed and deliberately NOT a config key: it is a secret, and the config file is
+# a plain ConfigMap.
+STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 
 # Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
 # env-unique `envs/<hash>/` + env-shared `repos/<repo-slug>/`) plus `system/` (the shared home
@@ -412,6 +420,42 @@ class NodeConfig(ConfigModel):
     max_environments: int
 
 
+class StepCaConfig(ConfigModel):
+    """The homelab step-ca the controller signs each env's SSH host key against (authoring key
+    ``stepCa``). Absent ⇒ sshd runs on a bare host key and clients TOFU once per env.
+
+    Carries no root PEM: ``step`` is handed the homelab root the controller image already trusts
+    (``controller/homelab-root.crt``), because ``step`` has no system-trust fallback and takes the
+    root as an explicit ``--root`` flag. The provisioner PASSWORD is not config either — it arrives
+    as :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` off the pod environment, and
+    :func:`assert_sshd_config` refuses startup when this block is present without it."""
+
+    ca_url: str  # authoring key caUrl, e.g. https://ca.home
+    # The JWK provisioner. It is used for SSH HOST certificates only and never for an X.509 leaf —
+    # the deployed step-ca loads no per-provisioner policy from its file-based ca.json, so that
+    # scope is a property of the controller's own calls, not something the CA refuses.
+    provisioner: str
+
+
+class SshdConfig(ConfigModel):
+    """The in-pod SSH transport (slice 170) — deployment-wide only, no per-env override and no
+    start/stop: when ``enabled``, every env pod composes it. ``authorizedKeys`` is read once at env
+    start, so a change takes effect on the next roll like every other ``controllerConfig`` change;
+    there is no live-reload machinery.
+
+    Unlike :class:`SambaConfig`, presence is NOT the switch — ``enabled`` is, and an absent block is
+    exactly ``enabled: false`` (hence the default_factory on :attr:`ControllerConfig.sshd` rather
+    than an optional). That is also the safe resting value prd genuinely runs on between the
+    promotion and its own values overlay (D191)."""
+
+    enabled: bool = False
+    # OpenSSH public-key lines, passed to the worker verbatim. Default-empty so an absent block
+    # parses; :func:`assert_sshd_config` refuses an ENABLED sshd whose list is empty, which would
+    # otherwise compose a listener nobody can authenticate to.
+    authorized_keys: list[str] = Field(default_factory=list)
+    step_ca: StepCaConfig | None = None
+
+
 class KubeAccessConfig(ConfigModel):
     # The controller-global write-grant defaults (D085). An env's effective grant is the
     # manifest's tri-state per-cluster capability when set, else this default. Drives both
@@ -485,6 +529,12 @@ class ControllerConfig(ConfigModel):
     # the field has to be DECLARED here or extra=forbid would reject the delivered key; its value
     # still defaults (both sub-fields are False), so a config omitting the block parses.
     kube_access: KubeAccessConfig = Field(default_factory=KubeAccessConfig)
+    # The in-pod SSH transport (slice 170). Optional-with-default on the ``kubeAccess`` shape, not
+    # samba's ``| None``: the block's own ``enabled`` is the switch, so an absent block parses as a
+    # disabled transport and every reader gets a ``SshdConfig`` without a None check. The default
+    # has to stay a disabled one — the config key ships one release ahead of the chart values that
+    # set it (D191), so prd runs on this default in between.
+    sshd: SshdConfig = Field(default_factory=SshdConfig)
 
     @field_validator("external_base_url")
     @classmethod
@@ -767,10 +817,40 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
         raise ConfigError("; ".join(problems))
 
 
-def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
-    """Read + validate the controller config file, enforcing the memory-limit, profile-env and
-    service-secret-name guards."""
-    config_path = Path(path or os.environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
+def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> None:
+    """Startup guards on the SSH transport (slice 170): an ENABLED ``sshd`` must carry at least one
+    ``authorizedKeys`` line, and a ``stepCa`` block must be matched by
+    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` in the pod environment. Either violation refuses
+    startup with a single :class:`ConfigError`.
+
+    Refused here rather than degraded at runtime because a misconfigured transport must not deploy
+    quietly: an enabled sshd with no keys composes a listener nobody can authenticate to, and a
+    ``stepCa`` with no password would fall back to the bare-host-key path (§4.2 step 4) that exists
+    for a CA OUTAGE — the operator would see a working transport and never learn the certificate
+    was never even requested. Both offences are reported together, like the guards above."""
+    problems: list[str] = []
+    if config.sshd.enabled and not config.sshd.authorized_keys:
+        problems.append(
+            "sshd.enabled requires a non-empty sshd.authorizedKeys (an sshd with no authorized "
+            "keys accepts no one)"
+        )
+    if config.sshd.step_ca is not None and not environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV):
+        problems.append(
+            f"sshd.stepCa requires {STEP_CA_PROVISIONER_PASSWORD_ENV} in the controller's "
+            "environment (the provisioner password is ESO-backed, never a config key)"
+        )
+    if problems:
+        raise ConfigError("; ".join(problems))
+
+
+def load_config(
+    path: str | os.PathLike[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> ControllerConfig:
+    """Read + validate the controller config file, enforcing the memory-limit, profile-env,
+    service-secret-name and sshd guards."""
+    environ = os.environ if environ is None else environ
+    config_path = Path(path or environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -790,6 +870,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
     assert_memory_limits(config)
     assert_profile_env_names(config)
     assert_service_secret_env_names(config)
+    assert_sshd_config(config, environ)
     return config
 
 
@@ -811,6 +892,11 @@ class Settings:
     deployment_id: str
     callback_urls: list[str] = field(default_factory=list)  # event fan-out (3c)
     callback_secret: str | None = None
+    # The step-ca provisioner password `step` reads when the controller signs an env's SSH host key
+    # (slice 170). None ⇒ no signing credential; ``assert_sshd_config`` already refuses startup when
+    # that is paired with a configured ``sshd.stepCa``, so the None case here is a transport with no
+    # CA configured at all.
+    step_ca_provisioner_password: str | None = None
 
 
 def _split_csv(value: str | None) -> list[str]:
@@ -857,4 +943,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         deployment_id=_resolve_deployment_id(environ),
         callback_urls=_split_csv(environ.get("KUBECODER_CALLBACK_URLS")),
         callback_secret=environ.get("KUBECODER_CALLBACK_SECRET"),
+        step_ca_provisioner_password=environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV),
     )

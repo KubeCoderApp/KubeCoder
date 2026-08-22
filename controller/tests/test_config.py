@@ -11,11 +11,13 @@ from pydantic import ValidationError
 from kubecoder_contracts import PortType
 from kubecoder_controller.config import (
     DEPLOYMENT_ID_ENV,
+    STEP_CA_PROVISIONER_PASSWORD_ENV,
     ConfigError,
     ControllerConfig,
     ImageBuilderConfig,
     SambaConfig,
     ServicePort,
+    StepCaConfig,
     ToolchainConfig,
     load_config,
     load_settings,
@@ -27,6 +29,7 @@ from .conftest import (
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
     SECRET_SERVICE_BLOCK,
+    SSHD_CONFIG_BLOCK,
 )
 
 
@@ -989,3 +992,106 @@ def test_deployment_id_fallback_warns_with_the_env_var_and_the_consequence(
     assert DEPLOYMENT_ID_ENV in warnings[0]
     assert "every env will be restarted on every controller start" in warnings[0]
     assert settings.deployment_id in warnings[0]
+
+
+# --- slice 170: the sshd configuration surface + its two startup guards (V09, V10, V12, V13) ---
+
+
+def test_sshd_parses(tmp_path: Path) -> None:
+    # V12: the camelCase aliases the chart delivers map onto the snake_case fields, stepCa included.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    config = load_config(
+        _write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"}
+    )
+    assert config.sshd.enabled is True
+    assert config.sshd.authorized_keys == SSHD_CONFIG_BLOCK["authorizedKeys"]
+    assert isinstance(config.sshd.step_ca, StepCaConfig)
+    assert config.sshd.step_ca.ca_url == "https://ca.home"
+    assert config.sshd.step_ca.provisioner == "kubecoder-jwk"
+
+
+def test_sshd_absent_is_a_disabled_transport(tmp_path: Path) -> None:
+    # V09: the D191 resting value. The config key ships one release ahead of the chart values that
+    # set it, so prd genuinely runs on this default — an absent block must parse AND must be off.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG), {})
+    assert config.sshd.enabled is False
+    assert config.sshd.authorized_keys == []
+    assert config.sshd.step_ca is None
+
+
+def test_sshd_step_ca_carries_no_root_cert(tmp_path: Path) -> None:
+    # V10 (R5): rootCert is off the surface — the homelab root reaches the controller through the
+    # image, so a chart still delivering the PEM refuses startup rather than parsing it away.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    data["sshd"]["stepCa"]["rootCert"] = "-----BEGIN CERTIFICATE-----\n…\n"
+    with pytest.raises(ConfigError, match="rootCert"):
+        load_config(_write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: "x"})
+
+
+def test_sshd_extra_key_rejected(tmp_path: Path) -> None:
+    # extra=forbid (inherited from ConfigModel), the samba block's rule: a typo in chart values
+    # refuses startup rather than silently configuring nothing.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = {**copy.deepcopy(SSHD_CONFIG_BLOCK), "bogus": 1}
+    with pytest.raises(ConfigError, match="bogus"):
+        load_config(_write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: "x"})
+
+
+def test_enabled_sshd_without_authorized_keys_refuses_start(tmp_path: Path) -> None:
+    # V13: an sshd nobody can authenticate to must not deploy quietly.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = {"enabled": True, "authorizedKeys": []}
+    with pytest.raises(ConfigError, match="sshd.enabled requires a non-empty sshd.authorizedKeys"):
+        load_config(_write(tmp_path, data), {})
+
+
+def test_disabled_sshd_without_authorized_keys_parses(tmp_path: Path) -> None:
+    # V13's other side: the guard is scoped to an ENABLED transport, so the resting default (and a
+    # deliberately-off stage) is not a refusal.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = {"enabled": False}
+    assert load_config(_write(tmp_path, data), {}).sshd.enabled is False
+
+
+def test_step_ca_without_the_password_env_refuses_start(tmp_path: Path) -> None:
+    # V13: without the password the controller could only push a bare host key — the CA-outage
+    # fallback — and the operator would see a working transport and never learn the certificate was
+    # never requested. The message names the env var the operator has to wire.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    with pytest.raises(ConfigError, match=STEP_CA_PROVISIONER_PASSWORD_ENV):
+        load_config(_write(tmp_path, data), {})
+
+
+def test_empty_step_ca_password_counts_as_absent(tmp_path: Path) -> None:
+    # An ESO leaf that materialised empty reaches the controller as "" rather than as a missing
+    # variable — and `step` can authenticate with that no better than with nothing. Refused the same
+    # way, so the empty leaf surfaces at deploy instead of at first signing attempt.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    with pytest.raises(ConfigError, match=STEP_CA_PROVISIONER_PASSWORD_ENV):
+        load_config(_write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: ""})
+
+
+def test_both_sshd_guards_report_together(tmp_path: Path) -> None:
+    # The accumulating shape the other assert_* guards use: an operator fixing chart values wants
+    # every offence in one message, not one more per redeploy.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = {
+        "enabled": True,
+        "authorizedKeys": [],
+        "stepCa": copy.deepcopy(SSHD_CONFIG_BLOCK["stepCa"]),
+    }
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data), {})
+    assert "sshd.authorizedKeys" in str(exc.value)
+    assert STEP_CA_PROVISIONER_PASSWORD_ENV in str(exc.value)
+
+
+def test_step_ca_password_is_carried_on_settings() -> None:
+    # The password is operational settings, never config: the config file is a plain ConfigMap.
+    wired = load_settings({STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"})
+    assert wired.step_ca_provisioner_password == "provisioner-secret"
+    assert load_settings({}).step_ca_provisioner_password is None
