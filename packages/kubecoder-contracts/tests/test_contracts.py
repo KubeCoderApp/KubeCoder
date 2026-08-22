@@ -2844,24 +2844,6 @@ def test_agent_notification_forward_notification_kind_round_trips() -> None:
         "envId": "env-1",
         "kind": "notification",
         "message": "build finished",
-        "sessionName": None,
-    }
-    assert AgentNotificationForward.model_validate(wire) == fwd
-
-
-def test_agent_notification_forward_clear_kind_round_trips() -> None:
-    # TS-02-02
-    fwd = AgentNotificationForward(
-        env_id="env-1",
-        kind=NotificationKind.clear,
-        session_name="claude",
-    )
-    wire = fwd.model_dump(by_alias=True)
-    assert wire == {
-        "envId": "env-1",
-        "kind": "clear",
-        "message": None,
-        "sessionName": "claude",
     }
     assert AgentNotificationForward.model_validate(wire) == fwd
 
@@ -2884,7 +2866,6 @@ def test_agent_notification_forward_status_changed_kind_round_trips() -> None:
         "envId": "env-1",
         "kind": "status-changed",
         "message": None,
-        "sessionName": None,
     }
     assert AgentNotificationForward.model_validate(wire) == fwd
 
@@ -2904,13 +2885,13 @@ def test_agent_notification_forward_rejects_env_changed_kind() -> None:
 # --- TS-03: MCP tool definitions ---------------------------------------------------------
 
 
-def test_tool_definitions_lists_two_named_tools() -> None:
+def test_tool_definitions_lists_the_notification_tool_alone() -> None:
     # TS-03-01
     defs = tool_definitions()
-    assert len(defs) == 2
+    assert len(defs) == 1
     assert all(isinstance(d, McpToolDefinition) for d in defs)
     by_name = {d.name: d for d in defs}
-    assert set(by_name) == {"notification", "clear"}
+    assert set(by_name) == {"notification"}
     assert all(d.description for d in defs)
 
 
@@ -2926,13 +2907,6 @@ def test_notification_tool_arg_schema_carries_html_note_and_no_title() -> None:
     assert message["type"] == "string"
     assert "message" in schema["required"]
     assert "Telegram HTML-style markup may be used" in message["description"]
-
-
-def test_clear_tool_arg_schema_is_empty_closed_object() -> None:
-    # TS-03-03
-    clear = {d.name: d for d in tool_definitions()}["clear"]
-    schema = clear.argument_schema
-    assert schema == {"type": "object", "properties": {}, "additionalProperties": False}
 
 
 # --- the secret catalog problem type (slice 099) ---------------------------------------

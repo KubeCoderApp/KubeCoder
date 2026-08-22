@@ -17,7 +17,6 @@ from pydantic import Field, TypeAdapter
 from ._base import CamelModel
 
 NOTIFICATION_TOOL_NAME = "notification"
-CLEAR_TOOL_NAME = "clear"
 
 
 class NotificationToolArgs(CamelModel):
@@ -61,22 +60,12 @@ def _args_schema(model: type[CamelModel]) -> dict[str, Any]:
     return schema
 
 
-def _empty_args_schema() -> dict[str, Any]:
-    """A closed empty-object argument schema for a tool that takes no argument."""
-    return {"type": "object", "properties": {}, "additionalProperties": False}
-
-
 def tool_definitions() -> list[McpToolDefinition]:
-    """The two MCP tool definitions the worker advertises to the in-pod Claude."""
+    """The MCP tool definitions the worker advertises to the in-pod Claude."""
     return [
         McpToolDefinition(
             name=NOTIFICATION_TOOL_NAME,
             description="Send a push notification to the user.",
             argument_schema=_args_schema(NotificationToolArgs),
-        ),
-        McpToolDefinition(
-            name=CLEAR_TOOL_NAME,
-            description="Reset (clear) the calling session's conversation.",
-            argument_schema=_empty_args_schema(),
         ),
     ]

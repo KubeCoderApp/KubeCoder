@@ -6,17 +6,15 @@ import "time"
 
 // The flat worker→controller SSE notification-forward envelope.
 //
-// The worker populates message for a notification kind and sessionName for a clear
-// kind;
-// the controller reads kind to branch. sessionName is the slice-003 session name
-// key
-// (SessionView.name / SessionOpResult.name). A status-changed forward is a
-// payload-less
-// poke: env_id + kind only (message and session_name absent) — it tells the
-// controller to
-// reconcile and re-render the env's detail card whenever any part of the worker
-// /status
-// document — setup, session, or tunnel — changes (D126 completes D097).
+// The worker populates message for a notification kind; the controller reads kind
+// to
+// branch. A status-changed forward is a payload-less poke: env_id + kind only
+// (message
+// absent) — it tells the controller to reconcile and re-render the env's detail
+// card
+// whenever any part of the worker /status document — setup, session, or tunnel —
+// changes
+// (D126 completes D097).
 type AgentNotificationForward struct {
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`
@@ -26,9 +24,6 @@ type AgentNotificationForward struct {
 
 	// Message corresponds to the JSON schema field "message".
 	Message *string `json:"message,omitempty"`
-
-	// SessionName corresponds to the JSON schema field "sessionName".
-	SessionName *string `json:"sessionName,omitempty"`
 }
 
 type ClaudeCodeStatus struct {
@@ -154,7 +149,6 @@ type LogEvent struct {
 
 type NotificationKind string
 
-const NotificationKindClear NotificationKind = "clear"
 const NotificationKindNotification NotificationKind = "notification"
 const NotificationKindStatusChanged NotificationKind = "status-changed"
 
@@ -392,7 +386,7 @@ type SessionMode string
 const SessionModeHeadless SessionMode = "headless"
 const SessionModeInteractive SessionMode = "interactive"
 
-// The result of “start“ / “clear“ — the affected session's identity (D4).
+// The result of “start“ — the affected session's identity (D4).
 type SessionOpResult struct {
 	// Name corresponds to the JSON schema field "name".
 	Name string `json:"name"`

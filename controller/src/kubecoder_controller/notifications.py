@@ -231,10 +231,9 @@ class NotificationSubscriber:
             return
         if forward.kind == NotificationKind.status_changed:
             # A payload-less poke — the worker's status changed (setup / session / tunnel; no
-            # message/sessionName is the normal shape): invalidate + re-pull /status into the
-            # cache, then reconcile + re-render (slice 044, CT-03). The poke is never the data
-            # source — the data is the /status pull. ``refresh`` itself hops resolve + reconcile
-            # off-thread.
+            # message is the normal shape): invalidate + re-pull /status into the cache, then
+            # reconcile + re-render (slice 044, CT-03). The poke is never the data source — the
+            # data is the /status pull. ``refresh`` itself hops resolve + reconcile off-thread.
             await self._refresh(forward.env_id)
             return
 

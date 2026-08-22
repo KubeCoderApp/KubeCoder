@@ -70,7 +70,6 @@ from .manifest import (
     is_valid_env_var_name,
 )
 from .mcp import (
-    CLEAR_TOOL_NAME,
     NOTIFICATION_TOOL_NAME,
     McpToolDefinition,
     NotificationToolArgs,
@@ -183,7 +182,6 @@ __all__ = [
     "is_platform_env_name",
     "is_valid_env_var_name",
     # mcp
-    "CLEAR_TOOL_NAME",
     "NOTIFICATION_TOOL_NAME",
     "McpToolDefinition",
     "NotificationToolArgs",

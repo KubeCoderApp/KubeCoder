@@ -2,7 +2,7 @@
   "$defs": {
     "AgentNotificationForward": {
       "additionalProperties": false,
-      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind and sessionName for a clear kind;\nthe controller reads kind to branch. sessionName is the slice-003 session name key\n(SessionView.name / SessionOpResult.name). A status-changed forward is a payload-less\npoke: env_id + kind only (message and session_name absent) \u2014 it tells the controller to\nreconcile and re-render the env's detail card whenever any part of the worker /status\ndocument \u2014 setup, session, or tunnel \u2014 changes (D126 completes D097).",
+      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind; the controller reads kind to\nbranch. A status-changed forward is a payload-less poke: env_id + kind only (message\nabsent) \u2014 it tells the controller to reconcile and re-render the env's detail card\nwhenever any part of the worker /status document \u2014 setup, session, or tunnel \u2014 changes\n(D126 completes D097).",
       "properties": {
         "envId": {
           "title": "Envid",
@@ -13,10 +13,6 @@
         },
         "message": {
           "title": "Message",
-          "type": "string"
-        },
-        "sessionName": {
-          "title": "Sessionname",
           "type": "string"
         }
       },
@@ -177,7 +173,6 @@
       "description": "Closed discriminator for the SSE notification forward.\n\nstatus-changed is fired whenever any part of the worker /status document \u2014 setup,\nsession, or tunnel \u2014 changes (not only advisory setup).",
       "enum": [
         "notification",
-        "clear",
         "status-changed"
       ],
       "title": "NotificationKind",
@@ -498,7 +493,7 @@
     },
     "SessionOpResult": {
       "additionalProperties": false,
-      "description": "The result of ``start`` / ``clear`` \u2014 the affected session's identity (D4).",
+      "description": "The result of ``start`` \u2014 the affected session's identity (D4).",
       "properties": {
         "name": {
           "title": "Name",

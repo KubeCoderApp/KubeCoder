@@ -138,7 +138,7 @@ class SessionListResponse(CamelModel):
 
 
 class SessionOpResult(CamelModel):
-    """The result of ``start`` / ``clear`` — the affected session's identity (D4)."""
+    """The result of ``start`` — the affected session's identity (D4)."""
 
     name: str
     state: SessionState

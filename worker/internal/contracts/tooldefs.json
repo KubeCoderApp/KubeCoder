@@ -15,14 +15,5 @@
     },
     "description": "Send a push notification to the user.",
     "name": "notification"
-  },
-  {
-    "argumentSchema": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    },
-    "description": "Reset (clear) the calling session's conversation.",
-    "name": "clear"
   }
 ]

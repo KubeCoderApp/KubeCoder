@@ -336,17 +336,15 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "SessionLogResponse": SessionLogResponse(
         lines=["assistant produced output", "tool bash exited zero"],
     ),
-    # BOTH optional fields (`message`, `sessionName`) MUST be non-zero: each maps to a Go
-    # `*string,omitempty`, so a nil (None) would be dropped on the remarshal and break
-    # byte-equality (the drift gate). The strings are ALSO plain ASCII with no `<`/`>`/`&`:
-    # Python's json.dumps does not escape those chars but Go's encoding/json.Marshal
-    # HTML-escapes them, so an HTML-bearing value (even though non-zero) would re-marshal to
-    # different bytes and red the gate.
+    # The optional `message` MUST be non-zero: it maps to a Go `*string,omitempty`, so a nil
+    # (None) would be dropped on the remarshal and break byte-equality (the drift gate). The
+    # string is ALSO plain ASCII with no `<`/`>`/`&`: Python's json.dumps does not escape
+    # those chars but Go's encoding/json.Marshal HTML-escapes them, so an HTML-bearing value
+    # (even though non-zero) would re-marshal to different bytes and red the gate.
     "AgentNotificationForward": AgentNotificationForward(
         env_id="ns-proj-abc123",
         kind=NotificationKind.notification,
         message="build finished",
-        session_name="claude",
     ),
     # Every field non-zero (slice 076): the required project/cwd/repo plus a non-empty
     # `description` so the Go `*string,omitempty` never drops on the remarshal. The
@@ -470,7 +468,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "ResultEvent": ResultEvent(turn=3),
     # `lines` defaults to [] → the minimal build omits it, yielding the empty object {} (slice 075).
     "SessionLogResponse": SessionLogResponse(),
-    # The payload-less status-changed poke: env_id + kind only (message/session_name absent).
+    # The payload-less status-changed poke: env_id + kind only (message absent).
     "AgentNotificationForward": AgentNotificationForward(
         env_id="ns-proj-abc123",
         kind=NotificationKind.status_changed,

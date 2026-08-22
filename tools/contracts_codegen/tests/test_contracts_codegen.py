@@ -313,14 +313,13 @@ def test_no_fixture_string_contains_html_chars() -> None:
 
 
 def test_agent_notification_forward_fixture_fully_populated() -> None:
-    # TS-04-02: both optional fields present and non-empty (no null/zero leaf so the Go
-    # *string,omitempty fields never drop on remarshal); plain-ASCII placeholders.
+    # TS-04-02: the optional `message` present and non-empty (no null/zero leaf so the Go
+    # *string,omitempty field never drops on remarshal); plain-ASCII placeholders.
     raw = build_fixtures()["AgentNotificationForward"]
     assert raw.endswith(b"\n")
     parsed = json.loads(raw)
     _assert_no_zero_values(parsed, "AgentNotificationForward")
     assert parsed["message"] == "build finished"
-    assert parsed["sessionName"] == "claude"
     assert parsed["kind"] == "notification"
 
 
@@ -335,17 +334,17 @@ def _has_title_anywhere(node: Any) -> bool:
     return False
 
 
-def test_tool_defs_emitted_with_two_tools_and_no_title(tmp_path: Path) -> None:
-    # TS-04-03: tooldefs.json lists notification + clear, each with name + non-empty
+def test_tool_defs_emitted_with_the_notification_tool_alone_and_no_title(tmp_path: Path) -> None:
+    # TS-04-03: tooldefs.json lists notification and nothing else, with name + non-empty
     # description + argumentSchema; the notification message arg carries the HTML note and
     # the derived schema has NO 'title' key ANYWHERE (root or per-property — the pydantic
-    # auto-titles are fully stripped); the clear arg schema is the empty closed object.
+    # auto-titles are fully stripped).
     write_artifacts(tmp_path)
     artifact = (tmp_path / "tooldefs.json").read_bytes()
     assert artifact.endswith(b"\n")
     defs = json.loads(artifact)
     by_name = {d["name"]: d for d in defs}
-    assert set(by_name) == {"notification", "clear"}
+    assert set(by_name) == {"notification"}
     assert all(d["description"] for d in defs)
 
     notification_schema = by_name["notification"]["argumentSchema"]
@@ -353,12 +352,6 @@ def test_tool_defs_emitted_with_two_tools_and_no_title(tmp_path: Path) -> None:
     message = notification_schema["properties"]["message"]
     assert "title" not in message
     assert "Telegram HTML-style markup may be used" in message["description"]
-
-    assert by_name["clear"]["argumentSchema"] == {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": False,
-    }
 
 
 def test_tool_defs_emission_is_deterministic() -> None:
