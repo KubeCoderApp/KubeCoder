@@ -1087,20 +1087,34 @@ def test_clamp_both_ends_keeps_the_opening_and_the_closing() -> None:
     assert "M" * 5000 not in out
 
 
+def test_shrink_to_fit_keeps_the_longest_slice_that_fits() -> None:
+    # The fit is exact, not an estimate: esc() grows monotonically with the slice, so the longest
+    # prefix (or suffix) fitting the budget is well defined and that is what comes back. Scaling
+    # the escaped overshoot back to raw chars instead under-keeps on this payload — the ten
+    # 6x-expanding quotes are charged against the plain characters taken off the other end, and
+    # what the two-ended cut spends that imprecision on is its closing sentence.
+    raw = "a" * 100 + '"' * 10
+    assert render._shrink_to_fit(raw, 100, from_start=False) == "a" * 100
+    assert render._shrink_to_fit(raw[::-1], 100, from_start=True) == "a" * 100
+
+
 def test_clamp_both_ends_gives_the_tail_half_the_budget() -> None:
     # How much of the budget the tail keeps is the decision the mode turns on. The tail takes half
     # the body budget, and the binding cases are the two budgets it ships under: a 95-char remedy
     # on the 200-char status_reason rider (`upgrade_roll._undeletable_pod_error`, the longest an
     # EnvIssue.detail promoted there closes on) and a 135-char one on the 400-char per-entry detail
     # budget (`store._recovery_mode_detail`). Each survives WHOLE, which is the point of the mode.
+    # The elided middle is run both plain and escape-heavy: the tail share is counted in RENDERED
+    # chars, so how far the middle expands must not come off the remedy.
     for budget, remedy_len in (
         (render._STATUS_REASON_BUDGET, 95),
         (render._ISSUE_DETAIL_BUDGET, 135),
     ):
         remedy = "R" * remedy_len
-        out = render._clamp_escaped("x" * 5000 + remedy, budget, keep="both")
-        assert out.endswith(remedy)
-        assert len(out) <= budget
+        for middle in ("x" * 5000, '<&"' * 1600):
+            out = render._clamp_escaped(middle + remedy, budget, keep="both")
+            assert out.endswith(remedy)
+            assert len(out) <= budget
 
 
 def test_clamp_both_ends_is_entity_safe() -> None:

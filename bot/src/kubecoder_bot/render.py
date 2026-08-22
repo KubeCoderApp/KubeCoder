@@ -611,19 +611,21 @@ _ClampKeep = Literal["start", "end", "both"]
 
 def _shrink_to_fit(raw: str, budget: int, *, from_start: bool) -> str:
     """The longest suffix (``from_start=True``, shrinking off the front) or prefix
-    (``from_start=False``) of ``raw`` whose escaped form fits ``budget`` rendered chars.
+    (``from_start=False``) of ``raw`` whose escaped form fits ``budget`` rendered chars — the
+    longest exactly, empty if not even one character fits. The two-ended cut's tail share is
+    counted in RENDERED chars, so an approximation here is spent off its closing sentence.
 
-    Scales the escaped overshoot back to raw chars by the current expansion ratio (esc never
-    shrinks, so the ratio is ≥1) — removing fewer raw chars than escaped overshoot avoids
-    over-trimming a wide-expanding payload (e.g. all `<`→`&lt;`) to almost nothing. Converges
-    in 1–2 passes; the len>1 guard terminates on degenerate input."""
-    keep = raw
-    while len(esc(keep)) > budget and len(keep) > 1:
-        escaped = len(esc(keep))
-        ratio = escaped / len(keep)
-        over = max(1, min(int((escaped - budget) / ratio), len(keep) - 1))
-        keep = keep[over:] if from_start else keep[:-over]
-    return keep
+    Binary search on the kept length: esc() is per-character and never shrinks, so the escaped
+    length grows monotonically with the slice and a slice that fits bounds every shorter one."""
+    lo, hi = 0, len(raw)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        kept = raw[len(raw) - mid :] if from_start else raw[:mid]
+        if len(esc(kept)) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return raw[len(raw) - lo :] if from_start else raw[:lo]
 
 
 def _clamp_escaped(raw: str, budget: int, *, keep: _ClampKeep) -> str:
