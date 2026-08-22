@@ -1069,6 +1069,51 @@ def test_agent_notification_degraded_clamps_over_length_body() -> None:  # R2
     assert msg.text.endswith("…")
 
 
+# --- the two-ended clamp: EnvIssue.detail + the status_reason rider ----------------------
+
+
+def test_clamp_both_ends_keeps_the_opening_and_the_closing() -> None:
+    # A producer writes its remedy as the detail's LAST sentence, so a keep-start cut drops exactly
+    # the instruction the operator came for while the environment is failing. The two-ended cut
+    # keeps both ends and elides the middle, marking that one cut.
+    raw = "L" * 200 + "M" * 5000 + "R" * 150
+    out = render._clamp_escaped(raw, 400, keep="both")
+    assert len(out) <= 400
+    assert out.count("…") == 1
+    head, tail = out.split("…")
+    assert raw.startswith(head) and raw.endswith(tail)
+    # Head and tail come off disjoint slices, so no character is printed twice around the marker.
+    assert len(head) + len(tail) <= len(raw)
+    assert "M" * 5000 not in out
+
+
+def test_clamp_both_ends_gives_the_tail_half_the_budget() -> None:
+    # How much of the budget the tail keeps is the decision the mode turns on. The tail takes half
+    # the body budget, and the binding cases are the two budgets it ships under: a 95-char remedy
+    # on the 200-char status_reason rider (`upgrade_roll._undeletable_pod_error`, the longest an
+    # EnvIssue.detail promoted there closes on) and a 135-char one on the 400-char per-entry detail
+    # budget (`store._recovery_mode_detail`). Each survives WHOLE, which is the point of the mode.
+    for budget, remedy_len in (
+        (render._STATUS_REASON_BUDGET, 95),
+        (render._ISSUE_DETAIL_BUDGET, 135),
+    ):
+        remedy = "R" * remedy_len
+        out = render._clamp_escaped("x" * 5000 + remedy, budget, keep="both")
+        assert out.endswith(remedy)
+        assert len(out) <= budget
+
+
+def test_clamp_both_ends_is_entity_safe() -> None:
+    # The escaping discipline is unchanged from the one-ended cuts: slice the RAW string and
+    # re-escape, never cut escaped HTML — a cut inside `&quot;` would put garbage on the card. Fed
+    # a payload where every character expands 6x, both kept ends hold whole entities only, and the
+    # ESCAPED result still fits the budget.
+    out = render._clamp_escaped('"' * 5000, 400, keep="both")
+    assert len(out) <= 400
+    assert out.count("…") == 1
+    assert out.replace("&quot;", "") == "…"
+
+
 # --- D165: the generic issues renderer on the env card ----------------------------------
 
 
@@ -1239,14 +1284,24 @@ def test_env_detail_issue_strings_are_escaped_and_clamped() -> None:
     )
     assert f"{_ERROR_LEAD} a&lt;b&gt;&amp; — p&lt;a&gt;th" in render.env_detail(env).text
 
+    # The two cuts differ, and that is the point: the title keeps its START, while the detail keeps
+    # BOTH ends so the remedy sentence a producer closes on still reaches the operator.
     long = make_env(
         "e-1",
         status=EnvStatus.error,
-        issues=[env_issue(IssueSeverity.error, "t" * 5000, "d" * 5000)],
+        issues=[
+            env_issue(
+                IssueSeverity.error,
+                "t" * 5000 + "TITLE-END",
+                "OPENS HERE. " + "d" * 5000 + " CLOSES HERE.",
+            )
+        ],
     )
     line = _issue_lines(render.env_detail(long).text)[0]
     assert "t" * 5000 not in line and "d" * 5000 not in line
     assert line.count("…") == 2  # both the title and the detail carry the truncation marker
+    assert "TITLE-END" not in line  # the title's end is what its keep-start cut drops
+    assert "OPENS HERE." in line and line.endswith("CLOSES HERE.")
 
 
 def test_env_detail_error_entry_adds_no_further_duplicate_of_the_rider() -> None:  # CT-26
@@ -1695,6 +1750,20 @@ def test_env_detail_clamps_status_reason_with_marker() -> None:  # BT-04
     assert "…" in header  # the status_reason rider is clamped with the visible marker
     assert "r" * 5000 not in header
     assert len(msg.text) < 4096
+
+
+def test_env_detail_status_reason_rider_keeps_the_remedy() -> None:
+    # The rider promotes a recorded error's own `detail` onto the header (the controller's
+    # `_curated_status_reason` returns that very string), and that detail's last sentence names the
+    # control the operator has to reach for. At 200 chars the keep-start cut dropped it.
+    reason = (
+        "the pod could not be deleted, " + "x" * 500 + ". Kill the environment and then Start it."
+    )
+    env = make_env("e-1", status=EnvStatus.error).model_copy(update={"status_reason": reason})
+    header = render.env_detail(env).text.splitlines()[0]
+    assert "the pod could not be deleted," in header
+    assert header.endswith("Kill the environment and then Start it.")
+    assert "x" * 500 not in header
 
 
 def test_env_detail_carries_no_restart_line() -> None:  # BT-02 / CT-05 / #349

@@ -24,6 +24,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
@@ -419,12 +420,12 @@ def _port_links(env: Environment) -> list[str]:
     manifest-rich env stays under Telegram's ~4096 (see the budget block above)."""
 
     def render(label: str, url: str | None, port: int) -> str:
-        label = _clamp_escaped(label, _PORT_LABEL_BUDGET, keep_end=False)
+        label = _clamp_escaped(label, _PORT_LABEL_BUDGET, keep="start")
         if url and url.startswith(("http://", "https://")):
-            href = _clamp_escaped(url, _PORT_URL_BUDGET, keep_end=False)
+            href = _clamp_escaped(url, _PORT_URL_BUDGET, keep="start")
             return f'• <a href="{href}">{label}</a>'
         if url:
-            body = _clamp_escaped(url, _PORT_URL_BUDGET, keep_end=False)
+            body = _clamp_escaped(url, _PORT_URL_BUDGET, keep="start")
             return f"• {label}: <code>{body}</code>"
         return f"• {label}: <code>:{port}</code>"
 
@@ -500,8 +501,12 @@ _TAIL_BUDGET = 600
 
 # Per-field caps for the env-detail body's remaining free-string contributors (each off the
 # contract, none bounded by it). Clamped with the same _clamp_escaped helper the setup section
-# uses (keep-start, visible "…" marker) so the whole message stays well under Telegram's ~4096:
-# their sum (1300) + the already-bounded setup section (~2400) + the tiny fixed markup is < 4096.
+# uses (visible "…" marker) so the whole message stays well under Telegram's ~4096: their sum
+# (1300) + the already-bounded setup section (~2400) + the tiny fixed markup is < 4096.
+#
+# The rider takes the two-ended cut, not the keep-start one every other field here takes: what it
+# carries is a recorded error's own `detail` promoted onto the header (`_curated_status_reason`),
+# and that detail's last sentence is the control the operator has to reach for.
 _STATUS_REASON_BUDGET = 200  # the status_reason rider on the header line
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
 
@@ -531,6 +536,8 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # 4096 limit. See test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _ISSUES_BUDGET = 800  # the whole issues section's rendered ceiling
 _ISSUE_TITLE_BUDGET = 120  # each entry's one-line title
+# Two-ended (see :func:`_clamp_escaped`): a producer writes the remedy as the detail's LAST
+# sentence, which is what a keep-start cut at this budget throws away.
 _ISSUE_DETAIL_BUDGET = 400  # each entry's optional longer detail
 
 # The agent.notification degrade budget (R2). A malformed or over-length agent notification is
@@ -597,27 +604,57 @@ _PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 _SESSION_TITLE_BUDGET = 60
 
 
-def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
-    """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
-    a literal ``…``. We slice the **raw** string and re-``esc()`` — never the escaped HTML,
-    which could split an entity like ``&amp;`` — shrinking from one end until the escaped form
-    fits. ``keep_end=True`` keeps the tail's end (where an error lands), ``False`` keeps a
-    command's start (commands read left-to-right). The ``…`` is literal markup, not user data,
-    so only the kept body is escaped; ``budget`` reserves room for it."""
-    body_budget = max(1, budget - 1)  # leave room for the leading/trailing "…"
+# Which ends of an over-length value survive the clamp. "both" exists because a value whose
+# LAST sentence is the operator's instruction loses exactly that instruction to a keep-start cut.
+_ClampKeep = Literal["start", "end", "both"]
+
+
+def _shrink_to_fit(raw: str, budget: int, *, from_start: bool) -> str:
+    """The longest suffix (``from_start=True``, shrinking off the front) or prefix
+    (``from_start=False``) of ``raw`` whose escaped form fits ``budget`` rendered chars.
+
+    Scales the escaped overshoot back to raw chars by the current expansion ratio (esc never
+    shrinks, so the ratio is ≥1) — removing fewer raw chars than escaped overshoot avoids
+    over-trimming a wide-expanding payload (e.g. all `<`→`&lt;`) to almost nothing. Converges
+    in 1–2 passes; the len>1 guard terminates on degenerate input."""
     keep = raw
-    if len(esc(keep)) <= budget:
-        return esc(keep)
-    # Scale the escaped overshoot back to raw chars by the current expansion ratio (esc never
-    # shrinks, so the ratio is ≥1) — removing fewer raw chars than escaped overshoot avoids
-    # over-trimming a wide-expanding payload (e.g. all `<`→`&lt;`) to almost nothing. Converges
-    # in 1–2 passes; the len>1 guard terminates on degenerate input.
-    while len(esc(keep)) > body_budget and len(keep) > 1:
+    while len(esc(keep)) > budget and len(keep) > 1:
         escaped = len(esc(keep))
         ratio = escaped / len(keep)
-        over = max(1, min(int((escaped - body_budget) / ratio), len(keep) - 1))
-        keep = keep[over:] if keep_end else keep[:-over]
-    return f"…{esc(keep)}" if keep_end else f"{esc(keep)}…"
+        over = max(1, min(int((escaped - budget) / ratio), len(keep) - 1))
+        keep = keep[over:] if from_start else keep[:-over]
+    return keep
+
+
+def _clamp_escaped(raw: str, budget: int, *, keep: _ClampKeep) -> str:
+    """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
+    a literal ``…``. We slice the **raw** string and re-``esc()`` — never the escaped HTML,
+    which could split an entity like ``&amp;``. The ``…`` is literal markup, not user data, so
+    only the kept body is escaped; ``budget`` reserves room for it.
+
+    Three cuts, one per shape of value:
+
+    * ``"start"`` keeps a command's opening (commands read left-to-right).
+    * ``"end"`` keeps an output tail's end, where the error lands.
+    * ``"both"`` keeps the opening AND the closing, eliding the middle — for producer-authored
+      prose whose LAST sentence is the instruction the operator acts on (an ``EnvIssue.detail``
+      and the ``status_reason`` rider that promotes one). A keep-start cut on those drops exactly
+      the remedy. The tail takes half the body budget, rounded up: 100 rendered chars at
+      :data:`_STATUS_REASON_BUDGET` and 200 at :data:`_ISSUE_DETAIL_BUDGET`, each clearing the
+      longest closing sentence any producer writes at that budget (95 and 135 respectively).
+    """
+    if len(esc(raw)) <= budget:
+        return esc(raw)
+    body_budget = max(1, budget - 1)  # leave room for the "…" marking the cut
+    if keep == "both":
+        tail_budget = body_budget - body_budget // 2
+        head = _shrink_to_fit(raw, body_budget - tail_budget, from_start=False)
+        # The tail is taken from what the head left, so the two halves can never overlap and
+        # re-print the same characters on either side of the marker.
+        tail = _shrink_to_fit(raw[len(head) :], tail_budget, from_start=True)
+        return f"{esc(head)}…{esc(tail)}"
+    kept = _shrink_to_fit(raw, body_budget, from_start=keep == "end")
+    return f"…{esc(kept)}" if keep == "end" else f"{esc(kept)}…"
 
 
 def _clamp_plain(raw: str, budget: int) -> str:
@@ -646,7 +683,7 @@ def _tail_pre(tail: str, budget: int) -> str:
     the error lands) and prefixing a ``…`` when the tail is cut so the *rendered* (escaped)
     body fits ``budget``. Display only — never re-fetches."""
     tail = tail.rstrip("\n")
-    return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
+    return f"<pre>{_clamp_escaped(tail, budget, keep='end')}</pre>"
 
 
 # The two severity levels D165 fixes (there is deliberately no `info`), as the icon + word that
@@ -677,12 +714,14 @@ def _issue_line(issue: EnvIssue) -> str:
     ``detail`` and ``time`` are each normally absent: a title-only entry is valid, and ``time`` is
     set only for an entry recorded when it happened — a warning re-derived on every read has none,
     where a detection timestamp of "now" would be noise. Both strings are producer-authored prose
-    off the wire, so both go through :func:`_clamp_escaped` like every other untrusted body string.
+    off the wire, so both go through :func:`_clamp_escaped` like every other untrusted body string
+    — the title keeping its start, the detail keeping BOTH ends so an over-long one still delivers
+    the remedy sentence it closes on.
     """
     line = f"{_ISSUE_SEVERITY_ICON[issue.severity]} <b>{_ISSUE_SEVERITY_WORD[issue.severity]}:</b> "
-    line += _clamp_escaped(issue.title, _ISSUE_TITLE_BUDGET, keep_end=False)
+    line += _clamp_escaped(issue.title, _ISSUE_TITLE_BUDGET, keep="start")
     if issue.detail:
-        line += f" — {_clamp_escaped(issue.detail, _ISSUE_DETAIL_BUDGET, keep_end=False)}"
+        line += f" — {_clamp_escaped(issue.detail, _ISSUE_DETAIL_BUDGET, keep='both')}"
     if issue.time is not None:
         line += f" ({issue.time.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC)"
     return line
@@ -737,7 +776,7 @@ def _setup_section(setup: SetupStatus, logs_url: str | None, *, charged: int = 0
     """
     running = next((s for s in setup.steps if s.status == SetupStepStatus.running), None)
     if running is not None:
-        command = _clamp_escaped(running.command, _COMMAND_BUDGET, keep_end=False)
+        command = _clamp_escaped(running.command, _COMMAND_BUDGET, keep="start")
         return [f"Setup running: <code>{command}</code>"]
     if setup.overall == SetupStepStatus.succeeded:
         return ["Setup succeeded"]
@@ -759,7 +798,7 @@ def _setup_section(setup: SetupStatus, logs_url: str | None, *, charged: int = 0
     used = 0
     shown = 0
     for step in failed:
-        command = _clamp_escaped(step.command, _COMMAND_BUDGET, keep_end=False)
+        command = _clamp_escaped(step.command, _COMMAND_BUDGET, keep="start")
         step_lines = [f"• <code>{command}</code>"]
         if step.output_tail:
             step_lines.append(_tail_pre(step.output_tail, _TAIL_BUDGET))
@@ -922,7 +961,7 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     if env.mode is EnvMode.recovery:
         header += f" · <b>{_RECOVERY_WORD}</b>"
     if env.status_reason:
-        header += f" — {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep_end=False)}"
+        header += f" — {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep='both')}"
     # The bold title is the display label (name when set, else env_id, BT-04). When a name is set
     # — so the label differs from the env_id — the env_id rides a secondary identifier line below
     # it; when unset (label == env_id) that line is suppressed so the env_id is not printed twice.
@@ -930,10 +969,10 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     parts: list[str] = [header, f"<b>{esc(label)}</b>"]
     if label != env.env_id:
         parts.append(esc(env.env_id))
-    meta = _clamp_escaped(env.repo, _META_FIELD_BUDGET, keep_end=False)
+    meta = _clamp_escaped(env.repo, _META_FIELD_BUDGET, keep="start")
     if env.ref:
-        meta += f" · {_clamp_escaped(env.ref, _META_FIELD_BUDGET, keep_end=False)}"
-    meta += f" · {_clamp_escaped(env.profile, _META_FIELD_BUDGET, keep_end=False)}"
+        meta += f" · {_clamp_escaped(env.ref, _META_FIELD_BUDGET, keep='start')}"
+    meta += f" · {_clamp_escaped(env.profile, _META_FIELD_BUDGET, keep='start')}"
     parts.append(meta)
     issue_lines = _issues_section(env.issues)
     parts.extend(issue_lines)
@@ -1112,7 +1151,7 @@ def agent_notification_degraded(env_id: str, label: str, message: str) -> Render
     ``Open`` button (:data:`CB_ENV`) as :func:`agent_notification`. A degraded ping still
     arrives; a well-formed, in-budget notification never reaches here (it took the verbatim
     path)."""
-    body = _clamp_escaped(message, _NOTIFICATION_BUDGET, keep_end=False)
+    body = _clamp_escaped(message, _NOTIFICATION_BUDGET, keep="start")
     return RenderedMessage(
         f"<b>{esc(label)}</b>\n{body}",
         [[button("Open", cb(CB_ENV, env_id))]],
@@ -1181,7 +1220,7 @@ def restart_notification(env: Environment) -> RenderedMessage:
     pod = env.pod
     line = "Restarted"
     if pod is not None and pod.restart_reason:
-        line += f": {_clamp_escaped(pod.restart_reason, _RESTART_BROADCAST_BUDGET, keep_end=False)}"
+        line += f": {_clamp_escaped(pod.restart_reason, _RESTART_BROADCAST_BUDGET, keep='start')}"
         if pod.restart_exit_code is not None:
             line += f" (exit {pod.restart_exit_code})"
     return RenderedMessage(
