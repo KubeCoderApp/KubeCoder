@@ -202,8 +202,9 @@ def _detail_for(env: Environment) -> _EnvDetail:
 
     The sshd member is its ``url`` and NOT its ``state``, unlike the tunnel's pair above: the url
     is present exactly while the transport is up, which is the only sshd fact a card renders (the
-    Open button), while the state alternates ``failed``/``starting`` for as long as a crashing
-    sshd's supervisor keeps restarting it — a member that would re-render the card every backoff.
+    Open button and the plain-ssh line share it as their gate), while the state alternates
+    ``failed``/``starting`` for as long as a crashing sshd's supervisor keeps restarting it — a
+    member that would re-render the card every backoff.
 
     ``issues`` is assembled PROSE: the gate stays quiet across repeat reconciles only because an
     unchanged env re-derives an identical list — live entries carry ``time=None`` and the ordering

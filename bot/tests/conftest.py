@@ -377,6 +377,13 @@ def make_env(
     # config does today (the chart ships a samba block), so the render tests keep exercising the
     # SMB share line; pass False to build an env from a samba-less deployment.
     samba_enabled: bool = True,
+    # The env's ssh transport (slice 170). Defaults to the shape a deployment without the
+    # transport projects — `enabled=False`, `disabled`, no url — so an existing render test means
+    # what it always did; a test that wants the Open button and the plain-ssh line passes the
+    # surfaced `ssh/open` url, which the controller projects only while the in-pod sshd is up.
+    sshd_enabled: bool = False,
+    sshd_state: str = "disabled",
+    sshd_url: str | None = None,
     # The controller-derived `Open in Headlamp` redirect link (D171). Defaults to None — the state
     # a controller with no `headlampLogsUrl` configured projects — so a test that wants the link
     # puts it on the snapshot, which is the only place the bot can get one.
@@ -401,7 +408,7 @@ def make_env(
             code_tunnel=CodeTunnelCapability(state=tunnel_state, url=tunnel_url),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=samba_enabled),
-            sshd=SshdCapability(enabled=False),
+            sshd=SshdCapability(enabled=sshd_enabled, state=sshd_state, url=sshd_url),
         ),
         ports=ports if ports is not None else [],
         endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),

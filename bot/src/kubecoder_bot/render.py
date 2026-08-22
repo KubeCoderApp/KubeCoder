@@ -463,6 +463,27 @@ def _samba_line(env: Environment) -> str | None:
     return f"Files (SMB): <code>\\\\{esc(env.endpoints.dns_name)}\\work</code>"
 
 
+def _sshd_line(env: Environment) -> str | None:
+    """The plain SSH target (slice 170): a single copyable ``<code>`` body line
+    ``ssh ubuntu@<dns_name>`` — what an operator pastes into a terminal, and the host + user a
+    WinSCP SFTP session needs. It is body text rather than a second button because Telegram
+    inline URL buttons take only ``http(s)``/``tg`` (see ``docs/ux/tunnel.md``): an ``ssh://``
+    target is not tappable, while the Open button beside it is the controller's https redirect.
+
+    Gated on the SAME fact the Open button is — ``capabilities.sshd.url``, which the controller
+    surfaces exactly while the in-pod sshd is running — so the card shows the button and the
+    target together or neither, and both move on the one field the detail-re-render trigger
+    tracks. On top of that the env must be ``running`` with its ``dns_name`` populated, like the
+    samba line above: the target is reachable only while the pod is up, and a blank host would
+    print a broken command. ``ubuntu`` is the dev container's user, the same authority the
+    ``ssh-remote+ubuntu@<host>`` deep link carries."""
+    if not env.capabilities.sshd.url:
+        return None
+    if env.status != EnvStatus.running or not env.endpoints.dns_name:
+        return None
+    return f"SSH: <code>ssh ubuntu@{esc(env.endpoints.dns_name)}</code>"
+
+
 # The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
 # per-step command + tail lines (well under Telegram's ~4096 hard limit; the meta/status/port
 # lines around it are tiny). The failed-step count equals the operator's `setup:` hook count,
@@ -564,20 +585,20 @@ _NOTIFICATION_BUDGET = 3900
 #
 # The two branches used to be MUTUALLY EXCLUSIVE (the error line was error-only, the ports
 # running-only, so neither paid for the other). D165 ended that — the issue channel is not gated on
-# status at all, which is the point of it — so the running branch now carries ports, samba AND the
-# issues. That is exactly why the channel is charged against the setup ceiling: added on top it
-# takes the running branch to 4188 (measured). Both branches therefore still close under 4096 with
-# real headroom — measured by sweeping every setup-step shape (tiny steps pack the newline overhead
-# hardest) and every issue-list shape against every per-field cap maxed simultaneously, across
-# every link shape the renderer can produce: one sized exactly at _HEADLAMP_LINK_BUDGET (the
-# longest _headlamp_link can emit, since anything past it is dropped whole), the realistic ~85-char
-# link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 — the bot holds no template of
-# its own), and no link at all. Neither the link nor the issues raise the maximum, since the steps
-# give way by at least what each costs — each branch's maximum is reachable with a link and without
-# one alike (the two displacements round against each other, so a given card lands a little BELOW
-# the maximum rather than ON it):
-#     error branch   (issues, no ports / no samba)                               max 3110  < 4096
-#     running branch (issues + ports ≈425 + samba ≈95)                           max 3637  < 4096
+# status at all, which is the point of it — so the running branch now carries ports, samba, the
+# plain-ssh line AND the issues. That is exactly why the channel is charged against the setup
+# ceiling: added on top it takes the running branch to 4188 (measured). Both branches therefore
+# still close under 4096 with real headroom — measured by sweeping every setup-step shape (tiny
+# steps pack the newline overhead hardest) and every issue-list shape against every per-field cap
+# maxed simultaneously, across every link shape the renderer can produce: one sized exactly at
+# _HEADLAMP_LINK_BUDGET (the longest _headlamp_link can emit, since anything past it is dropped
+# whole), the realistic ~85-char link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 —
+# the bot holds no template of its own), and no link at all. Neither the link nor the issues raise
+# the maximum, since the steps give way by at least what each costs — each branch's maximum is
+# reachable with a link and without one alike (the two displacements round against each other, so a
+# given card lands a little BELOW the maximum rather than ON it):
+#     error branch   (issues, no ports / no samba / no ssh)                      max 3110  < 4096
+#     running branch (issues + ports ≈425 + samba ≈95 + ssh ≈92)                 max 3729  < 4096
 # Both are measured on a RECOVERY env — the widest header the card can carry, since the mode rider
 # (_RECOVERY_WORD) is 23 rendered chars of fixed chrome a normal env does not pay.
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
@@ -854,20 +875,43 @@ def _tunnel_control(env: Environment) -> InlineKeyboardButton:
     return button("Start tunnel", cb(CB_TUNNEL, env.env_id))
 
 
+def _sshd_control(env: Environment) -> InlineKeyboardButton | None:
+    """The **Open** control on a running env's detail keyboard (slice 170) — a URL button on the
+    controller's https ``ssh/open`` link, which 307-redirects to that env's Remote-SSH deep link
+    (D089, the tunnel button's shape). No callback and no start/stop: the transport is
+    deployment-wide and always on.
+
+    The gate is the surfaced ``capabilities.sshd.url`` alone — the controller projects it exactly
+    while the in-pod sshd is running, so there is nothing to open without it and no second state
+    to read. It is also the one sshd field the detail-re-render trigger tracks, so a control gated
+    on anything else would not appear and disappear live."""
+    url = env.capabilities.sshd.url
+    if not url:
+        return None
+    return url_button("Open", url)
+
+
 def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     rename = button("Rename", cb(CB_RENAME, eid))
     if env.status == EnvStatus.running:
         # Four rows (BT-01): nav (tunnel control + Sessions), destructive (Stop + Delete), then
         # Restart + Rename, then the back control on its own bottom row (one lone row, allowed —
-        # Rename made the non-back control count odd). Restart is running-only — the controller
-        # refuses it on anything else — so it never appears on the stopped/error keyboards.
-        return [
-            [_tunnel_control(env), button("Sessions", cb(CB_SESSIONS, eid))],
-            [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [button("Restart", cb(CB_RESTART, eid)), rename],
-            [_BACK],
-        ]
+        # the six non-back controls come in an even count). Restart is running-only — the
+        # controller refuses it on anything else — so it never appears on the stopped/error
+        # keyboards.
+        #
+        # A reachable ssh transport adds a seventh control and so flips that parity: Open pairs
+        # with the tunnel button on the top row — the two ways INTO the env — and Sessions, the
+        # remaining nav control, rides the bottom row beside the back control it reads with. The
+        # destructive and housekeeping pairs are untouched either way.
+        sessions = button("Sessions", cb(CB_SESSIONS, eid))
+        destructive = [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))]
+        housekeeping = [button("Restart", cb(CB_RESTART, eid)), rename]
+        ssh = _sshd_control(env)
+        if ssh is not None:
+            return [[ssh, _tunnel_control(env)], destructive, housekeeping, [sessions, _BACK]]
+        return [[_tunnel_control(env), sessions], destructive, housekeeping, [_BACK]]
     if env.status == EnvStatus.stopped:
         # Reset (wipe the env's storage + rebuild, reusing the env-id) is offered only on a stopped
         # env; Reset now pairs with Rename and the back control takes its own bottom row (one lone
@@ -992,6 +1036,9 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     samba = _samba_line(env)
     if samba is not None:
         parts.append(samba)
+    sshd = _sshd_line(env)
+    if sshd is not None:
+        parts.append(sshd)
     return RenderedMessage("\n".join(parts), _detail_buttons(env))
 
 

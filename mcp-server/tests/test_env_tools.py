@@ -106,6 +106,34 @@ def test_environment_mode_reaches_the_agent_verbatim() -> None:  # slice 151 (D2
     assert schema["$defs"]["EnvMode"]["enum"] == ["normal", "recovery"]
 
 
+def test_ssh_capability_reaches_the_agent_verbatim() -> None:  # slice 170 (V24)
+    # The env tools return the contracts model verbatim, so the ssh transport costs the adapter no
+    # mapping code — what it owes is the proof that the capability the controller projects is the
+    # one an MCP client reads, field for field, plus the declared output schema that tells a client
+    # the field exists at all.
+    body = env_json("e-1")
+    body["capabilities"]["sshd"] = {
+        "enabled": True,
+        "state": "running",
+        "url": "https://kubecoder.home/environments/e-1/ssh/open",
+    }
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "get_environment", {"env": "e-1"})
+
+    assert result.isError is False
+    assert result.structuredContent["capabilities"]["sshd"] == body["capabilities"]["sshd"]
+    schema = _tool_output_schema(context, "get_environment")
+    assert "sshd" in schema["$defs"]["Capabilities"]["required"]
+    assert schema["$defs"]["SshdState"]["enum"] == [
+        "disabled",
+        "awaiting-identity",
+        "starting",
+        "running",
+        "failed",
+    ]
+
+
 def test_create_environment_sends_repo() -> None:
     seen: dict = {}
     context = make_context(_recorder(httpx.Response(202, json=env_json()), seen))

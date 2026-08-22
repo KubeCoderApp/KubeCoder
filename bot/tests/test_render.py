@@ -559,12 +559,18 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
     # The mode is `recovery` (D205) because that is the card's WIDEST header: the mode rider is
     # fixed chrome the normal env does not pay for, so a normal-mode fixture would pin the maxima
     # below what the renderer can actually emit.
+    # The ssh transport is up, because a running card can carry BOTH reach-me lines — the samba
+    # share and the plain-ssh target — and a fixture without it would pin the running branch's
+    # maximum below what the renderer can emit.
     return make_env(
         "x" * 50 + "-abcdef",
         repo="r" * 100,
         status=status,
         name="n" * 60,
         mode=EnvMode.recovery,
+        sshd_enabled=True,
+        sshd_state="running",
+        sshd_url=_MINTED_SSH_OPEN_URL,
     ).model_copy(
         update={
             "logs_url": logs_url,
@@ -586,6 +592,11 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
 # premise changed with the mechanism (slice 085 follow-up).
 _MAXED_ENV_ID = "x" * 50 + "-abcdef"
 _MINTED_LOGS_URL = f"https://kubecoder.home/logs/{_MAXED_ENV_ID}"
+
+# The controller-minted `ssh/open` redirect for that same env id (slice 170). It rides a BUTTON,
+# so its length costs the 4096-char body nothing; what the body pays for is the plain-ssh line
+# the same gate renders, whose host is the env's dns_name.
+_MINTED_SSH_OPEN_URL = f"https://kubecoder.home/environments/{_MAXED_ENV_ID}/ssh/open"
 
 # The longest link `_headlamp_link` will ever RENDER: anything whose rendered line exceeds
 # _HEADLAMP_LINK_BUDGET is dropped whole, so a line sized exactly at the budget is the true upper
@@ -646,6 +657,7 @@ def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / sli
     assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
     assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT  # issues packed to their cap too
     assert "Files (SMB):" in text  # samba line present (samba enabled + running + dns_name)
+    assert "SSH: <code>" in text  # and the plain-ssh line (a surfaced ssh/open url + dns_name)
     assert len(text) < 4096
 
 
@@ -674,10 +686,10 @@ def test_env_detail_worst_case_without_logs_link() -> None:  # R5 / slice 085 (�
     #
     # Note this shape is NO LONGER the branch maximum, as it was before the channel was charged
     # here: the two displacements round against each other, so the max-link card measures one char
-    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3110 / 3637,
+    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3110 / 3729,
     # swept across setup shapes, link lengths and issue-list shapes) — reachable with or without a
     # link, so a link still never RAISES the bound.
-    for status, rendered in ((EnvStatus.error, 3095), (EnvStatus.running, 3622)):
+    for status, rendered in ((EnvStatus.error, 3095), (EnvStatus.running, 3714)):
         text = render.env_detail(_maxed_env(status, nports=40)).text
         assert "Open in Headlamp" not in text  # the no-link shape really is the one under test
         assert "more failed" in text  # setup IS still packed to its cap (non-vacuous)
@@ -763,6 +775,123 @@ def test_env_detail_samba_absent_when_dns_name_empty_on_running_env() -> None:  
     msg = render.env_detail(env)
     assert "\\\\" not in msg.text
     assert "Files (SMB)" not in msg.text
+
+
+# --- slice 170: the Open button + the plain-ssh target ----------------------------------
+
+_SSH_OPEN_URL = "https://kubecoder.home/environments/e-1/ssh/open"
+
+
+def _ssh_env(status: EnvStatus = EnvStatus.running, url: str | None = _SSH_OPEN_URL) -> Environment:
+    """An env of an sshd-composed deployment whose transport is up: the controller surfaces the
+    https `ssh/open` redirect exactly while the in-pod sshd is `running`."""
+    return make_env(
+        "e-1",
+        status=status,
+        sshd_enabled=True,
+        sshd_state="running" if url else "failed",
+        sshd_url=url,
+    )
+
+
+def test_running_detail_with_ssh_renders_open_url_button() -> None:  # slice 170 (V01)
+    # The Open control is a URL button on the controller's surfaced https redirect — no callback,
+    # so the tap opens the Remote-SSH deep link client-side and never reaches the bot.
+    rows = render.env_detail(_ssh_env()).buttons
+    open_btn = rows[0][0]
+    assert open_btn.text == "Open"
+    assert open_btn.url == _SSH_OPEN_URL
+    assert open_btn.callback_data is None
+    assert not any(b.url and b.url.startswith("ssh://") for row in rows for b in row)
+
+
+def test_running_detail_with_ssh_reshapes_the_rows() -> None:  # slice 170 (BT-06)
+    # The seventh non-back control flips the keyboard's parity, so the back control pairs off:
+    # Open sits beside the tunnel button (the two ways in) and Sessions rides the bottom row with
+    # « Back. The destructive and housekeeping pairs are untouched, and no row stands alone.
+    msg = render.env_detail(_ssh_env())
+    assert [[b.text for b in row] for row in msg.buttons] == [
+        ["Open", "Start tunnel"],
+        ["Stop", "Delete"],
+        ["Restart", "Rename"],
+        ["Sessions", "« Back"],
+    ]
+    assert [b.callback_data for b in msg.buttons[3]] == [
+        cb(render.CB_SESSIONS, "e-1"),
+        cb(render.CB_MENU, "ls"),
+    ]
+    assert [row for row in msg.buttons if len(row) == 1] == []
+
+
+def test_running_detail_without_ssh_url_keeps_todays_keyboard() -> None:  # slice 170
+    # No surfaced url — the transport is down, or the deployment carries no sshd at all — and the
+    # keyboard is exactly the one a pre-slice env renders: no Open control, Sessions back in the
+    # top row, « Back on its own.
+    for env in (_ssh_env(url=None), make_env("e-1", status=EnvStatus.running)):
+        msg = render.env_detail(env)
+        assert [[b.text for b in row] for row in msg.buttons] == [
+            ["Start tunnel", "Sessions"],
+            ["Stop", "Delete"],
+            ["Restart", "Rename"],
+            ["« Back"],
+        ]
+
+
+def test_no_detail_keyboard_with_ssh_has_more_than_one_single_button_row() -> None:  # BT-06
+    # The layout invariant holds with the transport up too: a stale snapshot can carry the url on
+    # any status, and only the running keyboard renders the control at all.
+    for status in EnvStatus:
+        msg = render.env_detail(_ssh_env(status=status))
+        assert len([row for row in msg.buttons if len(row) == 1]) <= 1, status
+        if status != EnvStatus.running:
+            assert "Open" not in [b.text for row in msg.buttons for b in row], status
+
+
+def test_env_detail_running_renders_plain_ssh_line() -> None:  # slice 170 (V01)
+    # The plain target is a copyable <code> body line, not a second button: Telegram URL buttons
+    # take http(s)/tg only, so an ssh:// target could not be one. It carries the `ubuntu` user the
+    # deep link's authority carries, so WinSCP and a terminal need nothing else.
+    msg = render.env_detail(_ssh_env())
+    assert "SSH: <code>ssh ubuntu@e-1.home</code>" in msg.text
+    assert "ssh://" not in msg.text
+
+
+def test_env_detail_ssh_line_escapes_the_dns_name() -> None:  # slice 170
+    # The host is untrusted text off the wire going into an HTML message, so it is escaped like
+    # every other body string.
+    env = _ssh_env().model_copy(
+        update={"endpoints": Endpoints(dns_name="a&b<c>.home", loadBalancerIP="10.2.1.37")}
+    )
+    msg = render.env_detail(env)
+    assert "SSH: <code>ssh ubuntu@a&amp;b&lt;c&gt;.home</code>" in msg.text
+    assert "a&b<c>" not in msg.text  # never the raw form
+
+
+def test_env_detail_ssh_line_absent_without_a_surfaced_url() -> None:  # slice 170
+    # The line shares the button's one gate, so a transport that is enabled but not up prints no
+    # target an operator would paste into a terminal that cannot reach it.
+    env = _ssh_env(url=None)
+    assert env.capabilities.sshd.enabled  # the deployment-wide signal is not the gate
+    msg = render.env_detail(env)
+    assert "SSH:" not in msg.text
+    assert "ssh ubuntu@" not in msg.text
+
+
+def test_env_detail_ssh_line_absent_on_non_running_env() -> None:  # slice 170
+    # Like the samba line, the target is reachable only while the pod is up: a stale snapshot
+    # carrying the url on a stopped env still prints nothing.
+    msg = render.env_detail(_ssh_env(status=EnvStatus.stopped))
+    assert "ssh ubuntu@" not in msg.text
+
+
+def test_env_detail_ssh_line_absent_when_dns_name_empty() -> None:  # slice 170
+    # A just-started env whose dns_name is not yet populated skips the line rather than printing
+    # `ssh ubuntu@`, a command that goes nowhere.
+    env = _ssh_env().model_copy(
+        update={"endpoints": Endpoints(dns_name="", loadBalancerIP="10.2.1.37")}
+    )
+    msg = render.env_detail(env)
+    assert "ssh ubuntu@" not in msg.text
 
 
 def test_stopped_detail_has_start_delete() -> None:
