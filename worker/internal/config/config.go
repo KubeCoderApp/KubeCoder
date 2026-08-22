@@ -54,6 +54,12 @@ const (
 	// Code upgrade. The controller mounts a per-pod, unshared emptyDir here so the render is
 	// container-local and never a shared-home file.
 	DefaultManagedClaudeMdDir = "/etc/claude-code"
+	// DefaultSshdDir is the dev-container-only, memory-backed volume the controller composes for the
+	// sshd capability. Everything sshd reads — its config, authorized_keys, the host key and the host
+	// certificate — is rendered here. It is deliberately NOT under /run/kubecoder, which is
+	// node-backed and mounted read-only on every tool/toolchain parity sidecar; nothing SSH-related
+	// touches ~/.ssh or the home tier either.
+	DefaultSshdDir = "/run/kubecoder-sshd"
 )
 
 // Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
@@ -88,6 +94,11 @@ type Config struct {
 	// plain field defaulted in Load to a single-literal-source const (DefaultManagedClaudeMdDir =
 	// "/etc/claude-code"); the render reads THIS field so tests override it to a t.TempDir() path.
 	ManagedClaudeMdDir string
+	// SshdDir is the directory the sshd capability renders its files into. Like EnvNamePath it is a
+	// plain field defaulted in Load to a single-literal-source const (DefaultSshdDir =
+	// "/run/kubecoder-sshd"); the capability reads THIS field so tests override it to a t.TempDir()
+	// path.
+	SshdDir string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule every resolution seam applies, per D091 —
@@ -212,6 +223,7 @@ func Load(environ map[string]string) (*Config, error) {
 		EnvName:            environ["KUBECODER_ENVIRONMENT_NAME"],
 		EnvNamePath:        envname.DefaultPath,
 		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
+		SshdDir:            DefaultSshdDir,
 	}, nil
 }
 

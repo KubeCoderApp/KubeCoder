@@ -63,6 +63,14 @@ type SettingsOpts struct {
 	// MUST set this to a t.TempDir() path — otherwise MkdirAll("/etc/claude-code") is permission-denied
 	// under the uid-1000 CI golang stage (green as root, red in CI).
 	ManagedClaudeMdDir string
+	// Sshd composes the env's sshd block (the capability-enabled flag both sshd routes gate on).
+	Sshd bool
+	// SshdHost / SshdKeys override the composed block's host and authorized keys; SshdDir OVERRIDES
+	// the produced Config's SshdDir field so a test points the render at a t.TempDir() path instead of
+	// the real /run/kubecoder-sshd.
+	SshdHost string
+	SshdKeys []string
+	SshdDir  string
 }
 
 // MakeConfig builds a Config mirroring conftest._make_settings defaults.
@@ -95,6 +103,12 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	if managedClaudeMdDir == "" {
 		managedClaudeMdDir = config.DefaultManagedClaudeMdDir
 	}
+	// Same again for SshdDir: the real /run/kubecoder-sshd default unless a test overrides it (which
+	// every test that drives a render MUST do).
+	sshdDir := opts.SshdDir
+	if sshdDir == "" {
+		sshdDir = config.DefaultSshdDir
+	}
 
 	env := contracts.WorkerEnvConfig{
 		EnvId:       "ns-proj-abc123",
@@ -108,6 +122,17 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	if opts.Tunnel {
 		env.CodeTunnel = &contracts.WorkerCodeTunnel{AutoStart: opts.AutoStart, TunnelName: opts.TunnelName}
 	}
+	if opts.Sshd {
+		host := opts.SshdHost
+		if host == "" {
+			host = env.EnvId + ".home"
+		}
+		keys := opts.SshdKeys
+		if keys == nil {
+			keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"}
+		}
+		env.Sshd = &contracts.WorkerSshd{Host: host, Port: 44522, AuthorizedKeys: keys}
+	}
 
 	return &config.Config{
 		Env:                env,
@@ -120,6 +145,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		EnvName:            opts.EnvName,
 		EnvNamePath:        envNamePath,
 		ManagedClaudeMdDir: managedClaudeMdDir,
+		SshdDir:            sshdDir,
 	}
 }
 
@@ -145,6 +171,23 @@ func (f *FakeCodeTunnel) Status() contracts.TunnelStatus { return f.Report }
 func (f *FakeCodeTunnel) Start() contracts.TunnelStatus  { return f.StartReport }
 func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
 func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; return f.RetainErr }
+
+// FakeSshd is a scripted Sshd capability: Enabled reports IsEnabled, Status returns Report, and
+// SetHostIdentity records every pushed identity and returns IdentityErr (the all-or-nothing
+// rejection the route maps to 500).
+type FakeSshd struct {
+	IsEnabled   bool
+	Report      contracts.SshdStatus
+	Identities  []contracts.SshdHostIdentity
+	IdentityErr error
+}
+
+func (f *FakeSshd) Enabled() bool                { return f.IsEnabled }
+func (f *FakeSshd) Status() contracts.SshdStatus { return f.Report }
+func (f *FakeSshd) SetHostIdentity(id contracts.SshdHostIdentity) error {
+	f.Identities = append(f.Identities, id)
+	return f.IdentityErr
+}
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
@@ -595,6 +638,9 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// Default the viewer-presence seam so the localhost POST /local/viewers route is drivable from
 	// every existing call site; a test that inspects the claims injects its own FakeViewers.
 	rt.Viewers = &FakeViewers{}
+	// Default the sshd capability so every route/status call site is drivable; a test that inspects
+	// the pushes or scripts a rejection injects its own FakeSshd.
+	rt.Sshd = &FakeSshd{IsEnabled: opts.Sshd, Report: contracts.SshdStatus{State: contracts.SshdStateDisabled}}
 	return rt
 }
 

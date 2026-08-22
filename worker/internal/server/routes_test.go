@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,11 +20,14 @@ import (
 
 // routeSpec is one entry of the shared surface-③ route-inventory fixture
 // (contracts_fixtures/surface3_routes.json): the method, path (with a {name} template segment for
-// the /sessions/{name} routes), and the declared SUCCESS status.
+// the /sessions/{name} routes), the declared SUCCESS status, and — for a route whose success
+// depends on one (the host-identity PUT, which 500s on a body it cannot use) — the request body to
+// drive it with. The controller half of CN-07 reads only (method, path), so the body is Go-side.
 type routeSpec struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Status int    `json:"status"`
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
 }
 
 // loadRoutes reads the shared route-inventory fixture (the single source both this worker probe and
@@ -51,7 +56,9 @@ func loadRoutes(t *testing.T) []routeSpec {
 func routeInventoryRuntime(t *testing.T) http.Handler {
 	t.Helper()
 	opts := defaultOpts()
+	opts.SshdDir = t.TempDir()
 	opts.EnvNamePath = filepath.Join(t.TempDir(), "env-name")
+	opts.Sshd = true
 	rt := readyRuntimeWith(opts, &internaltest.FakeSessions{
 		OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
 	})
@@ -73,7 +80,11 @@ func observeMismatches(h http.Handler, token string, routes []routeSpec) []strin
 		// 404, which would spuriously mismatch the fixture's declared 200 for POST /projects/{verb}).
 		concrete := strings.ReplaceAll(route.Path, "{name}", "claude")
 		concrete = strings.ReplaceAll(concrete, "{verb}", "build")
-		req := httptest.NewRequest(route.Method, concrete, nil)
+		var body io.Reader
+		if route.Body != nil {
+			body = bytes.NewReader(route.Body)
+		}
+		req := httptest.NewRequest(route.Method, concrete, body)
 		req.Header.Set("Authorization", "Bearer "+token)
 		// Drive every probe with an already-canceled request context. The one SSE handler
 		// (notifyHandler) writes 200 then parks on ctx.Done(); a canceled context makes that the

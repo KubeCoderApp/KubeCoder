@@ -284,6 +284,13 @@ func run() error {
 	tunnel := capability.NewCodeTunnel(cfg)
 	tunnel.SetStatusSignal(sig)
 	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), tunnel, sessions, hub, openHub, cwdLister)
+	// The sshd capability (slice 170): an unprivileged OpenSSH daemon in the dev container, supervised
+	// for the pod's life. Hoisted into a local for the tunnel's reason — the runtime.Sshd interface
+	// deliberately exposes neither SetStatusSignal nor the supervisor — and injected as a public field
+	// like Drive and Projects.
+	sshd := capability.NewSshd(cfg)
+	sshd.SetStatusSignal(sig)
+	rt.Sshd = sshd
 	// The cross-kind drive coordinator (slice 075): the ONE seam both the surface-③ mux and the
 	// localhost sub-path reach for the headless ops + the unified status/end/list. It composes the
 	// tmux manager + the headless engine + the shared name authority (which runtime.New does not
@@ -332,6 +339,11 @@ func run() error {
 
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)
+
+	// The sshd supervisor: it waits for the controller's host-identity push (or the identity a
+	// container restart left on the volume), then keeps the daemon running, restarting it with
+	// backoff. It is deliberately NOT a setup step — an env whose sshd is down still reaches Ready.
+	go sshd.Run(bgCtx)
 
 	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +
 	// on-disk log + name release); it honours bgCtx for shutdown.

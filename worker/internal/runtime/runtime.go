@@ -32,6 +32,18 @@ type CodeTunnel interface {
 	RetainServer() error
 }
 
+// Sshd is the sshd capability surface: the read-only status and the controller's host-identity
+// push. There is DELIBERATELY no start/stop pair — the capability is deployment-wide, so the worker
+// supervises the daemon for the pod's life and nothing on any surface starts or stops it.
+type Sshd interface {
+	Enabled() bool
+	Status() contracts.SshdStatus
+	// SetHostIdentity writes the pushed key (and its certificate, when the controller holds one) and
+	// brings the running daemon onto it. An error is the all-or-nothing rejection the route maps to
+	// 500: the previous identity is still in place.
+	SetHostIdentity(contracts.SshdHostIdentity) error
+}
+
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers
 // (producers, via Forward) and the SSE notification endpoint (the subscriber registry, via
 // Subscribe/Unsubscribe). Forward is best-effort — no buffering, no replay. Exposed as an
@@ -273,7 +285,12 @@ type Runtime struct {
 	// POST /local/viewers route records reports through. A public field like Drive and Projects, set
 	// after construction — main.go injects the SAME session.ViewerPresence the reaper reads, the test
 	// factory defaults a fake — so runtime.New's signature stays stable.
-	Viewers     Viewers
+	Viewers Viewers
+	// Sshd is the sshd capability (slice 170) the surface-③ /capabilities/sshd routes and the /status
+	// projection read. A PUBLIC field set after construction, like Drive and Projects — main.go
+	// injects the concrete *capability.Sshd (whose SetStatusSignal and supervisor the interface
+	// deliberately does not expose), so runtime.New's signature stays stable.
+	Sshd        Sshd
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 }

@@ -7,6 +7,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -45,6 +46,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			Phase:      rt.SetupReport().Phase,
 			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
+			Sshd:       rt.Sshd.Status(),
 			Setup:      setup,
 			SetupFinal: final,
 		})
@@ -69,6 +71,36 @@ func New(rt *runtime.Runtime) http.Handler {
 			return
 		}
 		rt.CodeTunnel.Stop()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// The sshd capability (slice 170). Read-only status plus the controller's host-identity push —
+	// there is no start/stop pair, because the capability is deployment-wide and the worker supervises
+	// the daemon for the pod's life.
+	mux.HandleFunc("GET /capabilities/sshd", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		if !requireSshdEnabled(w, rt) {
+			return
+		}
+		writeJSON(w, http.StatusOK, rt.Sshd.Status())
+	}))
+
+	// The worker's only PUT: the controller pushes the env's whole host identity every time — no
+	// partial update and no read-back. A body the capability cannot use leaves the previous identity
+	// in place and answers 500, so the decode error and the capability's rejection map the same way.
+	mux.HandleFunc("PUT /capabilities/sshd/host-identity", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		if !requireSshdEnabled(w, rt) {
+			return
+		}
+		var identity contracts.SshdHostIdentity
+		if err := json.NewDecoder(r.Body).Decode(&identity); err != nil {
+			writeInternal(w, "failed to decode the host identity")
+			return
+		}
+		if err := rt.Sshd.SetHostIdentity(identity); err != nil {
+			slog.Error("host identity push rejected", "error", err)
+			writeInternal(w, "failed to apply the host identity")
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
@@ -197,6 +229,20 @@ func requireTunnelEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
 		http.StatusConflict,
 		contracts.ProblemTypeCapabilityUnavailable,
 		"code-tunnel is not enabled for this environment",
+	))
+	return false
+}
+
+// requireSshdEnabled writes a 409 capability-unavailable problem and returns false when the env's
+// input contract carries no sshd block. The check runs before the operation on both routes.
+func requireSshdEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
+	if rt.Sshd.Enabled() {
+		return true
+	}
+	problem.Write(w, problem.New(
+		http.StatusConflict,
+		contracts.ProblemTypeCapabilityUnavailable,
+		"sshd is not enabled for this environment",
 	))
 	return false
 }

@@ -458,16 +458,19 @@ func (t *CodeTunnel) handleLine(proc tunnelProc, line string) {
 // folder. windowId=_blank is what opens the project in a NEW local window; without it VS Code obeys
 // the operator's own window.openFoldersInNewWindow setting.
 func (t *CodeTunnel) deepLink() string {
-	// The path is rooted at the RELATIVE form <work-root-basename>/<project> (e.g. work/proj for
-	// the production /work/proj working dir), matching the operator-confirmed example — NOT an
-	// absolute filesystem path. The workspace scan runs against the absolute working dir.
-	cwd := t.cfg.LaunchCwd()
-	rel := filepath.Join(filepath.Base(t.cfg.WorkRoot), t.cfg.Env.Cwd)
-	path := rel
-	if ws := singleWorkspaceFile(cwd); ws != "" {
-		path = filepath.Join(rel, ws)
+	return "vscode://vscode-remote/tunnel+" + t.TunnelName() + "/" + deepLinkPath(t.cfg) + "?windowId=_blank"
+}
+
+// deepLinkPath is the workspace-or-folder path both capability deep links carry (the tunnel's and
+// sshd's). It is rooted at the RELATIVE form <work-root-basename>/<project> (e.g. work/proj for the
+// production /work/proj working dir), matching the operator-confirmed example — NOT an absolute
+// filesystem path. The workspace scan runs against the absolute working dir.
+func deepLinkPath(cfg *config.Config) string {
+	rel := filepath.Join(filepath.Base(cfg.WorkRoot), cfg.Env.Cwd)
+	if ws := singleWorkspaceFile(cfg.LaunchCwd()); ws != "" {
+		return filepath.Join(rel, ws)
 	}
-	return "vscode://vscode-remote/tunnel+" + t.TunnelName() + "/" + path + "?windowId=_blank"
+	return rel
 }
 
 // singleWorkspaceFile returns the lone *.code-workspace filename in dir's root, or "" when there
