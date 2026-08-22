@@ -393,7 +393,7 @@ def test_put_sshd_host_identity_sends_the_whole_identity() -> None:
 
 def test_put_sshd_host_identity_sends_an_explicit_null_certificate() -> None:
     # A bare key is `certificate: null`, NOT an omitted key: the worker reads the null as "no
-    # certificate in play" and removes the one it holds. An exclude_none dump would lose that.
+    # certificate in play" and removes the one it holds.
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:

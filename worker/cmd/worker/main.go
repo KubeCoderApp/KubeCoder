@@ -262,10 +262,9 @@ func run() error {
 	headlessEngine := headless.NewEngine(cfg, nameAuthority)
 	hub := notify.New()
 	// The shared, payload-less status-changed freshness closure (D126, completing D097): forwarded
-	// on the SINGLE notification hub and injected into all four /status producers — the session
-	// manager, the code tunnel and the setup-status holder below, plus the gating state machine
-	// further down — so every change to the /status document pokes the controller to re-read it. It
-	// is DISTINCT from the open-session hub — that stays a separate typed channel (WK-05).
+	// on the SINGLE notification hub and injected into every /status producer, so every change to
+	// the /status document pokes the controller to re-read it. It is DISTINCT from the open-session
+	// hub — that stays a separate typed channel (WK-05).
 	sig := statusSignal(hub, cfg.Env.EnvId)
 	// The SECOND hub: the open-session push channel (D103), DISTINCT from the controller's
 	// /notifications hub (WK-05). server.NewLocal's SSE route + open-existing route reach it via
@@ -347,9 +346,9 @@ func run() error {
 	go sshd.Run(bgCtx)
 
 	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
-	// ~/.vscode-server, where the tunnel's --install-extension never reaches, so the worker polls for a
-	// server that has newly appeared and installs the shipped vsix into it once. Like the supervisor
-	// above it is no setup step — an env is Ready whether or not a window ever connects.
+	// ~/.vscode-server, so the worker polls for a server that has newly appeared and installs the
+	// shipped vsix into it once. Like the supervisor above it is no setup step — an env is Ready
+	// whether or not a window ever connects.
 	go vscodeext.NewInstaller(cfg, runner).Run(bgCtx)
 
 	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +

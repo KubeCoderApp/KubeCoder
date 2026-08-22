@@ -342,8 +342,7 @@ SSHD_PORT_NAME = "ssh"
 # (``emptyDir: {}``) and mounted read-only on every tool/toolchain parity sidecar
 # (:meth:`_sidecar_parity_mounts`), so it carries nothing SSH-related. A tmpfs page counts against
 # the pod's memory limit and this holds four short files, hence the small cap. The name is disjoint
-# from every other pod volume (worker/env-config/work/state/run-kubecoder/etc-claude-code/home/
-# home-*/svc-*/kubeconfig/shm-*/samba-config).
+# from every other pod volume.
 SSHD_VOLUME_NAME = "sshd"
 SSHD_MOUNT_PATH = "/run/kubecoder-sshd"
 SSHD_VOLUME_SIZE_LIMIT = "1Mi"

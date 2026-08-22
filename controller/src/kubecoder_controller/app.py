@@ -632,10 +632,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         return await anyio.to_thread.run_sync(context.capacity.capacity)
 
     # --- catalog (read-only, UNAUTHENTICATED) ------------------------------------------
-    # The fifth open route (joins /healthz, /readyz, tunnel/open, /logs) — the in-pod-facing
-    # config.yaml-authoring view (D182). No auth dependency: 200 with no bearer AND with an invalid
-    # one. Services/toolchains/profiles are a pure read of the mounted config (D058), emitted in
-    # config-file order; the secret NAMES are a live keys-only read of the ESO Secret (D031).
+    # The in-pod-facing config.yaml-authoring view (D182). No auth dependency: 200 with no bearer
+    # AND with an invalid one. Services/toolchains/profiles are a pure read of the mounted config
+    # (D058), emitted in config-file order; the secret NAMES are a live keys-only read of the ESO
+    # Secret (D031).
 
     def _catalog_secret_names() -> list[str]:
         # Blocking cluster read (SecretCatalog.names() → get_secret), so the route runs it off the

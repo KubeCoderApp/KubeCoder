@@ -141,8 +141,7 @@ func (c *Config) VscodeServerDir() string {
 }
 
 // VscodeRemoteDir is the VS Code Remote server's own per-env data dir on the home tier
-// (~/.vscode-server) — the root a Remote-SSH client downloads its server under, and the one place the
-// tunnel's own --install-extension never reaches.
+// (~/.vscode-server) — the root a Remote-SSH client downloads its server under.
 func (c *Config) VscodeRemoteDir() string {
 	return filepath.Join(c.Home, VscodeRemoteDirname)
 }

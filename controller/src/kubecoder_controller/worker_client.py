@@ -123,8 +123,8 @@ class WorkerClient:
     ) -> None:
         # The controller-owned SSH host identity (slice 170, §4.2 step 3) — the WHOLE identity every
         # time, no partial update and no read-back, so a certificate that arrives after the key is
-        # a second full push. Sent WITHOUT exclude_none: a null ``certificate`` is the "no
-        # certificate in play" signal the worker acts on, not an omission.
+        # a second full push. Sent WITHOUT exclude_none so a bare key travels as the contract's
+        # explicit ``certificate: null``.
         await self._request(
             "PUT",
             pod_ip,
