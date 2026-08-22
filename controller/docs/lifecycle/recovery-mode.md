@@ -34,9 +34,12 @@ manifest ([provisioning.md](provisioning.md)): it is per-deployment configuratio
 
 What still rides is the environment's own **identity**, which is not configuration input: its repo —
 hence the `cwd`, so a dev lands in the checkout they are here to fix — its display name, its tokens,
-its dataset, the worker daemon and the code tunnel, all of which the composer applies to every pod
-regardless of manifest content. The primary clone runs *before* anything can refuse, so the checkout
-is on disk under every route into recovery, the create path included.
+its dataset and the worker daemon, all of which the composer applies to every pod regardless of
+manifest content. The attach transports ride on the same footing for a different reason: the sshd
+listener and the code tunnel are composed from `controllerConfig`
+([config-model.md](../config/config-model.md)), never from the file, so a recovery env has exactly
+the ones a normal env has. The primary clone runs *before* anything can refuse, so the checkout is
+on disk under every route into recovery, the create path included.
 
 ## The mode is declared state with one writer
 

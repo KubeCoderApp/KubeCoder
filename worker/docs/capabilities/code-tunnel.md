@@ -7,9 +7,16 @@ Two gates, and they are different questions. **Enablement** is purely "does the 
 `codeTunnel` block": with none, the tunnel routes answer `409 capability-unavailable` and neither
 tunnel setup step exists at all. **Auto-start** is that block's own `autoStart` flag, which decides
 only whether the `start-tunnel` step is enabled; an inactive tunnel can always be started later over
-the API ([../setup/state-machine.md](../setup/state-machine.md)). That both are on for a normal env
-(D057, matching the "one box, many shells" model) is a controller-side manifest default, not a worker
-property.
+the API ([../setup/state-machine.md](../setup/state-machine.md)). Neither gate is a worker property:
+the controller composes the block from `controllerConfig.codeTunnel` — deployment-wide, and the only
+place a tunnel is configured, since no manifest and no profile can ask for one.
+
+**A tunnel is what a deployment opts into, off unless it says otherwise (D219).** It is not free per
+env: each one holds a slot of the capped, account-wide registration ledger the controller reaps
+(D188), and every env references the same shared device login (D110), so a deployment that never
+attaches this way still pays for it on every env it runs. The [sshd capability](sshd.md) opens the
+same workspace over the same deep-link path (below), which leaves the tunnel one of two attach
+routes rather than the way in.
 
 Every status transition fires the `status-changed` poke from inside the setter that writes it — both
 setters, the direct one and the identity-gated one the asynchronous stdout reader uses — so the

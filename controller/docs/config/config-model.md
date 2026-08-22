@@ -25,7 +25,7 @@ definitions: the profiles and `defaultProfile`; the service and toolchain catalo
 `whitelist` and `github.apiBaseUrl` ([repo-discovery.md](repo-discovery.md)); env-pod `placement`
 ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
 paths, the shared home's user and uid), `images`, the optional `samba` and `kaniko` blocks and the
-always-present `sshd` one; the per-node
+always-present `sshd` and `codeTunnel` ones; the per-node
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeAccess`
 write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`;
 `maxTunnels` ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected
@@ -57,14 +57,14 @@ chart-delivered, and flagged in the chart itself as a coupled config+chart pair,
 ## Profiles and the dev container (D030)
 
 `profiles: dict[str, ProfileConfig]` is the deployment's set of env shapes, one named by
-`defaultProfile`, and `GET /profiles` serves each one's name, dev-container memory limit and
-`codeTunnel` block. A profile carries `mainContainer`, the setup-wide `env` list (D167,
-[pod-env.md](../kubernetes/pod-env.md)), `codeTunnel.autoStart` (default true, D057) and
-`claudeCode.autoStart` (default false — an env starts no default `claude` session unless the
-deployment opts in; never a per-manifest override). `ControllerConfig.profile(name)` resolves a name
-against the set, falling back to the default for `None` and raising `KeyError` for an unknown
-explicit name — a case composition never reaches, since an unknown manifest `profile` is blanked
-ahead of compose and recorded as a warning ([manifest-guards.md](../lifecycle/manifest-guards.md)).
+`defaultProfile`, and `GET /profiles` serves each one's name and dev-container memory limit. A
+profile carries `mainContainer`, the setup-wide `env` list (D167,
+[pod-env.md](../kubernetes/pod-env.md)) and `claudeCode.autoStart` (default false — an env starts no
+default `claude` session unless the deployment opts in; never a per-manifest override).
+`ControllerConfig.profile(name)` resolves a name against the set, falling back to the default for
+`None` and raising `KeyError` for an unknown explicit name — a case composition never reaches, since
+an unknown manifest `profile` is blanked ahead of compose and recorded as a warning
+([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 **`mainContainer` is raw Kubernetes YAML** (D030) — a `dict[str, Any]` the composer copies and fills
 in ([pod-composition.md](../kubernetes/pod-composition.md)), so there is one authoring format for
@@ -78,20 +78,23 @@ operator sizes an environment by. It is the dev container's limit alone, so it i
 ## A profile does not list capabilities (D161)
 
 A profile carries no `capabilities` list, and nothing asks one whether an env *has* Claude Code or a
-code tunnel. Both are **primary features of the system** — every env has them — so a per-profile
-listing carries no information, and a listing that always says the same thing only invites code to
-branch on it. Two things follow:
+code tunnel. Claude Code is a **primary feature of the system** — every env has it — and what a
+deployment does switch is switched for every env it composes, so a per-profile listing carries no
+information either way, and a listing that always says the same thing only invites code to branch on
+it. Two things follow:
 
-- **There is no code-tunnel composition gate.** The worker's env config always carries its tunnel
-  block ([env-configmap.md](../kubernetes/env-configmap.md)), symmetric with `claudeCode.autoStart`,
-  which is likewise never gated. `codeTunnel` stays *optional* on `WorkerEnvConfig` and the worker's
-  `409 capability-unavailable` is still the right answer to an env config carrying no tunnel block —
-  that shape is legal; the controller simply never composes one.
-- **The env `capabilities` object is live state, not a listing** — `claudeCode.sessionState`,
-  `codeTunnel.autoStart` / `state` / `url`, `github.level`, `samba` (D170) and `sshd`. It carries no
-  value-free `enabled` booleans, and `ProfileItem` on `GET /profiles` carries no capability array.
-  `sshd.enabled` mirrors the deployment switch on samba's terms, but it is not the whole block: the
-  worker-derived `state` and the projected `url` ride beside it.
+- **A composition gate is deployment-wide or there is none.** The tunnel block is composed where
+  `controllerConfig.codeTunnel.enabled` says so and the sshd block where `controllerConfig.sshd`
+  does (both above) — every env pod or none; `claudeCode.autoStart` is a profile default and is
+  gated nowhere. Both blocks stay *optional* on `WorkerEnvConfig`
+  ([env-configmap.md](../kubernetes/env-configmap.md)): absence is the wire signal, and the worker's
+  `409 capability-unavailable` is the right answer to an env config carrying no such block.
+- **The env `capabilities` object is live state and deployment switches, not a profile listing** —
+  `claudeCode.sessionState`, `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`,
+  `samba` (D170) and `sshd`. `ProfileItem` on `GET /profiles` carries no capability array, and no
+  entry here is a value-free boolean: `codeTunnel.enabled` and `sshd.enabled` mirror their
+  deployment switches on samba's terms, and neither is the whole block — the worker-derived `state`
+  and the projected `url` ride beside them.
 
 Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (github
 level plus the per-cluster kube write grants, D085) and the **worker's** capability routes.
@@ -129,6 +132,21 @@ homelab step-ca, without it sshd runs on a bare key and clients TOFU once per en
 `stepCa` carries **no root PEM and no password**. `step` is handed the root the controller image
 already trusts, and the provisioner password is ESO-backed and arrives as an environment variable —
 a plain ConfigMap is no place for either ([settings.md](settings.md)).
+
+## The code-tunnel block (D219)
+
+`codeTunnel: CodeTunnelConfig`, on `sshd`'s shape and for the same D191 reason: its own
+`enabled: bool = False` is the switch, so the field is `Field(default_factory=CodeTunnelConfig)`, an
+absent block is exactly a disabled tunnel, and no reader writes a presence check. It is the **only**
+place a tunnel is configured — a repo manifest cannot ask for one and neither can a profile.
+
+Two keys. `enabled` composes the worker input's `codeTunnel` block into **every** env pod or none
+([pod-composition.md](../kubernetes/pod-composition.md)), and it is what
+`capabilities.codeTunnel.enabled` reports; where it is off nothing claims a reservation
+([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)). `autoStart` is meaningful only under
+an enabled tunnel — true starts it with the pod, false leaves the on-demand start over the API. Why
+a deployment opts in rather than getting one per env is
+[the worker's code-tunnel doc](../../../worker/docs/capabilities/code-tunnel.md).
 
 ## The image-builder block (D199)
 

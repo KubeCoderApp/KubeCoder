@@ -157,7 +157,8 @@ the root [`docs/`](../../docs/index.md).
 - [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only status derivation, a
   `Status()`-only interface surfaced on `/status` alone.
 - [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
-  enablement-vs-autostart split, the deep-link URL, shared auth and server retention.
+  enablement-vs-autostart split and why the deployment opts into a tunnel at all (D219), the
+  deep-link URL, shared auth and server retention.
 - [capabilities/sshd.md](capabilities/sshd.md) — the unprivileged in-pod OpenSSH daemon: its state
   machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
   pushed host identity applied over SIGHUP, and the Remote-SSH deep link.

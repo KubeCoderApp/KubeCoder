@@ -52,9 +52,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [config/config-model.md](config/config-model.md) — the chart-delivered values ConfigMap (D058):
   why config models are not wire models, `extra="forbid"` and what it couples — including the
   standing optional-with-default rule for a chart-delivered key (D191) — profiles and the
-  raw-YAML dev container (D030), why a profile lists no capabilities and there is no code-tunnel
-  composition gate (D161), the Samba block (D139), the SSH transport block and why `enabled` rather
-  than presence is its switch, the image-builder block and its required
+  raw-YAML dev container (D030), why a profile lists no capabilities and every composition gate is
+  deployment-wide (D161), the Samba block (D139), the SSH transport and code-tunnel blocks and why
+  `enabled` rather than presence is their switch (D219), the image-builder block and its required
   `executorFlags` (D199), and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
   YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
