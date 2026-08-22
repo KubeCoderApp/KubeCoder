@@ -31,6 +31,7 @@ done
 echo "entries $(ls -A "$root" | tr '\n' ' ')"
 echo "argv $*"
 echo "cwd $(pwd -P)"
+echo "path $PATH"
 echo "$phase start" >> "$root/../trace"
 sleep "${EXECUTOR_SLEEP:-0}"
 echo "$phase end" >> "$root/../trace"
@@ -298,6 +299,19 @@ func TestBuildIgnoresTheRequestsWorkingDirectory(t *testing.T) {
 	}
 	if cwd := reported(t, got.stdout, "cwd"); cwd != daemonCwd {
 		t.Errorf("the build ran in %s, want the daemon's own %s", cwd, daemonCwd)
+	}
+}
+
+// The bin-directory prepend that makes `cexec` resolve by name in a tool sidecar is the `cexecd`
+// arm's alone: a build is not a caller's command, and it runs on the container's own PATH.
+func TestBuildRunsOnTheContainersOwnPath(t *testing.T) {
+	withBinDir(t)
+	sock := newBuildDaemon(t, newFakeKaniko(t), nil)
+
+	got := run(t, sock, Command{Argv: []string{"--no-push"}}, "")
+
+	if path := reported(t, got.stdout, "path"); path != os.Getenv("PATH") {
+		t.Errorf("the build ran with PATH %q, want the container's own %q", path, os.Getenv("PATH"))
 	}
 }
 

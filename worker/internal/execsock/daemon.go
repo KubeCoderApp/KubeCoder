@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -73,7 +74,15 @@ type Server struct {
 	// builder is nil for the `cexecd` daemon every tool sidecar runs, and set for the `kanikod`
 	// builder: the one mode in which a request is not a command of the client's choosing.
 	builder *Builder
+	// binDir is the directory this daemon's own executable lives in — /opt/kubecoder/bin in an env
+	// pod, where the worker ImageVolume is mounted. It leads the PATH of every command the `cexecd`
+	// arm starts, which is what makes `cexec` resolve by name inside a tool sidecar.
+	binDir string
 }
+
+// executable is the os.Executable seam (overridable in tests) the daemon derives its own bin
+// directory from. It is the only seam in this file.
+var executable = os.Executable
 
 // Option configures a Server at bind time.
 type Option func(*Server)
@@ -87,6 +96,12 @@ type Option func(*Server)
 // through, and the alternative (a process-wide umask) would follow every command the daemon later
 // spawns.
 func Listen(path string, opts ...Option) (*Server, error) {
+	// os.Executable resolves /proc/self/exe, so the `cexecd` symlink and the `worker` binary it
+	// points at both answer with the directory that holds the two.
+	exe, err := executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate the exec daemon's own executable: %w", err)
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("remove stale exec socket %s: %w", path, err)
 	}
@@ -98,7 +113,7 @@ func Listen(path string, opts ...Option) (*Server, error) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("set exec socket mode: %w", err)
 	}
-	srv := &Server{ln: ln.(*net.UnixListener)}
+	srv := &Server{ln: ln.(*net.UnixListener), binDir: filepath.Dir(exe)}
 	for _, opt := range opts {
 		opt(srv)
 	}
@@ -157,7 +172,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		}
 	}
 
-	proc, fail := startProcess(req, fds)
+	proc, fail := s.startProcess(req, fds)
 	if fail != nil {
 		slog.Warn("exec command did not start", "reason", fail.Reason, "error", fail.Message)
 		if err := writeFrame(c, Reply{Kind: ReplyFailed, Reason: fail.Reason, Error: fail.Message}, nil); err != nil {
@@ -246,7 +261,7 @@ func failf(reason FailReason, format string, args ...any) *failure {
 // The child is given a process group of its own — through Setsid for a terminal command, which also
 // makes it the session leader that can claim the pty, and through Setpgid otherwise — so that
 // killing it on a client disconnect reaches its descendants and not just the shell.
-func startProcess(req Request, fds []int) (*process, *failure) {
+func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	files := make([]*os.File, len(fds))
 	for i, fd := range fds {
 		files[i] = os.NewFile(uintptr(fd), fmt.Sprintf("execsock-fd-%d", i))
@@ -277,7 +292,7 @@ func startProcess(req Request, fds []int) (*process, *failure) {
 	// precisely so the image's own value wins.
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
 	cmd.Dir = req.Dir
-	cmd.Env = layerEnv(os.Environ(), req.Env)
+	cmd.Env = layerEnv(s.containerEnv(), req.Env)
 
 	if !req.TTY {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
@@ -307,6 +322,29 @@ func startProcess(req Request, fds []int) (*process, *failure) {
 		return nil, failf(FailStart, "%s", err)
 	}
 	return &process{cmd: cmd, master: master}, nil
+}
+
+// containerEnv is what a spawned command's environment starts from, before the request's own layer:
+// this container's environment with the daemon's bin directory on the FRONT of PATH. The prepend is
+// what makes `cexec` resolve by name inside a tool sidecar — the worker binary answers to that name
+// through argv[0] (D125) — and it adds a directory rather than replacing the value, so the image's
+// own PATH still resolves the image's own toolchain. It reaches the child alone: the request's
+// argv[0] is resolved against the daemon's own process environment, which does not change.
+//
+// The builder arm is out: its request is not a caller's command but a build of the daemon's own
+// composition.
+func (s *Server) containerEnv() []string {
+	env := os.Environ()
+	if s.builder != nil {
+		return env
+	}
+	for i, kv := range env {
+		if name, value, ok := strings.Cut(kv, "="); ok && name == "PATH" {
+			env[i] = "PATH=" + s.binDir + string(os.PathListSeparator) + value
+			return env
+		}
+	}
+	return append(env, "PATH="+s.binDir)
 }
 
 // layerEnv applies the request's "K=V" pairs OVER the daemon's own container environment: a name

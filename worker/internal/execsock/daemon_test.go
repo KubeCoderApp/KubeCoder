@@ -194,15 +194,47 @@ func TestRequestEnvironmentLayersOverTheContainerEnvironment(t *testing.T) {
 // The container's own PATH is what resolves the command, because the request never carries one:
 // PATH is denylisted from the mirror precisely so the tool image's value wins. A daemon that handed
 // the child only the request's variables would leave `cexec frontend npm run build` with nothing to
-// resolve npm against.
+// resolve npm against. The daemon's own bin directory leads that value; everything behind it is the
+// container's, entry for entry.
 func TestContainerPathSurvivesARequestThatCarriesNone(t *testing.T) {
+	dir := withBinDir(t)
 	got := run(t, newDaemon(t), Command{
 		Argv: []string{"sh", "-c", `echo "$PATH"`},
 		Env:  []string{"EXECSOCK_UNRELATED=x"},
 	}, "")
-	if strings.TrimRight(got.stdout, "\n") != os.Getenv("PATH") {
-		t.Errorf("child PATH = %q, want the daemon's own %q", strings.TrimRight(got.stdout, "\n"), os.Getenv("PATH"))
+	want := dir + string(os.PathListSeparator) + os.Getenv("PATH")
+	if strings.TrimRight(got.stdout, "\n") != want {
+		t.Errorf("child PATH = %q, want %q", strings.TrimRight(got.stdout, "\n"), want)
 	}
+}
+
+// R1: a command the daemon starts resolves the worker's own CLI names by name, so `cexec` works from
+// inside a tool sidecar exactly as it does from the dev container. The seam stands in for
+// /opt/kubecoder/bin, and the stand-in binary is found through PATH alone — the request names it
+// bare and carries no PATH of its own.
+func TestSpawnedCommandResolvesTheDaemonsOwnBinDirectoryByName(t *testing.T) {
+	dir := withBinDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "cexec"), []byte("#!/bin/sh\necho served-by-the-bin-directory\n"), 0o755); err != nil {
+		t.Fatalf("write the stand-in cexec: %v", err)
+	}
+
+	got := run(t, newDaemon(t), Command{Argv: []string{"sh", "-c", "cexec"}}, "")
+
+	if want := "served-by-the-bin-directory\n"; got.stdout != want {
+		t.Errorf("stdout = %q, want %q (stderr %q)", got.stdout, want, got.stderr)
+	}
+}
+
+// withBinDir points the daemon's own-executable seam at a directory the test owns, so what a
+// spawned command's PATH leads with is a real directory the test can put a binary in. It returns
+// that directory.
+func withBinDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	prev := executable
+	executable = func() (string, error) { return filepath.Join(dir, "worker"), nil }
+	t.Cleanup(func() { executable = prev })
+	return dir
 }
 
 // The working directory is applied natively — no `cd` clause in shell text.
