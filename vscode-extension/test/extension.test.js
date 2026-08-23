@@ -44,6 +44,39 @@ function runningSession(name, cwd) {
   return { name, cwd, state: 'running', mode: 'interactive' };
 }
 
+// The env-id the harness hands the pod, and the context keys the two title variables
+// resolve through.
+const ENV_ID = 'kubecodertestrepo-a1b2c3';
+const TITLE_CONTEXT_KEY = 'kubecoder.rootName';
+const ENV_NAME_CONTEXT_KEY = 'kubecoder.environmentName';
+
+// Every value the title's context key was set to, in order — the window's render trail.
+function titleValues(harness) {
+  return harness.host.executedCommands
+    .filter((entry) => entry.command === 'setContext' && entry.args[0] === TITLE_CONTEXT_KEY)
+    .map((entry) => entry.args[1]);
+}
+
+// Every value the ${kubecoderEnvironmentName} context key was set to, in order — the
+// same render trail as titleValues, for the name-alone variable (slice 174, R2).
+function environmentNameValues(harness) {
+  return harness.host.executedCommands
+    .filter((entry) => entry.command === 'setContext' && entry.args[0] === ENV_NAME_CONTEXT_KEY)
+    .map((entry) => entry.args[1]);
+}
+
+function titled(label) {
+  return label + ' [KubeCoder: ' + ENV_ID + ']';
+}
+
+// A directory carrying the name file the way the worker leaves it, for the harness to
+// seed the title's first paint from.
+function seedEnvNameDir(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-seed-'));
+  fs.writeFileSync(path.join(dir, 'env-name'), name + '\n');
+  return dir;
+}
+
 // ---------------------------------------------------------------------------
 // Activation never throws (EX-08)
 // ---------------------------------------------------------------------------
@@ -174,46 +207,89 @@ test('both title context keys are set before either variable is registered', asy
   });
 });
 
-test('a rename re-sets both title context keys off one re-read', async () => {
-  await withHarness({}, async (harness) => {
-    await harness.activate();
-    const registered = harness.host.executedCommands.length;
+// ---------------------------------------------------------------------------
+// The window title's display name (slice 071, R4; slice 173, R2; slice 174, R2)
+// ---------------------------------------------------------------------------
 
-    // The watch on the name directory is the only change signal there is, and it drives
-    // both variables: a rename must never leave the two disagreeing about the name.
-    harness.renameEnvironment('Renamed Env');
-    await waitFor(() =>
-      harness.host.executedCommands
-        .slice(registered)
-        .some((entry) => entry.args[0] === 'kubecoder.environmentName')
-    );
+// The ruled shape: seed from the file, then live from the pushed record — off ONE
+// read/frame that feeds both variables, so the two can never disagree about the name.
+// The seed is the ONE read of /run/kubecoder/env-name this extension makes — it
+// populates the first paint, before any frame has arrived — and the pushed record owns
+// the name from the first frame on, which is how a `kc env rename` reaches the title bar
+// with no file watch.
+test('the title is seeded from the env-name file and then lives on the pushed record', async () => {
+  const envNameDir = seedEnvNameDir('Seeded Name');
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/repo' } }];
+  try {
+    await withHarness({ envNameDir, workspaceFolders }, async (harness) => {
+      await harness.activate();
+      assert.deepStrictEqual(titleValues(harness), [titled('Seeded Name')]);
+      assert.deepStrictEqual(environmentNameValues(harness), ['Seeded Name']);
 
-    const applied = harness.host.executedCommands.slice(registered);
-    assert.deepStrictEqual(
-      applied.slice(0, 2).map((entry) => entry.args),
-      [
-        ['kubecoder.rootName', 'Renamed Env [KubeCoder: kubecodertestrepo-a1b2c3]'],
-        ['kubecoder.environmentName', 'Renamed Env'],
-      ]
-    );
-    // Nothing is registered a second time: registration is permanent, and re-setting
-    // the key is the whole of live tracking.
-    assert.ok(applied.every((entry) => entry.command === 'setContext'));
+      // The snapshot the stream opens on carries the name, and it takes the title over.
+      await harness.settleState();
+      assert.strictEqual(titleValues(harness).at(-1), titled('Test Repo'));
+      assert.strictEqual(environmentNameValues(harness).at(-1), 'Test Repo');
 
-    // A clear — `kc env rename` with no name removes the file — falls the name variable
-    // back to the env-id rather than freezing on the old name.
-    const renamed = harness.host.executedCommands.length;
-    harness.renameEnvironment('');
-    await waitFor(() =>
-      harness.host.executedCommands
-        .slice(renamed)
-        .some(
-          (entry) =>
-            entry.args[0] === 'kubecoder.environmentName' &&
-            entry.args[1] === 'kubecodertestrepo-a1b2c3'
-        )
+      harness.pushEnvState({ ...environmentBody([]), name: 'Renamed Env' });
+      await waitFor(() => titleValues(harness).at(-1) === titled('Renamed Env'));
+      assert.strictEqual(environmentNameValues(harness).at(-1), 'Renamed Env');
+
+      // A frame that leaves the name where it stands renders nothing again: the title is
+      // re-set when it moves, not once per pushed frame — and the memo gating that skip
+      // covers both variables, since one name feeds them both.
+      const rendered = titleValues(harness).length;
+      harness.pushEnvState({ ...environmentBody(ISSUES), name: 'Renamed Env' });
+      await waitFor(() => harness.host.item !== null);
+      assert.strictEqual(titleValues(harness).length, rendered);
+      assert.strictEqual(environmentNameValues(harness).length, rendered);
+    });
+  } finally {
+    fs.rmSync(envNameDir, { recursive: true, force: true });
+  }
+});
+
+// `name` is null on the wire when the environment has no display name, and the record is
+// authoritative from its first frame: the label falls back to the folder's (and the name
+// variable to the env-id) rather than freezing on the name the seed found.
+test('a name unset on the wire takes the title back to the folder label', async () => {
+  const envNameDir = seedEnvNameDir('Seeded Name');
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/repo' } }];
+  try {
+    await withHarness(
+      { envNameDir, workspaceFolders, environment: { ...environmentBody([]), name: null } },
+      async (harness) => {
+        await harness.activate();
+        assert.strictEqual(titleValues(harness).at(-1), titled('Seeded Name'));
+        assert.strictEqual(environmentNameValues(harness).at(-1), 'Seeded Name');
+
+        await harness.settleState();
+        assert.strictEqual(titleValues(harness).at(-1), titled('repo'));
+        assert.strictEqual(environmentNameValues(harness).at(-1), ENV_ID);
+      }
     );
-  });
+  } finally {
+    fs.rmSync(envNameDir, { recursive: true, force: true });
+  }
+});
+
+// EX-08: a pod carrying no controller config subscribes to nothing, so there is no record
+// to take the name from. That window keeps the seeded name and stops tracking renames —
+// the same degradation the warning surface already takes there.
+test('a window that subscribes to nothing keeps the seeded name', async () => {
+  const envNameDir = seedEnvNameDir('Seeded Name');
+  try {
+    await withHarness({ envNameDir, env: { KUBECODER_ENV_TOKEN: undefined } }, async (harness) => {
+      await harness.activate();
+      await harness.settle();
+
+      assert.deepStrictEqual(harness.controller.stateRequests, []);
+      assert.deepStrictEqual(titleValues(harness), [titled('Seeded Name')]);
+      assert.deepStrictEqual(environmentNameValues(harness), ['Seeded Name']);
+    });
+  } finally {
+    fs.rmSync(envNameDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1505,25 +1581,39 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
 
 // The Stop entry (slice 152, R4/R5). The modal is where the confirmation lives, so the
 // wiring claim is that nothing is issued until the button is pressed. The dialog's copy
-// is pinned in commands.test.js; the name it carries is read through the harness's own
-// env-name directory, which starts with no name written — so what the modal names here
-// is the pod's env id, the fallback lib/commands.js takes.
+// is pinned in commands.test.js; the display name it carries is the pushed record's own
+// (slice 173, R2).
 test('Stop asks first, and a cancelled dialog stops nothing', async () => {
   await withHarness({}, async (harness) => {
     await harness.activate();
-    await harness.settle();
+    await harness.settleState();
 
     harness.host.modalResponses = [undefined];
     await harness.host.runCommand(STOP_COMMAND);
 
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.strictEqual(
-      harness.host.modals[0].message,
-      'Stop environment "kubecodertestrepo-a1b2c3"?'
-    );
+    assert.strictEqual(harness.host.modals[0].message, 'Stop environment "Test Repo"?');
     assert.deepStrictEqual(harness.host.modals[0].buttons, ['Stop']);
     assert.deepStrictEqual(harness.controller.stopRequests, []);
     assert.strictEqual(harness.host.errorMessages.length, 0);
+  });
+});
+
+// The press-time read is off the same record the title renders, so a dialog opened after
+// a rename names the environment as it is now rather than as the pod started.
+test('the Stop dialog names the environment as the last frame did', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settleState();
+
+    harness.pushEnvState({ ...environmentBody([]), name: 'Renamed Env' });
+    await waitFor(() => titleValues(harness).at(-1) === titled('Renamed Env'));
+
+    harness.host.modalResponses = [undefined];
+    await harness.host.runCommand(STOP_COMMAND);
+
+    assert.strictEqual(harness.host.modals[0].message, 'Stop environment "Renamed Env"?');
+    assert.deepStrictEqual(harness.controller.stopRequests, []);
   });
 });
 
