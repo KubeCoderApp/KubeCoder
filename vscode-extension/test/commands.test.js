@@ -277,9 +277,9 @@ test('contributes commands only, never tasks', () => {
 });
 
 // ---------------------------------------------------------------------------
-// The Stop entry (slice 152, R4/R5). The palette's one lifecycle verb, and the only
-// KubeCoder command that can end the pod the window is attached to — so the modal is
-// where the confirmation lives, and `kc env stop` deliberately has none.
+// The Stop entry (slice 152, R4/R5). One of the palette's two lifecycle verbs, and the
+// only one that ends the pod for good — so the modal is where the confirmation lives,
+// and `kc env stop` deliberately has none. The Restart entry below is its twin.
 // ---------------------------------------------------------------------------
 
 const STOP_DETAIL =

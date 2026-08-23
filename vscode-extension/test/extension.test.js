@@ -1505,8 +1505,9 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
 
 // The Stop entry (slice 152, R4/R5). The modal is where the confirmation lives, so the
 // wiring claim is that nothing is issued until the button is pressed. The dialog's copy
-// is pinned in commands.test.js; the display name it carries comes from a live file this
-// harness does not own, so only its shape is asserted here.
+// is pinned in commands.test.js; the name it carries is read through the harness's own
+// env-name directory, which starts with no name written — so what the modal names here
+// is the pod's env id, the fallback lib/commands.js takes.
 test('Stop asks first, and a cancelled dialog stops nothing', async () => {
   await withHarness({}, async (harness) => {
     await harness.activate();
@@ -1516,7 +1517,10 @@ test('Stop asks first, and a cancelled dialog stops nothing', async () => {
     await harness.host.runCommand(STOP_COMMAND);
 
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.match(harness.host.modals[0].message, /^Stop environment ".+"\?$/);
+    assert.strictEqual(
+      harness.host.modals[0].message,
+      'Stop environment "kubecodertestrepo-a1b2c3"?'
+    );
     assert.deepStrictEqual(harness.host.modals[0].buttons, ['Stop']);
     assert.deepStrictEqual(harness.controller.stopRequests, []);
     assert.strictEqual(harness.host.errorMessages.length, 0);
@@ -1600,8 +1604,8 @@ test('Stop on an unconfigured pod reports the missing variable and asks nothing'
 
 // The Restart entry (slice 174, R1). Stop's twin at this surface: the wiring claim is
 // that nothing is issued until the button is pressed. The dialog's copy is pinned in
-// commands.test.js; the display name it carries comes from a live file this harness does
-// not own, so only its shape is asserted here.
+// commands.test.js; the name it carries comes through the same harness-owned env-name
+// directory as Stop's, unwritten here, so the modal names the pod's env id.
 test('Restart asks first, and a cancelled dialog restarts nothing', async () => {
   await withHarness({}, async (harness) => {
     await harness.activate();
@@ -1611,7 +1615,10 @@ test('Restart asks first, and a cancelled dialog restarts nothing', async () => 
     await harness.host.runCommand(RESTART_COMMAND);
 
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.match(harness.host.modals[0].message, /^Restart environment ".+"\?$/);
+    assert.strictEqual(
+      harness.host.modals[0].message,
+      'Restart environment "kubecodertestrepo-a1b2c3"?'
+    );
     assert.deepStrictEqual(harness.host.modals[0].buttons, ['Restart']);
     assert.deepStrictEqual(harness.controller.restartRequests, []);
     assert.strictEqual(harness.host.errorMessages.length, 0);
@@ -1719,7 +1726,10 @@ test('a palette Restart leaves the warning surface exactly as it stands', async 
     // The dialog was this entry's own, not the warning flow's, which quotes the issue
     // list in its detail and leads with what the environment reports.
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.match(harness.host.modals[0].message, /^Restart environment ".+"\?$/);
+    assert.strictEqual(
+      harness.host.modals[0].message,
+      'Restart environment "kubecodertestrepo-a1b2c3"?'
+    );
     assert.strictEqual(item.textHistory.includes(SPINNER_TEXT), false);
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.disposed, false);
