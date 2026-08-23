@@ -779,7 +779,7 @@ async function runRestartCommand() {
   }
 
   const dialog = buildRestartCommandDialog({
-    name: readEnvName(ENV_NAME_DIR),
+    name: displayName(),
     envId: configRead.config.envId,
   });
   const choice = await vscode.window.showWarningMessage(

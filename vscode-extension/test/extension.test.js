@@ -1694,25 +1694,63 @@ test('Stop on an unconfigured pod reports the missing variable and asks nothing'
 
 // The Restart entry (slice 174, R1). Stop's twin at this surface: the wiring claim is
 // that nothing is issued until the button is pressed. The dialog's copy is pinned in
-// commands.test.js; the name it carries comes through the same harness-owned env-name
-// directory as Stop's, unwritten here, so the modal names the pod's env id.
+// commands.test.js; the display name it carries is the pushed record's own, as Stop's is
+// (slice 173, R2).
 test('Restart asks first, and a cancelled dialog restarts nothing', async () => {
   await withHarness({}, async (harness) => {
     await harness.activate();
-    await harness.settle();
+    await harness.settleState();
 
     harness.host.modalResponses = [undefined];
     await harness.host.runCommand(RESTART_COMMAND);
 
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.strictEqual(
-      harness.host.modals[0].message,
-      'Restart environment "kubecodertestrepo-a1b2c3"?'
-    );
+    assert.strictEqual(harness.host.modals[0].message, 'Restart environment "Test Repo"?');
     assert.deepStrictEqual(harness.host.modals[0].buttons, ['Restart']);
     assert.deepStrictEqual(harness.controller.restartRequests, []);
     assert.strictEqual(harness.host.errorMessages.length, 0);
   });
+});
+
+// A rename's push to the worker is best-effort and its failure is swallowed, while the
+// reconcile that lands the new name on the pushed record runs unconditionally ahead of
+// it: the file this dialog used to read at press time can be stale where the record is
+// not, so both lifecycle dialogs and the title bar name the environment off one source.
+test('the Restart dialog names the environment as the last frame did', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settleState();
+
+    harness.pushEnvState({ ...environmentBody([]), name: 'Renamed Env' });
+    await waitFor(() => titleValues(harness).at(-1) === titled('Renamed Env'));
+
+    harness.host.modalResponses = [undefined];
+    await harness.host.runCommand(RESTART_COMMAND);
+
+    assert.strictEqual(harness.host.modals[0].message, 'Restart environment "Renamed Env"?');
+    assert.deepStrictEqual(harness.controller.restartRequests, []);
+  });
+});
+
+// Pressed before any frame has landed — a stream answering nothing usable is that window
+// held open — the dialog carries the activation seed, the value the title's first paint
+// renders, rather than falling through to the env id.
+test('the Restart dialog falls back to the seeded name before any frame lands', async () => {
+  const envNameDir = seedEnvNameDir('Seeded Name');
+  try {
+    await withHarness({ envNameDir, stateStatus: 503 }, async (harness) => {
+      await harness.activate();
+      await harness.settle();
+
+      harness.host.modalResponses = [undefined];
+      await harness.host.runCommand(RESTART_COMMAND);
+
+      assert.strictEqual(harness.host.modals[0].message, 'Restart environment "Seeded Name"?');
+      assert.deepStrictEqual(harness.controller.restartRequests, []);
+    });
+  } finally {
+    fs.rmSync(envNameDir, { recursive: true, force: true });
+  }
 });
 
 // The environment here reports no issue at all, so the warning surface stands up nothing
@@ -1816,10 +1854,7 @@ test('a palette Restart leaves the warning surface exactly as it stands', async 
     // The dialog was this entry's own, not the warning flow's, which quotes the issue
     // list in its detail and leads with what the environment reports.
     assert.strictEqual(harness.host.modals.length, 1);
-    assert.strictEqual(
-      harness.host.modals[0].message,
-      'Restart environment "kubecodertestrepo-a1b2c3"?'
-    );
+    assert.strictEqual(harness.host.modals[0].message, 'Restart environment "Test Repo"?');
     assert.strictEqual(item.textHistory.includes(SPINNER_TEXT), false);
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.disposed, false);
