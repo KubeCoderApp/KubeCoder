@@ -14,15 +14,13 @@ import (
 // SSH attach would kick the operator out of a live shell.
 
 // ptyHostArg is the argv flag VS Code's terminal host process carries. The ptyHost is the node
-// process that DIRECTLY parents the `tmux attach` clients of every panel its window shows — several
-// levels below `code tunnel`, whose descendants also include every exec shell the tunnel spawns, so
-// the tunnel is not the fence. It is matched as a whole argv element, not as a substring.
+// process that DIRECTLY parents the `tmux attach` clients of every panel its window shows. It is
+// matched as a whole argv element, not as a substring.
 const ptyHostArg = "--type=ptyHost"
 
 // maxAncestryHops bounds one parent-chain walk. The process table is sampled per tick from a LIVE
 // /proc, so a pid recycled mid-scan could leave a cycle in the snapshot; a daemon loop must not be
-// able to spin on one. The live tree is six deep (tini → worker → code tunnel → sh → node server →
-// ptyHost → the client), so the bound is never reached in practice.
+// able to spin on one.
 const maxAncestryHops = 64
 
 // procRoot is the process filesystem the ancestry scan reads. It is a package var ONLY so tests

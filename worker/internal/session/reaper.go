@@ -11,7 +11,7 @@ import (
 // ViewerGrace + one tick of the disconnect. A fixed constant, like the grace window itself.
 const ViewerReapInterval = 5 * time.Second
 
-// Reaper detaches the tmux clients that no longer have a VS Code viewer behind them: on a tunnel
+// Reaper detaches the tmux clients that no longer have a VS Code viewer behind them: on a
 // disconnect neither a reload nor a process exit happens, so the ptyHost keeps the `tmux attach`
 // running and the client stays attached indefinitely — `kc session status` reports Connected, the
 // reconnect picker hides the session, and a bare `kc session` in that cwd creates a duplicate instead
