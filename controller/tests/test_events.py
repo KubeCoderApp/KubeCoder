@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1615,6 +1616,31 @@ def test_stop_wakes_the_drain_thread_out_of_an_idle_wait() -> None:
     emitter.stop()  # returns promptly; no envelope ever arrived to wake the queue wait
 
     assert not thread.is_alive()
+
+
+def test_stop_interrupts_a_real_ladder_mid_backoff() -> None:
+    # The production wiring, on a real thread: no injected `wait`, so the backoff wait IS the stop
+    # event's. A sink refusing every POST parks the ladder in a 30 s backoff that nothing ends by
+    # itself; the lifespan teardown calls stop() on the event-loop thread and must get it back.
+    first_send = threading.Event()
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        first_send.set()
+        raise ConnectionError("refused")
+
+    emitter = EventEmitter(["http://a/cb"], None, send=send, backoff_base=30.0)
+    emitter.start()
+    thread = emitter._thread
+    assert thread is not None
+    emitter.emit(_envelope())
+    assert first_send.wait(timeout=5.0)  # the ladder has failed once and is in its backoff
+
+    started = time.monotonic()
+    emitter.stop()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5.0  # neither the 30 s backoff nor the 10 s join timeout
+    assert not thread.is_alive()  # and not left POSTing into the teardown
 
 
 def test_disabled_emitter_is_noop() -> None:
