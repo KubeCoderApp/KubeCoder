@@ -204,9 +204,17 @@ class HeadlessCreateRequest(CamelModel):
     ``claude`` reasoning-effort flag). ``env`` is an ordered list of already-validated
     ``NAME=VALUE`` strings passed through to the spawned ``claude`` process environment (slice
     079) — it maps 1:1 to the ``os.Environ()`` form, so order and duplicate names are preserved;
-    the CLI validates each token before the request, so downstream code trusts the shape. Absent
-    fields fall back to the env's configured defaults; an absent/empty ``env`` adds no
-    pass-through vars.
+    the CLI validates each token before the request, so downstream code trusts the shape.
+
+    ``disable_slash_commands`` / ``strict_mcp_config`` / ``mcp_config`` carry the same-named
+    ``claude`` flags into the spawned argv (slice 179). The two booleans are ``False``-defaulted
+    rather than optional: ``False`` means "do not pass the flag", and unlike the other create
+    knobs they have no env-configured default to fall back to. ``mcp_config`` is an ordered list
+    of ``--mcp-config`` values, each a path or inline JSON — never comma-split, order and
+    duplicates preserved, and unvalidated anywhere below ``claude`` itself.
+
+    Absent optional fields fall back to the env's configured defaults; an absent/empty ``env``
+    adds no pass-through vars, and an absent/empty ``mcp_config`` adds no ``--mcp-config`` flags.
     """
 
     cwd: str | None = None
@@ -215,6 +223,9 @@ class HeadlessCreateRequest(CamelModel):
     model: str | None = None
     reasoning_effort: str | None = None  # → reasoningEffort; the claude reasoning-effort flag
     env: list[str] = Field(default_factory=list)  # ordered NAME=VALUE pass-through vars
+    disable_slash_commands: bool = False  # → disableSlashCommands; pass claude's flag when true
+    strict_mcp_config: bool = False  # → strictMcpConfig; pass claude's flag when true
+    mcp_config: list[str] = Field(default_factory=list)  # ordered --mcp-config path/inline values
 
 
 class HeadlessSendRequest(CamelModel):

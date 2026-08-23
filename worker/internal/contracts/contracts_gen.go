@@ -67,10 +67,24 @@ const GithubLevelRw GithubLevel = "rw"
 // 079) — it maps 1:1 to the “os.Environ()“ form, so order and duplicate names
 // are preserved;
 // the CLI validates each token before the request, so downstream code trusts the
-// shape. Absent
-// fields fall back to the env's configured defaults; an absent/empty “env“ adds
-// no
-// pass-through vars.
+// shape.
+//
+// “disable_slash_commands“ / “strict_mcp_config“ / “mcp_config“ carry the
+// same-named
+// “claude“ flags into the spawned argv (slice 179). The two booleans are
+// “False“-defaulted
+// rather than optional: “False“ means "do not pass the flag", and unlike the
+// other create
+// knobs they have no env-configured default to fall back to. “mcp_config“ is an
+// ordered list
+// of “--mcp-config“ values, each a path or inline JSON — never comma-split,
+// order and
+// duplicates preserved, and unvalidated anywhere below “claude“ itself.
+//
+// Absent optional fields fall back to the env's configured defaults; an
+// absent/empty “env“
+// adds no pass-through vars, and an absent/empty “mcp_config“ adds no
+// “--mcp-config“ flags.
 type HeadlessCreateRequest struct {
 	// Agent corresponds to the JSON schema field "agent".
 	Agent *string `json:"agent,omitempty"`
@@ -78,8 +92,15 @@ type HeadlessCreateRequest struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd *string `json:"cwd,omitempty"`
 
+	// DisableSlashCommands corresponds to the JSON schema field
+	// "disableSlashCommands".
+	DisableSlashCommands bool `json:"disableSlashCommands,omitempty"`
+
 	// Env corresponds to the JSON schema field "env".
 	Env []string `json:"env,omitempty"`
+
+	// McpConfig corresponds to the JSON schema field "mcpConfig".
+	McpConfig []string `json:"mcpConfig,omitempty"`
 
 	// Model corresponds to the JSON schema field "model".
 	Model *string `json:"model,omitempty"`
@@ -89,6 +110,9 @@ type HeadlessCreateRequest struct {
 
 	// Resume corresponds to the JSON schema field "resume".
 	Resume *string `json:"resume,omitempty"`
+
+	// StrictMcpConfig corresponds to the JSON schema field "strictMcpConfig".
+	StrictMcpConfig bool `json:"strictMcpConfig,omitempty"`
 }
 
 // The send-a-turn request body (slice 075) — worker input.

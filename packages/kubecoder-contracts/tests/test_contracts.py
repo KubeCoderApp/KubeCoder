@@ -2857,6 +2857,10 @@ def test_headless_create_request_all_fields_optional() -> None:
     assert req.cwd is None
     assert req.reasoning_effort is None
     assert req.env == []  # slice 079: absent env ⇒ no pass-through vars
+    # slice 179: the flag knobs are False/[]-defaulted, not optional — absent ⇒ flag not passed.
+    assert req.disable_slash_commands is False
+    assert req.strict_mcp_config is False
+    assert req.mcp_config == []
 
 
 def test_headless_create_request_rejects_unknown_key() -> None:
@@ -2882,6 +2886,41 @@ def test_headless_create_request_env_defaults_empty() -> None:
     # empty list is equivalent to absent.
     assert HeadlessCreateRequest.model_validate({}).env == []
     assert HeadlessCreateRequest.model_validate({"env": []}).env == []
+
+
+def test_headless_create_request_flag_knobs_round_trip() -> None:
+    # slice 179: the two booleans serialize on their camelCase wire keys and round-trip; they are
+    # plain bools, so `False` is emitted rather than omitted (the Go projection's `omitempty` is
+    # what drops it on the worker side).
+    req = HeadlessCreateRequest(disable_slash_commands=True, strict_mcp_config=True)
+    wire = req.model_dump(by_alias=True)
+    assert wire["disableSlashCommands"] is True
+    assert wire["strictMcpConfig"] is True
+    assert HeadlessCreateRequest.model_validate(wire) == req
+    assert HeadlessCreateRequest().model_dump(by_alias=True)["disableSlashCommands"] is False
+
+
+def test_headless_create_request_mcp_config_round_trips_ordered() -> None:
+    # slice 179: `mcpConfig` is a repeatable pass-through like `env` — never comma-split, order and
+    # duplicates preserved. A path and inline JSON are both legal values and neither is validated
+    # here; the spawned `claude` rejects a bad one.
+    values = [
+        ".mcp.json",
+        '{"mcpServers":{"probe":{"command":"probe"}}}',
+        "a.json,b.json",
+        ".mcp.json",
+    ]
+    req = HeadlessCreateRequest(mcp_config=values)
+    wire = req.model_dump(by_alias=True)
+    assert wire["mcpConfig"] == values  # order + the duplicate `.mcp.json` preserved verbatim
+    assert HeadlessCreateRequest.model_validate(wire) == req
+
+
+def test_headless_create_request_mcp_config_defaults_empty() -> None:
+    # slice 179: an absent `mcpConfig` defaults to the empty list (no `--mcp-config` flags); a
+    # present empty list is equivalent to absent.
+    assert HeadlessCreateRequest.model_validate({}).mcp_config == []
+    assert HeadlessCreateRequest.model_validate({"mcpConfig": []}).mcp_config == []
 
 
 def test_headless_send_request_round_trips() -> None:

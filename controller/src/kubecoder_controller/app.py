@@ -492,7 +492,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         env_id: str, body: HeadlessCreateRequest | None = None
     ) -> StatusSnapshot:
         # The body is fully optional (a body-less POST must not 422); the chosen create fields
-        # (cwd/resume/agent/model/reasoningEffort) forward verbatim to the worker (D091/CT-14).
+        # forward verbatim to the worker (D091/CT-14).
         return await context.session_service.create_headless(env_id, body)
 
     @app.post(

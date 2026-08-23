@@ -139,8 +139,8 @@ class WorkerClient:
     async def create_headless(
         self, pod_ip: str, token: str, request: HeadlessCreateRequest | None
     ) -> StatusSnapshot:
-        # Pure passthrough: the chosen create fields (cwd/resume/agent/model/reasoningEffort)
-        # ride as the camelCase body; with no request the call carries no body (all defaults).
+        # Pure passthrough: the chosen create fields ride as the camelCase body; with no request
+        # the call carries no body (all defaults).
         body = request.model_dump(by_alias=True, exclude_none=True) if request is not None else None
         resp = await self._request("POST", pod_ip, "/sessions/headless", token, json_body=body)
         return StatusSnapshot.model_validate(resp.json())

@@ -68,7 +68,7 @@
     },
     "HeadlessCreateRequest": {
       "additionalProperties": false,
-      "description": "The create-headless request body (slice 075) \u2014 worker input, all fields optional.\n\n``cwd`` is a ``/work``-relative or absolute launch path the worker resolves through its\nsingle rule (D091); ``resume`` is a prior ``sessionId`` to resume; ``agent`` / ``model`` /\n``reasoning_effort`` select the driven agent's parameters (``reasoning_effort`` \u2192 the\n``claude`` reasoning-effort flag). ``env`` is an ordered list of already-validated\n``NAME=VALUE`` strings passed through to the spawned ``claude`` process environment (slice\n079) \u2014 it maps 1:1 to the ``os.Environ()`` form, so order and duplicate names are preserved;\nthe CLI validates each token before the request, so downstream code trusts the shape. Absent\nfields fall back to the env's configured defaults; an absent/empty ``env`` adds no\npass-through vars.",
+      "description": "The create-headless request body (slice 075) \u2014 worker input, all fields optional.\n\n``cwd`` is a ``/work``-relative or absolute launch path the worker resolves through its\nsingle rule (D091); ``resume`` is a prior ``sessionId`` to resume; ``agent`` / ``model`` /\n``reasoning_effort`` select the driven agent's parameters (``reasoning_effort`` \u2192 the\n``claude`` reasoning-effort flag). ``env`` is an ordered list of already-validated\n``NAME=VALUE`` strings passed through to the spawned ``claude`` process environment (slice\n079) \u2014 it maps 1:1 to the ``os.Environ()`` form, so order and duplicate names are preserved;\nthe CLI validates each token before the request, so downstream code trusts the shape.\n\n``disable_slash_commands`` / ``strict_mcp_config`` / ``mcp_config`` carry the same-named\n``claude`` flags into the spawned argv (slice 179). The two booleans are ``False``-defaulted\nrather than optional: ``False`` means \"do not pass the flag\", and unlike the other create\nknobs they have no env-configured default to fall back to. ``mcp_config`` is an ordered list\nof ``--mcp-config`` values, each a path or inline JSON \u2014 never comma-split, order and\nduplicates preserved, and unvalidated anywhere below ``claude`` itself.\n\nAbsent optional fields fall back to the env's configured defaults; an absent/empty ``env``\nadds no pass-through vars, and an absent/empty ``mcp_config`` adds no ``--mcp-config`` flags.",
       "properties": {
         "agent": {
           "title": "Agent",
@@ -78,11 +78,23 @@
           "title": "Cwd",
           "type": "string"
         },
+        "disableSlashCommands": {
+          "default": false,
+          "title": "Disableslashcommands",
+          "type": "boolean"
+        },
         "env": {
           "items": {
             "type": "string"
           },
           "title": "Env",
+          "type": "array"
+        },
+        "mcpConfig": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Mcpconfig",
           "type": "array"
         },
         "model": {
@@ -96,6 +108,11 @@
         "resume": {
           "title": "Resume",
           "type": "string"
+        },
+        "strictMcpConfig": {
+          "default": false,
+          "title": "Strictmcpconfig",
+          "type": "boolean"
         }
       },
       "title": "HeadlessCreateRequest",
