@@ -69,9 +69,9 @@ type DriveDeps struct {
 	Sleep func(time.Duration)
 }
 
-// CreateHeadless creates a headless session and prints its assigned name (CT-14). --cwd/--resume/
-// --agent/--model/--reasoning-effort are threaded verbatim into the request by the cli layer; the
-// worker's ResolveLaunchCwd resolves the cwd (D091), not the CLI.
+// CreateHeadless creates a headless session and prints its assigned name (CT-14). The chosen create
+// knobs are threaded verbatim into the request by the cli layer; the worker's ResolveLaunchCwd
+// resolves the cwd (D091), not the CLI.
 func CreateHeadless(d DriveDeps, req contracts.HeadlessCreateRequest) int {
 	snap, err := d.Client.CreateHeadless(req)
 	if err != nil {

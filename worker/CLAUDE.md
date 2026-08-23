@@ -58,6 +58,7 @@ go build ./...
 go test -race ./...
 ```
 
-`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`; the
-pipeline's gate (`kc project test --project worker`) runs the same commands. There is no
-`golangci-lint` and no `go generate` in this module.
+`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`. The
+pipeline splits them across three verbs — `kc project lint --project worker` is gofmt + `go vet`,
+`build` is `go build`, and `test` is `go test -race` plus the contracts drift gate — so the `test`
+verb alone is not the four above. There is no `golangci-lint` and no `go generate` in this module.
