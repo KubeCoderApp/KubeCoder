@@ -1,0 +1,82 @@
+{
+  "model": "kubecoder_contracts.environment.Capabilities",
+  "notes": [
+    "Every leaf of the Environment contract's capabilities block, in the wire form the worker sees, each with what `kc env describe` does with it. The gate behind it: a capability added on the Python side cannot silently vanish from the worker's hand-written mirror.",
+    "NOT a wire contract — ../KubeCoderSpecs/api/controller-api.md is, and it alone says what the block carries. This file records dispositions on top of it.",
+    "`wirePath` is the dotted camelCase path inside the `capabilities` object. The set of them equals the pydantic model's leaf set exactly; a leaf added, renamed or removed there reds until this file states the new leaf's disposition.",
+    "`sample` is a wire-valid value for every leaf, omitted ones included, so the whole array assembles into one complete capabilities document.",
+    "`disposition` is `rendered` (the leaf reaches `kc env describe`) or `omitted` (deliberately dropped, `reason` saying why). An omission recorded here is not closed by recording it — rendering one is a decision that updates this file.",
+    "`describe.json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`.",
+    "`describe.textLabel` is the label of the line in the human `capabilities:` block that carries the leaf (several leaves share one line); `describe.textFragment` is the substring `sample` must produce on it, which is not the sample itself where the render words it (a bool becomes enabled/disabled)."
+  ],
+  "leaves": [
+    {
+      "wirePath": "claudeCode.sessionState",
+      "sample": "running",
+      "disposition": "omitted",
+      "reason": "Not in the `kc env describe` field set: the tolerant decode carries no `claudeCode` struct at all (worker/internal/controllerclient/client.go:259-263)."
+    },
+    {
+      "wirePath": "codeTunnel.enabled",
+      "sample": true,
+      "disposition": "omitted",
+      "reason": "Deployment-wide switch, identical on every env of a snapshot. The state already answers the in-pod reader's question and showing both would be two switches for one capability (worker/docs/env-describe.md:50-56)."
+    },
+    {
+      "wirePath": "codeTunnel.autoStart",
+      "sample": true,
+      "disposition": "omitted",
+      "reason": "Deployment-wide start policy, mirroring controllerConfig.codeTunnel.autoStart. The rundown reports the tunnel's own state, not how the deployment brings it up."
+    },
+    {
+      "wirePath": "codeTunnel.state",
+      "sample": "active",
+      "disposition": "rendered",
+      "describe": { "json": "codeTunnel.state", "textLabel": "code-tunnel", "textFragment": "active" }
+    },
+    {
+      "wirePath": "codeTunnel.url",
+      "sample": "https://tunnel.fixture.example/open",
+      "disposition": "rendered",
+      "describe": {
+        "json": "codeTunnel.url",
+        "textLabel": "code-tunnel",
+        "textFragment": "https://tunnel.fixture.example/open"
+      }
+    },
+    {
+      "wirePath": "github.level",
+      "sample": "rw",
+      "disposition": "rendered",
+      "describe": { "json": "github", "textLabel": "github", "textFragment": "rw" }
+    },
+    {
+      "wirePath": "samba.enabled",
+      "sample": true,
+      "disposition": "rendered",
+      "describe": { "json": "samba", "textLabel": "samba", "textFragment": "enabled" }
+    },
+    {
+      "wirePath": "sshd.enabled",
+      "sample": true,
+      "disposition": "omitted",
+      "reason": "Deployment-wide switch, like the tunnel's: a pod carrying no sshd reports `state: disabled`, which is what the rundown renders (worker/internal/controllerclient/client.go:277-280)."
+    },
+    {
+      "wirePath": "sshd.state",
+      "sample": "running",
+      "disposition": "rendered",
+      "describe": { "json": "sshd.state", "textLabel": "sshd", "textFragment": "running" }
+    },
+    {
+      "wirePath": "sshd.url",
+      "sample": "https://sshd.fixture.example/open",
+      "disposition": "rendered",
+      "describe": {
+        "json": "sshd.url",
+        "textLabel": "sshd",
+        "textFragment": "https://sshd.fixture.example/open"
+      }
+    }
+  ]
+}
