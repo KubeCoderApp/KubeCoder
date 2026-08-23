@@ -27,10 +27,12 @@ import (
 // started it, so only a server born of this very launch carries the launcher's HOME override into the
 // pane (the same mechanic that made the launcher export the session name in-band, WK-02).
 
-// probeTimeout bounds the wait for the launched session to reach the claude stub. It is a deadline,
-// not a sleep: the read returns the instant the stub writes, and the bound only decides how long a
-// launch that never lands takes to become a failure.
-const probeTimeout = 15 * time.Second
+// probeTimeout bounds the wait for the launched session to reach the claude stub, for all three
+// launch tests (they share launchProbe.await). It is a deadline, not a sleep: the read returns the
+// instant the stub writes, and the bound only decides how long a launch that never lands takes to
+// become a failure — so a bound wide enough for a loaded CI agent, where a real tmux server and a
+// login shell are both slow to come up, costs a run that works nothing.
+const probeTimeout = 60 * time.Second
 
 // launchProbe is a stub `claude` on the launched session's PATH, plus the FIFO it reports through.
 // The real claude exists in neither test home (it is baked into the dev image alone), and a tmux

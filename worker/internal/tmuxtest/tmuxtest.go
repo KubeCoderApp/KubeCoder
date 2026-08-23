@@ -43,6 +43,41 @@ import (
 // answers, and the bound only decides how long a wedged client takes to become a failure.
 const clientTimeout = 10 * time.Second
 
+// serverTimeout bounds the waits on the SERVER rather than a client: re-running a command that
+// reached a server on its way out or not yet up, and New's confirmation that its probe's server is
+// gone. Deadlines, not sleeps — a command tmux can serve returns on its first try, and the bound only
+// decides how long a server that never settles takes to become a failure.
+const (
+	serverTimeout  = 15 * time.Second
+	serverPollStep = 20 * time.Millisecond
+)
+
+// transientServerFailure reports whether tmux's answer means "the server you reached is not usable
+// right now" rather than "your command was wrong". tmux's exit-empty default lets a server with zero
+// sessions begin exiting the instant its last client leaves, so a command that connects into that
+// closing window is told the server went away — and tmux reports that with the same exit status 1 as
+// a genuine failure, so its message is the only thing that tells the two apart. "no server running"
+// is deliberately NOT in this set: it is a settled answer, and several tests assert on it.
+func transientServerFailure(out string) bool {
+	return strings.Contains(out, "server exited unexpectedly") || strings.Contains(out, "lost server")
+}
+
+// runTmux runs one tmux invocation, re-running it while tmux answers with a transient server failure
+// and the budget holds. Re-running is safe for every command this package issues: a command that
+// reached a server on its way out changed nothing on it, because the server takes its sessions with
+// it. Nothing else is retried — a settled failure is handed straight back, so the retry can neither
+// hide one nor pay the whole budget for it.
+func runTmux(budget time.Duration, build func() *exec.Cmd) (string, error) {
+	deadline := time.Now().Add(budget)
+	for {
+		out, err := build().CombinedOutput()
+		if err == nil || !transientServerFailure(string(out)) || time.Now().After(deadline) {
+			return string(out), err
+		}
+		time.Sleep(serverPollStep)
+	}
+}
+
 // Server is one test's private tmux server. The server itself starts lazily — tmux starts one on
 // the first command that needs it and exits when its last session goes — so a test that wants the
 // no-server case just refrains from creating a session (or calls Kill).
@@ -55,6 +90,9 @@ type Server struct {
 // server. It registers teardown, and it fails the test if a socket-less tmux does not resolve to
 // this test's socket — the guard that stops a broken environment from letting the code under test
 // loose on somebody else's server.
+//
+// It returns with NO server behind that socket: the probe it runs to prove the isolation starts one,
+// and drain takes it back down before the test gets the handle (see drain for what rests on that).
 //
 // It calls t.Setenv, so a test using it can never call t.Parallel: the isolation is process-global
 // environment state, and the production calls it redirects read it from the process.
@@ -79,14 +117,45 @@ func New(t *testing.T) *Server {
 	// are non-mutating on whatever server they reach; chaining display-message onto start-server in
 	// ONE invocation is what keeps the answer available, since an empty server exits as soon as its
 	// client leaves.
-	out, err := exec.Command("tmux", "start-server", ";", "display-message", "-p", "#{socket_path}").CombinedOutput()
+	out, err := runTmux(serverTimeout, func() *exec.Cmd {
+		return exec.Command("tmux", "start-server", ";", "display-message", "-p", "#{socket_path}")
+	})
 	if err != nil {
 		t.Fatalf("tmux isolation probe failed (tmux is a hard dependency of this suite): %v\n%s", err, out)
 	}
-	if got := strings.TrimSpace(string(out)); got != s.socket {
+	if got := strings.TrimSpace(out); got != s.socket {
 		t.Fatalf("tmux isolation probe: a socket-less tmux resolved to %q, want this test's own %q — refusing to run against a server the test did not create", got, s.socket)
 	}
+	s.drain()
 	return s
+}
+
+// drain tears the probe's own server down and returns once nothing is behind this test's socket.
+// Two properties rest on it, and neither may be left to tmux's exit-empty timing under load:
+//
+//   - The internal/setup launch tests need the server born of the launch under test. A tmux pane's
+//     environment comes from the SERVER's global environment, captured from the client that started
+//     it (verified on 3.5a: a session created with HOME=B on a server started with HOME=A gets A), so
+//     a probe server still up when the launcher runs strips the launcher's HOME override from the
+//     pane — silently, as a launch that simply never reaches its stub.
+//   - Every NewSession caller needs no closing server for its new-session to connect into. Killing
+//     the probe's server outright and confirming it gone removes that window rather than racing it.
+func (s *Server) drain() {
+	s.t.Helper()
+	s.Kill()
+	deadline := time.Now().Add(serverTimeout)
+	for {
+		// list-sessions never starts a server: against a dead socket it fails with "no server
+		// running", and against a live one it succeeds — New has created no sessions, so success can
+		// only mean the server is still up.
+		if _, err := s.TryRun("list-sessions"); err != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("the isolation probe's tmux server was still up %s after kill-server on %s — refusing to hand back a server the test did not create", serverTimeout, s.socket)
+		}
+		time.Sleep(serverPollStep)
+	}
 }
 
 // SocketPath is the server's socket, the one this test created.
@@ -174,11 +243,14 @@ func (s *Server) Run(args ...string) string {
 }
 
 // TryRun is Run without the failure: it hands back tmux's combined output and its error, for the
-// cases where a nonzero tmux is the expected answer.
+// cases where a nonzero tmux is the expected answer. Both it and Run wait a closing or not-yet-up
+// server out on a deadline (runTmux), so a transient "server exited unexpectedly" is not an answer
+// either of them reports.
 func (s *Server) TryRun(args ...string) (string, error) {
 	s.t.Helper()
-	out, err := exec.Command("tmux", append([]string{"-S", s.socket}, args...)...).CombinedOutput()
-	return string(out), err
+	return runTmux(serverTimeout, func() *exec.Cmd {
+		return exec.Command("tmux", append([]string{"-S", s.socket}, args...)...)
+	})
 }
 
 // Kill tears the server down through its explicit socket path. It is idempotent — a test that killed
