@@ -10,8 +10,9 @@ recording ``FakeWorker`` (no cluster, no network), mirroring ``test_sessions.py`
 The push cases set ``LivePod.pod_ip`` EXPLICITLY: it defaults to ``None`` and a None IP makes
 ``_resolve_running`` skip the push, which would render the "pushed once" assertion vacuous.
 
-The reconcile the service drives (slice 173) is injected as a recording callable; the wired
-production path — a rename reaching a subscriber's stream — is pinned at the route level in
+The reconcile the service drives (slice 173) is injected as a recording callable, except in the
+one case below that needs the COMPOSED reconciler: what surface ② does about a rename is a property
+of the real one. The wired route — a rename reaching a subscriber's stream — is pinned in
 ``test_api.py``.
 """
 
@@ -34,7 +35,14 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.rename_service import RenameService
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_store, write_env
+from .conftest import (
+    CaptureEmitter,
+    FakeCoreV1,
+    UnreadableSecretCoreV1,
+    make_context,
+    make_store,
+    write_env,
+)
 
 ENV_ID = "pvginkel-da-abc123"
 OTHER_ENV_ID = "netide-thing-def456"
@@ -418,3 +426,23 @@ def test_a_refused_rename_reconciles_nothing(
         svc.validate_and_persist("does-not-exist-000000", "x")
 
     assert calls == []
+
+
+def test_a_rename_fires_no_surface_two_envelope(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The reconcile the rename now drives is the FULL one, so "a rename fires no surface-② envelope
+    # and does not re-render the bot's card" holds only while ``name`` stays outside the D166
+    # tracked tuple — a property of the COMPOSED reconciler that no injected recorder above can
+    # see. Adding ``name`` to ``_detail_for``'s tuple fails here and nowhere else.
+    emitter = CaptureEmitter()
+    ctx = make_context(config, settings, metadata_store, emitter=emitter)
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    ctx.watch._on_change(ENV_ID)  # first sight: seeds the tracked tuple, emits the transition
+    emitter.events.clear()
+
+    ctx.rename_service.validate_and_persist(ENV_ID, "the new name")
+
+    assert emitter.events == []
+    # ...and the quiet is not a reconcile that never ran: surface ① carries the new name.
+    assert ctx.env_state_hub._last[ENV_ID].name == "the new name"
