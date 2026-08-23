@@ -210,6 +210,40 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 	}
 }
 
+// TestCreateHeadlessBooleanKnobsMapIndependently proves each boolean flag fills its OWN request
+// field. The thread test passes both on one invocation, where a swapped read of the two flag names
+// is invisible — `--disable-slash-commands` alone would then spawn `--strict-mcp-config`, which with
+// no --mcp-config alongside it strips every MCP server from the session.
+func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		flag        string
+		wantDisable bool
+		wantStrict  bool
+	}{
+		{"--disable-slash-commands", true, false},
+		{"--strict-mcp-config", false, true},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			orig := createHeadlessSession
+			t.Cleanup(func() { createHeadlessSession = orig })
+			var gotReq contracts.HeadlessCreateRequest
+			createHeadlessSession = func(_ sessioncli.DriveDeps, req contracts.HeadlessCreateRequest) int {
+				gotReq = req
+				return 0
+			}
+
+			code, _, _ := runCLI(t, []string{"session", "create-headless", tc.flag})
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if gotReq.DisableSlashCommands != tc.wantDisable || gotReq.StrictMcpConfig != tc.wantStrict {
+				t.Errorf("%s → req.DisableSlashCommands=%v req.StrictMcpConfig=%v, want %v/%v",
+					tc.flag, gotReq.DisableSlashCommands, gotReq.StrictMcpConfig, tc.wantDisable, tc.wantStrict)
+			}
+		})
+	}
+}
+
 // envTokenError's two refusal reasons, verbatim. Each -e test asserts its own rule's reason and the
 // absence of the other, so a build that swaps them — a reserved NAME refused as malformed, or the
 // reverse — fails here instead of passing on the echoed token alone.

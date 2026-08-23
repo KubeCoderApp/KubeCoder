@@ -811,6 +811,65 @@ func TestPassthroughEnvReachesSpawn(t *testing.T) {
 	assertSpawnEnv(spawnEnvForTurn(t, e, sp, snap.Name), 2) // merge is per-turn, not cached
 }
 
+// spawnArgvForTurn sends one turn on a session, captures the argv handed to the spawner, then resolves
+// the turn so the session returns to idle and can take another send. It returns the spawned argv.
+func spawnArgvForTurn(t *testing.T, e *Engine, sp *fakeSpawner, name string) []string {
+	t.Helper()
+	if err := e.Send(name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	argv := sp.lastCall(t).argv
+	p.emit(`{"type":"result","result":"ok"}`)
+	ch, err := e.StreamResponse(context.Background(), name, nil, 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	collect(t, ch)
+	return argv
+}
+
+// TestClaudeFlagKnobsReachSpawnedCommand proves the create-supplied claude flag knobs cross both hops
+// above buildArgv — request → sessionState at create, sessionState → argvOptions at spawn — and land
+// in the spawned argv, on the SECOND turn as well as the first (per-turn, not first-turn-only).
+func TestClaudeFlagKnobsReachSpawnedCommand(t *testing.T) {
+	e, sp := newTestEngine(t)
+	inline := `{"mcpServers":{}}`
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{
+		DisableSlashCommands: true,
+		StrictMcpConfig:      true,
+		McpConfig:            []string{".mcp.json", inline, ".mcp.json"},
+	})
+	want := argvWith(
+		"--disable-slash-commands",
+		"--strict-mcp-config",
+		"--mcp-config", ".mcp.json",
+		"--mcp-config", inline,
+		"--mcp-config", ".mcp.json",
+	)
+	assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), want)
+	assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), want) // re-read every turn, not cached into turn 1
+}
+
+// TestClaudeFlagBooleansMapIndependentlyAtCreate proves each request boolean fills its OWN session
+// field: set together (as the knobs-reach test sets them) a swapped fill at create is invisible.
+func TestClaudeFlagBooleansMapIndependentlyAtCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  contracts.HeadlessCreateRequest
+		want []string
+	}{
+		{"disable-slash-commands alone", contracts.HeadlessCreateRequest{DisableSlashCommands: true}, argvWith("--disable-slash-commands")},
+		{"strict-mcp-config alone", contracts.HeadlessCreateRequest{StrictMcpConfig: true}, argvWith("--strict-mcp-config")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sp := newTestEngine(t)
+			snap, _ := e.Create(tc.req)
+			assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), tc.want)
+		})
+	}
+}
+
 // TestPassthroughCannotReintroduceClaudeCode pins stance (b): a session created with `-e CLAUDECODE=1`
 // still spawns with NO CLAUDECODE entry (the explicit pass-through is stripped, like the inherited
 // one), while an unrelated pass-through in the same create still applies.
