@@ -7,27 +7,33 @@
 //
 // Two things it deliberately does not do:
 //
-//   - **It does not stub `lib/`.** The HTTP-backed reads run their real
-//     implementations against real servers, which is what makes this a wiring harness
-//     rather than a second unit suite. The one value rewritten on the way through is
-//     the worker's PORT: 44556 is fixed in production and is held by the live worker
-//     inside a dev pod, so no test can bind it. The options extension.js passed are
-//     recorded first and asserted by the suite, so the production host, port, path and
-//     timeout are pinned rather than bypassed.
+//   - **It does not stub `lib/`.** The HTTP-backed reads and the env-name read/watch run
+//     their real implementations, against real servers and a real directory, which is
+//     what makes this a wiring harness rather than a second unit suite. Two values are
+//     rewritten on the way through, both fixed production locations a test cannot use:
+//     the worker's PORT (44556 is held by the live worker inside a dev pod, so no test
+//     can bind it) and `lib/envname`'s ENV_NAME_DIR (`/run/kubecoder` is the live name
+//     file of the pod the suite runs in, which no test may read or write).
+//     The options extension.js passed are recorded first and asserted by the suite, so
+//     the production host, port, path and timeout are pinned rather than bypassed.
 //   - **It does not reach host behaviour.** See fake-vscode.js.
 //
 // extension.js holds module-level state (the window id, the in-flight guards, the
 // warning item), so every harness loads its own copy of the module and drops it again
 // on close.
 
+const fs = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
 const { createFakeVscode, createContext } = require('./fake-vscode');
 
 const EXTENSION_PATH = require.resolve('../../extension.js');
 const realSessions = require('../../lib/sessions');
 const realEvents = require('../../lib/events');
 const realViewers = require('../../lib/viewers');
+const realEnvname = require('../../lib/envname');
 
 // The controller values a pod is handed. The token is a sentinel: the suite asserts no
 // report ever carries it.
@@ -257,6 +263,11 @@ async function startHarness(options) {
   const workerServer = await startWorkerServer(worker);
   const controllerServer = await startControllerServer(controller);
 
+  // The harness's stand-in for /run/kubecoder: the real read and the real fs watch run
+  // against it, so a rename driven through renameEnvironment() exercises the same
+  // tmp-then-rename event sequence the worker produces.
+  const envNameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-harness-envname-'));
+
   const { vscode, host } = createFakeVscode();
   const context = createContext(opts);
   host.workspaceFolders = opts.workspaceFolders;
@@ -293,6 +304,7 @@ async function startHarness(options) {
         // it dialled is asserted on the wire rather than off a recorded call.
         startEnvStateConsumer: realEvents.startEnvStateConsumer,
       },
+      './lib/envname': { ...realEnvname, ENV_NAME_DIR: envNameDir },
       './lib/viewers': {
         startViewerReporter(callOptions) {
           viewerOptions.push(callOptions);
@@ -306,6 +318,7 @@ async function startHarness(options) {
   } catch (err) {
     await workerServer.close();
     await controllerServer.close();
+    fs.rmSync(envNameDir, { recursive: true, force: true });
     throw err;
   }
 
@@ -351,6 +364,19 @@ async function startHarness(options) {
 
     activate() {
       return extension.activate(context);
+    },
+
+    // A `kc env rename` as the worker performs it: tmp-then-rename with a trailing
+    // newline (worker/internal/envname/envname.go:31-36). An empty name is a clear,
+    // which removes the file rather than writing a blank one.
+    renameEnvironment(name) {
+      const target = path.join(envNameDir, realEnvname.ENV_NAME_FILE);
+      if (name === '') {
+        fs.rmSync(target, { force: true });
+        return;
+      }
+      fs.writeFileSync(target + '.tmp', name + '\n');
+      fs.renameSync(target + '.tmp', target);
     },
 
     // Everything this activation injected into the WINDOW-WIDE environment
@@ -443,6 +469,7 @@ async function startHarness(options) {
         }
         await workerServer.close();
         await controllerServer.close();
+        fs.rmSync(envNameDir, { recursive: true, force: true });
         delete require.cache[EXTENSION_PATH];
       }
     },

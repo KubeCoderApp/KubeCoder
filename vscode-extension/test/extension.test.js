@@ -144,19 +144,75 @@ test('the title-variable registration is the one failure that fails activation',
   });
 });
 
-test('the title context key is set before the variable is registered', async () => {
+test('both title context keys are set before either variable is registered', async () => {
   await withHarness({}, async (harness) => {
     await harness.activate();
 
     assert.deepStrictEqual(
       harness.host.executedCommands.map((entry) => entry.command),
-      ['setContext', 'registerWindowTitleVariable']
+      ['setContext', 'setContext', 'registerWindowTitleVariable', 'registerWindowTitleVariable']
     );
-    assert.strictEqual(harness.host.executedCommands[0].args[0], 'kubecoder.rootName');
+    // An empty window with no name written: the identity variable is the bracketed
+    // suffix alone, and the name variable is the env-id fallback — the name alone, with
+    // no lead and no brackets.
+    assert.deepStrictEqual(harness.host.executedCommands[0].args, [
+      'kubecoder.rootName',
+      '[KubeCoder: kubecodertestrepo-a1b2c3]',
+    ]);
     assert.deepStrictEqual(harness.host.executedCommands[1].args, [
+      'kubecoder.environmentName',
+      'kubecodertestrepo-a1b2c3',
+    ]);
+    assert.deepStrictEqual(harness.host.executedCommands[2].args, [
       'kubecoderRootName',
       'kubecoder.rootName',
     ]);
+    assert.deepStrictEqual(harness.host.executedCommands[3].args, [
+      'kubecoderEnvironmentName',
+      'kubecoder.environmentName',
+    ]);
+  });
+});
+
+test('a rename re-sets both title context keys off one re-read', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    const registered = harness.host.executedCommands.length;
+
+    // The watch on the name directory is the only change signal there is, and it drives
+    // both variables: a rename must never leave the two disagreeing about the name.
+    harness.renameEnvironment('Renamed Env');
+    await waitFor(() =>
+      harness.host.executedCommands
+        .slice(registered)
+        .some((entry) => entry.args[0] === 'kubecoder.environmentName')
+    );
+
+    const applied = harness.host.executedCommands.slice(registered);
+    assert.deepStrictEqual(
+      applied.slice(0, 2).map((entry) => entry.args),
+      [
+        ['kubecoder.rootName', 'Renamed Env [KubeCoder: kubecodertestrepo-a1b2c3]'],
+        ['kubecoder.environmentName', 'Renamed Env'],
+      ]
+    );
+    // Nothing is registered a second time: registration is permanent, and re-setting
+    // the key is the whole of live tracking.
+    assert.ok(applied.every((entry) => entry.command === 'setContext'));
+
+    // A clear — `kc env rename` with no name removes the file — falls the name variable
+    // back to the env-id rather than freezing on the old name.
+    const renamed = harness.host.executedCommands.length;
+    harness.renameEnvironment('');
+    await waitFor(() =>
+      harness.host.executedCommands
+        .slice(renamed)
+        .some(
+          (entry) =>
+            entry.args[0] === 'kubecoder.environmentName' &&
+            entry.args[1] === 'kubecodertestrepo-a1b2c3'
+        )
+    );
   });
 });
 

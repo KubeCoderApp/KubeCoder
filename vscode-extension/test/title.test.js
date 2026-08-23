@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { composeWindowTitle } = require('../lib/title');
+const { composeWindowTitle, composeEnvironmentName } = require('../lib/title');
 
 const ENV_ID = 'pvginkel-iotsupport-123456';
 const FOLDER_NAME = 'IoTSupport';
@@ -223,5 +223,52 @@ test('an open workspace wins over the folder name', () => {
       envId: ENV_ID,
     }),
     'IoTSupport (Workspace) [KubeCoder: pvginkel-iotsupport-123456]'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// ${kubecoderEnvironmentName} (slice 174, R2) — the environment's name alone, beside
+// ${kubecoderRootName} rather than in place of it. Resolution order: the display name,
+// then the env-id, then the empty string.
+// ---------------------------------------------------------------------------
+
+// The display name wins, and it is the WHOLE value: none of the composition
+// ${kubecoderRootName} adds — folder label, workspace indicator, bracketed suffix —
+// appears here, which is the requirement.
+test('a display name renders as the environment name alone', () => {
+  assert.strictEqual(
+    composeEnvironmentName({ displayName: DISPLAY_NAME, envId: ENV_ID }),
+    'IoTSupport-Env-1'
+  );
+});
+
+// The env-id is the fallback the card names, and it renders bare: no `KubeCoder: `
+// lead, no brackets.
+test('an unset display name falls back to the bare env-id', () => {
+  assert.strictEqual(composeEnvironmentName({ displayName: '', envId: ENV_ID }), ENV_ID);
+});
+
+// A whitespace-only name is not a name — the same rule composeWindowTitle applies, and
+// what the rename path itself does: a whitespace-only rename trims to a clear
+// (rename_service.py:60-61) and removes the file rather than writing blanks.
+test('a whitespace-only display name falls back to the env-id', () => {
+  assert.strictEqual(composeEnvironmentName({ displayName: '   ', envId: ENV_ID }), ENV_ID);
+});
+
+// Neither input yields a name: the empty string, with no special case. An unset context
+// key already resolves to the empty string, so this is what the API does on its own
+// (operator ruling, slice 174).
+test('no display name and no env-id renders the empty string', () => {
+  assert.strictEqual(composeEnvironmentName({ displayName: '', envId: '' }), '');
+  assert.strictEqual(composeEnvironmentName({ displayName: '  ', envId: ' ' }), '');
+  assert.strictEqual(composeEnvironmentName({}), '');
+});
+
+// A name's own spaces and brackets are part of it and survive verbatim, exactly as they
+// do in ${kubecoderRootName}'s label.
+test('a display name with spaces and brackets survives verbatim in the environment name', () => {
+  assert.strictEqual(
+    composeEnvironmentName({ displayName: 'My Env [staging]', envId: ENV_ID }),
+    'My Env [staging]'
   );
 });

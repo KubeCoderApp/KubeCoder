@@ -1,15 +1,17 @@
 'use strict';
 
-// Pure, vscode-free composition of the ${kubecoderRootName} window-title variable
-// (slice 071, R4 / D175). It takes plain inputs — the environment's display name, the
-// window's folder/workspace shape, and the env-id — and returns the exact string the
-// extension pushes into the context key the variable resolves through. It imports
-// nothing and does no I/O, so every row of the operator's rendering table is assertable
-// under `node --test` with no live VS Code host.
+// Pure, vscode-free composition of the two window-title variables this extension
+// contributes: ${kubecoderRootName} (slice 071, R4 / D175) and ${kubecoderEnvironmentName}
+// (slice 174, R2). Each takes plain inputs — the environment's display name, the window's
+// folder/workspace shape, and the env-id — and returns the exact string the extension
+// pushes into the context key that variable resolves through. It imports nothing and does
+// no I/O, so every row of the operator's rendering table is assertable under `node --test`
+// with no live VS Code host.
 //
-// The variable is a COMPLETE replacement for the built-in ${rootName}, so it mirrors
-// that variable's own composition — label, then workspace indicator, then a bracketed
-// suffix — and substitutes `KubeCoder: <env-id>` where ${rootName} puts the remote name.
+// ${kubecoderRootName} is a COMPLETE replacement for the built-in ${rootName}, so it
+// mirrors that variable's own composition — label, then workspace indicator, then a
+// bracketed suffix — and substitutes `KubeCoder: <env-id>` where ${rootName} puts the
+// remote name.
 //
 // It deliberately does NOT build on `vscode.workspace.name`. That value is
 // `labelService.getWorkspaceLabel(workspace)` called with no options
@@ -96,4 +98,25 @@ function composeWindowTitle(inputs) {
   return label.length === 0 ? suffix : label + ' ' + suffix;
 }
 
-module.exports = { composeWindowTitle };
+// composeEnvironmentName renders the environment's name and nothing else — no folder or
+// workspace label, no workspace indicator, no bracketed suffix — for an operator's own
+// window.title template. It is an alternative beside composeWindowTitle, not a stage of
+// it: the two share only the rule that a whitespace-only display name is not a name.
+//
+// The resolution order is the display name, then the env-id, then the empty string. An
+// unset context key already resolves to the empty string rather than to a fallback, so
+// the empty resolution needs no special case (operator ruling, slice 174).
+//
+// inputs:
+//   displayName — the environment's display name, '' when unset
+//   envId       — the KubeCoder env-id
+function composeEnvironmentName(inputs) {
+  const displayName = asString(inputs.displayName);
+  if (!isBlank(displayName)) {
+    return displayName;
+  }
+  const envId = asString(inputs.envId);
+  return isBlank(envId) ? '' : envId;
+}
+
+module.exports = { composeWindowTitle, composeEnvironmentName };
