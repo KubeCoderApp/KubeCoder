@@ -359,7 +359,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         env=["TZ=UTC", "GREETING=hello,world", "EXPR=a=b"],
         disable_slash_commands=True,
         strict_mcp_config=True,
-        mcp_config=['.mcp.json', '{"mcpServers":{"probe":{"command":"probe"}}}'],
+        mcp_config=[".mcp.json", '{"mcpServers":{"probe":{"command":"probe"}}}'],
     ),
     # The single required `message` (slice 075): plain ASCII, no `<`/`>`/`&`.
     "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
