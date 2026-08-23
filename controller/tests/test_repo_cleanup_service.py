@@ -27,9 +27,13 @@ def _svc(config, settings, metadata_store):
 
 
 def _svc_and_hub(config, settings, metadata_store):
-    """The wired service plus the pushed-state hub its reconcile feeds (slice 173). ``hub._last``
-    is written by ``publish`` alone, so an entry there is proof a reconcile ran and carries exactly
-    the projection it published."""
+    """The wired service plus the pushed-state hub its reconcile feeds (slice 173).
+
+    ``hub._last`` also takes a cold-path seed from ``EnvStateHub._attach``
+    (env_state_stream.py) when a subscriber attaches before anything has reconciled the env, so
+    an entry there is proof a reconcile ran only while nothing has opened a stream — which is
+    exactly the case below: these tests attach no subscriber, so ``publish`` is the only writer
+    and the entry carries exactly the projection it published."""
     ctx = make_context(config, settings, metadata_store)
     return ctx.repo_cleanup_service, ctx.env_state_hub
 
