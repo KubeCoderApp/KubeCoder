@@ -17,12 +17,17 @@ and the removals are not transactional, so a refused copy does not stop or undo 
 
 Takes no ``EnvGate`` lock: it is operator-driven, rare, deletes bounded subtrees with an
 ``ignore_errors`` rmtree, and the M1 fail-safe closes the one dangerous overlap with a concurrent
-shared ``clone_if_absent`` (plan §8). Runs off the event loop via ``anyio.to_thread`` at the route.
+shared ``clone_if_absent`` (plan §8) — and holding no metadata env lock is also what lets it
+reconcile inline (the lock-ordering invariant in ``events.py``). It drives that reconcile itself so
+the removal reaches the pushed env state as it lands: ``issues`` and ``cleanup_pending`` both move
+here, and a VS Code window renders its dead-weight warning off that record (slice 173). Runs off
+the event loop via ``anyio.to_thread`` at the route.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import PurePosixPath
 
 from kubecoder_contracts import (
@@ -49,11 +54,13 @@ class RepoCleanupService:
         store: EnvironmentStore,
         storage: StorageManager,
         detector: DeadWeightDetector,
+        reconcile: Callable[[str], None],
     ) -> None:
         self._meta = metadata_store
         self._store = store
         self._storage = storage
         self._detector = detector
+        self._reconcile = reconcile
 
     def cleanup(self, env_id: str) -> Environment:
         meta = self._meta.read(env_id)
@@ -105,6 +112,12 @@ class RepoCleanupService:
                 copy.kind.value,
                 copy.location,
             )
+
+        # Reconciled on BOTH exits below, and unconditionally: the removals are not transactional
+        # and the 409 arm does not roll back, so a refusal still leaves copies deleted. A pass that
+        # detected nothing changes nothing, and both gates behind this (the hub's whole-Environment
+        # compare and the D166 detail compare) stay quiet on an unchanged projection.
+        self._reconcile(env_id)
 
         if refused:
             # Per copy, NOT a rollback: the removals are not transactional, so every copy that was

@@ -9,12 +9,17 @@ recording ``FakeWorker`` (no cluster, no network), mirroring ``test_sessions.py`
 
 The push cases set ``LivePod.pod_ip`` EXPLICITLY: it defaults to ``None`` and a None IP makes
 ``_resolve_running`` skip the push, which would render the "pushed once" assertion vacuous.
+
+The reconcile the service drives (slice 173) is injected as a recording callable; the wired
+production path — a rename reaching a subscriber's stream — is pinned at the route level in
+``test_api.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import httpx
@@ -65,12 +70,15 @@ def _service(
     worker: FakeWorker | None = None,
     core: FakeCoreV1 | None = None,
     cache: LiveCache | None = None,
+    reconcile: Callable[[str], None] = lambda _env_id: None,
 ) -> RenameService:
     core = core or FakeCoreV1()
     cache = cache or LiveCache()
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
     k8s = K8sClient("kubecoder-prd", core, None)
-    return RenameService(meta, store, cache, k8s, worker or FakeWorker())
+    return RenameService(
+        meta, store, cache, k8s, worker or FakeWorker(), reconcile=reconcile
+    )
 
 
 def _running(cache: LiveCache, env_id: str = ENV_ID, pod_ip: str = "10.0.0.5") -> None:
@@ -343,3 +351,70 @@ def test_push_skipped_when_control_secret_unreadable(
     assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted, then failed closed
     assert worker.calls == []  # no token → no push
     assert metadata_store.read(ENV_ID).name == "named"  # rename held
+
+
+# --- the pushed-state reconcile (slice 173) ---------------------------------------------
+
+
+def test_a_rename_drives_one_reconcile_for_the_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A set and a clear each drive exactly one reconcile, which is what carries the new name to
+    # surface ①'s pushed record — `name` is outside the D166 tracked tuple, so nothing else would.
+    calls: list[str] = []
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    svc = _service(config, settings, metadata_store, reconcile=calls.append)
+
+    svc.validate_and_persist(ENV_ID, " foo ")
+    assert calls == [ENV_ID]
+
+    svc.validate_and_persist(ENV_ID, "   ")  # a clear is the same route
+    assert calls == [ENV_ID, ENV_ID]
+
+
+def test_the_reconcile_is_not_carried_by_the_live_push(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The push is best-effort and swallows every failure (CT-07) — precisely the case where the
+    # pod's runtime file is stale and the pushed record is the correct copy. So the reconcile sits
+    # in the persist phase, ahead of it, and a push that raises still leaves the stream right.
+    calls: list[str] = []
+    core = FakeCoreV1()
+    _seed_control_token(core, ENV_ID)
+    cache = LiveCache()
+    _running(cache)
+    worker = FakeWorker(raises=WorkerUnreachable("connection refused"))
+    svc = _service(
+        config,
+        settings,
+        metadata_store,
+        worker=worker,
+        core=core,
+        cache=cache,
+        reconcile=calls.append,
+    )
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+
+    env = svc.validate_and_persist(ENV_ID, "named")
+    assert calls == [ENV_ID]  # already reconciled BEFORE the push is even attempted
+    asyncio.run(svc.push(ENV_ID, env.name))
+
+    assert worker.calls == [("10.0.0.5", CONTROL_TOKEN, "named")]  # the push failed
+    assert calls == [ENV_ID]  # and added nothing
+
+
+def test_a_refused_rename_reconciles_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Nothing persisted, nothing to publish: the validation refusal and the unknown env both
+    # return before the persist.
+    calls: list[str] = []
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    svc = _service(config, settings, metadata_store, reconcile=calls.append)
+
+    with pytest.raises(ProblemException):
+        svc.validate_and_persist(ENV_ID, "x" * 65)
+    with pytest.raises(ProblemException):
+        svc.validate_and_persist("does-not-exist-000000", "x")
+
+    assert calls == []

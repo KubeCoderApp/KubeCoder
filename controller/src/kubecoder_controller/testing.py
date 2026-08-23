@@ -926,7 +926,9 @@ def make_context(
     project_service = ProjectService(
         store, cache, k8s, WorkerClient(project_worker_http_client)
     )
-    rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
+    rename_service = RenameService(
+        metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
+    )
 
     # 170 — the SSH host-identity service + its renewal loop, wired exactly as the production
     # root (context.py) but with NO step-ca client: a driven app must never shell out to `step`.
@@ -1012,6 +1014,7 @@ def make_context(
         store=store,
         storage=storage,
         detector=detector,
+        reconcile=reconciler.reconcile,
     )
 
     return ControllerContext(

@@ -26,6 +26,14 @@ def _svc(config, settings, metadata_store):
     return make_context(config, settings, metadata_store).repo_cleanup_service
 
 
+def _svc_and_hub(config, settings, metadata_store):
+    """The wired service plus the pushed-state hub its reconcile feeds (slice 173). ``hub._last``
+    is written by ``publish`` alone, so an entry there is proof a reconcile ran and carries exactly
+    the projection it published."""
+    ctx = make_context(config, settings, metadata_store)
+    return ctx.repo_cleanup_service, ctx.env_state_hub
+
+
 def _project_root(metadata_store: MetadataStore, env_id: str) -> Path:
     return metadata_store.env_dir(env_id).parent.parent  # <root>/<slug>
 
@@ -281,3 +289,58 @@ def test_cleanup_escape_refuses_only_that_copy_and_says_so(
     assert (outside / ".git").exists()  # the escaping one was not
     assert exc.value.problem.detail is not None
     assert exc.value.problem.detail.startswith("1 of 2 leftover repository copies removed;")
+
+
+# --- the pushed-state reconcile (slice 173) ---------------------------------------------
+
+
+def test_cleanup_publishes_the_cleared_env_to_the_pushed_state(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The action reaches no watch and no worker status, so nothing else would ever poke a
+    # reconcile: without this the VS Code window an operator is looking at keeps rendering the
+    # dead-weight warning off a pushed record that is already wrong.
+    svc, hub = _svc_and_hub(config, settings, metadata_store)
+    copy = _seed_shadowed(metadata_store)
+    assert copy.exists()
+    assert hub._last == {}  # nothing has reconciled this env yet
+
+    svc.cleanup("proj-a1b2c3")
+
+    published = hub._last["proj-a1b2c3"]
+    assert published.cleanup_pending is False
+    assert published.issues == []
+
+
+def test_cleanup_publishes_the_arm_that_answers_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The refusal is raised AFTER the removable copies are gone and is explicitly not rolled back,
+    # so the projection has moved even though the caller gets an error — that arm needs the frame
+    # as much as the success arm does.
+    svc, hub = _svc_and_hub(config, settings, metadata_store)
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    outside = metadata_store.root.parent / "outside-tree"
+    (outside / ".git").mkdir(parents=True)
+    repos = _project_root(metadata_store, "proj-a1b2c3") / "repos"
+    (repos / "stale-one" / ".git").mkdir(parents=True)
+    (repos / "escaper").symlink_to(outside)
+
+    with pytest.raises(ProblemException):
+        svc.cleanup("proj-a1b2c3")
+
+    # The frame carries the truth after the partial removal: the refused copy is still dead
+    # weight, so the warning stands rather than being cleared by an action that half-worked.
+    assert hub._last["proj-a1b2c3"].cleanup_pending is True
+
+
+def test_cleanup_of_an_unknown_env_publishes_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The 404 arm returns before anything is detected or deleted — there is nothing to publish.
+    svc, hub = _svc_and_hub(config, settings, metadata_store)
+
+    with pytest.raises(ProblemException):
+        svc.cleanup("ghost-abc123")
+
+    assert hub._last == {}

@@ -3,8 +3,8 @@
 ``POST /environments/{envId}/rename`` gives an env an optional display name: trim → classify a
 clear → validate → guard (404 unknown / 409 deleting) → enforce cross-env uniqueness (the canonical
 ``ProblemType.name_conflict`` slug, distinct from the deleting-state ``conflict`` so the bot tells
-the two 409s apart) → persist on the durable ``metadata.json`` → best-effort push the new name to a
-*running* env's worker so the live pod's runtime file updates without a restart.
+the two 409s apart) → persist on the durable ``metadata.json`` → reconcile → best-effort push the
+new name to a *running* env's worker so the live pod's runtime file updates without a restart.
 
 The persist is the source of truth; the live push is a best-effort cache refresh. The push is
 attempted ONLY when the env is running and EVERY push failure is logged and swallowed — the rename
@@ -20,6 +20,7 @@ at call time (no DB), distinct from the self-action token (the per-hop-token inv
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from kubecoder_contracts import Environment, EnvStatus, ProblemType
 
@@ -45,15 +46,19 @@ class RenameService:
         cache: LiveCache,
         k8s: K8sClient,
         worker_client: WorkerClient,
+        *,
+        reconcile: Callable[[str], None],
     ) -> None:
         self._meta = metadata_store
         self._store = store
         self._cache = cache
         self._k8s = k8s
         self._worker = worker_client
+        self._reconcile = reconcile
 
     def validate_and_persist(self, env_id: str, raw_name: str) -> Environment:
-        """Trim → classify clear → validate → guard → uniqueness → persist (the blocking phase).
+        """Trim → classify clear → validate → guard → uniqueness → persist → reconcile (the
+        blocking phase).
 
         Returns the post-persist ``Environment`` snapshot. The best-effort live push is a separate
         async step (:meth:`push`), driven by the route after this off-thread phase completes."""
@@ -109,6 +114,14 @@ class RenameService:
             raise ProblemException(
                 404, ProblemType.not_found, f"environment {env_id!r} not found"
             )
+
+        # The persisted name is what a subscriber must be shown, so the reconcile runs HERE and not
+        # after :meth:`push`: that push is best-effort and swallows every failure (CT-07), which is
+        # precisely the case where the pod's runtime file is stale and the pushed record is the
+        # correct copy. ``name`` is outside the D166 tracked tuple, so this moves surface ① only —
+        # no envelope, no card re-render. Takes no metadata env lock here (the ordering invariant
+        # in ``events.py``); the persist above released its own.
+        self._reconcile(env_id)
         return renamed
 
     async def push(self, env_id: str, name: str | None) -> None:

@@ -210,7 +210,9 @@ def build_context(
         store, cache, k8s, WorkerClient(project_worker_http_client)
     )
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
-    rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
+    rename_service = RenameService(
+        metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
+    )
 
     # 170 — the controller-owned SSH host identity: the key on the share, the step-ca certificate
     # over it, and the surface-③ push. Built before the notification manager, whose /status re-pull
@@ -307,6 +309,7 @@ def build_context(
         store=store,
         storage=storage,
         detector=detector,
+        reconcile=reconciler.reconcile,
     )
 
     return ControllerContext(

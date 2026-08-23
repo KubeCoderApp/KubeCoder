@@ -874,6 +874,77 @@ def test_state_stream_unknown_env_404(
     assert built.context.env_state_hub._subs == {}
 
 
+def test_a_rename_reaches_the_state_stream_as_it_lands(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 173, R2: the rename route drives its own reconcile, so a window holding the stream is
+    # shown the new display name as the rename lands — not on the next unrelated reconcile and not
+    # on the watch's ~300 s resync. Driven through the wired composition root (the route's own
+    # off-thread phase), which is where the reconcile is hung.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+
+    def rename_the_env(_index: int) -> None:
+        built.context.rename_service.validate_and_persist(env_id, "the new name")
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(
+            built.app,
+            f"/environments/{env_id}/state",
+            headers=AUTH,
+            want=2,
+            on_frame=rename_the_env,
+        )
+    )
+
+    assert status == 200
+    snapshot, renamed = (json.loads(f.removeprefix(b"data: ")) for f in frames)
+    assert snapshot["name"] is None
+    assert renamed["name"] == "the new name"
+
+
+def test_a_repo_cleanup_reaches_the_state_stream_as_it_lands(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 173, R2: the same for the cleanup route — the dead-weight warning a VS Code window
+    # renders off the pushed record clears as the operator's tap lands, rather than standing until
+    # something unrelated reconciles the env.
+    env_id = "pvginkel-da-abc"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DesignAssistant",
+        manifest={"repos": [{"url": "https://github.com/netide/Thing.git",
+                             "path": "libs/thing", "shared": True}]},
+    )
+    (metadata_store.env_dir(env_id) / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+
+    def clean_up(_index: int) -> None:
+        built.context.repo_cleanup_service.cleanup(env_id)
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(
+            built.app,
+            f"/environments/{env_id}/state",
+            headers=AUTH,
+            want=2,
+            on_frame=clean_up,
+        )
+    )
+
+    assert status == 200
+    snapshot, cleaned = (json.loads(f.removeprefix(b"data: ")) for f in frames)
+    assert snapshot["cleanupPending"] is True
+    assert cleaned["cleanupPending"] is False
+    assert cleaned["issues"] == []
+
+
 def test_start_session_body_is_optional(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

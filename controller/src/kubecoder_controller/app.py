@@ -320,7 +320,9 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def rename_environment(env_id: str, body: RenameEnvironmentRequest) -> Environment:
         # Validate + persist are blocking (disk + k8s), so they run off the loop; the best-effort
         # live push to a running env's worker is async and awaited here. A push failure does NOT
-        # fail the rename — the name is durable in metadata regardless (CT-07). No event/reconcile.
+        # fail the rename — the name is durable in metadata regardless (CT-07), and the reconcile
+        # that carries the new name to the pushed state runs inside that off-thread phase, ahead of
+        # the push, so a swallowed push still leaves the stream right.
         env = await anyio.to_thread.run_sync(
             context.rename_service.validate_and_persist, env_id, body.name
         )
