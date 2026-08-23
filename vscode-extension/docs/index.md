@@ -38,17 +38,18 @@ one line per doc — read the entry for the area you are changing.
 
 ## The command palette
 
-- [palette-commands.md](palette-commands.md) — the nine contributed entries and the two execution
+- [palette-commands.md](palette-commands.md) — the ten contributed entries and the two execution
   models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
-  verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the
-  session-start argv, and the `kc project` verbs' primary-repo cwd, guard set and absent-manifest
-  offer.
+  verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the two
+  lifecycle entries and the modal each asks through, the session-start argv, and the `kc project`
+  verbs' primary-repo cwd, guard set and absent-manifest offer.
 
 ## The window title
 
-- [window-title.md](window-title.md) — the single contributed `${kubecoderRootName}` variable
-  (D175): what it renders, its two inputs, the context-key plus directory-watch mechanism behind
-  live rename tracking, and why the registration call is unguarded.
+- [window-title.md](window-title.md) — the two contributed variables, `${kubecoderRootName}` (D175)
+  and `${kubecoderEnvironmentName}` (D220): what each renders, the two inputs behind both, the
+  context-key plus directory-watch mechanism behind live rename tracking, and why the registration
+  calls are unguarded.
 
 ## Environment warnings
 

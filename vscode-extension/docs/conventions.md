@@ -20,8 +20,8 @@ since detaching a client closes its panel — but the rule it acts by is the wor
 lives, and no press in this window ever chose it.
 
 The rule names no particular action, and no particular mechanism: the restart behind the warning
-surface and the palette's Stop entry go through KubeCoder's own APIs, the `kc project` commands run
-`kc` where the operator can read it — a panel or a task terminal — and the
+surface and the palette's own Stop and Restart entries go through KubeCoder's own APIs, the
+`kc project` commands run `kc` where the operator can read it — a panel or a task terminal — and the
 absent-manifest offer writes a file into the operator's own tree — each is an example of an
 operator-initiated action, none is the extent of what is allowed.
 
@@ -43,9 +43,9 @@ it by narrowing the remit above.
   panels are gone. The extension reads the live session list and reopens one freshly-attached panel
   per session. Restoring never starts, stops, or recreates a session:
   [restore-flow.md](restore-flow.md).
-- **The window title.** It contributes a single window-title variable carrying the environment's
-  identity, so two env windows are tellable apart at a glance. It contributes the variable and
-  nothing more — the `window.title` template stays the operator's:
+- **The window title.** It contributes two window-title variables — one carrying the environment's
+  identity, one its name alone — so two env windows are tellable apart at a glance. It contributes
+  the variables and nothing more: the `window.title` template stays the operator's:
   [window-title.md](window-title.md).
 - **Environment warnings.** The controller records an environment's issues on the environment
   itself, and a window attached to an unhappy pod showed none of them. The extension holds one
@@ -53,12 +53,13 @@ it by narrowing the remit above.
   up a status-bar item and a notification off it; both carry the **Restart** button that applies this
   environment's on-disk configuration by recreating its pod — the extension acting back, on the
   operator's press: [environment-warnings.md](environment-warnings.md).
-- **Palette commands.** The environment's own verbs are `kc` subcommands, which a window attached to
-  the pod could only reach by opening a terminal and typing them. The extension puts them on F1
-  instead: starting a Claude session, and each `kc project` verb in the env's primary repo. Every one
-  runs on an explicit invocation, in a terminal the operator can read — the session command's own
-  panel, or the task terminal a `kc project` verb runs in and leaves standing — and the one that
-  writes (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:
+- **Palette commands.** The environment's own verbs are things a window attached to the pod could
+  otherwise reach only by opening a terminal and typing them. The extension puts them on F1 instead:
+  starting a Claude session and each `kc project` verb in the env's primary repo, each running on an
+  explicit invocation in a terminal the operator can read — the session command's own panel, or the
+  task terminal a `kc project` verb runs in and leaves standing — plus the two lifecycle entries,
+  Stop and Restart, which run no `kc` at all and reach the controller behind a modal instead. The one
+  that writes (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:
   [palette-commands.md](palette-commands.md).
 
 The sources feeding those features: the worker's unauthenticated localhost surface

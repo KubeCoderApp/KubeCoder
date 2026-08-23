@@ -116,7 +116,9 @@ The item and the notification are the flow's only two entry points, and neither 
 The command behind the item's click, `kubecoder.environmentWarnings`, is registered in code and
 deliberately **not** declared in `contributes` — alone among this extension's commands
 ([palette-commands.md](palette-commands.md)) — so the palette is not a third way in. (**KubeCoder:
-Stop Environment** *is* a palette entry, and it is a different command with its own dialog.)
+Stop Environment** and **KubeCoder: Restart** *are* palette entries; each is a different command
+with its own dialog, and the palette's Restart drives none of this surface's state — it sets no
+in-flight guard and leaves the item saying whatever the environment last reported.)
 
 **The issue list is the gate, not the item.** `runWarningFlow` refuses unless a list is standing, so
 an item standing only on a running setup is no way in: there is nothing to quote and nothing to act

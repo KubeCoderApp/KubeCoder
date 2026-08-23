@@ -107,21 +107,28 @@ price — the pod is recreated and the sessions running in it are lost. **Yes, r
 `stopping` → `starting` → `running`. A refusal is reported in the same message, and the environment
 carries on running.
 
-**From VS Code**, the way in is the environment's **status-bar indicator** — the one that appears
-when the environment reports errors or warnings ([once you are
-attached](tunnel.md#once-you-are-attached)). There is no menu or command-palette entry beside it, so
-an environment reporting nothing cannot be restarted from VS Code at all — and neither can one whose
-indicator is only showing that its start-up setup is still running. Clicking the indicator, or
-pressing **Restart** on the message shown with it, opens one dialog: it names the environment and
-what it is reporting, quotes the entries, and offers **Restart**. Anything else — Cancel, Escape,
-dismissing it — does nothing at all.
+**From VS Code**, press `F1` and pick **KubeCoder: Restart**. It asks first: a dialog naming the
+environment and saying what the restart costs — the configuration is re-read and the pod recreated,
+this window loses its connection, and the sessions running in the pod end. **Restart** does it;
+Cancel, Escape and dismissing it do nothing at all. The entry is there whatever the environment is
+reporting, including nothing at all. A refusal comes back as a message naming what was wrong, and the
+environment carries on running.
 
-While the restart runs, the indicator reads *KubeCoder: restarting*. When it ends, however it ends,
-the indicator goes back to showing what the environment reports at that moment; a refusal is reported
-as a message, and the entries it was standing on are left standing.
+The environment's **status-bar indicator** is a second way in, with a dialog of its own. It appears
+only when the environment reports errors or warnings ([once you are
+attached](tunnel.md#once-you-are-attached)), so it is not there for a healthy environment, nor for
+one whose indicator is only showing that its start-up setup is still running. Clicking the indicator,
+or pressing **Restart** on the message shown with it, opens a dialog that also names what the
+environment is reporting and quotes the entries. Anything else — Cancel, Escape, dismissing it — does
+nothing at all.
 
-The palette carries one environment command of its own, **KubeCoder: Stop Environment**, which asks
-for confirmation and then stops the environment — the same thing
+While a restart started **from the indicator** runs, it reads *KubeCoder: restarting*. When the
+restart ends, however it ends, the indicator goes back to showing what the environment reports at
+that moment; a refusal is reported as a message, and the entries it was standing on are left
+standing. A restart started from the palette entry leaves the indicator alone.
+
+The palette carries one more environment command, **KubeCoder: Stop Environment**, which asks for
+confirmation and then stops the environment — the same thing
 [`kc env stop`](../reference/cli/kc-env-stop.md) does from a shell in the pod. Starting it again is
 Telegram's job.
 

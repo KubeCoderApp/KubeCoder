@@ -13,8 +13,8 @@ injects this window's id ([window-routing.md](window-routing.md)), registers eve
 palette command ([palette-commands.md](palette-commands.md)) — the on-demand
 `kubecoder.restoreSessions` among them — runs the restore once, starts the long-lived open-session
 SSE consumer, subscribes to the controller's pushed environment state so what the warning surface
-shows is what the environment reports now ([environment-warnings.md](environment-warnings.md)), and contributes the `${kubecoderRootName}`
-window-title variable ([window-title.md](window-title.md)).
+shows is what the environment reports now ([environment-warnings.md](environment-warnings.md)), and
+contributes the two window-title variables ([window-title.md](window-title.md)).
 
 **Nothing wired on activation can fail it.** The activation run, the `kubecoder.restoreSessions`
 handler, the per-signal SSE work and each pushed env-state frame are wrapped so a thrown or
@@ -22,12 +22,12 @@ rejected error is caught and logged rather than surfacing as a failed activation
 command cannot fail either way, so the palette handlers that run long after activation are
 deliberately left uncaught — a failure there is the command's own error to report.
 
-The title registration is the **one deliberate exception**, on the operator's ruling:
+The title registrations are the **one deliberate exception**, on the operator's ruling:
 `registerWindowTitleVariable` is an undocumented workbench command, and if a future VS Code drops or
 renames it, activation must fail loudly rather than degrade silently to a default title. That is why
-it runs **last** and its promise is what `activate` returns — every part of the restore path is
-wired and running by the time it can reject, so a failure there costs the title, not the panels. Do
-not wrap it.
+they run **last** and their promise is what `activate` returns — every part of the restore path is
+wired and running by the time either can reject, so a failure there costs the title, not the panels.
+Do not wrap them.
 
 ## Serializing the run
 

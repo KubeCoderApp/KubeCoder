@@ -36,9 +36,11 @@ away is what lets it detach the phantom. A failed report names its cause once an
 carries on; a worker that does not know the route costs nothing. The worker's half:
 [`../worker/docs/sessions/phantom-attach-reaper.md`](../worker/docs/sessions/phantom-attach-reaper.md).
 
-**Window title.** It contributes one window-title variable, `${kubecoderRootName}`, carrying the
-environment's identity, so two env windows are tellable apart. The operator writes the
-`window.title` template; the extension writes no VS Code settings.
+**Window title.** It contributes two window-title variables — `${kubecoderRootName}`, the
+environment's identity in the shape the built-in `${rootName}` has, and
+`${kubecoderEnvironmentName}`, the environment's name alone — so two env windows are tellable apart.
+They are alternatives to each other. The operator writes the `window.title` template; the extension
+writes no VS Code settings.
 
 **Environment warnings.** When the controller has recorded issues against the environment — the
 refusal that put it on the recovery floor, say — the window would otherwise show none of them. The
@@ -62,8 +64,11 @@ the operator can read: **"KubeCoder: Setup Project"**, **"KubeCoder: Build Proje
 explicit invocation, and the only one that writes — a starter `.kubecoder/project.yaml` when the
 manifest is absent — writes on a second, explicit press.
 
-**KubeCoder: Stop Environment** joins the palette with a modal confirmation of its own — the one
-command that ends the pod this window is attached to.
+**KubeCoder: Stop Environment** and **KubeCoder: Restart** join the palette with a modal
+confirmation each — the two commands that take down the pod this window is attached to. Stop leaves
+the environment stopped until it is started again; Restart re-reads its configuration and recreates
+the pod, and an invalid configuration is refused with its error while the environment keeps
+running.
 
 ## Build
 

@@ -166,13 +166,17 @@ Four properties of it are deliberate:
   [live-verification.md](live-verification.md). The fake's `executeTask` resolving unconditionally is
   correct for a recorder, and is exactly why a green gate says nothing about the host states that
   page names.
-- **`lib/` is not stubbed.** The HTTP-backed reads run their real implementations against the real
-  servers, which is what makes this a wiring harness rather than a second unit suite. The one value
-  rewritten on the way through is the worker's **port**: 44556 is fixed in production and held by the
-  live worker inside a dev pod, so no test can bind it. The options `extension.js` passed are recorded
-  before the rewrite and asserted — host, port, both paths and the timeout — so the production
-  endpoint is pinned rather than bypassed. The controller needs no rewrite; its origin already comes
-  from the environment.
+- **`lib/` is not stubbed.** The HTTP-backed reads and the env-name read and watch run their real
+  implementations, against the real servers and a real directory, which is what makes this a wiring
+  harness rather than a second unit suite. Exactly two values are rewritten on the way through, both
+  fixed production locations a test cannot use: the worker's **port** (44556 is held by the live
+  worker inside a dev pod, so no test can bind it) and `lib/envname`'s **`ENV_NAME_DIR`**
+  (`/run/kubecoder` is the live name file of the pod the suite itself runs in, which no test may
+  read or write — `harness.renameEnvironment()` drives the stand-in the way the worker does,
+  tmp-then-rename, with an empty name removing the file). The options `extension.js` passed are
+  recorded before the port rewrite and asserted — host, port, both paths and the timeout — so the
+  production endpoint is pinned rather than bypassed. The controller needs no rewrite; its origin
+  already comes from the environment.
 - **The substitution is scoped to `extension.js`'s own requires.** A `Module._load` hook keyed on the
   requiring file supplies `vscode` and those two modules to `extension.js` alone, so a `lib/` module
   requiring the same name still gets the real one — and the suite keeps needing no install step and no

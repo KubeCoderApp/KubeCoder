@@ -74,10 +74,10 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   **The indicator is live.** The window holds an open connection to the environment and is sent its
   whole state whenever it changes, so an entry the environment picks up while you are attached
   appears on the indicator without you reopening anything — with its message, once — and an entry
-  that stops being true takes itself off again. When the list empties, the way in goes with it —
-  there is no menu or command-palette entry that brings it back, so an environment reporting nothing
-  cannot be restarted from VS Code at all — and the indicator goes too, unless the environment is
-  still running its start-up setup (below). If the window loses touch
+  that stops being true takes itself off again. When the list empties, the way into that restart
+  dialog goes with it — nothing brings it back — and the indicator goes too, unless the environment
+  is still running its start-up setup (below). Restarting an environment that is reporting nothing is
+  the palette's job instead: **KubeCoder: Restart**, below. If the window loses touch
   with the environment it keeps showing what it last knew rather than clearing — and picks up again
   when the connection comes back.
 
@@ -89,11 +89,13 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   and it shows on a window that attached partway through as readily as one that was there from the
   start. Anything the environment does report takes the indicator over, spinner or no spinner.
 
-  While a restart you started from that window is running, the indicator turns into *KubeCoder:
+  While a restart you started **from the indicator** is running, it turns into *KubeCoder:
   restarting* with a spinning icon, in place of the counts, and turns back when the restart ends
   however it ends — showing what the environment reports at that moment. It is the only progress you
-  get — nothing announces that it finished. (An accepted restart takes the pod down with the window,
-  so what you see after it is whatever the reconnecting window is sent.)
+  get — nothing announces that it finished. A restart started from the palette entry instead leaves
+  the indicator alone, still showing whatever the environment last reported. (An accepted restart
+  takes the pod down with the window, so what you see after it is whatever the reconnecting window is
+  sent.)
 
   The **setup read** is what makes a window that came up while the environment was still installing
   packages hear about an install that then failed: it attaches to an environment reporting nothing,
@@ -132,6 +134,7 @@ The same extension puts the environment's own verbs on the **command palette** �
 | **KubeCoder: List Project Components** | `kc project list`, in a terminal likewise |
 | **KubeCoder: Project Info** | `kc project info`, in a terminal likewise |
 | **KubeCoder: Stop Environment** | asks for confirmation, then [stops the environment](lifecycle.md#stop) — this window loses its connection |
+| **KubeCoder: Restart** | asks for confirmation, then [restarts the environment](restart.md) — this window loses its connection while the pod is recreated |
 
 There is nothing to set up and nothing to copy from one repository to the next — attach the window
 and they are there. Nothing is written into your repository's `.vscode/` to provide them, and nothing
@@ -166,14 +169,18 @@ the next restore reopens it, like any other.
 ## Telling two windows apart — the window title
 
 Two VS Code windows attached to two different environments look identical in the title bar. The
-session-restore extension fixes that by contributing **one window-title variable**,
-`${kubecoderRootName}`, carrying the environment's identity.
+session-restore extension fixes that by contributing **two window-title variables**,
+`${kubecoderRootName}` and `${kubecoderEnvironmentName}`. They are alternatives to each other — pick
+the one that suits the title you want.
 
-**You write the setting; the extension does not.** It contributes the variable and nothing else — no
-VS Code setting is written for you, and there is no title format the extension owns. The variable is
-a **complete replacement for the built-in `${rootName}`**, not something to use beside it, so the
-short route is to swap one for the other in whatever `window.title` you already have. Everything
-else in your title is untouched. For the identity on its own:
+**You write the setting; the extension does not.** It contributes the variables and nothing else — no
+VS Code setting is written for you, and there is no title format the extension owns.
+
+### `${kubecoderRootName}` — the environment's identity, in place of `${rootName}`
+
+This one is a **complete replacement for the built-in `${rootName}`**, so the short route is to swap
+one for the other in whatever `window.title` you already have. Everything else in your title is
+untouched. For the identity on its own:
 
 ```json
 "window.title": "${kubecoderRootName}"
@@ -192,7 +199,25 @@ So the label is the environment's **display name** when one is set, and the fold
 otherwise; the ` (Workspace)` marker appears **only** on that fallback; and the environment's id is
 always appended in brackets.
 
-**It follows a rename live.** Change the display name — [`kc env rename`](../reference/cli/kc-env-rename.md),
+### `${kubecoderEnvironmentName}` — the name on its own
+
+This one carries the environment's name and nothing else: no folder or workspace name, no
+` (Workspace)` marker, no bracketed id. It is for a title you are composing yourself — drop it into a
+template of your own, beside whichever of VS Code's own variables you already use:
+
+```json
+"window.title": "${kubecoderEnvironmentName}"
+```
+
+| Display name | `${kubecoderEnvironmentName}` renders |
+| --- | --- |
+| set | `IoTSupport-Env-1` |
+| unset | `pvginkel-iotsupport-123456` |
+
+With no display name set it falls back to the environment's **id** — never to the folder or workspace
+name, which this variable does not look at.
+
+**Both follow a rename live.** Change the display name — [`kc env rename`](../reference/cli/kc-env-rename.md),
 or **Rename** in [Telegram](../using/telegram.md) — and the title re-renders on its own. There is no
 reload to do and nothing to re-apply.
 

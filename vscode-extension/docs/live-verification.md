@@ -104,15 +104,17 @@ three things sit entirely inside the host:
 
 - that the workbench **accepts** `registerWindowTitleVariable` at all — an undocumented command with
   no stability contract, so its continued existence is checked by running it, not by a type;
-- that `${kubecoderRootName}` **resolves** inside a real `window.title` template, rendering the
-  composed value rather than an empty segment or the literal `${kubecoderRootName}`;
+- that **either** variable resolves inside a real `window.title` template, rendering its composed
+  value rather than an empty segment or the literal `${kubecoderRootName}` /
+  `${kubecoderEnvironmentName}` — the host accepting a *second* registration is itself unproven
+  here, since the fake host records the call rather than honouring it;
 - that a live `kc env rename` **re-renders the title with no window reload** — the reactive half of
-  the context-key mechanism. The unit tests prove the watch fires and the re-read sees the new name;
-  that the workbench then repaints the title bar is the host's.
+  the context-key mechanism. The unit tests prove the watch fires, the re-read sees the new name and
+  both context keys are re-set; that the workbench then repaints the title bar is the host's.
 
 **The check:** open a window on a named env and on an unnamed one and compare against the rendering
-table in [window-title.md](window-title.md), then `kc env rename` the live env and watch the title
-change without touching the window.
+tables in [window-title.md](window-title.md), with a `window.title` naming each variable in turn,
+then `kc env rename` the live env and watch both titles change without touching the window.
 
 ## Window-id routing
 
@@ -151,8 +153,8 @@ belong to the host:
   in flight and a setup still running — and that each swaps **in place** on the same item, rather
   than a second element appearing beside it;
 - that the **notification** shows once with its Restart button, and that the **modal
-  dialogs** — the warning surface's Restart and the palette's Stop — render their message and detail
-  and hand back the pressed button;
+  dialogs** — the warning surface's Restart and the palette's own Stop and Restart — render their
+  message and detail and hand back the pressed button;
 - that the surface **changes under the window**, with no reattach: an entry landing on the issue list
   while the window is attached must take the item over and announce itself, and the item must go
   again when the list empties. The wire leg under it is provable without a window — the controller's

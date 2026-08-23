@@ -1,13 +1,14 @@
 # The command palette surface
 
-Everything the extension puts on F1. Nine entries, each declared in `package.json` under
+Everything the extension puts on F1. Ten entries, each declared in `package.json` under
 `contributes.commands` and registered in `activate`, unconditionally:
 
 | Palette entry | Command id | What it does |
 | --- | --- | --- |
 | KubeCoder: Restore Session Terminals | `kubecoder.restoreSessions` | re-runs the boot restore ([restore-flow.md](restore-flow.md)) |
 | KubeCoder: Start Claude Session | `kubecoder.startSession` | a panel running `kc session --ui --attach --omit-current-folder` in the work root |
-| KubeCoder: Stop Environment | `kubecoder.stopEnvironment` | a modal confirmation, then `POST /environments/{envId}/stop` — the one palette entry that ends this window's own pod |
+| KubeCoder: Stop Environment | `kubecoder.stopEnvironment` | a modal confirmation, then `POST /environments/{envId}/stop` — the environment stays down until it is started again |
+| KubeCoder: Restart | `kubecoder.restartEnvironment` | a modal confirmation, then `POST /environments/{envId}/restart` — the configuration is re-read and the pod recreated |
 | KubeCoder: Setup Project | `kubecoder.projectSetup` | `kc project setup` in the env's primary repo |
 | KubeCoder: Build Project | `kubecoder.projectBuild` | `kc project build`, likewise |
 | KubeCoder: Test Project | `kubecoder.projectTest` | `kc project test`, likewise |
@@ -15,7 +16,7 @@ Everything the extension puts on F1. Nine entries, each declared in `package.jso
 | KubeCoder: List Project Components | `kubecoder.projectList` | `kc project list`, likewise |
 | KubeCoder: Project Info | `kubecoder.projectInfo` | `kc project info`, likewise |
 
-All nine are **contributed commands**: the extension registers no `TaskProvider` and contributes no
+All ten are **contributed commands**: the extension registers no `TaskProvider` and contributes no
 `taskDefinitions`, so none of this is reachable through "Tasks: Run Task" — and nothing is written
 into a repository's `.vscode/` to make it reachable (D073,
 [worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#no-vs-code-tasks)). The six `kc
@@ -33,27 +34,41 @@ needs no detection. The handlers are also deliberately **unguarded** — the pro
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
 
-## Stop Environment is the one entry that asks first
+## The two lifecycle entries ask first
 
-It runs no `kc` and takes neither model below: it is a controller call, `POST
-/environments/{envId}/stop` over `lib/controller.js`, with a **modal confirmation** in front of it.
-That confirmation is the one #553 asked for and it lives here rather than in `kc env stop`, which
-fires immediately like every other `kc env` verb — a dialog belongs where there is a window to show
-it in.
+**Stop Environment** and **Restart** run no `kc` and take neither model below: each is a controller
+call over `lib/controller.js` — `POST /environments/{envId}/stop`, `POST
+/environments/{envId}/restart` — with a **modal confirmation** in front of it. Stop's confirmation is
+the one #553 asked for and it lives here rather than in `kc env stop`, which fires immediately like
+every other `kc env` verb: a dialog belongs where there is a window to show it in, and Restart is
+shaped the same way for the same reason.
 
-The reason this entry alone is gated is what it can end: the pod this window is attached to, and
-with it every session running in it. The dialog names the environment (its display name off
-`/run/kubecoder/env-name`, live, so a rename shows; the env id as the fallback) and says what
-stopping costs — the window loses its connection, the sessions end, and the environment stays
-stopped until it is started again. Only the `Stop` button acts; Cancel, Escape and a dismissal fire
-nothing.
+These two alone are gated because of what they cost: the pod this window is attached to, and with it
+every session running in it. Each dialog names the environment — its display name off
+`/run/kubecoder/env-name`, read at invocation so a rename shows; the env id as the fallback — and
+says what its own verb costs. Stop: the window loses its connection, the sessions end, and the
+environment stays stopped until it is started again. Restart: the environment's configuration is
+re-read and its pod recreated, so the window loses its connection and the sessions end — and an
+invalid configuration is refused with its error while the environment keeps running, which is the
+normal non-`ok` case here rather than an edge, since a restart validates before it mutates. Only the
+`Stop` and `Restart` buttons act; Cancel, Escape and a dismissal fire nothing.
+
+**Nothing handles the window losing its own pod**, on either entry — no teardown, no reconnect, no
+status-bar state. After a restart the new pod's extension host activates on `onStartupFinished` and
+the session panels come back through the boot restore ([restore-flow.md](restore-flow.md)); the
+dialog copy is the whole of what the operator is told about it beforehand.
 
 The copy, the button and the id live in `lib/commands.js` so the whole decision is assertable with no
 host; `extension.js` owns the `showWarningMessage` call and the POST. The precondition —
-`readControllerConfig(process.env)` — is read at **invocation**, like the `kc project` verbs', so the
-entry does not depend on the warning surface having been built. The warning surface's own **Restart**
-is deliberately not a palette entry ([environment-warnings.md](environment-warnings.md)), so Stop is
-the only lifecycle verb on F1.
+`readControllerConfig(process.env)` — is read at **invocation**, like the `kc project` verbs', so
+neither entry depends on the warning surface having been built, or on the environment reporting
+anything at all.
+
+**The palette's Restart is not the warning surface's restart.** That flow refuses unless a standing
+issue list exists ([environment-warnings.md](environment-warnings.md)), and a healthy environment is
+exactly when this entry is reached for — so this is a separate command with its own dialog, and it
+sets none of that surface's state: no in-flight guard, no `restarting` item. The warning surface's
+own **Restart** button remains deliberately absent from the palette.
 
 ## Two execution models, on purpose
 

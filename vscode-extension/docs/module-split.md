@@ -16,20 +16,21 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   the window-id routing predicate `planOpen` composes; `isOwnLaunch`, the launch-id read that
   answers a frame before `planOpen` sees it), `lib/terminal.js` (`buildTerminalOptions`,
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
-  identity those options inject), `lib/title.js` (`composeWindowTitle`, the rendered title
-  value) and `lib/warnings.js` (the warning surface's rendering and flow decisions:
+  identity those options inject), `lib/title.js` (`composeWindowTitle` and
+  `composeEnvironmentName`, the rendered value of each contributed title variable) and
+  `lib/warnings.js` (the warning surface's rendering and flow decisions:
   `itemPresentation`, the one decider for what the status-bar item shows and whether one stands at
   all, and `restartingPresentation`, the in-place state a restart puts on it; `buildNotification` and
   `followNotification`, the notification's copy and its follow-up; `buildRestartDialog` and
   `restartConfirmed`, the dialog's copy and its one button; and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
   `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
-  task fields, the work-root resolution behind their working directories, `buildStopDialog` and
-  `stopConfirmed`, the Stop entry's modal copy and button→act mapping, the launched panel's
-  `createTerminal` builder `buildLaunchedCommandOptions` together with `launchIdOfTerminal`, the
-  read-back of the id it injects, and `projectTask` + `buildProjectTaskPresentation`, the `kc project`
-  task's inputs). Fully unit-assertable against object literals,
-  `followNotification` against a stub thenable.
+  task fields, the work-root resolution behind their working directories, the two lifecycle entries'
+  modal copy and button→act mappings — `buildStopDialog`/`stopConfirmed` and
+  `buildRestartCommandDialog`/`restartCommandConfirmed` — the launched panel's `createTerminal`
+  builder `buildLaunchedCommandOptions` together with `launchIdOfTerminal`, the read-back of the id
+  it injects, and `projectTask` + `buildProjectTaskPresentation`, the `kc project` task's inputs).
+  Fully unit-assertable against object literals, `followNotification` against a stub thenable.
 - **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
   `node:http`, never assuming a global `fetch`), `lib/events.js` (`startSseConsumer` and the two
   channel consumers over it, `startOpenSessionConsumer` on the worker's loopback surface and
@@ -64,14 +65,14 @@ Only the host glue that cannot run without a `vscode` host: `activate` / `deacti
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
 `context.environmentVariableCollection`, the two SSE consumers' wiring, the warning-surface wiring (the
 status-bar item, the notification, the modal restart dialog, the flow's in-flight serialization and
-the window-local restart-in-flight state), the palette commands' host halves (`runStopCommand`,
-which shows the Stop modal and POSTs, `runLaunchedCommand`, which creates the panel the
-session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
+the window-local restart-in-flight state), the palette commands' host halves (`runStopCommand` and
+`runRestartCommand`, which show their modal and POST, `runLaunchedCommand`, which creates the panel
+the session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
 terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over
 `vscode.window.terminals`, and the map the recorded names live in), the viewer reporter's wiring
 (`collectViewerPanels` over that same terminal set, and the two `onDid*Terminal` subscriptions that
-fire an off-heartbeat report), and the title-variable registration.
+fire an off-heartbeat report), and the title-variable registrations.
 
 None of that is untested: the harness in `test/support/` drives the real `activate()` against a
 recording fake host ([testing.md](testing.md)). What it pins is the **wiring** — what was registered,

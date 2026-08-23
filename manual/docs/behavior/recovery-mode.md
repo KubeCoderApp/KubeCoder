@@ -91,8 +91,8 @@ cannot be read, and is reported with no services and no ports until it can.
    dropping the service that needs it gets you back to normal in the meantime.
 2. **[Restart the environment.](restart.md)** From inside it,
    [`kc env restart`](../reference/cli/kc-env-restart.md); from Telegram, **Restart** on its card;
-   from an attached VS Code window, **Restart** on the dialog behind the status-bar indicator. A Stop
-   and a Start does the same job.
+   from an attached VS Code window, `F1` → **KubeCoder: Restart**, or **Restart** on the dialog
+   behind the status-bar indicator. A Stop and a Start does the same job.
 
 Only a new pod applies the fix, and the restart builds one from the file you have just corrected —
 after checking that it composes, so a file that is still wrong costs you a refusal rather than the
