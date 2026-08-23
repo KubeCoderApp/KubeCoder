@@ -37,6 +37,8 @@ const {
   startSessionCommand,
   buildStopDialog,
   stopConfirmed,
+  buildRestartCommandDialog,
+  restartCommandConfirmed,
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
@@ -46,6 +48,7 @@ const {
   PROJECT_COMMANDS,
   START_SESSION_COMMAND,
   STOP_COMMAND,
+  RESTART_COMMAND,
 } = require('./lib/commands');
 const {
   planProjectCommand,
@@ -97,8 +100,10 @@ const REGISTER_TITLE_VARIABLE_COMMAND = 'registerWindowTitleVariable';
 const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 
 // The status-bar item's click target (slice 120). Deliberately NOT in package.json
-// contributes, so the palette offers no manual entry point: the surface's only two
-// entry points are the item itself and the startup notification's Restart button.
+// contributes, so the palette offers no manual entry point into THIS flow: the surface's
+// only two entry points are the item itself and the startup notification's Restart
+// button. The palette's own "KubeCoder: Restart" is a different command with its own
+// dialog, and it drives none of this surface's state.
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 
 let output = null;
@@ -662,9 +667,10 @@ function runWarningFlow(context) {
   return warningFlowInFlight;
 }
 
-// F1 → "KubeCoder: Stop Environment" (slice 152, R4). The host half of the palette's
-// one lifecycle entry: the modal, the POST and the report. Its copy, its button and the
-// Cancel/Escape mapping are lib/commands.js's, so what is left here needs a host.
+// F1 → "KubeCoder: Stop Environment" (slice 152, R4). The host half of one of the
+// palette's two lifecycle entries: the modal, the POST and the report. Its copy, its
+// button and the Cancel/Escape mapping are lib/commands.js's, so what is left here needs
+// a host.
 //
 // The controller config is read at invocation, the way the project commands re-check
 // their own precondition: this entry is registered unconditionally and must not depend
@@ -698,6 +704,51 @@ async function runStopCommand() {
     return;
   }
   log('stop accepted, the environment is shutting down');
+}
+
+// F1 → "KubeCoder: Restart" (slice 174, R1). Stop's twin: the same invocation-time
+// precondition read, the same modal-then-POST shape, the same report. It is a second
+// entry rather than a way into the warning surface's flow, which refuses unless a
+// standing issue list exists (runWarningFlow) — the palette entry has to act on a
+// healthy environment too. It sets none of that surface's state: no restartInFlight, no
+// restarting presentation, so a restart pressed here leaves the item saying what the
+// environment last reported.
+//
+// Nothing here handles this window losing the pod it is attached to: the pod goes, the
+// new pod's extension host activates on onStartupFinished and the session panels come
+// back through the restore. That is what the dialog's copy warns about, and it is all
+// that happens.
+async function runRestartCommand() {
+  const configRead = readControllerConfig(process.env);
+  if (configRead.outcome !== 'ok') {
+    log('restart not issued: ' + configRead.reason);
+    vscode.window.showErrorMessage('KubeCoder restart failed: ' + configRead.reason);
+    return;
+  }
+
+  const dialog = buildRestartCommandDialog({
+    name: readEnvName(ENV_NAME_DIR),
+    envId: configRead.config.envId,
+  });
+  const choice = await vscode.window.showWarningMessage(
+    dialog.message,
+    { modal: true, detail: dialog.detail },
+    ...dialog.buttons
+  );
+  if (!restartCommandConfirmed(choice)) {
+    return;
+  }
+
+  const outcome = await requestRestart(configRead.config);
+  if (outcome.outcome !== 'ok') {
+    // A restart validates before it mutates, so a refusal reaches the operator in full
+    // while the pod they are working in is still up.
+    const cause = failureCause(outcome);
+    log('restart failed: ' + cause);
+    vscode.window.showErrorMessage('KubeCoder restart failed: ' + cause);
+    return;
+  }
+  log('restart accepted, the environment is restarting');
 }
 
 // Subscribe to the environment's pushed state (slice 164): one connection to the
@@ -788,10 +839,14 @@ function activate(context) {
     )
   );
 
-  // F1 → "KubeCoder: Stop Environment". Registered unconditionally, like the entries
-  // above: it reads its own precondition when invoked and asks before it acts.
+  // F1 → "KubeCoder: Stop Environment" and "KubeCoder: Restart". Registered
+  // unconditionally, like the entries above: each reads its own precondition when invoked
+  // and asks before it acts. Neither depends on the warning surface having been built.
   context.subscriptions.push(
     vscode.commands.registerCommand(STOP_COMMAND, () => runStopCommand())
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(RESTART_COMMAND, () => runRestartCommand())
   );
 
   // F1 → the six `kc project` entries. Registered unconditionally, like the session one:

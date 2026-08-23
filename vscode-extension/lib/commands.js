@@ -23,8 +23,9 @@
 // operator's ruled task fields and is handed to vscode.tasks.executeTask. Neither is a
 // fallback for the other.
 //
-// Stop (slice 152) runs neither: it is a controller call, so what it contributes here is
-// its modal's copy and the button→act mapping, and extension.js owns the call itself.
+// The two lifecycle verbs — Stop (slice 152) and Restart (slice 174) — run neither: each
+// is a controller call, so what they contribute here is their modal's copy and the
+// button→act mapping, and extension.js owns the calls themselves.
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
@@ -106,10 +107,9 @@ const PROJECT_COMMANDS = Object.freeze([
   { id: 'kubecoder.projectInfo', title: 'KubeCoder: Project Info', verb: 'info', guarded: false },
 ].map(Object.freeze));
 
-// F1 → "KubeCoder: Stop Environment" (slice 152, R4). The one lifecycle verb on the
-// palette: the warning surface's restart deliberately stays off it, so this is the only
-// entry that can end the pod the window is attached to — which is why it is the only one
-// that asks first (R5: the confirmation is VS Code's, and `kc env stop` has none).
+// F1 → "KubeCoder: Stop Environment" (slice 152, R4). One of the two lifecycle verbs on
+// the palette, and the only one that ends the pod for good — which is why it asks first
+// (R5: the confirmation is VS Code's, and `kc env stop` has none).
 //
 // The copy and the button live here, with the id and title, so the whole decision is
 // assertable with no host; extension.js owns the showWarningMessage call and the POST.
@@ -137,6 +137,39 @@ function buildStopDialog(env) {
 // Only the Stop button stops; Cancel, Escape and a dismissal all fire nothing.
 function stopConfirmed(choice) {
   return choice === STOP_BUTTON;
+}
+
+// F1 → "KubeCoder: Restart" (slice 174, R1). Stop's twin, shaped the same way and for
+// the same reason: a controller call with a modal in front of it, its copy and button
+// here and its POST in extension.js.
+//
+// It is a second entry rather than a way into the warning surface's restart flow, which
+// refuses outright unless a standing issue list exists — a healthy environment is
+// exactly when the operator reaches for this. Nothing here touches that flow's dialog,
+// its in-flight guard or its status-bar state.
+const RESTART_COMMAND = 'kubecoder.restartEnvironment';
+const RESTART_COMMAND_TITLE = 'KubeCoder: Restart';
+const RESTART_BUTTON = 'Restart';
+const RESTART_DIALOG_BUTTONS = Object.freeze([RESTART_BUTTON]);
+
+// `env` is the identity the caller holds, the same shape and the same fallback as
+// buildStopDialog's: the display name off /run/kubecoder/env-name, the pod's own env id
+// when no name is set.
+function buildRestartCommandDialog(env) {
+  return {
+    message: 'Restart environment "' + (env.name || env.envId) + '"?',
+    detail:
+      "Restarting re-reads the environment's configuration and recreates its pod: this " +
+      'window loses its connection and the sessions running in the pod end. An invalid ' +
+      'configuration is refused with its error and the environment keeps running.\n\n' +
+      'Cancel makes no change.',
+    buttons: RESTART_DIALOG_BUTTONS,
+  };
+}
+
+// Only the Restart button restarts; Cancel, Escape and a dismissal all fire nothing.
+function restartCommandConfirmed(choice) {
+  return choice === RESTART_BUTTON;
 }
 
 // The built-in `shell` task type, never a contributed one: no `taskDefinitions` block is
@@ -247,6 +280,8 @@ module.exports = {
   startSessionCommand,
   buildStopDialog,
   stopConfirmed,
+  buildRestartCommandDialog,
+  restartCommandConfirmed,
   projectTask,
   buildLaunchedCommandOptions,
   buildProjectTaskPresentation,
@@ -259,6 +294,9 @@ module.exports = {
   STOP_COMMAND,
   STOP_COMMAND_TITLE,
   STOP_BUTTON,
+  RESTART_COMMAND,
+  RESTART_COMMAND_TITLE,
+  RESTART_BUTTON,
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,

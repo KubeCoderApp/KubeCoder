@@ -21,6 +21,7 @@ const manifest = require('../package.json');
 
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 const STOP_COMMAND = 'kubecoder.stopEnvironment';
+const RESTART_COMMAND = 'kubecoder.restartEnvironment';
 const SPINNER_TEXT = '$(sync~spin) KubeCoder: restarting';
 
 // One warning, so the item's warning presentation is a single stable string.
@@ -174,8 +175,8 @@ test('every contributed command is registered, and only the warning entry is not
       assert.ok(registered.includes(id), id + ' is contributed but not registered');
     }
     // The warning surface's command is deliberately NOT in the manifest, so the
-    // palette offers no manual entry point into the restart flow — Stop is the one
-    // lifecycle verb that IS contributed.
+    // palette offers no manual entry point into the restart FLOW — the two lifecycle
+    // verbs that are contributed, Stop and Restart, are commands of their own.
     assert.deepStrictEqual(
       registered.filter((id) => !contributed.has(id)),
       [WARNINGS_COMMAND]
@@ -1538,6 +1539,134 @@ test('Stop on an unconfigured pod reports the missing variable and asks nothing'
     for (const line of harness.host.logLines) {
       assert.ok(!line.includes(TOKEN), line);
     }
+  });
+});
+
+// The Restart entry (slice 174, R1). Stop's twin at this surface: the wiring claim is
+// that nothing is issued until the button is pressed. The dialog's copy is pinned in
+// commands.test.js; the display name it carries comes from a live file this harness does
+// not own, so only its shape is asserted here.
+test('Restart asks first, and a cancelled dialog restarts nothing', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    harness.host.modalResponses = [undefined];
+    await harness.host.runCommand(RESTART_COMMAND);
+
+    assert.strictEqual(harness.host.modals.length, 1);
+    assert.match(harness.host.modals[0].message, /^Restart environment ".+"\?$/);
+    assert.deepStrictEqual(harness.host.modals[0].buttons, ['Restart']);
+    assert.deepStrictEqual(harness.controller.restartRequests, []);
+    assert.strictEqual(harness.host.errorMessages.length, 0);
+  });
+});
+
+// The environment here reports no issue at all, so the warning surface stands up nothing
+// and its own flow would refuse outright — which is exactly the state the palette entry
+// exists for: it acts on a healthy environment.
+test("a confirmed Restart POSTs this environment's restart route, request-less", async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    assert.strictEqual(harness.host.item, null);
+    harness.host.modalResponses = ['Restart'];
+    await harness.host.runCommand(RESTART_COMMAND);
+
+    assert.deepStrictEqual(harness.controller.restartRequests, [
+      { url: '/environments/kubecodertestrepo-a1b2c3/restart', body: '' },
+    ]);
+    assert.strictEqual(
+      harness.controller.authorizations[harness.controller.authorizations.length - 1],
+      'Bearer ' + TOKEN
+    );
+    assert.strictEqual(harness.host.errorMessages.length, 0);
+    assert.strictEqual(harness.host.item, null);
+  });
+});
+
+// A restart validates before it mutates, so a refusal is the normal non-ok case here: it
+// reaches the operator as the controller's own title and detail, never a bare status
+// code, while the pod they are working in is still up.
+test('a refused Restart is reported with the controller title and detail', async () => {
+  await withHarness(
+    {
+      restartResponses: [
+        {
+          status: 422,
+          body: {
+            type: 'validation-error',
+            title: 'Environment configuration is invalid',
+            detail: 'config.yaml: toolchains[0] is not in the catalog',
+          },
+        },
+      ],
+    },
+    async (harness) => {
+      await harness.activate();
+      await harness.settle();
+
+      harness.host.modalResponses = ['Restart'];
+      await harness.host.runCommand(RESTART_COMMAND);
+
+      assert.strictEqual(harness.host.errorMessages.length, 1);
+      assert.strictEqual(
+        harness.host.errorMessages[0].message,
+        'KubeCoder restart failed: Environment configuration is invalid — ' +
+          'config.yaml: toolchains[0] is not in the catalog'
+      );
+    }
+  );
+});
+
+// Registered unconditionally, so its precondition is checked when it runs: an outdated or
+// broken pod reports which variable it is missing, dials nothing, and never asks a
+// question it could not act on.
+test('Restart on an unconfigured pod reports the missing variable and asks nothing', async () => {
+  await withHarness({ env: { KUBECODER_ENV_TOKEN: undefined } }, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand(RESTART_COMMAND);
+
+    assert.strictEqual(harness.host.modals.length, 0);
+    assert.deepStrictEqual(harness.controller.restartRequests, []);
+    assert.strictEqual(harness.host.errorMessages.length, 1);
+    assert.strictEqual(
+      harness.host.errorMessages[0].message,
+      'KubeCoder restart failed: the controller is not configured for this pod: ' +
+        'KUBECODER_ENV_TOKEN unset (broken or outdated pod)'
+    );
+    for (const line of harness.host.logLines) {
+      assert.ok(!line.includes(TOKEN), line);
+    }
+  });
+});
+
+// The palette entry stands BESIDE the warning surface and drives none of it: an item
+// standing on the issues it has keeps saying so while the palette restart runs, so the
+// spinner the warning flow raises is never raised from here.
+test('a palette Restart leaves the warning surface exactly as it stands', async () => {
+  await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.item !== null);
+    const item = harness.host.item;
+    assert.strictEqual(item.text, WARNING_TEXT);
+
+    harness.host.modalResponses = ['Restart'];
+    await harness.host.runCommand(RESTART_COMMAND);
+
+    assert.deepStrictEqual(harness.controller.restartRequests, [
+      { url: '/environments/kubecodertestrepo-a1b2c3/restart', body: '' },
+    ]);
+    // The dialog was this entry's own, not the warning flow's, which quotes the issue
+    // list in its detail and leads with what the environment reports.
+    assert.strictEqual(harness.host.modals.length, 1);
+    assert.match(harness.host.modals[0].message, /^Restart environment ".+"\?$/);
+    assert.strictEqual(item.textHistory.includes(SPINNER_TEXT), false);
+    assert.strictEqual(item.text, WARNING_TEXT);
+    assert.strictEqual(item.disposed, false);
   });
 });
 

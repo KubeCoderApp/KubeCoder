@@ -4,8 +4,8 @@ A small, KubeCoder-owned VS Code **workspace** extension. It makes KubeCoder's s
 VS Code window connected to an env pod — reopening one terminal panel per live session, contributing
 one window-title variable carrying the environment's identity, surfacing the environment's warnings
 with the restart the operator presses to act on them, and putting the environment's own verbs on F1
-(starting a Claude session, stopping the environment, and each `kc project` verb in the primary
-repo). It reads the worker's
+(starting a Claude session, stopping the environment, restarting it, and each `kc project` verb in
+the primary repo). It reads the worker's
 unauthenticated localhost surface (`127.0.0.1:44556`, D071), `/run/kubecoder/env-name` and the
 mounted `env.json`, and calls the controller's surface ① for its own environment bearing this pod's
 per-env self-action token. It **acts** only on an operator's press; what it does unprompted is

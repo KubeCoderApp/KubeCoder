@@ -17,6 +17,11 @@ const {
   START_SESSION_ARGS,
   STOP_COMMAND,
   STOP_COMMAND_TITLE,
+  buildRestartCommandDialog,
+  restartCommandConfirmed,
+  RESTART_COMMAND,
+  RESTART_COMMAND_TITLE,
+  RESTART_BUTTON,
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
@@ -319,4 +324,61 @@ test('contributes the stop command id and title to the palette', () => {
   assert.ok(entry, 'package.json contributes no ' + STOP_COMMAND + ' command');
   assert.strictEqual(entry.title, STOP_COMMAND_TITLE);
   assert.strictEqual(STOP_COMMAND_TITLE, 'KubeCoder: Stop Environment');
+});
+
+// The Restart entry (slice 174, R1). Its dialog is Stop's twin: it names the environment
+// the same way and says what pressing the button costs — this window's connection and the
+// sessions running in the pod.
+const RESTART_DETAIL =
+  "Restarting re-reads the environment's configuration and recreates its pod: this " +
+  'window loses its connection and the sessions running in the pod end. An invalid ' +
+  'configuration is refused with its error and the environment keeps running.\n\n' +
+  'Cancel makes no change.';
+
+test('the restart dialog names the environment and offers one button', () => {
+  assert.deepStrictEqual(buildRestartCommandDialog({ name: 'backend', envId: 'backend-a1b2c3' }), {
+    message: 'Restart environment "backend"?',
+    detail: RESTART_DETAIL,
+    buttons: ['Restart'],
+  });
+});
+
+// The same live source and the same fallback as the stop dialog's: the name file is unset
+// until something writes it, so the pod's own env id is what the dialog says then.
+test('the restart dialog falls back to the env id when no display name is set', () => {
+  for (const name of ['', undefined, null]) {
+    assert.strictEqual(
+      buildRestartCommandDialog({ name, envId: 'backend-a1b2c3' }).message,
+      'Restart environment "backend-a1b2c3"?'
+    );
+  }
+});
+
+// Only the confirming button acts: the modal's own Cancel and an Escape both resolve to
+// something that is not the button, and neither restarts anything.
+test('only the Restart button restarts', () => {
+  assert.strictEqual(restartCommandConfirmed(RESTART_BUTTON), true);
+  assert.strictEqual(restartCommandConfirmed('Restart'), true);
+  assert.strictEqual(restartCommandConfirmed(undefined), false);
+  assert.strictEqual(restartCommandConfirmed('Cancel'), false);
+  assert.strictEqual(restartCommandConfirmed('restart'), false);
+});
+
+// The same two-sided contract as every other palette entry, on the title the operator
+// asked for verbatim: a drift between the manifest and the constant is an F1 entry that
+// fires nothing.
+test('contributes the restart command id and title to the palette', () => {
+  const entry = manifest.contributes.commands.find(
+    (command) => command.command === RESTART_COMMAND
+  );
+  assert.ok(entry, 'package.json contributes no ' + RESTART_COMMAND + ' command');
+  assert.strictEqual(entry.title, RESTART_COMMAND_TITLE);
+  assert.strictEqual(RESTART_COMMAND_TITLE, 'KubeCoder: Restart');
+});
+
+// The palette's two lifecycle entries are distinct commands with distinct ids, and
+// neither is the warning surface's internal one.
+test('the restart entry is its own command, not the stop one', () => {
+  assert.notStrictEqual(RESTART_COMMAND, STOP_COMMAND);
+  assert.strictEqual(RESTART_COMMAND, 'kubecoder.restartEnvironment');
 });
