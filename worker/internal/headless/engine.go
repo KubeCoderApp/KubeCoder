@@ -70,6 +70,12 @@ type sessionState struct {
 	// env at every turn's spawn (buildEnv), so it persists across turns rather than being first-turn-only.
 	env []string
 
+	// disableSlashCommands, strictMCPConfig and mcpConfig are the create-supplied `claude` flag knobs,
+	// re-read at every turn's spawn (buildArgv) so they too persist across turns.
+	disableSlashCommands bool
+	strictMCPConfig      bool
+	mcpConfig            []string
+
 	// resumeID is the id passed to `--resume` until claude reports its own; sessionID is the
 	// captured id (empty until the first turn). resumeTarget() prefers the captured id.
 	resumeID  string
@@ -181,16 +187,19 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	}
 
 	s := &sessionState{
-		name:        name,
-		cwd:         cwd,
-		agent:       req.Agent,
-		model:       req.Model,
-		effort:      req.ReasoningEffort,
-		env:         req.Env,
-		status:      contracts.HeadlessStatusIdle,
-		lastRequest: e.now(),
-		log:         log,
-		notify:      make(chan struct{}),
+		name:                 name,
+		cwd:                  cwd,
+		agent:                req.Agent,
+		model:                req.Model,
+		effort:               req.ReasoningEffort,
+		env:                  req.Env,
+		disableSlashCommands: req.DisableSlashCommands,
+		strictMCPConfig:      req.StrictMcpConfig,
+		mcpConfig:            req.McpConfig,
+		status:               contracts.HeadlessStatusIdle,
+		lastRequest:          e.now(),
+		log:                  log,
+		notify:               make(chan struct{}),
 	}
 	if req.Resume != nil {
 		s.resumeID = *req.Resume
@@ -229,7 +238,15 @@ func (e *Engine) Send(name, message string) error {
 	turnCtx, cancel := context.WithCancel(context.Background())
 	s.turnCancel = cancel
 
-	argv := buildArgv(s.resumeTarget(), s.agent, s.model, s.effort)
+	argv := buildArgv(argvOptions{
+		resume:               s.resumeTarget(),
+		agent:                s.agent,
+		model:                s.model,
+		effort:               s.effort,
+		disableSlashCommands: s.disableSlashCommands,
+		strictMCPConfig:      s.strictMCPConfig,
+		mcpConfig:            s.mcpConfig,
+	})
 	cwd := s.cwd
 	passthroughEnv := s.env
 	e.signal(s)

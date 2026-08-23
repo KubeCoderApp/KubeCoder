@@ -28,8 +28,8 @@ func TestSessionDriveSubcommandsRegistered(t *testing.T) {
 	}
 }
 
-// TestCreateHeadlessFlags: the five create knobs are first-class, and the round-1 --effort was renamed
-// --reasoning-effort (CT-14).
+// TestCreateHeadlessFlags: the five CT-14 create knobs are first-class, and the round-1 --effort was
+// renamed --reasoning-effort.
 func TestCreateHeadlessFlags(t *testing.T) {
 	cmd := findCmd(t, findCmd(t, newRootCmd(), "session"), "create-headless")
 	for _, flag := range []string{"cwd", "resume", "agent", "model", "reasoning-effort"} {
@@ -81,6 +81,17 @@ func TestCreateHeadlessRoutesSeam(t *testing.T) {
 	if gotReq.Env != nil {
 		t.Errorf("req.Env = %v, want nil (no -e/--env supplied)", gotReq.Env)
 	}
+	// None of the three claude flag knobs supplied → each stays at its zero, so the spawned argv is
+	// unchanged from a create that predates them.
+	if gotReq.DisableSlashCommands {
+		t.Error("req.DisableSlashCommands = true, want false (flag not set)")
+	}
+	if gotReq.StrictMcpConfig {
+		t.Error("req.StrictMcpConfig = true, want false (flag not set)")
+	}
+	if gotReq.McpConfig != nil {
+		t.Errorf("req.McpConfig = %v, want nil (no --mcp-config supplied)", gotReq.McpConfig)
+	}
 }
 
 // TestCreateHeadlessEnvFlag: -e/--env exists as a repeatable StringArray (NOT StringSlice, so a VALUE
@@ -126,6 +137,75 @@ func TestCreateHeadlessEnvThreads(t *testing.T) {
 	for i := range want {
 		if gotReq.Env[i] != want[i] {
 			t.Errorf("req.Env[%d] = %q, want %q", i, gotReq.Env[i], want[i])
+		}
+	}
+}
+
+// TestCreateHeadlessClaudeFlagKnobs: the three claude flag knobs are first-class — two plain bools
+// (absent is false, so no shorthand and no presence gymnastics) and a repeatable StringArray whose
+// VALUE may be inline JSON and so is never comma-split.
+func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
+	cmd := findCmd(t, findCmd(t, newRootCmd(), "session"), "create-headless")
+	for _, tc := range []struct{ name, typ string }{
+		{"disable-slash-commands", "bool"},
+		{"strict-mcp-config", "bool"},
+		{"mcp-config", "stringArray"},
+	} {
+		f := cmd.Flags().Lookup(tc.name)
+		if f == nil {
+			t.Errorf("create-headless must carry --%s", tc.name)
+			continue
+		}
+		if f.Value.Type() != tc.typ {
+			t.Errorf("--%s value type = %q, want %q", tc.name, f.Value.Type(), tc.typ)
+		}
+	}
+	// Scope guard (R3): neither flag the slice deliberately left out.
+	for _, gone := range []string{"bare", "disallowedTools"} {
+		if cmd.Flags().Lookup(gone) != nil {
+			t.Errorf("create-headless must NOT carry --%s", gone)
+		}
+	}
+}
+
+// TestCreateHeadlessClaudeFlagKnobsThread: the three flags thread verbatim into the request body —
+// both bools true, and repeated --mcp-config values in order, duplicates kept, a value carrying `,`
+// and `=` unsplit. Nothing here is validated: a path and inline JSON are both legal, and claude
+// judges the value.
+func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
+	orig := createHeadlessSession
+	t.Cleanup(func() { createHeadlessSession = orig })
+	var gotReq contracts.HeadlessCreateRequest
+	createHeadlessSession = func(_ sessioncli.DriveDeps, req contracts.HeadlessCreateRequest) int {
+		gotReq = req
+		return 0
+	}
+
+	inline := `{"mcpServers":{"a":{"command":"x","args":["--p=1,2"]}}}`
+	code, _, _ := runCLI(t, []string{
+		"session", "create-headless",
+		"--disable-slash-commands",
+		"--strict-mcp-config",
+		"--mcp-config", ".mcp.json",
+		"--mcp-config", inline,
+		"--mcp-config", ".mcp.json",
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !gotReq.DisableSlashCommands {
+		t.Error("req.DisableSlashCommands = false, want true")
+	}
+	if !gotReq.StrictMcpConfig {
+		t.Error("req.StrictMcpConfig = false, want true")
+	}
+	want := []string{".mcp.json", inline, ".mcp.json"}
+	if len(gotReq.McpConfig) != len(want) {
+		t.Fatalf("req.McpConfig = %v, want %v (StringArray, in order, duplicates kept)", gotReq.McpConfig, want)
+	}
+	for i := range want {
+		if gotReq.McpConfig[i] != want[i] {
+			t.Errorf("req.McpConfig[%d] = %q, want %q", i, gotReq.McpConfig[i], want[i])
 		}
 	}
 }

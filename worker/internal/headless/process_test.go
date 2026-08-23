@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,30 +50,76 @@ func TestStreamLinesDrainsOneRead(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-func TestBuildArgv(t *testing.T) {
-	argv := buildArgv("sid-123", ptr("code-writer"), ptr("sonnet"), ptr("high"))
-	joined := strings.Join(argv, " ")
-	for _, want := range []string{
-		"claude --print --verbose --dangerously-skip-permissions --input-format stream-json --output-format stream-json",
-		"--resume sid-123",
-		"--agent code-writer",
-		"--model sonnet",
-		"--effort high",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("argv %q missing %q", joined, want)
-		}
+// argvWith returns the fixed stream-json preamble followed by extra — the exact slice a turn's argv
+// must equal. Every buildArgv assertion compares the WHOLE slice, so order and adjacency are pinned:
+// a joined-substring check could prove neither that an absent-knob argv is unchanged nor that a
+// `--mcp-config` value has nothing behind it for claude's variadic parsing to swallow.
+func argvWith(extra ...string) []string {
+	return append([]string{
+		"claude",
+		"--print",
+		"--verbose",
+		"--dangerously-skip-permissions",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+	}, extra...)
+}
+
+func assertArgv(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("argv =\n  %q\nwant\n  %q", got, want)
 	}
 }
 
+func TestBuildArgv(t *testing.T) {
+	argv := buildArgv(argvOptions{
+		resume: "sid-123",
+		agent:  ptr("code-writer"),
+		model:  ptr("sonnet"),
+		effort: ptr("high"),
+	})
+	assertArgv(t, argv, argvWith(
+		"--resume", "sid-123",
+		"--agent", "code-writer",
+		"--model", "sonnet",
+		"--effort", "high",
+	))
+}
+
+// TestBuildArgvOmitsAbsentKnobs is the "absent changes nothing" pin: a session that carries no
+// optional knob spawns exactly the preamble, nothing appended.
 func TestBuildArgvOmitsAbsentKnobs(t *testing.T) {
-	argv := buildArgv("", nil, nil, nil)
-	joined := strings.Join(argv, " ")
-	for _, absent := range []string{"--resume", "--agent", "--model", "--effort"} {
-		if strings.Contains(joined, absent) {
-			t.Errorf("argv %q should omit %q when unset", joined, absent)
-		}
-	}
+	assertArgv(t, buildArgv(argvOptions{}), argvWith())
+}
+
+// TestBuildArgvClaudeFlagKnobs pins the three create knobs' emission: each boolean as a bare flag and
+// each --mcp-config value as its own pair, in the order given and with duplicates kept. The pairs are
+// last, so nothing trails a value.
+func TestBuildArgvClaudeFlagKnobs(t *testing.T) {
+	argv := buildArgv(argvOptions{
+		resume:               "sid-9",
+		model:                ptr("opus"),
+		disableSlashCommands: true,
+		strictMCPConfig:      true,
+		mcpConfig:            []string{".mcp.json", `{"mcpServers":{}}`, ".mcp.json"},
+	})
+	assertArgv(t, argv, argvWith(
+		"--resume", "sid-9",
+		"--model", "opus",
+		"--disable-slash-commands",
+		"--strict-mcp-config",
+		"--mcp-config", ".mcp.json",
+		"--mcp-config", `{"mcpServers":{}}`,
+		"--mcp-config", ".mcp.json",
+	))
+}
+
+// TestBuildArgvBooleansMapIndependently proves each boolean gates its OWN flag — with both set, the
+// emitted order alone cannot catch a swapped mapping.
+func TestBuildArgvBooleansMapIndependently(t *testing.T) {
+	assertArgv(t, buildArgv(argvOptions{disableSlashCommands: true}), argvWith("--disable-slash-commands"))
+	assertArgv(t, buildArgv(argvOptions{strictMCPConfig: true}), argvWith("--strict-mcp-config"))
 }
 
 func TestBuildEnvDropsClaudeCode(t *testing.T) {

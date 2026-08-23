@@ -412,12 +412,13 @@ func newSessionListCmd() *cobra.Command {
 }
 
 // newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
-// and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
-// into the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable
-// -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token or a
+// and print its assigned name (CT-14). The create knobs are first-class flags threaded verbatim into
+// the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable -e/--env
+// NAME=VALUE flag passes env vars through to the spawned claude; a malformed token or a
 // KUBECODER_-prefixed NAME is a usage error (exit 2) raised in the CLI layer BEFORE any
-// request/network. It owns its exit code via the `exit` seam (0 success / 1 failure), like the
-// connect subcommands.
+// request/network — and it is the only CLI-layer refusal here, --mcp-config deliberately having
+// none. It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
+// subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create-headless",
@@ -446,6 +447,11 @@ func newCreateHeadlessCmd() *cobra.Command {
 	// the CLI (envTokenError) and every other NAME passes through — the worker merges each token onto
 	// the spawned env with the pass-through winning (CLAUDECODE stays stripped).
 	cmd.Flags().StringArrayP("env", "e", nil, "pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)")
+	cmd.Flags().Bool("disable-slash-commands", false, "pass --disable-slash-commands to the spawned claude")
+	cmd.Flags().Bool("strict-mcp-config", false, "pass --strict-mcp-config to the spawned claude")
+	// StringArray, like --env: a VALUE may be inline JSON (commas and `=` inside), so it must never
+	// comma-split. Unvalidated here — a path and inline JSON are both legal, so claude judges the value.
+	cmd.Flags().StringArray("mcp-config", nil, "pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)")
 	return cmd
 }
 
@@ -469,10 +475,12 @@ func envTokenError(kv string) string {
 	return ""
 }
 
-// headlessCreateRequest builds the create request from the flags, setting each field ONLY when the
-// flag was changed so an unset flag stays nil (the worker falls back to the env's configured default).
-// Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and leaves the
-// env pass-through list empty when no -e/--env was supplied.
+// headlessCreateRequest builds the create request from the flags, setting each nullable field ONLY
+// when the flag was changed so an unset flag stays nil (the worker falls back to the env's configured
+// default). Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and
+// leaves the two repeatable lists empty when their flag was not supplied. The two boolean knobs have
+// no unset state — absent is false, and false means "do not pass the flag" — so they read straight
+// off the flag set.
 func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	var req contracts.HeadlessCreateRequest
 	set := func(flag string, dst **string) {
@@ -488,6 +496,11 @@ func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	set("reasoning-effort", &req.ReasoningEffort)
 	if cmd.Flags().Changed("env") {
 		req.Env, _ = cmd.Flags().GetStringArray("env")
+	}
+	req.DisableSlashCommands, _ = cmd.Flags().GetBool("disable-slash-commands")
+	req.StrictMcpConfig, _ = cmd.Flags().GetBool("strict-mcp-config")
+	if cmd.Flags().Changed("mcp-config") {
+		req.McpConfig, _ = cmd.Flags().GetStringArray("mcp-config")
 	}
 	return req
 }

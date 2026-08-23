@@ -36,12 +36,32 @@ type spawnFunc func(ctx context.Context, argv []string, cwd string, env []string
 // killGrace is how long CloseStdin/Wait waits for a graceful exit before SIGKILL.
 const killGrace = 15 * time.Second
 
+// argvOptions are the per-session knobs a turn's argv carries beyond the fixed stream-json preamble.
+// The engine fills it from the session state at every spawn, so a create-supplied knob applies to
+// every turn rather than the first.
+type argvOptions struct {
+	resume string
+	agent  *string
+	model  *string
+	effort *string
+
+	// disableSlashCommands and strictMCPConfig have no unset state: false means "do not pass the flag".
+	disableSlashCommands bool
+	strictMCPConfig      bool
+
+	// mcpConfig values are each a path or inline JSON, unvalidated above `claude`. Order and
+	// duplicates are preserved.
+	mcpConfig []string
+}
+
 // buildArgv builds the `claude` command for a turn (port of _build_cmd). `--input-format
 // stream-json` is what keeps the process reading stdin instead of exiting after one turn.
 // reasoningEffort maps to the installed binary's `--effort <level>` flag (verified against
 // `claude --help`, /home/ubuntu/.local/bin/claude, 2026-07-11 — the binary has no
 // `--reasoning-effort`; the `reasoningEffort` create field / `--reasoning-effort` CLI knob map here).
-func buildArgv(resume string, agent, model, effort *string) []string {
+// Each mcpConfig value emits its own `--mcp-config <value>` pair, and the pairs go LAST so claude's
+// variadic parsing of that flag has no following argv entry to swallow.
+func buildArgv(opts argvOptions) []string {
 	argv := []string{
 		"claude",
 		"--print",
@@ -50,17 +70,26 @@ func buildArgv(resume string, agent, model, effort *string) []string {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 	}
-	if resume != "" {
-		argv = append(argv, "--resume", resume)
+	if opts.resume != "" {
+		argv = append(argv, "--resume", opts.resume)
 	}
-	if agent != nil {
-		argv = append(argv, "--agent", *agent)
+	if opts.agent != nil {
+		argv = append(argv, "--agent", *opts.agent)
 	}
-	if model != nil {
-		argv = append(argv, "--model", *model)
+	if opts.model != nil {
+		argv = append(argv, "--model", *opts.model)
 	}
-	if effort != nil {
-		argv = append(argv, "--effort", *effort)
+	if opts.effort != nil {
+		argv = append(argv, "--effort", *opts.effort)
+	}
+	if opts.disableSlashCommands {
+		argv = append(argv, "--disable-slash-commands")
+	}
+	if opts.strictMCPConfig {
+		argv = append(argv, "--strict-mcp-config")
+	}
+	for _, cfg := range opts.mcpConfig {
+		argv = append(argv, "--mcp-config", cfg)
 	}
 	return argv
 }
