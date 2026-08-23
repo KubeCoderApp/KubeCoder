@@ -3,17 +3,20 @@
 What "covered" means for the contracts package. A change that touches serialization, aliasing, the
 event union, a manifest invariant, or an enum closure without a corresponding test is incomplete.
 
-## The three suites
+## The suites
 
-Three suites guard the contracts, and they do **not** all run from one command:
+Four suites guard the contracts, and they do **not** all run from one command:
 
 - **`tests/test_contracts.py`** — the package's own behaviour. ~275 test functions; this doc's focus.
+- **`tests/test_capabilities_fixture.py`** — the Python half of the capabilities inventory: the
+  shared fixture's leaf set held against the `Capabilities` model
+  ([capabilities-inventory.md](capabilities-inventory.md)).
 - **`tools/contracts_codegen/tests/`** — the emitter, its schema guards, and the local mirror of the
   Go drift gate ([go-codegen.md](go-codegen.md)).
 - **`worker/internal/contracts/contracts_roundtrip_test.go`** — Go wire fidelity.
 
-The first two are in the root `testpaths` and run under `uv run pytest`. The third is Go, outside the
-uv workspace, and runs under `go test` — see
+The first three are in the root `testpaths` and run under `uv run pytest`. The last is Go, outside
+the uv workspace, and runs under `go test` — see
 [changing-a-model.md](changing-a-model.md#what-actually-proves-you-found-them-all).
 
 ## What `test_contracts.py` asserts
@@ -59,11 +62,17 @@ Most tests carry their slice-task tag in a comment (`TS-`, `CT-`, `CN-`, `SC-`, 
 the assertion back to the requirement that asked for it. Follow it when you add one; a bare assertion
 with no traceable requirement is the one that gets deleted by mistake later.
 
-## The one test that reads outside the package
+## The tests that read outside the package
 
-A single test reads the committed `worker/internal/contracts/contracts_gen.go` as text, to assert a
-`ProblemType` slug reached the Go projection. It reaches outside the package on purpose: this is the
-only placement where a **skipped codegen regen fails inside this package's own gate**. That gate
-(`tools/run_tests.py`) runs ruff plus `pytest packages/kubecoder-contracts` and nothing else, so both
-the codegen guards and the Go round-trip that would otherwise catch the drift run outside it. No other
-test in the file touches the filesystem.
+Two placements reach outside this package on purpose, both so that a drift the package's own gate
+(`tools/run_tests.py` — ruff plus `pytest packages/kubecoder-contracts`, and nothing else) would
+otherwise miss fails inside it:
+
+- A single test in `test_contracts.py` reads the committed
+  `worker/internal/contracts/contracts_gen.go` as text, to assert a `ProblemType` slug reached the Go
+  projection. This is the only placement where a **skipped codegen regen** reds in this gate — the
+  codegen guards and the Go round-trip that would otherwise catch it both run outside it. No other
+  test in that file touches the filesystem.
+- `test_capabilities_fixture.py` reads the repo-root `contracts_fixtures/environment_capabilities.json`,
+  which is where a capabilities leaf the worker has not caught up with reds
+  ([capabilities-inventory.md](capabilities-inventory.md)).

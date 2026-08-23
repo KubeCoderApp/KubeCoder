@@ -83,6 +83,20 @@ real thing, one throwaway instance per test:
   redirection before a test runs anything destructive. The launched `claude` is a stub on the
   session's PATH — the real one is baked into the dev image alone — which also holds the session up
   for the tmux-side assertions.
+
+  `New` hands the test back a socket with **no server behind it**: the probe that proves the
+  redirection starts one, and `New` kills it and confirms it gone rather than trusting tmux's
+  exit-empty timing. Two things rest on that. A pane's environment comes from the *server's* global
+  environment, captured from the client that started it, so a probe server still up when the launch
+  tests run would strip the launcher's `HOME` override from the pane — silently, as a launch that
+  never reaches its stub. And a `new-session` then has no closing server to connect into — the
+  window CI's `server exited unexpectedly` failures were diagnosed to, removed rather than raced.
+
+  Every tmux command the helper issues is re-run while tmux answers `server exited unexpectedly` or
+  `lost server`, on a deadline: a server on its way out or not yet up is waited through rather than
+  reported. A settled answer comes back on the first try — `no server running` above all, which
+  several tests assert on. Both guards are covered by the helper's own tests, because a suite they
+  have quietly stopped protecting still passes on a quiet machine and only reds on CI, weeks later.
 - **git** — the github-auth step's read-before-write config handling runs against a scratch home in
   `t.TempDir()`. Git's global scope is two files and `$XDG_CONFIG_HOME`/`$GIT_CONFIG_GLOBAL` outrank
   `HOME`, so the fixture neutralises those too and asserts every key it reads came from the scratch
@@ -100,10 +114,12 @@ real thing, one throwaway instance per test:
   with a tiny threaded backoff budget for speed.
 
 A missing tmux or git is a **suite failure, not a skip**, so neither CI nor the sandbox can go green
-having silently skipped this coverage. **No test ever sleeps**, here or above the binaries: where a
-real component has to be waited for, the wait is a deadline that returns the instant the component
-answers — a handshake over a fifo, tmux's own `%session-changed`, a fd reaching end-of-file — and the
-bound only decides how long a wedged run takes to become a failure.
+having silently skipped this coverage. **No test sleeps for an outcome**, here or above the
+binaries: where a real component has to be waited for, the wait is a deadline that returns the
+instant the component answers — a handshake over a fifo, tmux's own `%session-changed`, a fd reaching
+end-of-file — and where the component only answers when asked again, a poll on that same deadline
+with a step between tries. Either way the bound only decides how long a wedged run takes to become a
+failure, and no test is paced by a fixed sleep.
 
 What stays faked is what sits *above* those binaries, or outside the pod:
 

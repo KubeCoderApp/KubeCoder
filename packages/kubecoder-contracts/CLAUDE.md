@@ -12,6 +12,8 @@ their executable counterpart.
   and root `docs/` apply here.
 - The Go `worker/` is **not** a workspace member and does not import this package. It consumes a
   generated Go projection of the worker subset, plus one hand-written mirror of `ProjectManifest`.
+  The `Environment.capabilities` block it decodes and renders by hand is held to this package's model
+  by a shared fixture ([`docs/capabilities-inventory.md`](docs/capabilities-inventory.md)).
 - Work scoped to `packages/kubecoder-contracts/`, commit to the single shared repository.
 
 ## Specs + docs

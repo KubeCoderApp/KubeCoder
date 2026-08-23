@@ -19,6 +19,10 @@ A field added, renamed, retyped, or removed lands in the same commit as:
    suites, which is usually the bulk of the work.
 4. **The Go worker**, if the model is in the worker closure — by regenerating the projection, never
    by editing the Go. See [go-codegen.md](go-codegen.md).
+5. **The capabilities inventory**, if the change touches `Capabilities` — that block is outside the
+   closure, and its shared fixture states every leaf and what `kc env describe` does with it. A leaf
+   added, renamed or removed reds this package's suite until the fixture states it, and the worker's
+   until the command carries it. See [capabilities-inventory.md](capabilities-inventory.md).
 
 Adding or removing a **required** field on a controller↔bot model is additionally a *rollout*
 concern, not only a code one: those two are separate Deployments and roll independently, so the

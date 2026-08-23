@@ -3,7 +3,7 @@ library identifier: 'JenkinsPipelineUtils', changelog: false
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplates.modern_app_dev('modern-app-dev'),
-    // The golang container runs `go test -race ./...` over the whole worker module, three of
+    // The golang container runs `go test -race ./...` over the whole worker module, four of
     // whose packages spawn real tmux servers concurrently (slice 175, #683). Its share is
     // declared here rather than inherited from the `jenkins-agent kaniko` pod template, which
     // lives outside this repo. `go test`'s default -p is the go command's OWN GOMAXPROCS, and the

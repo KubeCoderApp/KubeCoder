@@ -54,6 +54,12 @@ from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled
 deliberately not decoded: the state already answers the in-pod reader's question, and showing both
 would be two switches for one capability.
 
+Each capability leaf's disposition — rendered, with where it lands in both forms, or omitted, with
+why — is recorded in a fixture shared with the contracts package, and a gate holds the command to it:
+a capability the contract gains cannot quietly stop appearing here, and neither form may carry
+anything the fixture does not claim
+([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
+
 The three joined
 sections — tool/service blurbs, services with their state, application ports. The issues block sits
 directly under the header, ahead of the rundown it explains, and renders `(none)` when the channel is

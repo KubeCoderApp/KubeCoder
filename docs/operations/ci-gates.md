@@ -67,17 +67,36 @@ the working tree rather than a git archive.
 
 ## Build and test the whole Go worker module
 
-`apt-get install -y --no-install-recommends tmux`, then `gofmt -l .` empty, then
-`go build ./... && go vet ./... && go test -race ./...` under `GOFLAGS=-buildvcs=false`.
+`apt-get install -y --no-install-recommends tmux=3.3a-3` followed by `tmux -V`, then `gofmt -l .`
+empty, then `go build ./... && go vet ./... && go test -race ./...` under `GOFLAGS=-buildvcs=false`.
 
-tmux is a **test dependency** of this stage, not a convenience: the worker's session and setup
-packages drive a real tmux binary and carry no skip guard, so a stage that cannot install it fails the
+tmux is a **test dependency** of this stage, not a convenience: several of the worker's packages
+drive a real tmux binary and carry no skip guard, so a stage that cannot install it fails the
 build instead of going green having skipped exactly that coverage
 ([real-implementation-testing.md](../conventions/real-implementation-testing.md)).
 `golang:1.26-bookworm` ships no tmux and runs the stage as root, so apt works; git needs nothing,
 because that image derives from `buildpack-deps:bookworm-scm`. The install rides this stage alone —
 the two other stages sharing the `golang` container scope their suites to `./internal/contracts/...`
 and `-run TestCLIReference`, neither of which can reach a tmux test.
+
+**The version is pinned, and the pin fails the build rather than drifting.** `3.3a-3` is bookworm's
+own tmux — what the unpinned install already resolved to — so the pin changes which tmux runs not at
+all, only whether a different one can arrive unannounced. That is worth a red build because the
+worker's real-tmux helper carries timing guards added for exactly this tmux under this agent's load
+([../../worker/docs/testing.md](../../worker/docs/testing.md)), and an unannounced bump would surface
+as a flake rather than as a change. Debian's main archive holds one version per suite, so a point
+release makes `tmux=3.3a-3` uninstallable and the stage fails at the install; the pin is then moved
+by hand with those guards re-checked against the new tmux. There is deliberately no unpinned
+fallback — it would restore exactly the drift the pin exists to stop. The `tmux -V` after it is not a
+gate: it records in the build log which tmux the real-tmux suite ran against.
+
+**The `golang` container declares its own share** — 2 CPU / 2Gi requested, 4 CPU / 4Gi limit — in
+this repo's `Jenkinsfile` rather than inheriting from the `jenkins-agent kaniko` pod template, which
+lives outside this repository. The CPU *limit* is the load-bearing half: `go test`'s default `-p`,
+which bounds how many test binaries run at once, is the go command's own `GOMAXPROCS`, and a Go 1.26
+command folds the container's cgroup CPU quota into that default. So the declared limit rather than
+the agent node's core count is what decides how many of the worker's packages contend — and several
+of them drive real tmux servers while they do.
 
 The VCS stamping is disabled because the workspace is owned by a
 different uid than the build user, so git refuses it as dubious ownership and the `cmd/worker` main
