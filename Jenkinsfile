@@ -6,9 +6,10 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     // The golang container runs `go test -race ./...` over the whole worker module, three of
     // whose packages spawn real tmux servers concurrently (slice 175, #683). Its share is
     // declared here rather than inherited from the `jenkins-agent kaniko` pod template, which
-    // lives outside this repo. worker/go.mod is `go 1.26`, so the Go runtime derives GOMAXPROCS
-    // from this container's cgroup CPU limit, and GOMAXPROCS is `go test`'s default -p: the CPU
-    // limit, not the node's core count, is what bounds how many test binaries run at once.
+    // lives outside this repo. `go test`'s default -p is the go command's OWN GOMAXPROCS, and the
+    // go command shipped in golang:1.26-bookworm derives that from this container's cgroup CPU
+    // limit — so the limit, not the node's core count, is what bounds how many test binaries run
+    // at once. worker/go.mod's `go 1.26` does the same for each test binary's own P count.
     containerTemplate(name: 'golang', image: 'golang:1.26-bookworm', command: 'cat', ttyEnabled: true,
         resourceRequestCpu: '2', resourceLimitCpu: '4',
         resourceRequestMemory: '2Gi', resourceLimitMemory: '4Gi'),
