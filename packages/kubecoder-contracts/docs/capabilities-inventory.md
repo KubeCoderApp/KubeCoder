@@ -56,9 +56,11 @@ capabilities carry different values passes — only the field *set* is pinned. T
 (`github.level` landing as a bare `github`, `samba.enabled` as a bare `samba`) move a value without
 transforming it; one that transformed it would red here first and grow the fixture a field.
 
-Both halves carry anti-vacuity guards: non-empty on each side, no duplicate `wirePath`, a simulated
-drift in each direction the check is meant to catch, and **both** dispositions must occur — an
-all-omitted fixture would leave the worker's coverage sweep proving nothing.
+Vacuity is guarded on both sides. The model half asserts both leaf sets non-empty and no duplicate
+`wirePath`, so the equality cannot be satisfied by an empty or self-shadowing set. The worker half fatals on a fixture that is
+empty, structurally incomplete, or carrying only one disposition — an all-omitted one would leave its
+coverage sweep proving nothing — and its checker is itself proved to red on a fixture leaf the render
+lacks, on a rendered path no leaf claims, and on an omission that started rendering.
 
 ## Adding a capability
 
