@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,7 +24,13 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_state_stream import EnvStateHub
-from kubecoder_controller.events import EventEmitter, EventReconciler, _detail_for
+from kubecoder_controller.events import (
+    LOG_INTERVAL_SECONDS,
+    MAX_AGE_SECONDS,
+    EventEmitter,
+    EventReconciler,
+    _detail_for,
+)
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore
@@ -376,9 +382,7 @@ def test_crashloop_never_ready_does_not_emit_restarted(
 
     cache.set_pod(
         "r-8",
-        _restarted_pod(
-            restart_count=3, reason="CrashLoopBackOff", exit_code=None, ready=False
-        ),
+        _restarted_pod(restart_count=3, reason="CrashLoopBackOff", exit_code=None, ready=False),
     )
     rec.reconcile("r-8")  # provisioning (not running)
     rec.reconcile("r-8")
@@ -414,9 +418,7 @@ def test_recover_through_not_ready_emits_exactly_once(
 
     # The container OOMKills and is observed NOT-READY first: fingerprint advances but the
     # status is provisioning, so it cannot emit — and _last_restart must NOT be consumed.
-    cache.set_pod(
-        "r-10", _restarted_pod(restart_count=1, ready=False, phase="Running")
-    )
+    cache.set_pod("r-10", _restarted_pod(restart_count=1, ready=False, phase="Running"))
     rec.reconcile("r-10")
     assert EventType.restarted not in [e.type for e in emitter.events]
 
@@ -494,9 +496,7 @@ def test_emit_agent_notification_does_not_perturb_last(
 # --- detail-re-render trigger (D166) — the setup member (slice 031, #75/D097) ----------
 
 
-def _write_setup(
-    wsc: WorkerStatusCache, env_id: str, setup: dict[str, Any] | None
-) -> None:
+def _write_setup(wsc: WorkerStatusCache, env_id: str, setup: dict[str, Any] | None) -> None:
     """Seed the in-memory worker-status cache entry with a given setup blob (or none), so a
     subsequent reconcile re-reads the advanced setup line during projection (slice 044 — the
     setup line is now presence-derived from the cache, not the old on-disk worker-status.json)."""
@@ -507,8 +507,7 @@ def _setup(overall: str, *steps: tuple[str, str]) -> dict[str, Any]:
     return {
         "overall": overall,
         "steps": [
-            {"name": name, "command": f"run {name}", "status": status}
-            for name, status in steps
+            {"name": name, "command": f"run {name}", "status": status} for name, status in steps
         ],
     }
 
@@ -658,9 +657,7 @@ def test_env_none_drops_tracked_detail(
 def _pulling_pod(image: str | None = "registry:5000/foo:latest") -> LivePod:
     """A not-ready, pull-waiting pod → derived provisioning, curated status_reason
     'Downloading <image>' / 'Image pull failed: <image>' / 'Starting pod'."""
-    return LivePod(
-        phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=image
-    )
+    return LivePod(phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=image)
 
 
 def test_status_reason_change_emits_exactly_one_rerender(
@@ -973,7 +970,10 @@ def test_sshd_coming_up_emits_one_updated(
     baseline = len(emitter.events)
 
     seed_worker_status(
-        wsc, "s-1", sshd_state="running", sshd_url="vscode://vscode-remote/ssh-remote+ubuntu@h/w",
+        wsc,
+        "s-1",
+        sshd_state="running",
+        sshd_url="vscode://vscode-remote/ssh-remote+ubuntu@h/w",
         sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
     )
     rec.reconcile("s-1")
@@ -1327,14 +1327,47 @@ def test_an_env_that_is_gone_is_forgotten_by_the_hub(
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------
 
 
-def _envelope() -> EventEnvelope:
+def _envelope(eid: str = "evt-1") -> EventEnvelope:
     return EventEnvelope(
-        id="evt-1",
+        id=eid,
         type=EventType.deleted,
         time=datetime.now(UTC),
         env_id="e-1",
         data=EnvironmentDeletedData(env_id="e-1", repo="pvginkel/DA"),
     )
+
+
+class _Clock:
+    """The emitter's ``monotonic`` + ``wait`` injection points, wired together: a backoff wait
+    advances the reading by exactly the delay it was asked for, so a ladder that would take half an
+    hour of wall clock runs instantly and still reaches the age limit where the code would.
+
+    ``stop_after`` makes the Nth wait answer like a stop request, which is how a shutdown mid-ladder
+    is driven without a thread."""
+
+    def __init__(self, stop_after: int | None = None) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+        self.stop_after = stop_after
+
+    def __call__(self) -> float:
+        return self.now
+
+    def wait(self, seconds: float) -> bool:
+        self.waits.append(seconds)
+        self.now += seconds
+        return self.stop_after is not None and len(self.waits) >= self.stop_after
+
+
+def _make_emitter(
+    urls: list[str],
+    send: Callable[[str, str, dict[str, str]], int],
+    clock: _Clock,
+    *,
+    secret: str | None = None,
+    **kwargs: Any,
+) -> EventEmitter:
+    return EventEmitter(urls, secret, send=send, monotonic=clock, wait=clock.wait, **kwargs)
 
 
 def test_deliver_fans_out_with_bearer_and_json() -> None:
@@ -1344,10 +1377,8 @@ def test_deliver_fans_out_with_bearer_and_json() -> None:
         calls.append((url, body, headers))
         return 200
 
-    emitter = EventEmitter(
-        ["http://a/cb", "http://b/cb"], "shh", send=send, sleep=lambda _s: None
-    )
-    emitter.deliver(_envelope())
+    emitter = _make_emitter(["http://a/cb", "http://b/cb"], send, _Clock(), secret="shh")
+    emitter.deliver(_envelope(), 0.0)
 
     assert [c[0] for c in calls] == ["http://a/cb", "http://b/cb"]
     assert all(c[2]["Authorization"] == "Bearer shh" for c in calls)
@@ -1361,23 +1392,96 @@ def test_deliver_retries_then_succeeds() -> None:
         attempts["n"] += 1
         return 200 if attempts["n"] >= 3 else 503
 
-    emitter = EventEmitter(["http://a/cb"], None, send=send, sleep=lambda _s: None)
-    emitter.deliver(_envelope())
+    emitter = _make_emitter(["http://a/cb"], send, _Clock())
+    emitter.deliver(_envelope(), 0.0)
     assert attempts["n"] == 3  # two failures then success, no drop
 
 
-def test_deliver_drops_after_max_attempts() -> None:
+def test_deliver_retries_a_dead_sink_far_past_the_old_horizon_then_ages_out(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # THE 2026-08-16 shape: the bot's Service has no endpoints for minutes. The old ladder gave up
+    # ≈7.5 s in (five attempts) and dropped the `environment.error` burst; the only thing that ends
+    # the ladder now is the envelope's own age.
     attempts = {"n": 0}
 
     def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
         attempts["n"] += 1
         raise ConnectionError("refused")
 
-    emitter = EventEmitter(
-        ["http://a/cb"], None, send=send, max_attempts=4, sleep=lambda _s: None
-    )
-    emitter.deliver(_envelope())  # never raises
-    assert attempts["n"] == 4
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.events"):
+        emitter.deliver(_envelope(), 0.0)  # never raises
+
+    assert attempts["n"] > 30  # not 5
+    assert clock.now >= MAX_AGE_SECONDS
+    dropped = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(dropped) == 1
+    assert "delivery limit" in dropped[0].getMessage()
+    assert "evt-1" in dropped[0].getMessage()
+
+
+def test_a_sink_that_comes_back_within_the_horizon_still_gets_the_envelope() -> None:
+    # The other half of the incident: the bot returns after minutes of absence and the envelope
+    # that was emitted while it was gone is delivered, not dropped.
+    attempts = {"n": 0}
+    clock = _Clock()
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        attempts["n"] += 1
+        if clock.now < 600:  # ten minutes of no endpoints
+            raise ConnectionError("refused")
+        return 200
+
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    emitter.deliver(_envelope(), 0.0)
+
+    assert attempts["n"] > 5
+    assert clock.now >= 600
+
+
+def test_the_backoff_doubles_from_the_base_and_caps_at_sixty_seconds() -> None:
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        return 503
+
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    emitter.deliver(_envelope(), 0.0)
+
+    assert clock.waits[:9] == [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+    assert set(clock.waits[7:]) == {60.0}
+
+
+def test_a_successful_delivery_resets_the_ladder_to_the_base() -> None:
+    # A sink that has recovered is not made to climb the outage the previous envelope did.
+    outcomes = [503, 503, 503, 200, 503]
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        return outcomes.pop(0)
+
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    emitter.deliver(_envelope("evt-1"), clock.now)
+    assert clock.waits == [0.5, 1.0, 2.0]  # climbed, then the 4th attempt landed
+
+    emitter.deliver(_envelope("evt-2"), clock.now)
+    assert clock.waits[3] == 0.5  # back at the base, not at 4 s
+
+
+def test_a_ladder_the_sink_never_answered_is_not_reset_by_the_drop() -> None:
+    # The backoff is per callback URL and lives across envelopes: only a delivery resets it, so the
+    # envelope behind one that aged out keeps the cadence rather than hammering a still-dead sink.
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        raise ConnectionError("refused")
+
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    emitter.deliver(_envelope("evt-1"), 0.0)
+    climbed = len(clock.waits)
+
+    emitter.deliver(_envelope("evt-2"), clock.now)
+    assert clock.waits[climbed] == 60.0
 
 
 def test_deliver_drops_a_non_retryable_4xx_on_the_first_response(
@@ -1386,18 +1490,18 @@ def test_deliver_drops_a_non_retryable_4xx_on_the_first_response(
     # The 085-rollout shape: a new bot answers a surviving old controller's payload with
     # `400 malformed event`.
     attempts = {"n": 0}
-    slept: list[float] = []
 
     def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
         attempts["n"] += 1
         return 400
 
-    emitter = EventEmitter(["http://a/cb"], None, send=send, sleep=slept.append)
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.events"):
-        emitter.deliver(_envelope())
+        emitter.deliver(_envelope(), 0.0)
 
     assert attempts["n"] == 1
-    assert slept == []
+    assert clock.waits == []
     dropped = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(dropped) == 1
     assert "400" in dropped[0].getMessage()
@@ -1412,39 +1516,105 @@ def test_a_non_retryable_4xx_on_one_sink_still_delivers_to_the_others() -> None:
         seen.append(url)
         return 400 if url == "http://a/cb" else 200
 
-    emitter = EventEmitter(["http://a/cb", "http://b/cb"], None, send=send, sleep=lambda _s: None)
-    emitter.deliver(_envelope())
+    emitter = _make_emitter(["http://a/cb", "http://b/cb"], send, _Clock())
+    emitter.deliver(_envelope(), 0.0)
 
     assert seen == ["http://a/cb", "http://b/cb"]
 
 
-@pytest.mark.parametrize("status", [408, 429])
-def test_deliver_keeps_the_ladder_for_a_retryable_4xx(status: int) -> None:
+@pytest.mark.parametrize("status", [408, 429, 503, 302])
+def test_deliver_keeps_the_ladder_for_everything_that_is_not_a_verdict(status: int) -> None:
     attempts = {"n": 0}
 
     def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
         attempts["n"] += 1
-        return status
+        return 200 if attempts["n"] >= 3 else status
 
-    emitter = EventEmitter(
-        ["http://a/cb"], None, send=send, max_attempts=3, sleep=lambda _s: None
-    )
-    emitter.deliver(_envelope())
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    emitter.deliver(_envelope(), 0.0)
+
     assert attempts["n"] == 3
+    assert clock.waits == [0.5, 1.0]
 
 
-def test_deliver_keeps_the_ladder_for_a_5xx() -> None:
+def test_a_long_outage_does_not_log_a_line_per_backoff_step(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     attempts = {"n": 0}
 
     def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
         attempts["n"] += 1
-        return 500
+        raise ConnectionError("refused")
 
-    emitter = EventEmitter(
-        ["http://a/cb"], None, send=send, max_attempts=3, sleep=lambda _s: None
-    )
-    emitter.deliver(_envelope())
+    emitter = _make_emitter(["http://a/cb"], send, _Clock())
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.events"):
+        emitter.deliver(_envelope(), 0.0)
+
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert attempts["n"] > 30
+    assert len(warned) <= MAX_AGE_SECONDS / LOG_INTERVAL_SECONDS + 1
+    # Failing, and still trying: both readable from the log.
+    assert "retrying until delivered" in warned[0].getMessage()
+    assert "still undelivered" in warned[-1].getMessage()
+
+
+def test_emit_bounds_the_queue_and_sheds_the_oldest(caplog: pytest.LogCaptureFixture) -> None:
+    # emit() is called under the reconciler's global lock, so it can neither block nor fail: the
+    # bound sheds at the head instead.
+    emitter = _make_emitter(["http://a/cb"], lambda *_a: 200, _Clock(), max_queued=3)
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.events"):
+        for n in range(6):
+            emitter.emit(_envelope(f"evt-{n}"))
+
+    assert [e.id for _at, e in emitter._pending] == ["evt-3", "evt-4", "evt-5"]
+    shed = [r for r in caplog.records if "queue full" in r.getMessage()]
+    assert len(shed) == 1  # three sheds, one line — the shed log is interval-throttled too
+
+
+def test_a_queued_envelope_past_the_age_limit_is_dropped_without_a_send(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sent: list[str] = []
+    clock = _Clock()
+    emitter = _make_emitter(["http://a/cb"], lambda url, *_a: (sent.append(url), 200)[1], clock)
+
+    emitter.emit(_envelope())
+    clock.now += MAX_AGE_SECONDS + 1
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.events"):
+        assert emitter._drain_one() is True
+
+    assert sent == []
+    assert "delivery limit" in caplog.records[0].getMessage()
+
+
+def test_a_stop_cuts_short_a_ladder_in_flight(caplog: pytest.LogCaptureFixture) -> None:
+    # The lifespan teardown calls stop() on the event-loop thread; with no attempt limit an
+    # in-flight ladder no longer ends on its own.
+    attempts = {"n": 0}
+
+    def send(_url: str, _body: str, _headers: dict[str, str]) -> int:
+        attempts["n"] += 1
+        raise ConnectionError("refused")
+
+    clock = _Clock(stop_after=3)
+    emitter = _make_emitter(["http://a/cb"], send, clock)
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.events"):
+        emitter.deliver(_envelope(), 0.0)
+
     assert attempts["n"] == 3
+    assert "undelivered" in caplog.records[-1].getMessage()
+
+
+def test_stop_wakes_the_drain_thread_out_of_an_idle_wait() -> None:
+    emitter = EventEmitter(["http://a/cb"], None, send=lambda *_a: 200)
+    emitter.start()
+    thread = emitter._thread
+    assert thread is not None
+
+    emitter.stop()  # returns promptly; no envelope ever arrived to wake the queue wait
+
+    assert not thread.is_alive()
 
 
 def test_disabled_emitter_is_noop() -> None:
@@ -1479,8 +1649,8 @@ def test_deliver_keeps_unset_optional_as_null_key(
         bodies.append(body)
         return 200
 
-    emitter = EventEmitter(["http://a/cb"], None, send=send, sleep=lambda _s: None)
-    emitter.deliver(envelope)
+    emitter = _make_emitter(["http://a/cb"], send, _Clock())
+    emitter.deliver(envelope, 0.0)
 
     assert '"pod":null' in bodies[0]
 

@@ -3,10 +3,12 @@
 Two collaborators:
 
 - :class:`EventEmitter` — fan-out ``POST`` of each event to every configured callback URL with
-  ``Authorization: Bearer <callback-secret>``; at-least-once, retried with backoff, then
-  dropped (the bot reconciles via ``GET /environments`` — D024), except that a ``4xx`` other
-  than ``408``/``429`` is dropped on the first response. A background thread drains a
-  queue so a slow/failing sink never blocks the watch or the request path. Events are
+  ``Authorization: Bearer <callback-secret>``; at-least-once, retried until delivered — there is no
+  attempt limit, so a sink absent for minutes still gets what was emitted while it was gone. What
+  bounds it instead is a 200-envelope queue and a 30-minute age limit; an envelope dropped by
+  either, or by the ``4xx`` other than ``408``/``429`` that still drops on the first response, is
+  covered by the bot's own reconcile via ``GET /environments`` (D024). A background thread drains
+  the queue so a slow/failing sink never blocks the watch or the request path. Events are
   idempotent by ``id`` (a uuid) so a redelivery is a no-op for the sink (D025).
 
 - :class:`EventReconciler` — the single chokepoint that turns *status transitions* into
@@ -21,12 +23,11 @@ Two collaborators:
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -52,16 +53,36 @@ from .store import EnvironmentStore
 
 logger = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_CAP_SECONDS = 60.0
 POST_TIMEOUT_SECONDS = 10.0
+# Delivery is retried until it lands, so these two — not an attempt count — are what make it
+# terminate: the queue holds this many envelopes, flat and ordered (no coalescing, no keying), and
+# no envelope is attempted or retried past this age, counted from the moment it was enqueued.
+MAX_QUEUED_EVENTS = 200
+MAX_AGE_SECONDS = 30 * 60.0
+# One line per failing ladder, then one per this many seconds: a node roll is minutes of retrying
+# and the controller's log has to stay readable across it.
+LOG_INTERVAL_SECONDS = 300.0
 # The two 4xx that mean "later" rather than a verdict on the request as posted.
 _RETRYABLE_CLIENT_ERRORS = frozenset({408, 429})
-_SENTINEL = object()
 
 
 class EventEmitter:
-    """Queued, retried fan-out of events to the callback sinks (best-effort, at-least-once)."""
+    """Queued, retried fan-out of events to the callback sinks (at-least-once).
+
+    Delivery is retried until it lands: a transport failure, a timeout, a ``3xx``, a ``408``/``429``
+    or any ``5xx`` keeps the ladder going. The backoff doubles from ``backoff_base`` up to
+    ``backoff_cap`` and is held **per callback URL across envelopes**, resetting to the base on a
+    successful delivery — a sink that has recovered is not made to climb the outage the previous
+    envelope did. The two bounds that terminate it are ``max_queued`` (the oldest envelope is shed
+    on overflow) and ``max_age``, which applies to the envelope in flight as well as to those
+    waiting.
+
+    ``wait`` waits up to N seconds and returns ``True`` when a stop has been requested, which
+    abandons the ladder; ``monotonic`` and ``wait`` are the injection points that make the ladder,
+    the age limit and the queue bound drivable without wall-clock waits.
+    """
 
     def __init__(
         self,
@@ -69,17 +90,28 @@ class EventEmitter:
         secret: str | None,
         *,
         send: Callable[[str, str, dict[str, str]], int] | None = None,
-        max_attempts: int = MAX_ATTEMPTS,
         backoff_base: float = BACKOFF_BASE_SECONDS,
-        sleep: Callable[[float], None] = time.sleep,
+        backoff_cap: float = BACKOFF_CAP_SECONDS,
+        max_queued: int = MAX_QUEUED_EVENTS,
+        max_age: float = MAX_AGE_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
+        wait: Callable[[float], bool] | None = None,
     ) -> None:
         self._urls = list(urls)
         self._secret = secret
         self._send = send or _httpx_send
-        self._max_attempts = max_attempts
         self._backoff_base = backoff_base
-        self._sleep = sleep
-        self._queue: queue.Queue[Any] = queue.Queue()
+        self._backoff_cap = backoff_cap
+        self._max_queued = max_queued
+        self._max_age = max_age
+        self._monotonic = monotonic
+        self._stopping = threading.Event()
+        self._wait = wait or self._stopping.wait
+        self._backoff: dict[str, float] = {}
+        self._cond = threading.Condition()
+        self._pending: deque[tuple[float, EventEnvelope]] = deque(maxlen=max_queued)
+        self._shed_since_log = 0
+        self._shed_next_log_at = 0.0
         self._thread: threading.Thread | None = None
 
     @property
@@ -89,49 +121,155 @@ class EventEmitter:
     def start(self) -> None:
         if not self.enabled or self._thread is not None:
             return
+        self._stopping.clear()
         self._thread = threading.Thread(target=self._run, name="event-emitter", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        """Cut short whatever is in flight and return.
+
+        Runs on the event-loop thread in the lifespan teardown, and retry has no attempt limit —
+        an in-flight ladder no longer ends by itself — so the stop has to interrupt the backoff
+        rather than wait it out. What it cannot interrupt is one in-flight POST
+        (``POST_TIMEOUT_SECONDS``); a thread still running after that is reported rather than
+        silently abandoned."""
         if self._thread is None:
             return
-        self._queue.put(_SENTINEL)
+        self._stopping.set()
+        with self._cond:
+            self._cond.notify_all()
         self._thread.join(timeout=POST_TIMEOUT_SECONDS)
+        if self._thread.is_alive():
+            logger.warning(
+                "event emitter thread still running after %.0fs; left to the daemon exit",
+                POST_TIMEOUT_SECONDS,
+            )
         self._thread = None
 
     def emit(self, envelope: EventEnvelope) -> None:
+        """Enqueue an envelope for delivery.
+
+        NEVER blocks and never fails: the caller is :meth:`EventReconciler.reconcile` holding its
+        single global lock, where a stall would hold up every env's card rendering and the
+        surface-① publish beside it. So the bound sheds at the head — the OLDEST envelope — and a
+        producer never waits."""
         if not self.enabled:
             return
-        self._queue.put(envelope)
+        shed: EventEnvelope | None = None
+        with self._cond:
+            if self._pending and len(self._pending) == self._max_queued:
+                shed = self._pending[0][1]
+            self._pending.append((self._monotonic(), envelope))
+            self._cond.notify()
+        if shed is not None:
+            self._note_shed(shed)
+
+    def _note_shed(self, dropped: EventEnvelope) -> None:
+        self._shed_since_log += 1
+        now = self._monotonic()
+        if now < self._shed_next_log_at:
+            return
+        self._shed_next_log_at = now + LOG_INTERVAL_SECONDS
+        logger.error(
+            "event queue full at %d — shed %d oldest envelope(s), most recently %s",
+            self._max_queued,
+            self._shed_since_log,
+            dropped.id,
+        )
+        self._shed_since_log = 0
+
+    def _take(self) -> tuple[float, EventEnvelope] | None:
+        """Block until an envelope is queued; ``None`` once a stop has been requested."""
+        with self._cond:
+            while not self._pending and not self._stopping.is_set():
+                self._cond.wait()
+            if self._stopping.is_set():
+                return None
+            return self._pending.popleft()
 
     def _run(self) -> None:
-        while True:
-            item = self._queue.get()
-            if item is _SENTINEL:
-                return
-            try:
-                self.deliver(item)
-            except Exception:  # noqa: BLE001 — never let the emitter thread die
-                logger.exception("event delivery raised")
+        while self._drain_one():
+            pass
 
-    def deliver(self, envelope: EventEnvelope) -> None:
-        """Deliver one envelope to every callback URL, retrying each independently."""
+    def _drain_one(self) -> bool:
+        """Take the next envelope and deliver it; ``False`` once a stop has been requested.
+
+        The age limit is checked here as well as inside the ladder: an envelope that waited out its
+        30 minutes behind a stalled sink is dropped without a send, so a queue that drains on the
+        sink's return delivers what is still current instead of replaying the outage."""
+        item = self._take()
+        if item is None:
+            return False
+        enqueued_at, envelope = item
+        age = self._monotonic() - enqueued_at
+        if age >= self._max_age:
+            logger.error(
+                "dropping event %s: queued %.0fs ago, past the %.0fs delivery limit",
+                envelope.id,
+                age,
+                self._max_age,
+            )
+            return True
+        try:
+            self.deliver(envelope, enqueued_at)
+        except Exception:  # noqa: BLE001 — never let the emitter thread die
+            logger.exception("event delivery raised")
+        return True
+
+    def deliver(self, envelope: EventEnvelope, enqueued_at: float) -> None:
+        """Deliver one envelope to every callback URL, each on its own independent ladder.
+
+        ``enqueued_at`` is the ``monotonic`` reading taken in :meth:`emit`; the age limit runs from
+        it, so an envelope that ages out mid-fan-out abandons the URLs behind it too."""
         body = envelope.model_dump_json(by_alias=True)
         headers = {"Content-Type": "application/json"}
         if self._secret:
             headers["Authorization"] = f"Bearer {self._secret}"
         for url in self._urls:
-            self._deliver_one(url, body, headers, envelope)
+            if not self._deliver_one(url, body, headers, envelope, enqueued_at):
+                return
 
     def _deliver_one(
-        self, url: str, body: str, headers: dict[str, str], envelope: EventEnvelope
-    ) -> None:
+        self,
+        url: str,
+        body: str,
+        headers: dict[str, str],
+        envelope: EventEnvelope,
+        enqueued_at: float,
+    ) -> bool:
+        """One URL's ladder. ``False`` when the rest of the fan-out is pointless — the envelope
+        aged out, or a stop was requested."""
         eid = envelope.id
-        for attempt in range(1, self._max_attempts + 1):
+        attempts = 0
+        first_failure_at: float | None = None
+        next_log_at = 0.0
+        while True:
+            age = self._monotonic() - enqueued_at
+            if age >= self._max_age:
+                logger.error(
+                    "dropping event %s → %s after %d attempt(s): queued %.0fs ago, past the "
+                    "%.0fs delivery limit",
+                    eid,
+                    url,
+                    attempts,
+                    age,
+                    self._max_age,
+                )
+                return False
+            attempts += 1
             try:
                 status = self._send(url, body, headers)
                 if 200 <= status < 300:
-                    return
+                    if first_failure_at is not None:
+                        logger.warning(
+                            "event %s → %s delivered after %d attempts over %.0fs",
+                            eid,
+                            url,
+                            attempts,
+                            self._monotonic() - first_failure_at,
+                        )
+                    self._backoff[url] = self._backoff_base
+                    return True
                 if 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
                     logger.error(
                         "dropping event %s → %s: %s — a client error, not retried",
@@ -139,13 +277,32 @@ class EventEmitter:
                         url,
                         status,
                     )
-                    return
-                logger.warning("event %s → %s returned %s (try %d)", eid, url, status, attempt)
-            except Exception as exc:  # noqa: BLE001 — transport failure; retry then drop
-                logger.warning("event %s → %s failed: %s (try %d)", eid, url, exc, attempt)
-            if attempt < self._max_attempts:
-                self._sleep(self._backoff_base * (2 ** (attempt - 1)))
-        logger.error("dropping event %s → %s after %d tries", eid, url, self._max_attempts)
+                    return True
+                reason = f"returned {status}"
+            except Exception as exc:  # noqa: BLE001 — a transport failure keeps the ladder
+                reason = f"failed: {exc}"
+            now = self._monotonic()
+            if first_failure_at is None:
+                first_failure_at = now
+                next_log_at = now + LOG_INTERVAL_SECONDS
+                logger.warning("event %s → %s %s — retrying until delivered", eid, url, reason)
+            elif now >= next_log_at:
+                next_log_at = now + LOG_INTERVAL_SECONDS
+                logger.warning(
+                    "event %s → %s still undelivered after %d attempts over %.0fs: %s",
+                    eid,
+                    url,
+                    attempts,
+                    now - first_failure_at,
+                    reason,
+                )
+            delay = self._backoff.get(url, self._backoff_base)
+            self._backoff[url] = min(delay * 2, self._backoff_cap)
+            if self._wait(delay):
+                logger.warning(
+                    "stopping with event %s → %s undelivered after %d attempts", eid, url, attempts
+                )
+                return False
 
 
 def _httpx_send(url: str, body: str, headers: dict[str, str]) -> int:
@@ -274,7 +431,7 @@ class EventReconciler:
         same env interleave in exactly the wrong order: the one holding the OLDER snapshot enqueues
         after the newer one (``provisioning`` landing on the card after ``ready``) and writes that
         older status/restart/detail state into the ``_last*`` maps, so the controller then stays
-        quiet on a card it has just made wrong. Enqueue is a non-blocking ``queue.put``, so holding
+        quiet on a card it has just made wrong. :meth:`EventEmitter.emit` never blocks, so holding
         the lock across the emits costs nothing. The unit is atomic against the other holders of
         ``_lock``, not against the watch thread — it writes the live cache without this lock, so
         ``env`` and ``live_pod`` can still straddle a cache update. That skew is bounded and
