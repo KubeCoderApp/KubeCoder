@@ -41,11 +41,25 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   `<-ctx.Done()` for the daemon's lifetime, holding its process object. By resolution the process is
   already killed and drained and the kill is once-guarded, so waking the watcher costs a no-op.
 
+Every turn's argv opens with the same fixed prefix — `claude --print --verbose
+--dangerously-skip-permissions --input-format stream-json --output-format stream-json` — and the
+per-session create knobs append to it.
+
 `--agent`, `--model`, and reasoning-effort are first-class on `Create` and reach the spawned argv.
 Reasoning-effort maps to the installed binary's **`--effort <level>`** flag (the `claude` binary has
 no `--reasoning-effort`; verified against `claude --help`) — the `reasoningEffort` create field / the
 `--reasoning-effort` CLI knob translate to it. The process env drops `CLAUDECODE` so the nested
 `claude` is not detected as running inside Claude.
+
+`disableSlashCommands`, `strictMcpConfig` and `mcpConfig` are first-class on `Create` the same way,
+carrying `claude`'s `--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` flags. They
+are held on the session and re-read at **every** turn's spawn rather than baked into the first turn's
+argv. Each boolean emits a bare flag when true and nothing when false; each `mcpConfig` entry emits
+its **own** `--mcp-config <value>` pair, in order and with duplicates kept, and those pairs come
+**last** in the argv so `claude`'s variadic parsing of that flag has no following entry to swallow.
+An empty `mcpConfig` emits no pair at all. A value is a filesystem path or inline JSON, and nothing
+below `claude` itself validates it. What `strictMcpConfig` costs the session's MCP reach is in
+[../api/mcp-server.md](../api/mcp-server.md).
 
 ## The condensed log + the response stream
 

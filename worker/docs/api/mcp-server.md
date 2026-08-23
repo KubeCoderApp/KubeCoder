@@ -20,6 +20,14 @@ workable in-pod transport. The server is registered into `~/.claude.json` automa
 no operator action, and the registration URL is byte-identical per pod, keeping the merge idempotent
 on the shared home.
 
+That discovery is the `~/.claude.json` registration and nothing else, which is why
+**`--strict-mcp-config` takes it away** — the flag is "only use MCP servers from `--mcp-config`,
+ignoring all other MCP configurations" (`claude --help`), and the registration is one of those
+others. So a headless session created with `strictMcpConfig`
+([../sessions/headless-engine.md](../sessions/headless-engine.md)) and no `mcpConfig` entry naming
+this server runs with **no** `notification` tool at all. Nothing in the worker compensates: it
+serves the listener either way, and only the spawned `claude` decides whether to connect.
+
 A malformed or unhandled tool definition is a **startup** failure: the handler is built before any
 listener binds, so the process exits rather than serving a broken toolset.
 

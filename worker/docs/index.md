@@ -85,7 +85,8 @@ the root [`docs/`](../../docs/index.md).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and where the `status-changed` poke fires from (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its one
-  forward-only tool, and honest delivery reporting.
+  forward-only tool, what `--strict-mcp-config` costs a session that spawns with it, and honest
+  delivery reporting.
 
 ## Setup (`setup/`)
 

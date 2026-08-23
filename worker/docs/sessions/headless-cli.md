@@ -13,11 +13,12 @@ synchronous path.
 
 ## The verbs
 
-- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]…`**
+- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--mcp-config V]…`**
   — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
-  the create request and set **only when changed** (an unset flag stays nil → the worker's env default);
-  `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it. `--agent`/`--model` are
-  load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is here for parity.
+  the create request; the nullable ones are set **only when changed** (an unset flag stays nil → the
+  worker's env default), and `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it.
+  `--agent`/`--model` are load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is
+  here for parity.
   `-e`/`--env` is a **repeatable** `StringArray` (never comma-split — a VALUE may contain `,` or `=`)
   passing env vars through to the spawned `claude`. Two rules refuse a token, both a **usage error →
   exit 2** raised in the CLI layer **before any request**: a **malformed** token (no `=`, or an empty
@@ -38,6 +39,15 @@ synchronous path.
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so
   the nested `claude` still looks like a fresh top-level session.
+  `--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` carry the three same-named
+  `claude` flags into the spawned argv ([headless-engine.md](headless-engine.md) holds the emission
+  rule). The two booleans have **no unset state** — absent is `false`, and `false` means the flag is
+  not passed — so they read straight off the flag set with no `Changed` check. `--mcp-config` is a
+  **repeatable** `StringArray` like `-e`/`--env` (never comma-split — a VALUE may be inline JSON
+  carrying `,` or `=`; order and duplicates are preserved) and is the one create knob the CLI does
+  not check at all: a filesystem path and inline JSON are both legal, so `kc` passes the string
+  through and lets `claude` reject a bad one. It raises no refusal of its own, so the two `-e/--env`
+  rules above stay this command's only CLI-layer refusals.
 - **`kc session send <name> [--prompt-file F] [--response-file F] [-v|--verbose]`** — the **synchronous**
   send (below).
 - **`kc session interrupt <name>`** — POST `.../interrupt` (204). **Headless-only.**

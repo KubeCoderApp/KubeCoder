@@ -141,8 +141,9 @@ Conventions for writing a session client:
   launches in the environment's root, and passing both is refused outright.
 - **The start tools take only `env`, `project` and `cwd`.** Unlike
   [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there is no
-  `resume`, no agent or model selector and no environment-variable pass-through here. A session that
-  needs any of those has to be created from inside the pod.
+  `resume`, no agent or model selector, no environment-variable pass-through and no way to hand
+  Claude flags of its own here. A session that needs any of those has to be created from inside the
+  pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
   `get_session_log` and `interrupt_session` refuse an interactive session outright.
 - **One message in flight, no queue.** `send_session_message` returns immediately, flips the
@@ -178,6 +179,20 @@ anything is created and with the pair and the reason on stderr: a malformed one,
 starting with `KUBECODER_` — the environment's own namespace, which is where the session's identity
 and its credentials live. The test is on the name, so `MY_KUBECODER_VAR=x` is yours to pass and
 `KUBECODER_ANYTHING=x` is not.
+
+Three more flags hand Claude switches of its own, carried onto its command line unchanged:
+`--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` (repeatable, each value a
+config file path or a chunk of inline JSON, used in the order you give them). The two switches are
+off unless you pass them, and `kc` interprets none of the three — what they do is Claude's. Nothing
+checks a `--mcp-config` value here, because a path and inline JSON are both legal:
+`create-headless` starts no process, so a value Claude will not accept surfaces on the **first
+`send`**, not at create.
+
+**`--strict-mcp-config` costs you the in-pod tool.** It tells Claude to use only the MCP servers
+named by `--mcp-config` and ignore every other MCP configuration — and the
+[`notification` tool below](#the-tool-an-agent-inside-an-environment-already-has) reaches a session
+through exactly such a configuration, registered in the environment for you. A session created with
+`--strict-mcp-config` and no `--mcp-config` covering that server therefore cannot notify you at all.
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
