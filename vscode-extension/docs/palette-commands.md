@@ -44,8 +44,9 @@ every other `kc env` verb: a dialog belongs where there is a window to show it i
 shaped the same way for the same reason.
 
 These two alone are gated because of what they cost: the pod this window is attached to, and with it
-every session running in it. Each dialog names the environment — its display name off
-`/run/kubecoder/env-name`, read at invocation so a rename shows; the env id as the fallback — and
+every session running in it. Each dialog names the environment — its display name as the last
+pushed environment record carried it, the activation seed until a frame has landed, and the env id
+as the fallback when no name is set ([window-title.md](window-title.md)) — and
 says what its own verb costs. Stop: the window loses its connection, the sessions end, and the
 environment stays stopped until it is started again. Restart: the environment's configuration is
 re-read and its pod recreated, so the window loses its connection and the sessions end — and an

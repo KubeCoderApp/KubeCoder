@@ -31,10 +31,34 @@ tuple (D166, [events.md](events.md)) — when a reconcile derives a projection w
 outside that tuple, a display name or a port or a service, the hub publishes it while surface ②
 stays quiet — and it costs no new observation, because it runs over a projection already derived.
 
-What being fed from the chokepoint does **not** widen is *when* the hub looks. It sees a projection
-only when something drives a reconcile, so an operation that drives none reaches an attached client
-on the next reconcile some other cause fires rather than on its own — the rename route is one
-([the route table](../architecture/route-inventory.md)).
+What being fed from the chokepoint does **not** widen is *when* the hub looks: it sees a projection
+only when something drives a reconcile.
+
+## The two routes nothing else would reconcile drive their own (D222)
+
+A route whose effect reaches no reconcile by any path leaves an attached client on a stale value
+until some unrelated cause fires one. Two of the [mutating routes](../architecture/route-inventory.md)
+are in that position, because neither writes a Kubernetes object nor moves a worker status:
+`POST /environments/{envId}/rename` writes `metadata.json` alone
+([operations.md](../lifecycle/operations.md)) and `POST /environments/{envId}/repos/cleanup` only
+deletes copies on the share ([shared-repos.md](../state/shared-repos.md)). Each calls `reconcile`
+itself, so its change rides a frame as it lands — a rename reaches an attached client's display
+name, and a cleanup clears the dead-weight warning a VS Code window renders off this stream. The
+cleanup's `issues` and `cleanupPending` are tracked-tuple members, so it re-renders the bot's card
+through surface ② as well; a rename's `name` is not, so it moves this stream and nothing else.
+
+Neither call is gated on its route's happy path. The rename's runs inside the persist phase, ahead
+of the best-effort worker push whose every failure is swallowed — precisely the case where the pod's
+runtime file is stale and the pushed record is the correct copy. The cleanup's runs once,
+unconditionally, after the delete loop, so it covers the `409` arm as well as the success arm: the
+removals are not transactional and a refusal leaves the others already deleted.
+
+Everything else that changes an env reaches a reconcile already — the lifecycle service calls one
+explicitly, and the worker's `status-changed` poke drives one for what shows up in worker status
+([notifications.md](notifications.md)). What still reaches a client late is a change no route made
+at all: an edit to the env's on-disk config that no restart follows moves the projection only on the
+next reconcile from any cause, at the latest on the watch's periodic relist-and-replay
+([watch.md](../state/watch.md)).
 
 ## Publishing must not block, because the reconciler's lock is held across it
 

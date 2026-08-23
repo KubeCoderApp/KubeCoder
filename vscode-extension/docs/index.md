@@ -48,8 +48,8 @@ one line per doc — read the entry for the area you are changing.
 
 - [window-title.md](window-title.md) — the two contributed variables, `${kubecoderRootName}` (D175)
   and `${kubecoderEnvironmentName}` (D220): what each renders, the two inputs behind both, the
-  context-key plus directory-watch mechanism behind live rename tracking, and why the registration
-  calls are unguarded.
+  pushed environment record as the live name with the name file only seeding the first paint, the
+  context key that makes a re-render a key re-set, and why the registration calls are unguarded.
 
 ## Environment warnings
 

@@ -88,7 +88,9 @@ storage primitive `resolve()`s the target and proves it lands **strictly inside*
 the project's `repos/` before any `rmtree`, so a symlink in the tree cannot redirect a delete outside
 it, and a `.`-like location cannot wipe a whole root. The removals are per copy and not transactional:
 when one is refused the others are already gone, so the action answers `409` with both counts and
-asserts nothing about a cause.
+asserts nothing about a cause. The delete loop is followed by a
+[reconcile](../surfaces/env-state-stream.md) on both exits, so what it removed reaches the pushed
+env state and the bot's card as it lands.
 
 ## Git collects it, in the pod (D198)
 

@@ -64,9 +64,9 @@ it by narrowing the remit above.
 
 The sources feeding those features: the worker's unauthenticated localhost surface
 (`GET http://127.0.0.1:44556/local/sessions` and its `…/sessions/events` SSE channel, D071), the
-per-pod env-name file `/run/kubecoder/env-name`, and the controller's REST surface ① for this
-environment alone, called as an in-pod principal (D101) — two request-less POSTs and the
-pushed-state stream.
+per-pod env-name file `/run/kubecoder/env-name` read once to seed the window title, and the
+controller's REST surface ① for this environment alone, called as an in-pod principal (D101) — two
+request-less POSTs and the pushed-state stream.
 
 ## Why this is not a D073 violation
 

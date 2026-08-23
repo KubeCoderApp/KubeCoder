@@ -71,7 +71,9 @@ Two things make the window survivable instead.
   how long a merely slow boot keeps the pod out of the Service
   ([controller-pod-containers.md](../platform/controller-pod-containers.md)).
 - **Delivery stops paying the retry ladder for it.** A `4xx` other than `408`/`429` drops the
-  envelope on the first response instead of burning five attempts and ~7.5 s of backoff per envelope
+  envelope on the first response, and that is what keeps the window cheap: delivery otherwise
+  retries until it lands, so the first rejected envelope would hold the queue for its full 30-minute
+  age limit and the burst behind it would age out unsent
   ([events.md](../../controller/docs/surfaces/events.md)). The drop is loud, and per D024 the bot
   reconciles on demand — when the operator taps `Envs` or types `/ls` — so an envelope lost in the
   window leaves a stale card until that env's next event.

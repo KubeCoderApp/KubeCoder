@@ -119,9 +119,9 @@ const STOP_COMMAND_TITLE = 'KubeCoder: Stop Environment';
 const STOP_BUTTON = 'Stop';
 const STOP_DIALOG_BUTTONS = Object.freeze([STOP_BUTTON]);
 
-// `env` is the identity the caller holds, not a controller snapshot: the display name
-// off /run/kubecoder/env-name (live, so a rename shows) and the pod's own env id as the
-// fallback when no name is set — the same fallback the warning dialog's lead line takes.
+// `env` is the identity the caller holds: the display name as the last pushed environment
+// record carried it (so a rename shows) and the pod's own env id as the fallback when no
+// name is set — the same fallback the warning dialog's lead line takes.
 function buildStopDialog(env) {
   return {
     message: 'Stop environment "' + (env.name || env.envId) + '"?',
@@ -153,8 +153,8 @@ const RESTART_BUTTON = 'Restart';
 const RESTART_DIALOG_BUTTONS = Object.freeze([RESTART_BUTTON]);
 
 // `env` is the identity the caller holds, the same shape and the same fallback as
-// buildStopDialog's: the display name off /run/kubecoder/env-name, the pod's own env id
-// when no name is set.
+// buildStopDialog's: the display name off the pushed environment record, the pod's own
+// env id when no name is set.
 function buildRestartCommandDialog(env) {
   return {
     message: 'Restart environment "' + (env.name || env.envId) + '"?',

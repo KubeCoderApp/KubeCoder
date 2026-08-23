@@ -73,15 +73,15 @@ function fallbackLabel(inputs) {
 // composeWindowTitle renders `<label> [KubeCoder: <env-id>]`.
 //
 // inputs:
-//   displayName   — the environment's display name, '' when unset
+//   displayName   — the environment's display name, '' or null when unset
 //   folderName    — the open folder's label, '' when no folder is open
 //   workspaceFile — {scheme, path} of the open .code-workspace, null on a folder open
 //   envId         — the KubeCoder env-id
 function composeWindowTitle(inputs) {
   const displayName = asString(inputs.displayName);
-  // A whitespace-only name is treated as unset rather than as an empty label: the file
-  // carries verbatim whatever `kc env rename` was given, so an all-space name would
-  // otherwise render a title that is nothing but the bracketed suffix.
+  // A whitespace-only name is treated as unset rather than as an empty label: a name is
+  // carried verbatim, spaces included, so an all-space one would otherwise render a title
+  // that is nothing but the bracketed suffix.
   const label = isBlank(displayName) ? fallbackLabel(inputs) : displayName;
 
   const envId = asString(inputs.envId);
@@ -108,7 +108,7 @@ function composeWindowTitle(inputs) {
 // the empty resolution needs no special case (operator ruling, slice 174).
 //
 // inputs:
-//   displayName — the environment's display name, '' when unset
+//   displayName — the environment's display name, '' or null when unset
 //   envId       — the KubeCoder env-id
 function composeEnvironmentName(inputs) {
   const displayName = asString(inputs.displayName);

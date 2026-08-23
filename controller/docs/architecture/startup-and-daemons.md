@@ -98,10 +98,12 @@ ops submit to the bring-up executor and emit through the emitter, both of which 
 down. The watch stops next, then the stuck-env and tunnel-reservation loops. The SSH host-identity
 loop is cancelled after them and **ahead of the notification subscribers**, because an in-flight
 pass holds the worker client the teardown goes on to close. The notification
-subscribers are then cancelled and joined under a bounded wait. The emitter stops next
-— after every producer, so a final envelope still drains — by queueing a sentinel and joining its
-thread for up to its post timeout. The bring-up executor is then shut down **without waiting**: a
-half-finished bring-up is recoverable on the next boot, and blocking the pod's termination grace on
-one is not worth it. Last, the five async `httpx` clients are closed, followed by the
+subscribers are then cancelled and joined under a bounded wait. The emitter stops next, after every
+producer, and its stop **interrupts**: delivery has no attempt limit, so a ladder mid-backoff is cut
+short and whatever is still queued is abandoned rather than waited out
+([events.md](../surfaces/events.md)). The join that follows covers the one thing it cannot
+interrupt, a `POST` already in flight, for up to that post timeout. The bring-up executor is then
+shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
+blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
 tunnel-reclaim sidecar's synchronous client, which is closed rather than awaited
 ([wiring.md](wiring.md)).

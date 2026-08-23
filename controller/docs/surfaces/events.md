@@ -10,9 +10,10 @@ it.
 
 ## The reconciler is the single emit chokepoint
 
-`reconcile(env_id)` is called by five producers — the watch's composed change hook, the lifecycle
+`reconcile(env_id)` is called by seven producers — the watch's composed change hook, the lifecycle
 service, the [stuck-env pass](../lifecycle/stuck-env.md), the
-[upgrade roll](../lifecycle/upgrade-roll.md) and the [notification manager](notifications.md) — after
+[upgrade roll](../lifecycle/upgrade-roll.md), the [notification manager](notifications.md), the
+rename service and the repo-cleanup service ([env-state-stream.md](env-state-stream.md)) — after
 any of them changes an env or learns that it changed. It re-reads the projected `Environment` and the
 controller's own `LivePod`, compares them against what it remembers for that env, and emits on a
 difference. Emit **only** through the reconciler — a service that builds its own envelope escapes
@@ -32,8 +33,9 @@ derive outside it, two threads reconciling the same env interleave in exactly th
 one holding the *older* snapshot enqueues after the newer one — `provisioning` landing on the card
 after `ready` — and writes that older status/restart/detail state into the remembered maps, so the
 controller then stays quiet about a card it has just made wrong. Holding the lock across the emits
-costs nothing, because an emit is a non-blocking `queue.put` onto an unbounded queue that the
-delivery thread drains, so a slow or failing sink can never hold the lock (the emitter, below).
+costs nothing, because an emit is a non-blocking append onto a bounded queue that the delivery
+thread drains — an overflow sheds an old envelope rather than making the producer wait — so a slow
+or failing sink can never hold the lock (the emitter, below).
 
 The lock is one **global** lock, not sharded per env: the env count is capped low in this homelab
 deployment, so its contention is immaterial and the simpler model avoids new lock-ordering surface.
@@ -205,24 +207,71 @@ channel, feeding it off live state that moves no other trigger.
 
 `EventEmitter` queues each envelope and a daemon thread `POST`s it to every callback URL with
 `Authorization: Bearer <callback-secret>`, so a slow or failing sink never blocks the watch or the
-request path. Each URL is retried independently — five attempts, exponential backoff from 0.5 s, so
-~7.5 s of waiting — and then dropped.
+request path. Each URL gets a ladder of its own, walked in turn.
 
-**One class of answer skips the ladder entirely**: a `4xx` other than `408`/`429` drops the envelope
-on the **first** response, logged at `error` with the status. Those two mean *later*; every other
+### Delivery is retried until it lands; depth and age are what bound it (D221)
+
+There is **no attempt limit**. A transport failure, a timeout, a `3xx` (redirects are not followed),
+a `408`/`429` or any `5xx` keeps the ladder going, so a sink absent for minutes still receives what
+was emitted while it was gone. An attempt count is the budget that case defeats: a node drain can
+evict the bot alongside the controller and leave its replacement unschedulable until the node is
+uncordoned — an absence measured in hours, which no attempt count over a sane backoff outlasts.
+
+Two bounds terminate delivery instead:
+
+- **Queue depth.** The pending queue holds `MAX_QUEUED_EVENTS = 200` envelopes, flat and ordered —
+  no coalescing and no keying, so nothing is merged away on the assumption that a later envelope
+  says everything an earlier one did. `emit()` must never block, since it runs inside the
+  reconciler's lock (above), so an overflow **sheds the oldest** envelope rather than making the
+  producer wait or fail. A shed is an `error`, throttled to the log interval below: an
+  unbounded producer is the one path that could otherwise log without limit.
+- **Age.** No envelope is attempted past `MAX_AGE_SECONDS = 30 * 60`, counted from the moment
+  `emit()` queued it. The check runs at dequeue **and** at every ladder step, so it bounds the
+  envelope in flight as well as those waiting: a sink that never returns holds no envelope forever,
+  and a queue that drains on the sink's return delivers what is still current rather than replaying
+  the whole outage. An envelope aging out mid fan-out abandons the URLs behind it too.
+
+The backoff doubles from `BACKOFF_BASE_SECONDS = 0.5` and is capped at `BACKOFF_CAP_SECONDS = 60`.
+It is held **per callback URL and across envelopes**, and resets to the base only on a `2xx`. That
+is what "reset on success" buys in both directions: an envelope taken up behind one that aged out
+keeps the 60 s cadence against a still-dead sink instead of climbing the outage again from 0.5 s,
+while a sink that has recovered starts the next envelope at the base.
+
+Head-of-line blocking is the intended shape, not a defect to design around. The queue stalls while
+the sink is down and drains in order the moment it is back, so a burst on return is expected; what
+makes it harmless is the sink's idempotency by `id` and the full-state snapshot every envelope
+carries (below).
+
+**The log has to stay readable across minutes of retrying.** A ladder logs one `warning` when it
+starts failing, then one per `LOG_INTERVAL_SECONDS = 300` naming the attempt count and the elapsed
+time, and one more when the envelope finally lands. A drop — aged out, shed, or the `4xx` below —
+is an `error`.
+
+**Shutdown interrupts rather than waits.** `stop()` runs on the event-loop thread in the lifespan
+teardown ([startup-and-daemons.md](../architecture/startup-and-daemons.md)), and with no attempt
+limit an in-flight ladder no longer ends by itself. The stop event is watched by both the idle queue
+wait and the backoff wait, so a ladder mid-backoff ends at once and whatever is still queued is
+abandoned. The one thing it cannot interrupt is a `POST` already in flight; the join covers that for
+`POST_TIMEOUT_SECONDS`, and a thread still alive after it is logged rather than silently abandoned.
+
+### One class of answer skips the ladder entirely
+
+A `4xx` other than `408`/`429` drops the envelope on the **first** response, logged at `error` with
+the status. Those two mean *later*; every other
 `4xx` is a verdict on the request as posted, and retrying cannot change a verdict. What makes that
 worth a special case is the rollout skew window — a newer bot answering `400 malformed event` to a
 surviving older controller replica ([deploy-hazards.md](../../../docs/operations/deploy-hazards.md))
-— where the whole burst would otherwise spend the full ladder per envelope on an answer fixed in
-advance. A `3xx` is not special-cased and redirects are not followed, so a redirect answer takes the
-ladder like any other non-`2xx`. The cost is deliberate and is paid per drop: the bot rolls under
-`Recreate` (D141), so there is one bot version live at a time and a `4xx` is the verdict of the only
-endpoint there is — the envelope is dropped on that first response, and per D024 the loss leaves a
-stale card until that env's next event.
+— where the first envelope would otherwise hold the queue for its full 30 minutes and the ones
+behind it would age out unsent, on an answer fixed in advance. The cost is deliberate and is paid
+per drop: the bot rolls under `Recreate` (D141), so there is one bot version live at a time and a
+`4xx` is the verdict of the only endpoint there is — the envelope is dropped on that first response,
+and per D024 the loss leaves a stale card until that env's next event.
 
-There is **no server-side event store and no replay** (D024): the bot reconciles from
-`GET /environments`, and an event is an accelerator over that, never the system of record. Each
-envelope carries a uuid `id` so a redelivery is a no-op for the sink, and because every envelope is
-a full-state snapshot, duplicates and reordering are self-correcting (D025 — the wire shape and its
-present-but-null serialization are contracts-owned,
+### No event store, and no replay (D024)
+
+There is no server-side event store: the bot reconciles from `GET /environments`, and an event is an
+accelerator over that, never the system of record. That is what every drop above falls back to —
+shed, aged out or `4xx`ed alike. Each envelope carries a uuid `id` so a redelivery is a no-op for
+the sink, and because every envelope is a full-state snapshot, duplicates and reordering are
+self-correcting (D025 — the wire shape and its present-but-null serialization are contracts-owned,
 [conventions.md](../../../packages/kubecoder-contracts/docs/conventions.md)).

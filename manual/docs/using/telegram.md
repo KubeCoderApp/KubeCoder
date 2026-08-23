@@ -345,6 +345,13 @@ Four kinds of message arrive without you asking:
   environment's card. It arrives once, when it happens; the card itself says only that the
   environment restarted, and stops saying even that at its next refresh.
 
+**A message the bot was not there to receive is not lost.** While the bot is restarting, or is
+otherwise unreachable for a stretch, KubeCoder holds what it has to say and keeps trying, so the
+messages arrive once the bot is back rather than not at all. The hold is not unlimited: a message
+more than half an hour old is given up on, as is the oldest of a very long backlog. Nothing given up
+on is invisible — the environment's own state still says it, so tapping **Envs** shows an
+environment as it is now.
+
 **What buzzes your phone.** Lifecycle messages are sent *silently* — provisioned, ready, started,
 stopped, restarted all arrive without a notification — with one exception: an environment going to
 **error** is sent loud. Card *edits* never notify at all. The other three kinds each arrive **loud**,

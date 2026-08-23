@@ -126,9 +126,8 @@ keep the timings small.
 
 `test/envname.test.js` drives `lib/envname.js` against a real `fs.mkdtempSync` directory per test,
 removed in a `finally`. The helper writes the name **the way the worker does** — write
-`env-name.tmp`, then rename over `env-name` — so the tests exercise the real event sequence; a
-filter that only worked against one-shot writes would pass a simpler fixture and fail in the pod.
-The end-to-end watch case fires twice, so a one-shot watcher fails.
+`env-name.tmp`, then rename over `env-name` — so the read is exercised against the file the writer
+actually leaves behind rather than one the test shaped to suit it.
 
 `console.warn` is captured around the deliberate failure paths, which keeps the output clean and
 makes "did it log the cause" assertable — including the inverse for this module's deliberate
@@ -166,14 +165,16 @@ Four properties of it are deliberate:
   [live-verification.md](live-verification.md). The fake's `executeTask` resolving unconditionally is
   correct for a recorder, and is exactly why a green gate says nothing about the host states that
   page names.
-- **`lib/` is not stubbed.** The HTTP-backed reads and the env-name read and watch run their real
+- **`lib/` is not stubbed.** The HTTP-backed reads and the env-name seed read run their real
   implementations, against the real servers and a real directory, which is what makes this a wiring
   harness rather than a second unit suite. Exactly two values are rewritten on the way through, both
   fixed production locations a test cannot use: the worker's **port** (44556 is held by the live
-  worker inside a dev pod, so no test can bind it) and `lib/envname`'s **`ENV_NAME_DIR`**
-  (`/run/kubecoder` is the live name file of the pod the suite itself runs in, which no test may
-  read or write — `harness.renameEnvironment()` drives the stand-in the way the worker does,
-  tmp-then-rename, with an empty name removing the file). The options `extension.js` passed are
+  worker inside a dev pod, so no test can bind it) and the **directory the title's seed is read
+  from** (`/run/kubecoder` holds the running pod's own name whenever the suite runs inside a
+  KubeCoder environment, and no test may read or write it). The seed's default stand-in is a path
+  that does not exist, so the seeded name is the unset state unless a test supplies a directory of
+  its own; `lib/envname`'s own `ENV_NAME_DIR` constant is passed through untouched, so the
+  production literal stays asserted. The options `extension.js` passed are
   recorded before the port rewrite and asserted — host, port, both paths and the timeout — so the
   production endpoint is pinned rather than bypassed. The controller needs no rewrite; its origin
   already comes from the environment.

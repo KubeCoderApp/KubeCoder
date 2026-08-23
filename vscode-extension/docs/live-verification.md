@@ -99,7 +99,7 @@ not.
 
 ## The window title
 
-`lib/title.js` pins every rendered string and `lib/envname.js` pins the read and the watch, but
+`lib/title.js` pins every rendered string and `lib/envname.js` pins the seed read, but
 three things sit entirely inside the host:
 
 - that the workbench **accepts** `registerWindowTitleVariable` at all — an undocumented command with
@@ -109,8 +109,8 @@ three things sit entirely inside the host:
   `${kubecoderEnvironmentName}` — the host accepting a *second* registration is itself unproven
   here, since the fake host records the call rather than honouring it;
 - that a live `kc env rename` **re-renders the title with no window reload** — the reactive half of
-  the context-key mechanism. The unit tests prove the watch fires, the re-read sees the new name and
-  both context keys are re-set; that the workbench then repaints the title bar is the host's.
+  the context-key mechanism. The suite proves a pushed frame carrying the new name re-sets both
+  context keys; that the workbench then repaints the title bar is the host's.
 
 **The check:** open a window on a named env and on an unnamed one and compare against the rendering
 tables in [window-title.md](window-title.md), with a `window.title` naming each variable in turn,

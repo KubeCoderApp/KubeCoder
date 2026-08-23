@@ -60,8 +60,9 @@ included, exactly as it does inside `${kubecoderRootName}`'s label.
 The **empty** resolution needs no special case (operator ruling): `registerWindowTitleVariable` binds
 a name to a context key, and an unset context key already resolves to the empty string rather than to
 a fallback, so setting the key to `''` is what the API does on its own. Neither input can actually
-reach it in a live pod — a rename to a whitespace-only name removes the name file rather than writing
-blanks, and the pod spec always sets `KUBECODER_ENVIRONMENT_ID`.
+reach it in a live pod — the controller stores no whitespace-only name, since a blank rename is a
+clear ([controller operations.md](../../controller/docs/lifecycle/operations.md)) — and the pod spec
+always sets `KUBECODER_ENVIRONMENT_ID`.
 
 ## The inputs behind both
 
@@ -69,16 +70,26 @@ blanks, and the pod spec always sets `KUBECODER_ENVIRONMENT_ID`.
   and the extension host inherits. It is **opaque** — never parsed — and is read once, since it
   cannot change without a new pod, and a new pod is a new extension host. It is deliberately *not*
   taken from the tunnel name, which is a different, shorter string.
-- **The display name** comes from `/run/kubecoder/env-name`, the only *live* source.
-  `KUBECODER_ENVIRONMENT_NAME` is the bring-up value and goes stale the moment `kc env rename` runs,
-  because a running pod's environment cannot be mutated. An **absent file means unset**.
+- **The display name** comes from the controller's **pushed environment record** — the same
+  `GET /environments/{envId}/state` stream the [warning surface](environment-warnings.md) is built
+  on — so a `kc env rename` arrives as a frame of its own. `/run/kubecoder/env-name` is read once,
+  synchronously at activation, to **seed** the first paint before any frame has landed; it is never
+  re-read, and the record wins outright from the first frame on.
+  `KUBECODER_ENVIRONMENT_NAME` is usable as neither: it is the bring-up value and goes stale the
+  moment `kc env rename` runs, because a running pod's environment cannot be mutated. An absent seed
+  file and a `name` that is `null` on the wire both mean **unset**, and compose identically.
 
-Both variables are composed from one read of the name file, so the two can never disagree about the
-name. The window's shape — folder name, workspace file — is captured once at activation, since the
-folder or workspace a window was opened on is its identity, and only `${kubecoderRootName}` uses it.
-Only the display name is re-read.
+Both variables are composed from one name, so the two can never disagree about it. The window's
+shape — folder name, workspace file — is captured once at activation, since the folder or workspace
+a window was opened on is its identity, and only `${kubecoderRootName}` uses it. Only the display
+name moves.
 
-## Why a context key, and why a directory watch
+A window that subscribes to nothing keeps its seed. A pod missing any of the three controller
+variables builds no stream at all ([environment-warnings.md](environment-warnings.md)); its title
+renders the name read at activation and stops tracking renames from there, the same degradation the
+warning surface takes on that pod.
+
+## Why a context key
 
 `registerWindowTitleVariable` binds a variable **name** to a **context key**; it does not take a
 value. Each variable has a key of its own — `kubecoder.rootName` and `kubecoder.environmentName` —
@@ -94,12 +105,16 @@ and the extension sets both keys, then registers both variables. Two consequence
 Registration is **idempotent but permanent**. The workbench dedupes by context key and offers no
 unregister, so a re-activation is safe and there is deliberately no teardown pretending otherwise.
 
-There is **no push channel** for a rename — the worker's localhost SSE carries session events only —
-so the change signal is an `fs` watch. It watches the **directory** `/run/kubecoder`, not the file:
-the worker writes the name tmp-then-rename, so a watch registered on the file's inode goes stale
-after the first rename. That same rename is why `env-name.tmp` generates events of its own, filtered
-by filename. The watch is registered as a `context.subscriptions` disposable so a window reload does
-not leak it.
+The title is recomposed on every pushed frame, but only a frame that **moves** the composed value
+sets the keys again. The window's shape is fixed for its whole life, so the title changes if and
+only if the name does — which is why memoizing on the composed `${kubecoderRootName}` alone is
+enough to hold both keys still. That matters because a frame arrives on every change the controller
+detects, and almost none of them is a rename. It also makes the logged `window title ${…} =` line
+mean the title actually moved.
+
+The seed is captured before the state subscription starts, so the fixed inputs and a name are
+already in hand when the first frame lands — a frame arriving mid-activation renders a title rather
+than meeting a half-built one.
 
 ## Why not `vscode.workspace.name`
 

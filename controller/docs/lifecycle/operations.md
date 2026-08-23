@@ -74,7 +74,8 @@ name **falls back to `env_id`** everywhere it is shown; clearing reverts to `env
   the running pod's prompt updates without a restart. The persist is the source of truth and the push
   is a best-effort cache refresh: it is skipped when the env is not running, has no pod IP or has no
   readable control token, and **every** push failure is logged and swallowed. It therefore does not
-  reuse the session resolver, which raises on not-running.
+  reuse the session resolver, which raises on not-running. The persist drives a
+  [reconcile](../surfaces/env-state-stream.md) of its own before this push runs.
 
 ## Failures are recorded, not raised
 

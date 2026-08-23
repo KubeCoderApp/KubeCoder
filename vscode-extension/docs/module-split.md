@@ -49,8 +49,8 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
 - **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
   per-activation token, `mintLaunchId`, the per-press token naming one launched panel, and
   `declaredEventsPath`, the subscribe path that declares the window id),
-  `lib/envname.js` (`node:fs`: `readEnvName`, `watchEnvName`, and the `isEnvNameEvent` filename
-  filter the watch applies) and `lib/project.js` (`node:fs`: the `kc project` commands' filesystem
+  `lib/envname.js` (`node:fs`: `readEnvName`, the one-shot read that seeds the window title's
+  display name) and `lib/project.js` (`node:fs`: the `kc project` commands' filesystem
   half — the env-manifest read behind `resolvePrimaryRepoDir`, the repo-directory stat both it and
   the write ask, the manifest stat, `planProjectCommand` routing one invocation to
   run/offer/unresolved, and the starter manifest's text and write).
