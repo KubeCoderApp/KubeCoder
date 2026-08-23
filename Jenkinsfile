@@ -3,7 +3,15 @@ library identifier: 'JenkinsPipelineUtils', changelog: false
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplates.modern_app_dev('modern-app-dev'),
-    containerTemplate(name: 'golang', image: 'golang:1.26-bookworm', command: 'cat', ttyEnabled: true),
+    // The golang container runs `go test -race ./...` over the whole worker module, three of
+    // whose packages spawn real tmux servers concurrently (slice 175, #683). Its share is
+    // declared here rather than inherited from the `jenkins-agent kaniko` pod template, which
+    // lives outside this repo. worker/go.mod is `go 1.26`, so the Go runtime derives GOMAXPROCS
+    // from this container's cgroup CPU limit, and GOMAXPROCS is `go test`'s default -p: the CPU
+    // limit, not the node's core count, is what bounds how many test binaries run at once.
+    containerTemplate(name: 'golang', image: 'golang:1.26-bookworm', command: 'cat', ttyEnabled: true,
+        resourceRequestCpu: '2', resourceLimitCpu: '4',
+        resourceRequestMemory: '2Gi', resourceLimitMemory: '4Gi'),
     containerTemplate(name: 'node', image: 'node:24-bookworm', command: 'cat', ttyEnabled: true),
 ]) {
     node(POD_LABEL) {
@@ -116,7 +124,17 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                     // skipped the very tests that need it. golang:1.26-bookworm ships no tmux and
                     // runs as root, so apt works. git needs nothing here — the image derives from
                     // buildpack-deps:bookworm-scm.
-                    sh 'apt-get update && apt-get install -y --no-install-recommends tmux'
+                    //
+                    // Pinned to bookworm's own tmux (slice 175, #683): 3.3a-3 is what this stage
+                    // already resolved to unpinned, and it is the version the real-tmux suite's
+                    // timing guards in worker/internal/tmuxtest are written against. An exact
+                    // pin means an archive bump cannot arrive unannounced and be read as a flake:
+                    // if 3.3a-3 ever leaves the bookworm index this install fails, and the pin is
+                    // moved deliberately with those guards re-checked against the new tmux. No
+                    // unpinned fallback — that restores the drift the pin exists to stop.
+                    sh 'apt-get update && apt-get install -y --no-install-recommends tmux=3.3a-3'
+                    // Records in the build log which tmux the real-tmux suite ran against.
+                    sh 'tmux -V'
                     dir('worker') {
                         sh 'test -z "$(gofmt -l .)"'
                         sh 'go build ./...'
