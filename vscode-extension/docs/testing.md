@@ -167,17 +167,17 @@ Four properties of it are deliberate:
   page names.
 - **`lib/` is not stubbed.** The HTTP-backed reads and the env-name seed read run their real
   implementations, against the real servers and a real directory, which is what makes this a wiring
-  harness rather than a second unit suite. Exactly two values are rewritten on the way through, both
-  fixed production locations a test cannot use: the worker's **port** (44556 is held by the live
-  worker inside a dev pod, so no test can bind it) and the **directory the title's seed is read
-  from** (`/run/kubecoder` holds the running pod's own name whenever the suite runs inside a
-  KubeCoder environment, and no test may read or write it). The seed's default stand-in is a path
-  that does not exist, so the seeded name is the unset state unless a test supplies a directory of
-  its own; `lib/envname`'s own `ENV_NAME_DIR` constant is passed through untouched, so the
-  production literal stays asserted. The options `extension.js` passed are
-  recorded before the port rewrite and asserted — host, port, both paths and the timeout — so the
-  production endpoint is pinned rather than bypassed. The controller needs no rewrite; its origin
-  already comes from the environment.
+  harness rather than a second unit suite. Exactly two production locations are stood in for,
+  because no test can use either: the worker's **port** (44556 is held by the live worker inside a
+  dev pod, so no test can bind it) and the **directory the title's seed is read from**
+  (`/run/kubecoder` holds the running pod's own name whenever the suite runs inside a KubeCoder
+  environment, and no test may read or write it). The two are stood in for differently. The port is
+  **rewritten**: the options `extension.js` passed are recorded first and asserted — host, port,
+  both paths and the timeout — so the production endpoint is pinned rather than bypassed. The seed
+  directory is **substituted**: the stand-in replaces whatever `extension.js` hands in, defaulting
+  to a path that does not exist so the seeded name is the unset state unless a test supplies a
+  directory of its own. `lib/envname`'s `ENV_NAME_DIR` literal is pinned in that module's own unit
+  test instead. The controller needs no stand-in; its origin already comes from the environment.
 - **The substitution is scoped to `extension.js`'s own requires.** A `Module._load` hook keyed on the
   requiring file supplies `vscode` and those two modules to `extension.js` alone, so a `lib/` module
   requiring the same name still gets the real one — and the suite keeps needing no install step and no
