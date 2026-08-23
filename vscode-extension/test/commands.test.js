@@ -343,8 +343,6 @@ test('the restart dialog names the environment and offers one button', () => {
   });
 });
 
-// The same live source and the same fallback as the stop dialog's: the name file is unset
-// until something writes it, so the pod's own env id is what the dialog says then.
 test('the restart dialog falls back to the env id when no display name is set', () => {
   for (const name of ['', undefined, null]) {
     assert.strictEqual(
