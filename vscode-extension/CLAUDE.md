@@ -19,7 +19,9 @@ tells a live panel from a phantom tmux client
 - This subproject lives under `vscode-extension/` in the `/work/KubeCoder` monorepo. The root
   `CLAUDE.md` and root `docs/` apply here.
 - It is **not** part of the uv workspace and has no Python. Plain CommonJS JavaScript on Node 24 /
-  npm 11, against the host-provided `vscode` module — no transpile, no bundle, no typecheck.
+  npm 11, against the host-provided `vscode` module — no transpile, no bundle, and no typecheck
+  over its own sources: the one `tsc` run here is the contracts drift gate's, over the generated
+  declarations under `contracts/` (below).
 - Work scoped to `vscode-extension/`, commit to the single shared repository.
 
 ## The one structural rule
