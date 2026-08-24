@@ -1307,7 +1307,11 @@ def test_the_read_path_never_resolves_the_catalog(
 # --- slice 027: tunnel/open redirect + surfaced-url https rewrite (D089) ----------------
 
 ENV_ID = "pvginkel-da-abc"
-RAW_VSCODE_URL = "vscode://vscode-remote/tunnel+abc/work"
+# The worker's deep link carries a query string (worker/internal/capability/codetunnel.go):
+# windowId=_blank is what opens the project in a NEW local window. The fixture carries it so
+# TS-01-01's Location equality pins the 307 pass-through byte-for-byte — Starlette's Location
+# quoting must leave `?` and `=` alone or that assertion fails.
+RAW_VSCODE_URL = "vscode://vscode-remote/tunnel+abc/work?windowId=_blank"
 HTTPS_LINK = f"https://kubecoder.home/environments/{ENV_ID}/tunnel/open"
 
 
@@ -1347,6 +1351,9 @@ def test_tunnel_open_redirects_307_to_raw_vscode_no_auth(
     resp = client.get(f"/environments/{ENV_ID}/tunnel/open")
     assert resp.status_code == 307
     assert resp.headers["location"] == RAW_VSCODE_URL
+    # Spelled out, so the pin survives a fixture that loses its query string: the parameter reaches
+    # the operator's browser un-encoded and un-dropped, or the deep link reuses the current window.
+    assert resp.headers["location"].endswith("?windowId=_blank")
 
 
 def _assert_bare_404(resp: Any) -> None:
