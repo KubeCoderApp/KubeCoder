@@ -74,10 +74,12 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
+    "typecheck": "tsc --noEmit -p contracts/tsconfig.json",
     "package": "vsce package"
   },
   "devDependencies": {
     "@types/vscode": "~1.93",
-    "@vscode/vsce": "^3.0.0"
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "~5.9.3"
   }
 }

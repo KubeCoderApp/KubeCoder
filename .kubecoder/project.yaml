@@ -70,7 +70,19 @@ projects:
       The VS Code session-restore extension, shipped as the sole file of its own
       scratch ship image (kubecoder-vsix). `node --test` over the vscode-free lib/
       modules; no transpile, no bundle.
-    test: cexec frontend npm test
+    # `npm ci` is what puts `tsc` in place for the second test step below. The
+    # extension declared no `setup:` until then, because node_modules appears as a side
+    # effect of `build:` (worker/scripts/package-extension.sh installs to package) —
+    # which is not a gate `test:` may lean on.
+    setup: cexec frontend npm ci
+    # The second step is the contracts drift gate's TypeScript half (slice 186) — the
+    # same check the Jenkinsfile's `Contracts drift gate` stage runs: `tsc --noEmit`
+    # over the committed wire-contract declarations the codegen emits into
+    # contracts/, proving the emitted artifact is valid TypeScript. Only that file is
+    # in the tsconfig's input; the extension's own JavaScript stays untypechecked.
+    test:
+      - cexec frontend npm test
+      - cexec frontend npm run typecheck
     # The same script CI invokes, and the single source for the vsix. It resolves
     # its own paths, installs the extension's dependencies itself, and writes
     # worker/build/extension.vsix — where vscode-extension/Dockerfile expects it.

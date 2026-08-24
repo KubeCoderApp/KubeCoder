@@ -31,8 +31,11 @@ inventory and the seam pattern for `vscode` *values* are in
 [`docs/module-split.md`](docs/module-split.md).
 
 **Zero runtime dependencies.** Only `vscode` is available at runtime; `devDependencies` are exactly
-`@vscode/vsce` and `@types/vscode`, the latter pinned to the `engines.vscode` floor (`~1.93`), not a
-floating `^`. When the floor moves, the pin moves with it.
+`@vscode/vsce`, `@types/vscode` and `typescript`. `@types/vscode` is pinned to the `engines.vscode`
+floor (`~1.93`), not a floating `^`; when the floor moves, the pin moves with it. `typescript` earns
+its place for one check and no more: `npm run typecheck` runs `tsc --noEmit` over the generated wire
+contracts in `contracts/` (`contracts/tsconfig.json` names that one file and nothing else), which is
+the local half of the repo's contracts drift gate. The extension's own sources are not its input.
 
 ## Docs
 

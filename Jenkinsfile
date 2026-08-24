@@ -54,6 +54,14 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Contracts drift gate') {
             container('modern-app-dev') {
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
+                // The TypeScript half of the same gate (slice 186): compile the just-emitted
+                // declarations under vscode-extension/contracts/ with `tsc --noEmit`, so
+                // regeneration and compile-proof go red together, before any image is built. This
+                // stage installs the extension's devDependencies itself; the `Test + package
+                // vscode-extension` stage below runs its suite install-free on purpose and
+                // installs only when it packages.
+                sh 'npm --prefix vscode-extension ci'
+                sh 'npm --prefix vscode-extension run typecheck'
             }
             container('golang') {
                 dir('worker') {

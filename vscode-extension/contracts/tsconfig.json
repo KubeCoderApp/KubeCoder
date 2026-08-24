@@ -1,0 +1,11 @@
+{
+  // The whole input is the generated declarations file named below. `types: []` keeps tsc from
+  // auto-loading every @types package in node_modules: the declarations reference no ambient
+  // type, and @types/vscode does not compile against the default lib this check deliberately
+  // leaves unset.
+  "compilerOptions": {
+    "strict": true,
+    "types": []
+  },
+  "files": ["contracts.d.ts"]
+}
