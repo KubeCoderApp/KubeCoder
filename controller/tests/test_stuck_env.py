@@ -39,6 +39,7 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import PodAliveObserver
+from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 from kubecoder_controller.stuck_env import GRACE, StuckEnvLoop, StuckEnvService
@@ -106,8 +107,8 @@ def _build(
 ]:
     """A StuckEnvService over real metadata store + cache + reconciler + storage with a capturing
     emitter, a light env-service stub (records resume-delete dispatches), an injected datetime clock
-    (defaults to BASE), and a fake apiserver the pod-alive backfill confirms against (seed pods into
-    it with ``seed_pod``)."""
+    (defaults to BASE), and a fake apiserver the two backfills confirm against (seed pods into it
+    with ``seed_pod``)."""
     core = core if core is not None else FakeCoreV1()
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
@@ -116,17 +117,17 @@ def _build(
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()
-    # The pod-alive backfill confirms an observation against the apiserver, so the pass carries a
+    # Both backfills confirm their observation against the apiserver, so the pass carries a
     # (fake) k8s client too. ``core`` is the same fake the caller seeds pods into via ``seed_pod``.
+    k8s = K8sClient("kubecoder-prd", core, None)
     service = StuckEnvService(
         metadata_store,
         cache,
         reconciler,
         storage=storage,
         env_service=env_service,
-        pod_alive=PodAliveObserver(
-            metadata_store, cache, K8sClient("kubecoder-prd", core, None)
-        ),
+        pod_alive=PodAliveObserver(metadata_store, cache, k8s),
+        ready_watermark=ReadyWatermarkObserver(metadata_store, cache, k8s),
         clock=clock,
     )
     return service, cache, store, emitter, clock, env_service

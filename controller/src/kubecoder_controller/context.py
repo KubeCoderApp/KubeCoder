@@ -26,6 +26,7 @@ from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer, SecretCatalog
 from .projects import ProjectService
+from .ready_watermark import ReadyWatermarkObserver
 from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
@@ -72,6 +73,7 @@ class ControllerContext:
     capacity: CapacityService
     watch: WatchLoop
     pod_alive: PodAliveObserver
+    ready_watermark: ReadyWatermarkObserver
     departure: DepartureDetector
     stuck_env: StuckEnvService
     stuck_env_loop: StuckEnvLoop
@@ -249,13 +251,18 @@ def build_context(
     # observed alive". Triggered from the watch's change hook (below) and from the stuck-env pass
     # (the backfill); confirmed against the apiserver (the cache is lossy), hence the k8s client.
     pod_alive = PodAliveObserver(metadata_store, cache, k8s)
+    # 184 — the last-Ready restart watermark: durably records where this env's containers' restart
+    # counters stood the last time its pod was observed Ready, which is what lets a crash-loop
+    # verdict be taken on a pod that HAS served. Same two observation points as the marker above,
+    # and the same confirming read, for the same reason.
+    ready_watermark = ReadyWatermarkObserver(metadata_store, cache, k8s)
     # 082 — the uncommanded-departure detector: the env's pod was evicted / drained / deleted and
     # KubeCoder did not ask for it. Gated on the marker above (that is what makes every commanded
     # removal structurally quiet) and confirmed against the apiserver. It records an honest error;
     # it never re-drives. The job slot (via the service's read-only in-flight query) is its gate 3.
     departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
-    # The watch exposes a single on_change hook; compose it so the pod-alive observation, the
+    # The watch exposes a single on_change hook; compose it so the two observations, the
     # departure check, the reconciler (emits on a status transition) and the subscription manager
     # (start/stop the per-env SSE task) are all poked. Observation and detection run FIRST — ahead
     # of ``reconciler.reconcile`` — so the reconcile that follows derives the env's status from the
@@ -264,6 +271,7 @@ def build_context(
     # testing.py composition root must stay identical).
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)
+        ready_watermark.observe(env_id)
         departure.check(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
@@ -279,7 +287,8 @@ def build_context(
     )
 
     # 023 — the stuck-env backstop: a startup kick (after the watch warms the cache)
-    # plus a periodic daemon, both wired into the app lifespan. It is also 082's marker backfill.
+    # plus a periodic daemon, both wired into the app lifespan. It is also the backfill for both
+    # durable observations above — 082's marker and 184's watermark.
     stuck_env = StuckEnvService(
         metadata_store,
         cache,
@@ -287,6 +296,7 @@ def build_context(
         storage=storage,
         env_service=env_service,
         pod_alive=pod_alive,
+        ready_watermark=ready_watermark,
     )
     stuck_env_loop = StuckEnvLoop(stuck_env)
 
@@ -325,6 +335,7 @@ def build_context(
         capacity=capacity,
         watch=watch,
         pod_alive=pod_alive,
+        ready_watermark=ready_watermark,
         departure=departure,
         stuck_env=stuck_env,
         stuck_env_loop=stuck_env_loop,

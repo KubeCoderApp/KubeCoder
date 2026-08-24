@@ -37,6 +37,15 @@ class LivePod:
     # it sees the sidecars, which contribute nothing to that sum; and it says nothing at all about
     # a pod that has served. It exists for :func:`crash_looping` and nothing else.
     crash_loop_restarts: int = 0
+    # Every container's OWN restart count, keyed by container name — the native service sidecars
+    # (``status.init_container_statuses``) beside the main containers (slice 184). A raw POSITION,
+    # not a verdict: the last-Ready watermark (``ready_watermark.py``) records it durably and the
+    # crash-loop delta of a pod that HAS served subtracts one from another. Per-container for the
+    # two reasons ``crash_loop_restarts`` is a max rather than a sum — a sum reads three containers
+    # restarting once each as one container looping three times, and ``restart_count`` above cannot
+    # see a sidecar at all. A frozenset of pairs rather than a dict: this dataclass is frozen and
+    # its instances are handed out of ``LiveCache`` to several threads at once.
+    container_restarts: frozenset[tuple[str, int]] = frozenset()
     deleting: bool = False  # deletion_timestamp set → terminating
     pod_ip: str | None = None  # in-cluster IP the controller reaches the worker on (R14)
     # Why the pod *involuntarily* restarted (slice 007, #14): the raw k8s reason string
@@ -391,6 +400,29 @@ def _crash_loop_restarts(obj: Any) -> int:
     return max(counts, default=0)
 
 
+def _container_restarts(obj: Any) -> frozenset[tuple[str, int]]:
+    """Each container's own ``restart_count`` paired with its name — the native sidecars
+    (``status.init_container_statuses``) beside the main containers (slice 184).
+
+    Raw, unlike :func:`_crash_loop_restarts` above: it reads no condition and skips no container,
+    because it answers *where does the counting stand* rather than *is this pod looping*. The two
+    exclusions that function makes by hand fall out of the subtraction its consumers do instead — a
+    completed init container's frozen count stands identically on both sides of a delta, and so
+    does the history of a pod that has served.
+
+    snake_case only, like :func:`_waiting` and :func:`_crash_loop_restarts`: the status subresource
+    is a client model object in production and snake_case in the fakes. A status carrying no
+    ``name`` is dropped — a position has to be keyed to a container to be subtracted from.
+    """
+    statuses = [
+        *(_get(obj, "status", "init_container_statuses") or []),
+        *(_get(obj, "status", "container_statuses") or []),
+    ]
+    return frozenset(
+        (name, int(_get(cs, "restart_count") or 0)) for cs in statuses if (name := _get(cs, "name"))
+    )
+
+
 def _container_names(obj: Any) -> frozenset[str]:
     """Every container name the pod's ``spec`` declares — ``spec.containers`` plus the native
     sidecars, which are init containers (slice 142).
@@ -436,6 +468,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         started_at=_get(obj, "status", "start_time"),
         restart_count=restart_count,
         crash_loop_restarts=_crash_loop_restarts(obj),
+        container_restarts=_container_restarts(obj),
         deleting=_get(obj, "metadata", "deletion_timestamp") is not None,
         pod_ip=_get(obj, "status", "pod_ip"),
         restart_reason=restart_reason,

@@ -243,6 +243,8 @@ def seed_pod(
     deleting: bool = False,
     reason: str | None = None,
     deployment_id: str | None = None,
+    container_statuses: list[dict[str, Any]] | None = None,
+    init_container_statuses: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Seed ``env_id``'s pod into the fake cluster's pod collection, as the apiserver would hold it:
     env-id labelled, named after the env (``naming.pod_name``), and therefore visible to BOTH the
@@ -258,7 +260,10 @@ def seed_pod(
     ``deployment_id`` stamps the composer's deployment annotation (slice 083) — that is what makes a
     seeded pod look like one composed by a *previous* deployment (any other value) or by *this* one
     (``SAMPLE_DEPLOYMENT_ID``); omit it for a pre-slice, **unstamped** pod, which the boot roll
-    reads as stale. Returns the seeded object."""
+    reads as stale. ``container_statuses`` / ``init_container_statuses`` are the status subresource
+    lists verbatim (``name`` + ``restart_count`` are what the per-container restart position reads);
+    omit them for a pod whose containers have no history worth stating. Returns the seeded
+    object."""
     obj: dict[str, Any] = {
         "metadata": {
             "name": naming.pod_name(env_id),
@@ -270,6 +275,10 @@ def seed_pod(
         },
         "spec": {"node_name": "srvk8s4"},
     }
+    if container_statuses is not None:
+        obj["status"]["container_statuses"] = container_statuses
+    if init_container_statuses is not None:
+        obj["status"]["init_container_statuses"] = init_container_statuses
     if deleting:
         obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
     if reason is not None:
@@ -824,6 +833,7 @@ def make_context(
     from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
     from kubecoder_controller.projects import ProjectService
+    from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService, open_response_stream
@@ -958,14 +968,17 @@ def make_context(
         open_stream=notifications_stream,
     )
 
-    # 082 — the pod-alive marker + the uncommanded-departure detector + the composed hook, IDENTICAL
-    # to the production root (context.py): observation and detection run ahead of the reconciler,
-    # and both confirm against the (fake) apiserver.
+    # 082 + 184 — the pod-alive marker and the last-Ready restart watermark + the
+    # uncommanded-departure detector + the composed hook, IDENTICAL to the production root
+    # (context.py): the observations and the detection run ahead of the reconciler, and all three
+    # confirm against the (fake) apiserver.
     pod_alive = PodAliveObserver(metadata_store, cache, k8s)
+    ready_watermark = ReadyWatermarkObserver(metadata_store, cache, k8s)
     departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)
+        ready_watermark.observe(env_id)
         departure.check(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
@@ -994,6 +1007,7 @@ def make_context(
         storage=storage,
         env_service=env_service,
         pod_alive=pod_alive,
+        ready_watermark=ready_watermark,
         **stuck_env_kwargs,
     )
     stuck_env_loop = StuckEnvLoop(stuck_env)
@@ -1030,6 +1044,7 @@ def make_context(
         capacity=capacity,
         watch=watch,
         pod_alive=pod_alive,
+        ready_watermark=ready_watermark,
         departure=departure,
         stuck_env=stuck_env,
         stuck_env_loop=stuck_env_loop,

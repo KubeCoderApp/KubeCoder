@@ -154,6 +154,26 @@ class EnvMetadata(BaseModel):
     # is; and a create writes a brand-new record (``new_metadata``), unstamped by construction.
     # An old ``metadata.json`` without the field loads as marker-absent (``extra="ignore"``).
     pod_alive_at: datetime | None = None
+    # THE LAST-READY RESTART WATERMARK (slice 184): where each container's restart counter stood
+    # the last time the controller observed this env's pod READY — keyed by container name, the
+    # native sidecars included (``live.LivePod.container_restarts``). Recorded from the same two
+    # observation points as the marker above, under the same bring-up ops, and confirmed against
+    # the apiserver for the same reason (``ready_watermark.py``).
+    #
+    # It is a durable INPUT to a live verdict, never the verdict itself (D046): k8s keeps only a
+    # container's last run, so no snapshot can say how many of a pod's restarts were taken since it
+    # stopped serving. This records where the counting starts; the crash-loop delta is re-derived
+    # from it on every read. Unlike ``pod_alive_at`` it is not a one-shot transition — a pod that
+    # goes Ready, loops, and comes back Ready re-stamps, which is what takes that delta back to
+    # zero on recovery.
+    #
+    # Absent (None) ⇒ no pod has been observed Ready under the current op, so no delta can be
+    # taken and the env reads exactly as it did before the field existed. Cleared by ``set_op`` and
+    # nothing else, like the marker above, and for a sharper reason: a replaced pod restarts k8s'
+    # counters at zero, so a watermark carried across an op would read as a NEGATIVE delta and
+    # silence that env for good. An old ``metadata.json`` without the field loads as absent
+    # (``extra="ignore"``).
+    restarts_at_last_ready: dict[str, int] | None = None
     # THE REPAIR MARKER (slice 063): this record was written by the poison-record repair
     # (:meth:`MetadataStore._quarantine`) — the env's own record did not validate and is preserved
     # beside it as ``metadata.json.corrupt``. What it says is *the fields above are a stand-in, not
@@ -574,12 +594,17 @@ class MetadataStore:
             _atomic_write(path, _record_json(meta))
 
     def set_op(self, env_id: str, op: EnvOp) -> EnvMetadata:
-        """Record a new desired op — and, with it, **clear the pod-alive marker**.
+        """Record a new desired op — and, with it, **clear the two per-pod facts**.
 
-        The marker means "under the *current* op, the pod was observed alive", so a new op
+        The pod-alive marker means "under the *current* op, the pod was observed alive", so a new op
         invalidates it by definition: this is the marker's ONE clearer (slice 082). It is what makes
         every commanded pod removal structurally quiet — stop/kill/delete all record their op before
         touching the pod, so the env carries no evidence by the time the pod goes away.
+
+        The last-Ready restart watermark (slice 184) goes with it, and this is its ONE clearer too.
+        The counters it records belong to one pod: a replacement starts them at zero, so a watermark
+        that outlived its pod would read as a negative delta and silence that env for good. Every
+        pod removal records its op first, so the watermark is gone before the pod is.
 
         It is also the ONE clearer of the quarantine marker (slice 063), for the same reason from
         the other side: that marker says the record is the repair's stand-in and no automatic pass
@@ -603,6 +628,7 @@ class MetadataStore:
                     "op": op,
                     "op_set_at": datetime.now(UTC),
                     "pod_alive_at": None,
+                    "restarts_at_last_ready": None,
                     "quarantined_at": None,
                 }
             )

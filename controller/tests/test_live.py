@@ -1072,3 +1072,101 @@ def test_the_crash_loop_count_lifted_from_the_model_object_shape() -> None:
         spec=SimpleNamespace(node_name=None),
     )
     assert live_pod_from_obj(as_model).crash_loop_restarts == 6
+
+
+# --- slice 184: the per-container restart POSITION (#551) -------------------------------
+#
+# The count above answers *is this pod looping*, and it can only answer it for a pod that has never
+# been Ready. For a pod that HAS served the answer is a delta — where the counters stand now, minus
+# where they stood at the last Ready — so what the extraction has to hand out is the raw position,
+# per container and including the sidecars. `ready_watermark.py` records one; `crash_looping` will
+# subtract it.
+
+
+def _restarted(name: str, restart_count: int) -> dict:
+    return {"name": name, "restart_count": restart_count}
+
+
+def test_the_restart_position_is_per_container_and_sees_the_sidecars() -> None:
+    # The two properties a delta needs and the summing wire field has neither of: it is keyed per
+    # container, so three containers restarting once each can never read as one looping three
+    # times, and it counts the native sidecars, which contribute nothing to that sum.
+    pod = _pod(
+        container_statuses=[_restarted("dev", 2), _restarted("postgres", 1)],
+        init_container_statuses=[_restarted("minio", 4)],
+    )
+    live = live_pod_from_obj(pod)
+    assert dict(live.container_restarts) == {"dev": 2, "postgres": 1, "minio": 4}
+    assert live.restart_count == 3  # the wire field: the main containers, summed
+
+
+def test_the_restart_position_is_reported_for_a_pod_that_has_served() -> None:
+    # THE difference from `crash_loop_restarts`, and the whole reason the field exists: that count
+    # is deliberately 0 on a pod that has been Ready, because no snapshot can split the counter at
+    # the Ready it lost. The position makes no such judgement — it is where the counting stands,
+    # and the watermark is what splits it.
+    served = _pod(
+        ready=False,
+        initialized_since=_POD_START,
+        ready_since="2026-08-10T09:00:01Z",
+        container_statuses=[_restarted("dev", 20)],
+    )
+    live = live_pod_from_obj(served)
+    assert live.crash_loop_restarts == 0
+    assert dict(live.container_restarts) == {"dev": 20}
+
+
+def test_the_restart_position_keeps_a_completed_init_containers_frozen_count() -> None:
+    # `_crash_loop_restarts` skips a cleanly-terminated container by hand, because `home-seed`'s
+    # retry count freezes in the status for the pod's whole life. The position needs no such rule:
+    # a frozen count stands identically on both sides of a subtraction and cancels itself out.
+    pod = _pod(
+        container_statuses=[_restarted("dev", 0)],
+        init_container_statuses=[
+            {
+                "name": "home-seed",
+                "restart_count": 3,
+                "state": {"terminated": {"reason": "Completed", "exit_code": 0}},
+            }
+        ],
+    )
+    assert dict(live_pod_from_obj(pod).container_restarts) == {"home-seed": 3, "dev": 0}
+
+
+def test_the_restart_position_of_a_pod_with_no_container_statuses_is_empty() -> None:
+    # A pod k8s has not written statuses for yet — and the degenerate object. Empty, never a guess.
+    assert live_pod_from_obj(_pod()).container_restarts == frozenset()
+    assert live_pod_from_obj({}).container_restarts == frozenset()
+
+
+def test_a_container_status_without_a_name_is_dropped_from_the_restart_position() -> None:
+    # A position has to be keyed to a container to be subtracted from one. Every real container
+    # status carries a name; a nameless entry is dropped rather than collapsed under a stand-in key
+    # that a second nameless entry would then overwrite.
+    pod = _pod(container_statuses=[{"restart_count": 7}, _restarted("dev", 1)])
+    assert dict(live_pod_from_obj(pod).container_restarts) == {"dev": 1}
+
+
+def test_the_restart_position_lifted_from_the_model_object_shape() -> None:
+    # The production shape: attribute access over both status lists.
+    def _status(name: str, restart_count: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            name=name,
+            restart_count=restart_count,
+            state=SimpleNamespace(terminated=None, waiting=None),
+            last_state=SimpleNamespace(terminated=None),
+            image=None,
+        )
+
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(
+            phase="Running",
+            reason=None,
+            conditions=[],
+            container_statuses=[_status("dev", 2)],
+            init_container_statuses=[_status("postgres", 5)],
+        ),
+        spec=SimpleNamespace(node_name=None),
+    )
+    assert dict(live_pod_from_obj(as_model).container_restarts) == {"dev": 2, "postgres": 5}
