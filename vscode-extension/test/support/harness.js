@@ -13,9 +13,10 @@
 //     worker's PORT (44556 is fixed in production and held by the live worker inside a
 //     dev pod, so no test can bind it) and the env-name DIRECTORY the title's seed is
 //     read from (`/run/kubecoder`, which exists — with this pod's own name in it —
-//     whenever the suite runs inside a KubeCoder environment). The options extension.js
-//     passed are recorded first and asserted by the suite, so the production host, port,
-//     path and timeout are pinned rather than bypassed.
+//     whenever the suite runs inside a KubeCoder environment). Both seams record what
+//     extension.js passed before rewriting it, and the suite asserts those recordings,
+//     so the production host, port, path, timeout and seed directory are pinned rather
+//     than bypassed.
 //   - **It does not reach host behaviour.** See fake-vscode.js.
 //
 // extension.js holds module-level state (the window id, the in-flight guards, the
@@ -271,6 +272,7 @@ async function startHarness(options) {
   const sessionOptions = [];
   const consumerOptions = [];
   const viewerOptions = [];
+  const envNameDirs = [];
 
   // The servers are already listening, and a listening server holds the event loop
   // open while `node --test` applies no default timeout: an extension.js that throws
@@ -310,9 +312,14 @@ async function startHarness(options) {
         },
       },
       // The activation seed, redirected at the directory: the real read runs, against a
-      // path the test owns rather than the pod's own /run/kubecoder.
+      // path the test owns rather than the pod's own /run/kubecoder. The directory
+      // extension.js passed is recorded first, the way the worker-port seams above
+      // record their options, so the production path is pinned rather than bypassed.
       './lib/envname': {
-        readEnvName: () => realEnvname.readEnvName(opts.envNameDir || NO_ENV_NAME_DIR),
+        readEnvName: (dir) => {
+          envNameDirs.push(dir);
+          return realEnvname.readEnvName(opts.envNameDir || NO_ENV_NAME_DIR);
+        },
         ENV_NAME_DIR: realEnvname.ENV_NAME_DIR,
       },
     });
@@ -361,6 +368,7 @@ async function startHarness(options) {
     sessionOptions,
     consumerOptions,
     viewerOptions,
+    envNameDirs,
 
     activate() {
       return extension.activate(context);

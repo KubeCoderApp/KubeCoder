@@ -249,6 +249,20 @@ test('the title is seeded from the env-name file and then lives on the pushed re
   }
 });
 
+// The seed's own read, pinned at the source: the directory extension.js hands `readEnvName`
+// is the pod's production one, recorded by the harness before it redirects the read at a
+// path the test owns. Without this the redirect would bypass the production path rather
+// than stand in for it, and a seed pointed anywhere else would stay green. One entry is
+// the whole trail: this is the extension's ONE env-name read.
+test('the activation seed reads the production env-name directory once', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+
+    assert.deepStrictEqual(harness.envNameDirs, ['/run/kubecoder']);
+  });
+});
+
 // `name` is null on the wire when the environment has no display name, and the record is
 // authoritative from its first frame: the label falls back to the folder's (and the name
 // variable to the env-id) rather than freezing on the name the seed found.
@@ -760,6 +774,42 @@ test('a frame landing inside the flow leaves the spinner standing, and lands whe
       assert.strictEqual(item.disposed, false);
       assert.strictEqual(harness.host.statusBarItems.length, 1);
       assert.strictEqual(harness.host.notifications.length, 1);
+    }
+  );
+});
+
+// The same held frame, on the title's side of the branch: the restarting state is the
+// warning ITEM's and the name is no part of it, so a `kc env rename` landing mid-restart
+// reaches the title bar at once rather than waiting for the flow to end. The spinner is
+// re-asserted after the render to pin that the title moved while the flow still held the
+// item — which is what the render call sitting ABOVE the restart guard buys.
+test('a frame landing inside the flow renders the title while the spinner still stands', async () => {
+  await withHarness(
+    {
+      environment: environmentBody(ISSUES),
+      restartResponses: [ACCEPTED],
+      // Hold the restart open so the frame lands inside the flow.
+      restartDelayMs: 200,
+    },
+    async (harness) => {
+      harness.host.notificationResponses = [undefined];
+      harness.host.modalResponses = ['Restart'];
+
+      await harness.activate();
+      await waitFor(() => harness.host.item !== null);
+      const item = harness.host.item;
+
+      const flow = harness.host.runCommand(WARNINGS_COMMAND);
+      await waitFor(() => harness.controller.restartRequests.length === 1);
+      assert.strictEqual(item.text, SPINNER_TEXT);
+
+      harness.pushEnvState({ ...environmentBody(ISSUES), name: 'Renamed Mid-Restart' });
+      await waitFor(() => titleValues(harness).at(-1) === titled('Renamed Mid-Restart'));
+      assert.strictEqual(environmentNameValues(harness).at(-1), 'Renamed Mid-Restart');
+      assert.strictEqual(item.text, SPINNER_TEXT, 'the title rendered inside the flow');
+
+      await flow;
+      assert.strictEqual(titleValues(harness).at(-1), titled('Renamed Mid-Restart'));
     }
   );
 });
