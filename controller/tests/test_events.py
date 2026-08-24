@@ -1697,8 +1697,9 @@ def test_the_startup_baseline_emits_error_for_a_record_it_repaired(
     write_env(metadata_store, "e-ok", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     write_corrupt_env(metadata_store, "e-poison")
 
-    # Pre-arm the stop flag: this drives start()'s SYNCHRONOUS half (resync → on_synced), and the
-    # stream threads it spawns after must not race the assertions with replayed reconciles.
+    # Pre-arm the stop flag, then start(). The synchronous half runs in full (resync → on_synced);
+    # the three threads start() still spawns read the set flag on their first check and exit
+    # without opening a stream, so no replayed reconcile can race the assertions.
     ctx.watch.stop()
     ctx.watch.start()
 

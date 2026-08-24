@@ -233,8 +233,11 @@ class ParkedWatch:
         self._stop = stop
 
     def stream(self, _list_fn: Callable[..., Any], _namespace: str, **_kwargs: Any) -> Any:
-        # The ceiling only bounds a stand-in nobody stops; stop() is what wakes this.
-        self._stop.wait(timeout=30.0)
+        # Untimed on purpose: a ceiling that fired would end the stream cleanly, and ``_run``
+        # (``watch.py``) then takes the reconnect path — a full replay through every ``on_change``
+        # plus a re-seeded freshness clock, the two things this park exists to suppress. What
+        # bounds the teardown is ``parked_watch``'s asserted join, not a wait here.
+        self._stop.wait()
         return
         yield  # pragma: no cover — make this a generator
 
@@ -260,6 +263,55 @@ def parked_watch(watch: WatchLoop) -> Iterator[WatchLoop]:
                 continue
             thread.join(timeout=5.0)
             assert not thread.is_alive(), f"{thread.name} outlived the watch stop"
+
+
+# --- the watch-thread guard (slice 184) -------------------------------------------------
+# The invariant every ``WatchLoop.start()`` site in this suite owes: no watch thread outlives the
+# test that started it. A survivor sleeps past ``stop()`` in ``watch.py``'s except path and then
+# replays ``on_change`` for every known env — onto an event loop the test has already closed. The
+# guard below enforces the invariant rather than the code shape (operator ruling 2026-08-10), so a
+# site that starts a real loop by another correct idiom keeps passing.
+
+# The three threads ``WatchLoop.start()`` spawns (``watch.py``), matched exactly. The suite runs
+# test-local threads of its own named ``watch`` and ``watch-pods``, and the process carries pooled
+# AnyIO / ``ThreadPoolExecutor`` workers that legitimately outlive a single test — a prefix or a
+# whole-process diff would fail on those.
+WATCH_THREAD_NAMES = frozenset({"watch-pods", "watch-services", "watch-watchdog"})
+
+# A site that pre-arms the stop flag (``stop()`` before ``start()``) still spawns all three
+# threads — ``start()`` has no early return on the flag — and joins none of them, so they can be
+# enumerated at teardown while they wind down. The guard joins before it judges; only a thread
+# still alive after the join is a leak, which is what makes it deterministic on those sites.
+WATCH_THREAD_JOIN_SECONDS = 2.0
+
+
+def live_watch_threads() -> set[threading.Thread]:
+    """The ``WatchLoop`` threads alive right now, as objects. Thread names are global and the suite
+    reuses them, so a leak is attributed by diffing identities across one test, never by name."""
+    return {t for t in threading.enumerate() if t.name in WATCH_THREAD_NAMES}
+
+
+def assert_no_watch_thread_leaked(
+    before: set[threading.Thread], *, join_seconds: float = WATCH_THREAD_JOIN_SECONDS
+) -> None:
+    """Fail if a ``WatchLoop`` thread started since the ``before`` snapshot is still running."""
+    leaked = live_watch_threads() - before
+    for thread in leaked:
+        thread.join(timeout=join_seconds)
+    alive = sorted(t.name for t in leaked if t.is_alive())
+    assert not alive, (
+        f"watch thread(s) {', '.join(alive)} outlived this test — wrap the WatchLoop.start() in "
+        "parked_watch() so the block stops and joins them"
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_watch_thread_outlives_the_test() -> Iterator[None]:
+    """Check every test in the suite against the invariant, so a leak fails the test that made it
+    instead of surfacing as noise or a flake in an innocent later one."""
+    before = live_watch_threads()
+    yield
+    assert_no_watch_thread_leaked(before)
 
 
 class UnreadableSecretCoreV1(FakeCoreV1):

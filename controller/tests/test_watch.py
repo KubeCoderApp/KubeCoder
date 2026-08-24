@@ -4,6 +4,8 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from kubecoder_contracts import EventType
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
@@ -28,6 +30,8 @@ from .conftest import (
     SAMPLE_MANIFEST,
     CaptureEmitter,
     FakeCoreV1,
+    assert_no_watch_thread_leaked,
+    live_watch_threads,
     make_context,
     parked_watch,
     seed_pod,
@@ -468,8 +472,9 @@ def test_a_port_less_env_whose_pod_vanished_in_the_gap_reconciles_to_stopped(
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     seed_pod(core, env_id)
 
-    # Pre-arm the stop flag so start() runs its synchronous half only (warm both caches + the
-    # emit-free baseline) and the stream threads it spawns cannot race the assertions.
+    # Pre-arm the stop flag, then start(). The synchronous half runs in full (warm both caches +
+    # the emit-free baseline); the three threads start() still spawns read the set flag on their
+    # first check and exit without opening a stream, so none of them can race the assertions.
     ctx.watch.stop()
     ctx.watch.start()
     assert emitter.events == []  # baseline seeded `stopping` without emitting
@@ -497,3 +502,57 @@ def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:
 
     loop.on_event("pods", {"type": "ADDED", "object": _pod("e2")})  # pre-slice pod: no annotation
     assert cache.get_pod("e2").deployment_id is None
+
+
+def test_watch_thread_guard_fails_the_test_that_started_the_leak() -> None:
+    # Slice 184 (R2): thread names are global, so the guard diffs thread identities across one
+    # test. The leak fails the test that started it; once it is in the snapshot the next test's
+    # diff is empty, so it is never charged to an innocent later one.
+    release = threading.Event()
+    before = live_watch_threads()
+    leaked = threading.Thread(target=release.wait, name="watch-watchdog", daemon=True)
+    leaked.start()
+    try:
+        with pytest.raises(AssertionError, match="watch-watchdog"):
+            assert_no_watch_thread_leaked(before, join_seconds=0.05)
+        assert_no_watch_thread_leaked(live_watch_threads())  # the next test's snapshot: clean
+    finally:
+        release.set()
+        leaked.join(timeout=5.0)
+
+
+def test_watch_thread_guard_ignores_the_suites_lookalike_threads() -> None:
+    # Slice 184 (R2): only WatchLoop's own three thread names count. The suite starts threads
+    # named `watch` of its own (test_pod_alive, test_departure) and the process carries pooled
+    # workers that outlive any single test — a prefix match or a whole-process diff fails on those.
+    release = threading.Event()
+    before = live_watch_threads()
+    decoys = [
+        threading.Thread(target=release.wait, name=name, daemon=True)
+        for name in ("watch", "AnyIO worker thread", "ThreadPoolExecutor-0_0")
+    ]
+    for decoy in decoys:
+        decoy.start()
+    try:
+        assert live_watch_threads() == before
+        assert_no_watch_thread_leaked(before)
+    finally:
+        release.set()
+        for decoy in decoys:
+            decoy.join(timeout=5.0)
+
+
+def test_watch_thread_guard_passes_the_pre_armed_stop_site() -> None:
+    # Slice 184 (R2): stop() before start() does NOT skip the threads — start() has no early
+    # return on the flag — so the site spawns all three and joins none. They exit on their first
+    # read of the set flag, and the guard joins before it judges, so the site passes every run
+    # rather than by winning a race against teardown.
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), LiveCache())
+    before = live_watch_threads()
+
+    loop.stop()
+    loop.start()
+
+    assert [t.name for t in loop._threads] == ["watch-pods", "watch-services"]
+    assert loop._watchdog.name == "watch-watchdog"
+    assert_no_watch_thread_leaked(before)
