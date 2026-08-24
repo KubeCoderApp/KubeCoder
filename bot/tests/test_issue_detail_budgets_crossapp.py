@@ -101,7 +101,10 @@ DETAIL_CASES: list[DetailCase] = [
         DetailCase(f"store._WEDGED_POD_DETAILS[{reason}]", detail)
         for reason, detail in store._WEDGED_POD_DETAILS.items()
     ),
-    DetailCase("store._CRASH_LOOP_DETAIL", store._CRASH_LOOP_DETAIL),
+    *(
+        DetailCase(f"store._CRASH_LOOP_DETAILS[{kind}]", detail)
+        for kind, detail in store._CRASH_LOOP_DETAILS.items()
+    ),
     DetailCase("store._FAILED_POD_DETAIL", store._FAILED_POD_DETAIL),
     DetailCase("store._FAILED_POD_DETAIL_NAMED", store._FAILED_POD_DETAIL_NAMED),
     DetailCase("store._recovery_mode_detail", store._recovery_mode_detail(""), headroom=93),

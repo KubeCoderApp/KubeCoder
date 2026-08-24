@@ -922,7 +922,10 @@ def test_the_reseed_records_create_so_the_env_derives_error(tmp_path: Path) -> N
 
     assert meta is not None
     assert meta.op is EnvOp.create
-    assert derive_status(meta.op, None, errored=meta.has_error) is EnvStatus.error
+    assert (
+        derive_status(meta.op, None, meta.restarts_at_last_ready, errored=meta.has_error)
+        is EnvStatus.error
+    )
 
 
 def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path: Path) -> None:

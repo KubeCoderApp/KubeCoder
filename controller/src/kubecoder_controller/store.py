@@ -61,11 +61,12 @@ from .config import ControllerConfig, Settings, SshdConfig, profile_memory_limit
 from .dead_weight import DeadWeightDetector, ProjectShare
 from .live import (
     UNSCHEDULABLE_REASON,
+    CrashLoop,
     LiveCache,
     LivePod,
     LiveService,
     WorkerStatusCache,
-    crash_looping,
+    crash_loop_kind,
     wedged_reason,
 )
 from .manifest_reader import (
@@ -231,19 +232,32 @@ _WEDGED_POD_DETAILS = {
         "start the environment again."
     ),
 }
-# The crash-loop entry (slice 142, #531): a pod that came up and then keeps restarting a container
-# without ever reaching Ready derives `error` (status.py, `live.crash_looping`) and this branch is
-# what explains it. Curated like the wedge details above — the raw `CrashLoopBackOff` token stays
-# off the card — and it names the remedy: fix the cause, then Start, which recomposes and recreates
-# the pod (environment_service.py). It carries NO restart count and no other per-read-varying value
+# The crash-loop entry (slice 142, #531; slice 184, #551): a pod that keeps restarting a container
+# instead of being Ready derives `error` (status.py, `live.crash_loop_kind`) and this branch is what
+# explains it. Curated like the wedge details above — the raw `CrashLoopBackOff` token stays off the
+# card — and it names the remedy: fix the cause, then Start, which recomposes and recreates the pod
+# (environment_service.py). Each detail carries NO restart count and no other per-read-varying value
 # ON PURPOSE: `events._detail_for` compares this assembled prose to decide whether to re-render the
 # card, so a counter in this text would re-render it on every crash.
+#
+# ONE title, one detail per `CrashLoop` member — keyed on the predicate's own answer, like
+# `_WEDGED_POD_DETAILS` above, so a member cannot join it without its prose (KeyError otherwise) and
+# neither surface can pick a different half than the other. The two halves need their own sentence
+# because "never becomes ready" is false of a pod that served, the same way the corpse's "will not
+# come back on its own" is false of a pod that is restarting.
 _CRASH_LOOP_TITLE = "The environment's container keeps crashing"
-_CRASH_LOOP_DETAIL = (
-    "The environment's pod started, but one of its containers keeps crashing and being restarted, "
-    "so the environment never becomes ready. Check the environment's logs for the cause, then "
-    "start the environment again."
-)
+_CRASH_LOOP_DETAILS = {
+    CrashLoop.never_ready: (
+        "The environment's pod started, but one of its containers keeps crashing and being "
+        "restarted, so the environment never becomes ready. Check the environment's logs for the "
+        "cause, then start the environment again."
+    ),
+    CrashLoop.was_ready: (
+        "The environment was up, but one of its containers has started crashing and being "
+        "restarted, so the environment is no longer ready. Check the environment's logs for the "
+        "cause, then start the environment again."
+    ),
+}
 # The broken-manifest warning (slice 110): a running env whose on-disk ``.kubecoder/config.yaml`` is
 # present but invalid is projected degraded — no services, no ports, ``ref=None`` — because
 # ``_load_manifest`` returns a None manifest for it (exactly as for an absent one). This entry is
@@ -524,7 +538,8 @@ def _assemble_issues(
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
-    corpse, a wedged-Pending pod — slice 110 — or a crash-looping one, slice 142). It and the
+    corpse, a wedged-Pending pod — slice 110 — or a crash-looping one, either half: slice 142's pod
+    that never served and slice 184's that did). It and the
     recovery-mode error above are the only live producers that file an ``error``; a recovery env
     whose floor pod is itself failing carries both, and both are true of it.
 
@@ -553,6 +568,7 @@ def _assemble_issues(
         # detection, both surfaces (slice 110, Q5), so the status and its explanation cannot
         # disagree.
         wedge = wedged_reason(pod) if pod is not None else None
+        loop = crash_loop_kind(pod, meta.restarts_at_last_ready) if pod is not None else None
         if wedge is not None:
             # The wedge: curated prose naming the blocking reason + the Start remedy, never the
             # raw token. `status_reason` stays None for it by construction —
@@ -565,16 +581,17 @@ def _assemble_issues(
                     detail=_WEDGED_POD_DETAILS[wedge],
                 )
             )
-        elif pod is not None and crash_looping(pod):
+        elif loop is not None:
             # The crash loop: a pod that is up and restarting a container over and over, so the
             # Failed-phase prose below ("the pod terminated and will not come back on its own")
-            # would be false of it. Its rider stays silent for the wedge's reason — this env
-            # derives `error`, and `_curated_status_reason` is gated on the PENDING statuses.
+            # would be false of it. Which half fired picks the detail, off the same answer that
+            # derived the status. Its rider stays silent for the wedge's reason — this env derives
+            # `error`, and `_curated_status_reason` is gated on the PENDING statuses.
             live.append(
                 EnvIssue(
                     severity=IssueSeverity.error,
                     title=_CRASH_LOOP_TITLE,
-                    detail=_CRASH_LOOP_DETAIL,
+                    detail=_CRASH_LOOP_DETAILS[loop],
                 )
             )
         else:
@@ -710,7 +727,7 @@ class EnvironmentBuilder:
         worker_status: WorkerStatus | None,
         dead_weight_copies: list[DeadWeightCopy],
     ) -> Environment:
-        status = derive_status(meta.op, pod, errored=meta.has_error)
+        status = derive_status(meta.op, pod, meta.restarts_at_last_ready, errored=meta.has_error)
         profile_name = _composed_profile_name(manifest, self._config)
         # Indexed, not ``.get`` — ``_composed_profile_name`` returns either a name it just found in
         # ``profiles`` or ``default_profile``, whose membership ``load_config`` checks at startup.

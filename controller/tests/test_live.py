@@ -26,14 +26,16 @@ from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.events import _restart_fingerprint
 from kubecoder_controller.live import (
     FAILED_PHASES,
+    CrashLoop,
     LivePod,
     PodLiveness,
     WorkerStatusCache,
-    crash_looping,
+    crash_loop_kind,
     live_pod_from_obj,
     pod_liveness,
     pod_liveness_from_obj,
 )
+from kubecoder_controller.metadata import ReadyWatermark
 
 
 def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
@@ -864,7 +866,7 @@ def test_container_names_lifted_from_the_model_object_shape() -> None:
 
 # --- slice 142: the counted crash-loop signal (#531) ------------------------------------
 #
-# `crash_looping` needs a count that says the pod cannot get up NOW, and the raw k8s count cannot be
+# `crash_loop_kind` needs a count that says the pod cannot get up NOW, and the raw k8s count cannot
 # it: it is cumulative over the pod's whole life and never resets, so an env's ordinary restart
 # history reads identically to a loop. What the extraction counts is restarts taken with no Ready in
 # between, which the pod's conditions settle: on a pod that has never been Ready the k8s counter is
@@ -898,7 +900,7 @@ def test_the_crash_loop_count_is_the_worst_container_not_the_sum() -> None:
     live = live_pod_from_obj(pod)
     assert live.restart_count == 5
     assert live.crash_loop_restarts == 3
-    assert crash_looping(live) is True
+    assert crash_loop_kind(live, None) is CrashLoop.never_ready
 
 
 def test_the_crash_loop_count_sees_a_looping_native_sidecar() -> None:
@@ -935,7 +937,7 @@ def test_the_crash_loop_count_holds_through_a_back_off_cycle() -> None:
             _pod(ready=False, ready_since=_POD_START, container_statuses=[window])
         )
         assert live.crash_loop_restarts == 3
-        assert crash_looping(live) is True
+        assert crash_loop_kind(live, None) is CrashLoop.never_ready
 
 
 def test_a_pod_that_has_been_ready_counts_nothing() -> None:
@@ -954,12 +956,12 @@ def test_a_pod_that_has_been_ready_counts_nothing() -> None:
     live = live_pod_from_obj(with_a_past)
     assert live.restart_count == 20  # the wire field keeps reporting the history
     assert live.crash_loop_restarts == 0
-    assert crash_looping(live) is False
+    assert crash_loop_kind(live, None) is None
 
     fresh = _pod(
         ready=False, ready_since=_POD_START, container_statuses=[_crashed(restart_count=2)]
     )
-    assert crash_looping(live_pod_from_obj(fresh)) is False
+    assert crash_loop_kind(live_pod_from_obj(fresh), None) is None
 
 
 def test_the_conditions_are_what_say_the_pod_has_never_been_ready() -> None:
@@ -997,7 +999,7 @@ def test_a_never_ready_pod_carries_ready_older_than_initialized() -> None:
     )
     live = live_pod_from_obj(pod)
     assert live.crash_loop_restarts == 3
-    assert crash_looping(live) is True
+    assert crash_loop_kind(live, None) is CrashLoop.never_ready
 
 
 def test_condition_times_without_a_zone_are_read_as_the_utc_k8s_emits() -> None:
@@ -1034,7 +1036,7 @@ def test_a_completed_init_containers_retries_are_not_counted() -> None:
     )
     live = live_pod_from_obj(pod)
     assert live.crash_loop_restarts == 0
-    assert crash_looping(live) is False
+    assert crash_loop_kind(live, None) is None
 
 
 def test_the_crash_loop_count_of_a_clean_pod_is_zero() -> None:
@@ -1079,8 +1081,8 @@ def test_the_crash_loop_count_lifted_from_the_model_object_shape() -> None:
 # The count above answers *is this pod looping*, and it can only answer it for a pod that has never
 # been Ready. For a pod that HAS served the answer is a delta — where the counters stand now, minus
 # where they stood at the last Ready — so what the extraction has to hand out is the raw position,
-# per container and including the sidecars. `ready_watermark.py` records one; `crash_looping` will
-# subtract it.
+# per container and including the sidecars. `ready_watermark.py` records one; `crash_loop_kind`
+# subtracts it.
 
 
 def _restarted(name: str, restart_count: int) -> dict:
@@ -1182,3 +1184,129 @@ def test_the_restart_position_lifted_from_the_model_object_shape() -> None:
         spec=SimpleNamespace(node_name=None),
     )
     assert dict(live_pod_from_obj(as_model).container_restarts) == {"dev": 2, "postgres": 5}
+
+
+# --- slice 184: the crash loop of a pod that HAS served (#551) ---------------------------
+#
+# The count above answers only for a pod that never got up. For one that WAS Ready and is now
+# looping DOWN the count is a delta: where the counters stand now, minus where the durable
+# last-Ready watermark says they stood when the pod last served. The predicate takes both halves.
+
+_SERVED_UID = "8c1f4d2e-0000-4a11-9b3c-000000000551"
+
+
+def _looping_down(
+    restarts: dict[str, int],
+    *,
+    sidecars: dict[str, int] | None = None,
+    ready: bool = False,
+    phase: str = "Running",
+    uid: str | None = _SERVED_UID,
+) -> LivePod:
+    """A pod that HAS served — Ready younger than Initialized — and is now up and not Ready."""
+    pod = _pod(
+        phase=phase,
+        ready=ready,
+        initialized_since=_POD_START,
+        ready_since="2026-08-10T09:00:01Z",
+        container_statuses=[_restarted(name, count) for name, count in restarts.items()],
+        init_container_statuses=[
+            _restarted(name, count) for name, count in (sidecars or {}).items()
+        ],
+    )
+    pod["metadata"]["uid"] = uid
+    return live_pod_from_obj(pod)
+
+
+def _watermark(restarts: dict[str, int], *, uid: str | None = _SERVED_UID) -> ReadyWatermark:
+    return ReadyWatermark(pod_uid=uid, restarts=restarts)
+
+
+def test_a_pod_that_served_is_looping_when_the_delta_reaches_the_line() -> None:
+    # The pod the slice is about, and why it needed durable state at all: its own counter reports
+    # NOTHING (the extraction declines a pod that has served), so with no watermark it is the
+    # undiagnosed env — and against one it is a loop.
+    pod = _looping_down({"dev": 7})
+    assert pod.crash_loop_restarts == 0
+    assert crash_loop_kind(pod, None) is None
+    assert crash_loop_kind(pod, _watermark({"dev": 4})) is CrashLoop.was_ready
+
+
+def test_the_delta_is_measured_against_the_pod_the_watermark_names() -> None:
+    # THE identity gate. Nothing clears the field when a pod is replaced — an op change is not a pod
+    # change — so a record left over from the previous pod is the ordinary case, and a replacement's
+    # counters start again at zero. Subtracting across that boundary measures one pod's history
+    # against another's: below the live position it invents a loop, above it the delta goes negative
+    # and reads as "not looping", which would silence that env for as long as the pod lives.
+    pod = _looping_down({"dev": 7})
+    assert crash_loop_kind(pod, _watermark({"dev": 4}, uid="the-pod-before")) is None
+    assert crash_loop_kind(pod, _watermark({"dev": 4})) is CrashLoop.was_ready
+
+
+def test_the_delta_is_per_container_and_sees_the_sidecars() -> None:
+    # The same two properties the never-Ready count has, for the same reasons: three containers
+    # restarting once each since the last Ready is not one container looping three times, and a
+    # native service sidecar loops the env down exactly like a main container does.
+    at_ready = _watermark({"dev": 1, "postgres": 1, "minio": 1})
+    spread = _looping_down({"dev": 2, "postgres": 2}, sidecars={"minio": 2})
+    assert crash_loop_kind(spread, at_ready) is None
+    sidecar_looping = _looping_down({"dev": 1, "postgres": 1}, sidecars={"minio": 4})
+    assert crash_loop_kind(sidecar_looping, at_ready) is CrashLoop.was_ready
+
+
+def test_a_container_the_watermark_does_not_name_counts_from_zero() -> None:
+    # Where a counter starts. The watermark names every container the pod ran when it last served —
+    # a Ready pod has a status for each — so an unnamed one is a container it did not have then,
+    # and all of its restarts were taken since.
+    pod = _looping_down({"dev": 0}, sidecars={"minio": 3})
+    assert crash_loop_kind(pod, _watermark({"dev": 0})) is CrashLoop.was_ready
+
+
+def test_a_completed_init_containers_frozen_count_cancels_itself_out() -> None:
+    # `_crash_loop_restarts` skips a cleanly-terminated container by hand; the delta needs no such
+    # rule. `home-seed`'s retry count freezes in the pod's status for the pod's whole life, so it
+    # stands identically on both sides of the subtraction and contributes 0.
+    pod = _looping_down({"dev": 1}, sidecars={"home-seed": 3})
+    assert crash_loop_kind(pod, _watermark({"dev": 0, "home-seed": 3})) is None
+
+
+def test_the_was_ready_delta_holds_through_a_back_off_cycle() -> None:
+    # Steadiness, on the second half: the verdict must not flap `error`↔`starting` while a looping
+    # container sits in `CrashLoopBackOff` between attempts — every flap is a loud
+    # `environment.error` push. The position is the same in all three windows of a cycle.
+    at_ready = _watermark({"dev": 4})
+    windows = [
+        {**_crashed(restart_count=7), "name": "dev"},  # backing off
+        {**_crashed(restart_count=7, backing_off=False), "name": "dev"},  # up, mid-attempt
+        {  # just died again, not yet counted as restarted
+            "name": "dev",
+            "restart_count": 7,
+            "state": {"terminated": {"reason": "Error", "exit_code": 1}},
+        },
+    ]
+    for window in windows:
+        pod = _pod(
+            ready=False,
+            initialized_since=_POD_START,
+            ready_since="2026-08-10T09:00:01Z",
+            container_statuses=[window],
+        )
+        pod["metadata"]["uid"] = _SERVED_UID
+        assert crash_loop_kind(live_pod_from_obj(pod), at_ready) is CrashLoop.was_ready
+
+
+def test_the_two_halves_share_the_gates_and_the_never_ready_one_answers_first() -> None:
+    # A Ready pod is never looping, whatever the delta says — which is what makes the diagnosis gone
+    # on the first read after recovery, before the re-stamp lands. A Pending pod stays the wedge's
+    # territory. And a pod that has never been Ready is answered by its own counter, so the halves
+    # cannot disagree about it.
+    at_ready = _watermark({"dev": 0})
+    assert crash_loop_kind(_looping_down({"dev": 7}, ready=True), at_ready) is None
+    assert crash_loop_kind(_looping_down({"dev": 7}, phase="Pending"), at_ready) is None
+    never_ready = _pod(
+        ready=False,
+        ready_since=_POD_START,
+        container_statuses=[{**_crashed(restart_count=3), "name": "dev"}],
+    )
+    never_ready["metadata"]["uid"] = _SERVED_UID
+    assert crash_loop_kind(live_pod_from_obj(never_ready), at_ready) is CrashLoop.never_ready

@@ -19,6 +19,7 @@ from typing import Any
 from kubecoder_contracts import WorkerStatus
 
 from .constants import DEPLOYMENT_ID_ANNOTATION
+from .metadata import ReadyWatermark
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class LivePod:
     # on the wire and one third of the ``environment.restarted`` fingerprint): it is a max rather
     # than a sum, so N containers restarting once each never read as one container looping N times;
     # it sees the sidecars, which contribute nothing to that sum; and it says nothing at all about
-    # a pod that has served. It exists for :func:`crash_looping` and nothing else.
+    # a pod that has served. It exists for :func:`crash_loop_kind` and nothing else.
     crash_loop_restarts: int = 0
     # Every container's OWN restart count, keyed by container name — the native service sidecars
     # (``status.init_container_statuses``) beside the main containers (slice 184). A raw POSITION,
@@ -156,32 +157,84 @@ def wedged_reason(pod: LivePod) -> str | None:
 # hiccup (slice 142, #531). Three is the deliberate line — kubelet's back-off doubles from 10s, so a
 # third such restart means the container has been failing for the better part of a minute, while a
 # bring-up that stumbles once or twice and then comes up is never called an error.
+#
+# ONE number for both halves of :func:`crash_loop_kind` (slice 184, #551), not two: what it is
+# about is the restarts, and both halves count restarts taken with no Ready in between — whether
+# the pod ever served changes only where that count comes from.
 CRASH_LOOP_RESTART_THRESHOLD = 3
 
 
-def crash_looping(pod: LivePod) -> bool:
-    """Whether the pod is up but stuck restarting a container instead of becoming Ready.
+class CrashLoop(StrEnum):
+    """Which crash loop a pod is in — the answer :func:`crash_loop_kind` gives.
 
-    THE crash-loop predicate (slice 142, #531), in the shape :func:`wedged_reason` established: one
-    detection drives both surfaces — ``derive_status`` turns it into ``error`` and the store's error
-    producer files the explaining entry off the same answer, so the status and its explanation
-    cannot disagree. Pure and instantaneous over the extracted snapshot (D046): nothing is stored
-    and the verdict is gone on the first read after the pod goes Ready or is replaced.
+    The same pathology over two populations, told apart by where the count comes from:
+    ``never_ready`` reads the pod's own k8s counter (:func:`_crash_loop_restarts`), ``was_ready``
+    subtracts the durable last-Ready watermark from where the counters stand now
+    (:func:`_restarts_since_last_ready`). Both derive ``error``, and the store keeps one curated
+    prose per member — "the environment never becomes ready" is false of a pod that served."""
 
-    Every term is present-tense — a *history* of restarts is not a diagnosis, which is why the
-    counted signal is :func:`_crash_loop_restarts` and not the cumulative k8s number. That count
-    also holds steady through a back-off cycle, which is what lets this ignore ``waiting_reason``: a
-    looping container sits in ``CrashLoopBackOff`` only *between* attempts, so reading it would flap
-    the env ``error``↔``starting`` and every flap is a loud ``environment.error`` push.
+    never_ready = "never_ready"
+    was_ready = "was_ready"
 
-    What this covers is the pod that has never got up. A pod that HAS been Ready is deliberately not
-    a loop here: one that serves between crashes is not looping, and its restarts already reach the
-    operator as ``environment.restarted``; one that is looping *down* is owed the diagnosis, but no
-    snapshot can tell its third consecutive failure from its second (:func:`_crash_loop_restarts`).
-    """
+
+def _restarts_since_last_ready(pod: LivePod, watermark: ReadyWatermark | None) -> int:
+    """The restarts the worst-off container of ``pod`` has taken since the watermark was stamped —
+    which is to say since the pod was last Ready (``ready_watermark.py``). 0 where no baseline
+    applies.
+
+    A max over the per-container deltas, for the reason :func:`_crash_loop_restarts` is a max: N
+    containers restarting once each is not one container looping N times. A container the watermark
+    does not name counts from 0 — that is where a counter starts, and a Ready pod has a status for
+    every container it runs, so the case is a container the pod did not have when it last served.
+
+    THE IDENTITY GATE, and the whole reason the watermark names its pod: a replacement pod starts
+    k8s' counters at zero, so subtracting a position across a pod replacement measures one pod's
+    history against another's — below the live position it invents a loop out of restarts this pod
+    never took, above it the delta goes negative, which reads as "not looping" and silences that env
+    for as long as the pod lives. A watermark that does not name THIS pod object is therefore
+    declined outright, and nothing else clears it: an op change is not a pod change
+    (``metadata.EnvMetadata``)."""
+    if watermark is None or watermark.pod_uid != pod.uid:
+        return 0
+    return max(
+        (count - watermark.restarts.get(name, 0) for name, count in pod.container_restarts),
+        default=0,
+    )
+
+
+def crash_loop_kind(pod: LivePod, watermark: ReadyWatermark | None) -> CrashLoop | None:
+    """Which crash loop the pod is in — up and stuck restarting a container instead of being Ready
+    — or ``None`` for a pod that is not looping.
+
+    THE crash-loop predicate (slice 142, #531; slice 184, #551), in the shape :func:`wedged_reason`
+    established: one detection drives both surfaces — ``derive_status`` turns a non-``None`` answer
+    into ``error`` and the store's error producer files the explaining entry off the same answer, so
+    the status and its explanation cannot disagree.
+
+    The VERDICT is never stored (D046): it is re-derived on every read and gone on the first read
+    after the pod goes Ready or is replaced. What is durable is the watermark it subtracts, and a
+    pod that comes back Ready re-stamps that (``ready_watermark.py``), which takes the delta below
+    to zero — so nothing sticky survives a recovery.
+
+    Every term is present-tense — a *history* of restarts is not a diagnosis, which is why neither
+    counted signal is the cumulative k8s number: :func:`_crash_loop_restarts` is that number only
+    for a pod that has never been Ready, and :func:`_restarts_since_last_ready` splits it at the
+    last Ready for a pod that has served. Both hold steady through a back-off cycle, which is what
+    lets this ignore ``waiting_reason``: a looping container sits in ``CrashLoopBackOff`` only
+    *between* attempts, so reading it would flap the env ``error``↔``starting`` and every flap is a
+    loud ``environment.error`` push.
+
+    A pod that has served reaches this ONLY through the watermark, because k8s keeps a container's
+    last run alone: with no watermark for the live pod there is no baseline, no delta, and that env
+    reads exactly as it did before the watermark existed. Absence is not evidence. An env that
+    serves BETWEEN crashes is still not looping — it goes Ready, which re-stamps."""
     if pod.phase != "Running" or pod.ready:
-        return False
-    return pod.crash_loop_restarts >= CRASH_LOOP_RESTART_THRESHOLD
+        return None
+    if pod.crash_loop_restarts >= CRASH_LOOP_RESTART_THRESHOLD:
+        return CrashLoop.never_ready
+    if _restarts_since_last_ready(pod, watermark) >= CRASH_LOOP_RESTART_THRESHOLD:
+        return CrashLoop.was_ready
+    return None
 
 
 class PodLiveness(StrEnum):
@@ -368,7 +421,8 @@ def _condition(obj: Any, condition_type: str) -> Any:
 def _crash_loop_restarts(obj: Any) -> int:
     """The highest restart count any one container reports on a pod that has NEVER been Ready,
     scanning the native sidecars (``status.init_container_statuses``) beside the main containers
-    (slice 142) — restarts taken with no Ready in between, which is what :func:`crash_looping` asks.
+    (slice 142) — restarts taken with no Ready in between, which is what :func:`crash_loop_kind`
+    asks of a pod that has never served.
 
     The raw ``restart_count`` is not that number on its own: k8s counts restarts over the pod's
     whole life and never resets it, so a long-lived env OOM-killed three times over three days

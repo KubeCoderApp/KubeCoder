@@ -184,10 +184,10 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
 
     **Nothing here is inferred from what the roll tried to do.** ``meta`` is the env's record *read
     back off the share after the failed write*, and the status is then derived from it through the
-    one pure function every other reader of an env answers from — the same three arguments
+    one pure function every other reader of an env answers from — the same four arguments
     ``store.py`` passes when it projects an ``Environment`` for the API and the bot::
 
-        derive_status(meta.op, pod, errored=meta.has_error)
+        derive_status(meta.op, pod, meta.restarts_at_last_ready, errored=meta.has_error)
 
     ``has_error`` is the tree's one *"this env has recorded a failure"* predicate (``metadata.py``):
     an ``error``-severity entry in the stored issue list, never merely a non-empty list — a warning
@@ -271,7 +271,8 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     if liveness is PodLiveness.terminating:
         reads = "It is left"
     else:
-        reads = f"It reads `{derive_status(meta.op, pod, errored=meta.has_error)}`"
+        status = derive_status(meta.op, pod, meta.restarts_at_last_ready, errored=meta.has_error)
+        reads = f"It reads `{status}`"
     return f"{reads} {where}.{stale_error} {rescue}"
 
 

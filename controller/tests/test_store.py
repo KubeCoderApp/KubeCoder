@@ -24,7 +24,13 @@ from kubecoder_controller import status as status_module
 from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
-from kubecoder_controller.metadata import QUARANTINE_FILENAME, UNKNOWN_REPO, EnvOp, MetadataStore
+from kubecoder_controller.metadata import (
+    QUARANTINE_FILENAME,
+    UNKNOWN_REPO,
+    EnvOp,
+    MetadataStore,
+    ReadyWatermark,
+)
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
 from .conftest import (
@@ -1889,7 +1895,7 @@ def test_a_crash_looping_pod_explains_itself(
     assert len(errors) == 1
     assert errors[0].time is None  # live re-derived, so no timestamp (CT-20)
     assert errors[0].title == store_module._CRASH_LOOP_TITLE
-    assert errors[0].detail == store_module._CRASH_LOOP_DETAIL
+    assert errors[0].detail == store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.never_ready]
     assert "start the environment again" in errors[0].detail  # the remedy is named
     # NOT the corpse's prose: "will not come back on its own" is false of a pod that is restarting.
     assert errors[0].detail != store_module._FAILED_POD_DETAIL
@@ -1970,11 +1976,158 @@ def test_a_pod_below_the_crash_loop_line_keeps_its_bring_up_rider(
 
 def test_the_crash_loop_has_one_definition_and_curated_prose() -> None:
     # No drift, exactly as the wedge: both readers resolve through the ONE predicate in live.py …
-    assert status_module.crash_looping is live_module.crash_looping
-    assert store_module.crash_looping is live_module.crash_looping
-    # … and the raw k8s token never reaches the card (the wedge details' contract).
+    assert status_module.crash_loop_kind is live_module.crash_loop_kind
+    assert store_module.crash_loop_kind is live_module.crash_loop_kind
+    # … the prose map covers exactly the halves the predicate can return, so neither surface can
+    # pick a half the other cannot explain (KeyError otherwise) …
+    assert set(store_module._CRASH_LOOP_DETAILS) == set(live_module.CrashLoop)
+    # … and the raw k8s token never reaches the card (the wedge details' contract), nor does any
+    # restart count: `events._detail_for` compares this prose to decide whether to re-render the
+    # operator's card, so a value that moves per read would re-render it on every crash.
     assert "CrashLoopBackOff" not in store_module._CRASH_LOOP_TITLE
-    assert "CrashLoopBackOff" not in store_module._CRASH_LOOP_DETAIL
+    for detail in store_module._CRASH_LOOP_DETAILS.values():
+        assert "CrashLoopBackOff" not in detail
+        assert not any(char.isdigit() for char in detail)
+
+
+# --- slice 184: the pod that WAS Ready and is now looping down (#551) --------------------
+#
+# The other half of the same question. Such a pod carries the diagnosis nowhere in its snapshot —
+# k8s keeps only a container's last run — so the projection subtracts the durable last-Ready
+# watermark off the env's record, and everything else about the entry is the half above's.
+
+_SERVED_POD_UID = "8c1f4d2e-0000-4a11-9b3c-000000000551"
+
+
+def _served_looping_pod(**overrides: Any) -> LivePod:
+    """A pod that has SERVED and is now up and not Ready, its one container at 7 restarts.
+
+    `crash_loop_restarts` is 0 for it BY CONSTRUCTION (`live._crash_loop_restarts` reads the pod's
+    conditions and declines a pod that has been Ready), which is exactly why the watermark exists:
+    without one this pod is the undiagnosed env the slice is about."""
+    fields: dict[str, Any] = {
+        "phase": "Running",
+        "ready": False,
+        "restart_count": 7,
+        "crash_loop_restarts": 0,
+        "container_restarts": frozenset({("dev", 7)}),
+        "uid": _SERVED_POD_UID,
+        "restart_reason": "CrashLoopBackOff",
+        "waiting_reason": "CrashLoopBackOff",
+        # This deployment's stamp, so a read taken once the pod recovers carries no stale-worker
+        # warning (which is gated on `running`).
+        "deployment_id": SAMPLE_DEPLOYMENT_ID,
+    }
+    return LivePod(**{**fields, **overrides})
+
+
+def _stamp_watermark(
+    metadata_store: MetadataStore,
+    env_id: str,
+    restarts: dict[str, int],
+    *,
+    pod_uid: str = _SERVED_POD_UID,
+) -> None:
+    """Where the env's containers stood the last time its pod was observed Ready — written
+    directly, because what is on trial here is the READER (`ready_watermark.py` owns the write)."""
+    meta = metadata_store.read(env_id)
+    assert meta is not None
+    watermark = ReadyWatermark(pod_uid=pod_uid, restarts=restarts)
+    metadata_store.write(meta.model_copy(update={"restarts_at_last_ready": watermark}))
+
+
+def test_a_pod_that_served_and_is_now_looping_down_explains_itself(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R1's outcome, on the fault path the operator actually meets: an env that came up, went down
+    # and is looping used to derive `starting`, ride the reassuring "Starting pod" rider and project
+    # `issues == []`. It now derives `error` and says what is wrong in the operator's terms.
+    env_id = "e-looping-down"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    _stamp_watermark(metadata_store, env_id, {"dev": 4})
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _served_looping_pod())
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert env.status_reason is None  # the rider goes with the pending status it is gated on
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1
+    assert errors[0].time is None  # live re-derived, so no timestamp (CT-20)
+    assert errors[0].title == store_module._CRASH_LOOP_TITLE
+    assert errors[0].detail == store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.was_ready]
+    assert "start the environment again" in errors[0].detail  # the remedy is named
+    # NOT the never-Ready half's prose: "never becomes ready" is false of a pod that served.
+    assert (
+        errors[0].detail != store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.never_ready]
+    )
+    # Nothing about the diagnosis is stored — the watermark is the only durable half.
+    assert metadata_store.read(env_id).issues == []
+
+
+def test_a_pod_that_served_keeps_its_bring_up_reading_below_the_line(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The same tightness the never-Ready half has, at the surfaces the operator reads: two restarts
+    # since the last Ready is a stumble, so the env keeps `starting`, its rider and an empty
+    # channel. `error` fans out as a loud `environment.error` push, and this env must not fire one.
+    env_id = "e-looping-down-below"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    _stamp_watermark(metadata_store, env_id, {"dev": 5})
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _served_looping_pod())  # 7 now, 5 then → two since
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.starting
+    assert env.status_reason == store_module._STARTING_POD_PHRASE
+    assert env.issues == []
+
+
+def test_the_was_ready_diagnosis_is_gone_the_read_after_the_pod_is_ready(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The #349 sticky-entry constraint, on the half whose INPUT is durable: the same env read while
+    # looping and again once its pod is Ready keeps no trace of the diagnosis. The record's
+    # watermark is stale for that second read (`ready_watermark.py` re-stamps it), and the entry is
+    # gone anyway — a Ready pod is never looping, whatever the delta says.
+    env_id = "e-looping-down-recovered"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    _stamp_watermark(metadata_store, env_id, {"dev": 4})
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _served_looping_pod())
+    assert store.get(env_id).status == EnvStatus.error
+
+    cache.set_pod(env_id, _served_looping_pod(ready=True, waiting_reason=None))
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert env.issues == []
+    assert env.status_reason is None
+    assert metadata_store.read(env_id).issues == []
+
+
+def test_a_watermark_left_over_from_a_replaced_pod_diagnoses_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Nothing clears the field when a pod is replaced — an op change is not a pod change — so a
+    # record naming the PREVIOUS pod is the ordinary case on the `/stop` → `/start` path, and the
+    # replacement's counters start again at zero. Subtracting one from the other would invent a
+    # loop out of the old pod's history; the live pod is read exactly as it is today instead.
+    env_id = "e-replaced-pod"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    _stamp_watermark(metadata_store, env_id, {"dev": 0}, pod_uid="the-pod-before")
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _served_looping_pod())
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.starting
+    assert env.issues == []
+    # An env carrying NO watermark at all — never observed Ready, or running since before the
+    # field existed — reads the same way: absence is not evidence.
+    _stamp_watermark(metadata_store, env_id, {"dev": 0})
+    assert store.get(env_id).status == EnvStatus.error
+    meta = metadata_store.read(env_id)
+    metadata_store.write(meta.model_copy(update={"restarts_at_last_ready": None}))
+    assert store.get(env_id).status == EnvStatus.starting
 
 
 def test_the_projection_keeps_a_stopped_envs_error_entry(
