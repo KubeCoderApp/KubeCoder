@@ -34,18 +34,19 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         // Contracts drift gate (slice 001, D067): the committed worker Go contracts package
         // (schema + golden fixtures + generated .go) is a derived projection of the Python
-        // kubecoder_contracts. Re-emit the Python artifacts in place, then re-run the pinned Go
-        // generator TO A TEMP PATH and diff it against the committed contracts_gen.go — the
-        // committed file is never overwritten, so nothing needs staging and `diff`'s exit code is
-        // the whole signal (#421). Composing the two steps is what makes this transitive: the Go
-        // generator reads the freshly emitted schema, so a Python model change whose
-        // contracts_gen.go was not regenerated fails here.
+        // kubecoder_contracts, as are the committed TypeScript declarations under
+        // vscode-extension/contracts/ that the same emitter run writes (slice 186). Re-emit the
+        // Python artifacts in place, then re-run the pinned Go generator TO A TEMP PATH and diff it
+        // against the committed contracts_gen.go — the committed file is never overwritten, so
+        // nothing needs staging and `diff`'s exit code is the whole signal (#421). Composing the two
+        // steps is what makes this transitive: the Go generator reads the freshly emitted schema, so
+        // a Python model change whose contracts_gen.go was not regenerated fails here.
         //
-        // The Python half's own drift (schema + golden fixtures) is caught in the Validate stage
-        // above by tools/contracts_codegen/tests/test_contracts_drift_mirror.py, which emits into a
-        // tmpdir and reports changed/missing/SURPLUS — strictly more than the `git add -A` +
-        // `git diff --cached` pair this stage used to end with, which could never see a
-        // committed-but-no-longer-emitted fixture. That local mirror is also what makes this gate
+        // The Python half's own drift (schema, golden fixtures, TypeScript declarations) is caught
+        // in the Validate stage above by tools/contracts_codegen/tests/test_contracts_drift_mirror.py,
+        // which emits into a tmpdir and reports changed/missing/SURPLUS — strictly more than the
+        // `git add -A` + `git diff --cached` pair this stage used to end with, which could never see
+        // a committed-but-no-longer-emitted fixture. That local mirror is also what makes this gate
         // reproducible outside CI: the same temp-path diff runs as the worker's second `test:` step
         // in .kubecoder/project.yaml.
         //

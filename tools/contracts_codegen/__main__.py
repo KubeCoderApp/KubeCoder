@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Worker contracts → Go codegen emitter (slice 001, D067).
+"""Wire contracts → Go + TypeScript codegen emitter (slice 001, D067; slice 186).
 
 Projects the worker's ``kubecoder_contracts`` subset into a normalized JSON Schema and
 a set of fully-populated golden wire fixtures, both written into the committed Go
@@ -7,6 +7,11 @@ a set of fully-populated golden wire fixtures, both written into the committed G
 ``go-jsonschema`` generator; the fixtures back the Go round-trip wire-fidelity test. A CI
 drift gate re-runs this emitter + the generator and fails the build on any diff, so the
 Go side can never drift from the Python source of truth.
+
+One run also writes the SECOND projection (slice 186): the committed TypeScript declarations
+the VS Code extension consumes, under ``vscode-extension/contracts/``. That path shares only
+the serialization view — its own roots (``TS_ROOT_MODELS``), no normalization, no intermediate
+schema, no third-party generator, and no ``node_modules``. See ``typescript.py``.
 
 The schema is a NORMALIZED PROJECTION, not a verbatim ``model_json_schema`` dump (D067):
 ``ProblemType`` is merged in (it is unreachable transitively because ``Problem.type`` is
@@ -35,6 +40,7 @@ from pydantic.json_schema import models_json_schema
 from kubecoder_contracts import (
     AgentNotificationForward,
     ClaudeCodeStatus,
+    Environment,
     GithubLevel,
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -83,6 +89,7 @@ from kubecoder_contracts import (
 )
 
 from .normalize import close_problem, collapse_nullables
+from .typescript import render_declarations
 
 # The worker REST/input/SSE roots whose closure defines the worker contract subset.
 # `models_json_schema` over these yields the def closure; ProblemType is merged in
@@ -116,6 +123,18 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
 
 # The root the generator walks from; a top-level `$ref` makes go-jsonschema emit every def.
 SCHEMA_ROOT_REF = "#/$defs/WorkerStatus"
+
+# The extension-facing roots whose closure defines the TypeScript projection (slice 186).
+# Deliberately NOT ROOT_MODELS: `Environment` is controller-side and outside the worker subset,
+# and this projection is the full transitive closure of these five, unpruned — the members the
+# extension happens to read today are not what scopes it.
+TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
+    SessionListResponse,
+    SessionView,
+    Problem,
+    WorkerEnvConfig,
+    Environment,
+)
 
 # Fully-populated instances of every worker contract MODEL type (enums need no fixture).
 # Each field carries a NON-ZERO value so `omitempty` never drops it on the Go remarshal —
@@ -680,14 +699,53 @@ def write_artifacts(output_dir: Path) -> None:
         (minimal_dir / f"{wire_name}.json").write_bytes(payload)
 
 
+def build_typescript_declarations() -> bytes:
+    """Build the committed TypeScript declarations (the slice-186 projection) in memory.
+
+    Pure: reads the live ``kubecoder_contracts`` models through the SAME serialization view the
+    Go projection is built from, then renders the def closure of ``TS_ROOT_MODELS`` directly to
+    ``.d.ts`` text. NEITHER ``normalize.py`` pass runs — both are Go fidelity fixes and both are
+    lossy here (``collapse_nullables`` would drop the null branch TypeScript renders natively,
+    ``close_problem`` would close a model that is ``extra="allow"``). There is no intermediate
+    schema to commit and no third-party generator, so this is the whole recipe.
+    """
+    _, schema = models_json_schema(
+        [(model, "serialization") for model in TS_ROOT_MODELS],
+        by_alias=True,
+    )
+    return render_declarations(schema["$defs"]).encode("utf-8")
+
+
+def write_typescript_artifacts(output_dir: Path) -> None:
+    """Write the TypeScript declarations into ``output_dir`` as ``contracts.d.ts``.
+
+    Emits text only — no ``node_modules``, no compiler. Proving the artifact is valid TypeScript
+    is a separate ``tsc`` step in the same gate.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "contracts.d.ts").write_bytes(build_typescript_declarations())
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent.parent
+
+
 def default_output_dir() -> Path:
     """The committed Go contracts package dir, resolved relative to this file."""
-    root = Path(__file__).resolve().parent.parent.parent
-    return root / "worker" / "internal" / "contracts"
+    return _repo_root() / "worker" / "internal" / "contracts"
+
+
+def default_typescript_output_dir() -> Path:
+    """The committed TypeScript declarations dir, resolved relative to this file.
+
+    Outside the extension's sources on purpose, so the layout its TypeScript conversion lands
+    is free to change without moving this artifact."""
+    return _repo_root() / "vscode-extension" / "contracts"
 
 
 def main() -> int:
     write_artifacts(default_output_dir())
+    write_typescript_artifacts(default_typescript_output_dir())
     return 0
 
 

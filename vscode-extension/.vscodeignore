@@ -1,5 +1,6 @@
 test/**
 docs/**
+contracts/**
 tools/run_tests.py
 .gitignore
 .vscodeignore
