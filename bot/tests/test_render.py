@@ -2829,6 +2829,16 @@ def test_session_detail_shows_name_title_cwd_and_age() -> None:  # CT-13
     ]
 
 
+def test_session_detail_keyboard_is_one_row() -> None:  # #692
+    # The session detail is laid out to the env-detail shaping rules by hand
+    # (docs/ux/button-rows.md): one non-back control is an odd count, so rule 2 pairs the back
+    # control with it and rule 1's "at most one single-button row" is met. Splitting the row again
+    # turns this red.
+    for session in (make_session("claude"), make_session("claude-2", title="Rework the UX")):
+        msg = render.session_detail("e-1", "0", session, now=_NOW)
+        assert [[b.text for b in row] for row in msg.buttons] == [["Stop", "« Back"]]
+
+
 def test_session_detail_untitled_session_shows_the_name_twice() -> None:  # CT-06 / R4
     # The stated rule ("if it's empty, just show the session name") has ONE implementation, in the
     # worker: the wire title of an untitled session IS its name, and the detail renders it

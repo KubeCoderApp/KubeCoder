@@ -1437,8 +1437,10 @@ def session_detail(
         f"{esc(_relative_age(session.last_activity_at, now))}",
     ]
     rows = [
-        [button("Stop", cb2(CB_SESSION_STOP, token, index))],
-        [button("« Back", cb(CB_SESSIONS, env_id))],
+        [
+            button("Stop", cb2(CB_SESSION_STOP, token, index)),
+            button("« Back", cb(CB_SESSIONS, env_id)),
+        ]
     ]
     return RenderedMessage("\n".join(lines), rows)
 

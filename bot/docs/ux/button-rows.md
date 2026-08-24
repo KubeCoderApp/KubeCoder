@@ -72,10 +72,11 @@ The rules fix the row *shape*, not which buttons pair up. `error` is `[Retry, Ki
 `[Delete, Rename]` because that groups the two recovery controls above the two housekeeping ones — a
 choice, not a derivation.
 
-The invariant is asserted **only** for env-detail keyboards; a test iterates every status. Every other
-keyboard below is exempt.
-The session detail is the second detail screen and is exempt too, though it is laid out to the same
-rules by hand: a lone `[Stop]` over a lone `[« Back]`.
+The invariant is asserted as a *rule* only for env-detail keyboards; a test iterates every status.
+Every other keyboard below is exempt from that sweep. The session detail — the second detail
+screen — is nonetheless laid out to the same rules by hand: its one non-back control is an odd
+count, so rule 2 pairs the back control with it and the keyboard is a single `[Stop, « Back]` row,
+pinned by its own test.
 
 ## No Refresh on env-detail
 
@@ -114,9 +115,9 @@ what a confirmed Stop already does on its own.
   apart. A row that collides with nothing keeps its bare title. The rows
   are token-addressed against the list's stash; Start new / Refresh / « Back carry the env id
   inline. With no sessions the rows drop and the text says so over `[Start new, Refresh]` / `[« Back]`.
-- **Session detail** (`session_detail`): `[Stop]`, then `[« Back]` to the Sessions list. Stop carries
-  the same `<envtok>:<index>` pair the row that opened the screen did, so the whole
-  flow — row, detail, confirm, confirmed op — addresses one stashed session.
+- **Session detail** (`session_detail`): one row, `[Stop, « Back]`, the back control returning to the
+  Sessions list. Stop carries the same `<envtok>:<index>` pair the row that opened the screen did, so
+  the whole flow — row, detail, confirm, confirmed op — addresses one stashed session.
 - **Launch-folder picker** (`launch_cwd_picker`): one single-button row per candidate, labelled with
   the candidate path **verbatim** (the controller already hands them over `/work`-relative), then
   `[« Back]` to the Sessions list.
