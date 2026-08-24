@@ -239,15 +239,16 @@ def test_both_composition_roots_wire_the_tunnel_gate_from_config(
     metadata_store: MetadataStore,
 ) -> None:
     # Slice 171: ``code_tunnel.enabled`` is the gate on the reservation service, and every test that
-    # exercises it reaches the service through the test root — so a production-only mistake ships
-    # green. A production root that stopped reading the config would claim tunnel slots on a
-    # deployment with the tunnel switched off, recycle other envs' reservations at the cap, and file
-    # "no code-tunnel slot is available" warnings on environments that get no tunnel. Both roots
-    # must read the same config value, so drive both with a config that pins every neighbouring
-    # source away from it: BOTH parametrisations run (a hardcoded literal fails one), ``auto_start``
-    # is the inverse of ``enabled`` (the adjacent bool cannot stand in), and ``max_tunnels`` — the
-    # sibling constructor argument, on the same untested side of the duplication — is off its
-    # default.
+    # exercises it reaches the service through the test root or hand-builds one of its own
+    # (``test_environment_service.py``, ``test_tunnel_reservations.py``) — so a production-only
+    # mistake ships green. A production root that stopped reading the config would claim tunnel
+    # slots on a deployment with the tunnel switched off, recycle other envs' reservations at the
+    # cap, and file "no code-tunnel slot is available" warnings on environments that get no tunnel.
+    # Both roots must read the same config value, so drive both with a config that pins every
+    # neighbouring source away from it: BOTH parametrisations run (a hardcoded literal fails one),
+    # ``auto_start`` is the inverse of ``enabled`` (the adjacent bool cannot stand in), and
+    # ``max_tunnels`` — the sibling constructor argument, on the same untested side of the
+    # duplication — is off its default.
     from kubecoder_controller.context import build_context
     from kubecoder_controller.k8s import K8sClient
 

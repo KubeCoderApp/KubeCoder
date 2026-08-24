@@ -56,8 +56,8 @@ to `/zfs`.
 
 ## The pod's volume set
 
-Three volumes, four mounts. `ingress` and `manual` serve from their own images and mount nothing at
-all, so every mount below lands on one of the other two containers.
+The chart declares three volumes and four mounts, every one of them on `kubecoder-controller` or
+`tunnel-reclaim`: `ingress` and `manual` serve from their own images and declare none.
 
 | Mount | Volume | Container | What it is |
 | --- | --- | --- | --- |
@@ -66,12 +66,20 @@ all, so every mount below lands on one of the other two containers.
 | `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
 | `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
 
-`zfs-share` is the whole share and this pod is the only one that mounts it as a PVC
-([shared-home.md](shared-home.md)), which also makes it the pod's placement anchor
-([node-placement.md](node-placement.md)); the tree inside it is
-[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md). The `config`
-ConfigMap is rendered from `controllerConfig` and its checksum rolls the pod
-([deploy-hazards.md](../operations/deploy-hazards.md)).
+A fourth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`
+and never sets `automountServiceAccountToken: false`, so the kubelet projects a `kube-api-access-*`
+volume into **all four** containers at `/var/run/secrets/kubernetes.io/serviceaccount`. That token
+is what the controller's Kubernetes client authenticates with
+([imperative-client.md](../../controller/docs/kubernetes/imperative-client.md)), and it is reachable
+from the three containers that do not need it — the opposite of the env pod, where the automount is
+off and no container holds a Kubernetes credential
+([mounts.md](../../controller/docs/kubernetes/mounts.md), D136).
+
+What the share is and who else sees it is [shared-home.md](shared-home.md); mounting its PVC is also
+what anchors this pod to its node ([node-placement.md](node-placement.md)), and the tree inside it is
+[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md). How the `config`
+ConfigMap is rendered and why a change to it rolls the pod is
+[deploy-hazards.md](../operations/deploy-hazards.md).
 
 `run-kubecoder` exists for the one thing the controller cannot pass a subprocess in memory: the
 step-ca provisioner password, written into a per-call dir for the length of one

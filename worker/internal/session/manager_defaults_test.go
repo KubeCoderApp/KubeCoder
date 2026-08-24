@@ -10,9 +10,10 @@ import (
 )
 
 // NewManager's field-injected production defaults are WIRING, and wiring no test drives is wiring a
-// later edit can drop unnoticed: every other factory in this package overrides kill, now and the two
-// signal seams, so with no test holding them at their defaults, replacing `kill: killTmuxSession`
-// with a no-op left the whole worker suite green (card #684). Each test below drives ONE seam
+// later edit can drop unnoticed: this package's factories override kill and now, and the two signal
+// seams are overridden by the individual tests that watch them (manager_emit_test.go,
+// manager_status_signal_test.go), so with no test holding them at their defaults, replacing
+// `kill: killTmuxSession` with a no-op left the whole worker suite green (card #684). Each test below drives ONE seam
 // through a Manager built by NewManager with nothing overridden but dispatchWatch — the create
 // path's survival watch, which runs synchronously here so no goroutine outlives the test, and which
 // is itself pinned by TestStartProductionDispatchIsAsync.
@@ -22,8 +23,8 @@ import (
 
 // newManagerAllDefaults wires a Manager over a t.TempDir() state dir exactly as NewManager builds
 // it — kill, now, titler, statusSignal and openSignaler all left at their production defaults. Its
-// cfg mirrors newManagerProdDispatch's (a TempDir WorkRoot + Home, cwd "proj") so the create path
-// resolves without reading anything real.
+// cfg follows newManagerProdDispatch's (a TempDir WorkRoot, cwd "proj") and adds a TempDir Home, so
+// the create path resolves without reading anything real.
 func newManagerAllDefaults(t *testing.T, l *fakeLauncher) *Manager {
 	t.Helper()
 	useStateDir(t, t.TempDir())
