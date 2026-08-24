@@ -181,7 +181,9 @@ to `error` and only one — a recorded error — carries its own explanation, so
 the other three: when the status is `error` and the record holds none, it files the explaining entry,
 branching on which live shape fired. A wedged-Pending pod gets one naming the blocking reason in the
 operator's terms, never the raw Kubernetes token; a crash-looping pod gets one saying its container
-keeps crashing and naming the fix-then-Start remedy; a Failed-phase corpse gets the failed-pod entry,
+keeps crashing and naming the fix-then-Start remedy, in one of two wordings — the predicate answers
+*which* loop, and "never becomes ready" is false of a pod that served, so the served pod's entry
+opens on the environment having been up instead; a Failed-phase corpse gets the failed-pod entry,
 enriched when the corpse carries a terminal reason. Each branch is taken through the same predicate
 that drove the status ([status-derivation.md](status-derivation.md)) — one detection, both surfaces —
 and `errored` is read *before* every pod check, so a stored error can never double up with a

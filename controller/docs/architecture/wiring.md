@@ -31,7 +31,8 @@ than memorising the roster:
   cleanup, capacity;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
   the SSH host-identity service and its loop, the upgrade roll, the pod-alive observer, the
-  departure detector, the event emitter and the notification manager;
+  last-Ready watermark observer, the departure detector, the event emitter and the notification
+  manager;
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
 Everything from the environment service onward defaults to `None`, so a read-only context is
@@ -50,7 +51,8 @@ dependency), `errors.py` (the problem+json handlers). Routes touch no cluster an
 kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
 `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
-`Environment` projection), `storage.py`, `pod_alive.py`, `departure.py`, `dead_weight.py`; the
+`Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
+`dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`;
 and the outbound
 `events.py` `EventReconciler` plus the `NotificationSubscriptionManager`

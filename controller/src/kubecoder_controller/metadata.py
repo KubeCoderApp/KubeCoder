@@ -3,9 +3,11 @@
 The env's ZFS folder is the durable home for the small amount of state that can't be
 derived from live k8s objects: identity (``envId``/``repo``), ``createdAt``, the
 controller-managed desired-op marker (``create|start|stop|delete``) that — together with
-live pod/service state — derives ``status`` (status.py), and the **pod-alive marker**
-(``podAliveAt``, slice 082): the one fact the in-memory ``LiveCache`` cannot survive a restart
-with — *under the current op, this env's pod was observed alive*. The env's *shape* is NOT stored
+live pod/service state — derives ``status`` (status.py), and the two facts the in-memory
+``LiveCache`` cannot survive a restart with: the **pod-alive marker** (``podAliveAt``, slice 082) —
+*under the current op, this env's pod was observed alive* — and the **last-Ready restart watermark**
+(``restartsAtLastReady``, slice 184) — *where this env's pod's containers stood the last time it was
+observed Ready, and which pod that was*. The env's *shape* is NOT stored
 here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
 (D045, manifest_reader.py).
 

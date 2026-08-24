@@ -90,9 +90,10 @@ def _stampable(meta: EnvMetadata) -> bool:
 
 def pod_snapshot_now(k8s: K8sClient, env_id: str) -> LivePod | None:
     """The env's pod as the apiserver has it *now* — **the confirming read**, and the only one in
-    the tree: the marker's stamp takes it before it writes, and the departure detector
-    (``departure.py``) takes it before it records. One seam, so the two can never disagree about
-    what the cluster says.
+    the tree: the marker's stamp takes it before it writes, the last-Ready restart watermark's stamp
+    (``ready_watermark.py``) takes it before it records a position, and the departure detector
+    (``departure.py``) takes it before it records a verdict. One seam, so they can never disagree
+    about what the cluster says.
 
     The pod name is deterministic (it *is* the env-id, ``naming.pod_name``), so a single read
     settles the question. It hands back the **snapshot**, not just the verdict, because one caller

@@ -30,8 +30,8 @@ to `make_context`.
 
 - **`make_context(config, settings, metadata_store, …)`** wires a complete `ControllerContext` out
   of fakes, composed **identically to the production root** — including the single `on_change` hook
-  in its real order (pod-alive observation, departure detection, event reconcile, notification
-  subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
+  in its real order (pod-alive observation, last-Ready watermark observation, departure detection,
+  event reconcile, notification subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
@@ -65,11 +65,16 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
 - **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=,
   setup_final=)`** is that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`,
   which is what makes worker-derived detail appear in the projection.
-- **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=)`** puts a pod in
+- **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=, uid=,
+  container_statuses=, init_container_statuses=)`** puts a pod in
   the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after
   the env — so it is visible to **both** the watch's list and an imperative read. Use it whenever a
   test needs the pod to be *real* rather than merely cached, since a confirming read against the
-  apiserver is exactly what a cache entry alone must not satisfy.
+  apiserver is exactly what a cache entry alone must not satisfy. The two status lists are the
+  status subresource verbatim, which is where a per-container restart position is read from; `uid`
+  defaults to one derived from the pod name, so re-seeding an env's pod is the **same** pod observed
+  again and only an explicit value makes it a replacement
+  ([ready-watermark.md](state/ready-watermark.md)).
 - **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
   ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
   be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while
@@ -125,7 +130,9 @@ The module holds what a consumer outside the controller could need; a helper tha
 file's assertion possible stays beside it. In between sits `conftest.py`, which keeps what only this
 suite uses, however many of its files share it: the three pytest fixtures (`config`, `settings`,
 `metadata_store`), the store-race harness (`SlowReadStore` + `race`), `parked_watch` (the
-watch-teardown contextmanager — [testing.md](testing.md)), `MovingStore`, `CountingCoreV1`,
+watch-teardown contextmanager) and the autouse watch-thread guard beside it
+(`no_watch_thread_outlives_the_test`, over `watch_thread_leak_guard` / `live_watch_threads` /
+`assert_no_watch_thread_leaked` — [testing.md](testing.md)), `MovingStore`, `CountingCoreV1`,
 `CaptureEmitter`, `UnreadableSecretCoreV1`, `drive_sse` (the ASGI driver an endless SSE route needs
 — [testing.md](testing.md)), and the opt-in samba and toolchain config blocks held out
 of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit` and `FakeEmitter`

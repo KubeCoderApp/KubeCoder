@@ -20,11 +20,12 @@ a file the operator edits.
 | `name` | the optional operator-set display name; `None` falls back to the env-id everywhere |
 | `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
 | `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
+| `restartsAtLastReady` | the last-Ready restart watermark — [ready-watermark.md](ready-watermark.md) |
 | `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
 | `mode`, `recoveryRefusal` | the env's declared `normal`/`recovery` mode and the refusal behind it — [recovery-mode.md](../lifecycle/recovery-mode.md) |
 
-`op` plus the live pod is the whole input to [status derivation](status-derivation.md); the record
-stores no status of its own.
+`op` and `restartsAtLastReady`, plus the live pod, are the whole input to
+[status derivation](status-derivation.md); the record stores no status of its own.
 
 The model is `extra="ignore"`, a deliberate divergence from the contracts' `extra="forbid"`: a key the
 model does not declare is dropped rather than raising, so a record the controller did not write the
@@ -45,12 +46,13 @@ running, not merely that it is running one. The op's *value* cannot distinguish 
 `/start` returns it to `start`. `set_op` is the sole writer of both halves and writes the file under
 the env lock before returning, so two successive recordings can never share a timestamp.
 
-The instance exists because two writers decide **outside** the store lock and write **inside** it —
-each takes a confirming apiserver read, which the lock is never held across. Both re-validate against
-the instance they decided from, so evidence gathered under one op can never land under another: the
-[pod-alive stamp](pod-alive-marker.md) never records a superseded bring-up's pod, and the
-[departure detector](../lifecycle/departure.md) never records a "your pod was evicted" verdict about
-a pod the operator has already retried past.
+The instance exists because three writers decide **outside** the store lock and write **inside** it —
+each takes a confirming apiserver read, which the lock is never held across. All three re-validate
+against the instance they decided from, so evidence gathered under one op can never land under
+another: the [pod-alive stamp](pod-alive-marker.md) never records a superseded bring-up's pod, the
+[last-Ready watermark](ready-watermark.md) never lands an outgoing pod's position on top of the
+incoming pod's own, and the [departure detector](../lifecycle/departure.md) never records a "your pod
+was evicted" verdict about a pod the operator has already retried past.
 
 ## Writes are atomic
 

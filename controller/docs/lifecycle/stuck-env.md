@@ -93,8 +93,9 @@ is [departure.md](departure.md)'s, and it is deliberately **not** weakened to me
 that the fourth history exists: for that env the pass genuinely cannot know one was made, and saying
 so would be the same unestablished claim.
 
-The pass **stamps before it judges** — it is the marker's second observation point and its startup
-backfill ([pod-alive-marker.md](../state/pod-alive-marker.md)) — and that ordering is safe because a
+The pass **stamps before it judges** — it is the second observation point and the startup backfill
+for both durable pod facts, the [pod-alive marker](../state/pod-alive-marker.md) and the
+[last-Ready restart watermark](../state/ready-watermark.md) — and that ordering is safe because a
 stamped env has a live pod and is therefore not stuck: the judgement always reads the marker as it
 stood before the pass.
 

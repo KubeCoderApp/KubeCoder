@@ -1,9 +1,11 @@
 # Status derivation
 
-An env's `status` is a **pure function** of the recorded desired op (`metadata.json`) and the live
-pod (D012/D046) — `derive_status(op, pod, errored)` in `status.py`. Because it is pure, a controller
-restart or a missed/duplicate watch event re-derives the same value; there is no stored status to
-drift. What the env *says about itself* is a separate channel with its own rules
+An env's `status` is a **pure function** of the durable record (`metadata.json`) and the live pod
+(D012/D046) — `derive_status(op, pod, watermark, errored)` in `status.py`, where the two record-borne
+arguments are the desired op and the [last-Ready restart watermark](ready-watermark.md). Because it
+is pure, a controller restart or a missed/duplicate watch event re-derives the same value; there is
+no stored status to drift, and the watermark is a durable *input* rather than a stored verdict. What
+the env *says about itself* is a separate channel with its own rules
 ([issues-channel.md](issues-channel.md)); the sources gathered around this function are
 [reconcile-from-cluster.md](reconcile-from-cluster.md).
 
@@ -30,7 +32,8 @@ state machine: a first build (`op=create`) reads `provisioning`, a resume (`op=s
 `starting`. A recorded bring-up failure wins over the absent pod, because such a failure never created
 a pod to read a phase from. Sticky-running across an involuntary pod restart is deliberately not
 modelled — it would need stored history — so a briefly not-ready pod reads as provisioning/starting.
-The one not-ready pod that does not is the one that has never been ready and keeps restarting, below.
+The one not-ready pod that does not is the one whose restarts have piled up past the crash-loop
+threshold with no Ready in between, below.
 
 ## A wedged-Pending pod derives `error`
 
@@ -60,21 +63,31 @@ reaches the cluster as `CreateContainerConfigError`.
 
 ## A crash-looping pod derives `error`
 
-A pod that is `Running`, has **never** been Ready, and keeps restarting a container is not coming up
-either, so it takes `error` rather than the reassuring pending status and its `Starting pod` rider.
-The predicate is `crash_looping` (`live.py`, beside `wedged_reason` for the same no-drift reason):
-phase `Running`, not ready, and `LivePod.crash_loop_restarts` at or past
-`CRASH_LOOP_RESTART_THRESHOLD` (3). Slice 110's `TERMINAL_WAITING_REASONS` is not the seam and is
-untouched — `wedged_reason` returns early on any non-`Pending` phase, and this pod reports `Running`.
+A pod that is `Running`, not ready, and keeps restarting a container is not coming up either, so it
+takes `error` rather than the reassuring pending status and its `Starting pod` rider. The predicate
+is `crash_loop_kind` (`live.py`, beside `wedged_reason` for the same no-drift reason). It answers
+*is it looping* and *which loop* in one call — `CrashLoop.never_ready`, `CrashLoop.was_ready`, or
+`None` — so the status and its explanation can never pick different halves. Slice 110's
+`TERMINAL_WAITING_REASONS` is not the seam and is untouched — `wedged_reason` returns early on any
+non-`Pending` phase, and this pod reports `Running`.
+
+The two members are the same pathology over two populations, told apart by where the count comes
+from. **`never_ready`** reads the pod's own Kubernetes counter (`LivePod.crash_loop_restarts`);
+**`was_ready`** subtracts the [last-Ready restart watermark](ready-watermark.md) from where the
+counters stand now. `never_ready` is asked first. Both compare against the **one**
+`CRASH_LOOP_RESTART_THRESHOLD` (3): what the number is about is restarts taken with no Ready in
+between, and whether the pod ever served changes only where that count comes from, not what counts as
+a loop.
 
 - **The signal has to be counted.** In its first back-off window a pod on its way up presents exactly
   what a permanently looping one does: `Running`, not ready, `CrashLoopBackOff` on both
   `restart_reason` and `waiting_reason`. Only a count separates them, and three is where a bring-up
   that stumbles once or twice still comes up quietly while a container that has been failing for the
-  better part of a minute — kubelet's back-off doubles from 10s — is named.
+  better part of a minute — kubelet's back-off doubles from 10s — is named. An env that takes two
+  restarts and then comes ready is never called an error, on either half.
 - **`waiting_reason` is deliberately not a term.** A looping container sits in `CrashLoopBackOff` only
   *between* attempts, so conjoining it would flap the env `error`↔`starting` once per back-off cycle,
-  each flap firing an `environment.error` ([events.md](../surfaces/events.md)). The count reads the
+  each flap firing an `environment.error` ([events.md](../surfaces/events.md)). Both counts read the
   same through every window of a cycle.
 - **`crash_loop_restarts` is its own extracted field, not a redefinition of `restart_count`.** It is
   the highest count any **one** container reports — a max, so N containers restarting once each never
@@ -87,16 +100,31 @@ untouched — `wedged_reason` returns early on any non-`Pending` phase, and this
   whole life and never resets them, so the raw counter means "restarts with no Ready in between" on
   such a pod and nothing like it on any other. Which pod this is comes off its own conditions: `Ready`
   cannot turn True before `Initialized` does, so a `Ready` transition no younger than `Initialized`'s
-  is one the pod has carried, False, since it came up. Every other pod counts 0.
-- **A pod that has served therefore gets no diagnosis, and that under-report is the deliberate half.**
-  One that serves between crashes is not looping, and its restarts already reach the operator as
-  `environment.restarted` ([events.md](../surfaces/events.md)); one looping *down* is owed the
-  diagnosis but cannot have it, because Kubernetes keeps only the last run and no snapshot tells its
-  third consecutive failure from its second.
+  is one the pod has carried, False, since it came up. Every other pod counts 0 — which is why the
+  served pod needs a baseline of its own rather than a filter over this one.
+- **The was-Ready count is a per-container delta against the watermark.** `LivePod.container_restarts`
+  pairs each container the pod reports a status for — native sidecars included — with its own restart
+  count; the watermark holds the same pairing as of the last Ready; the answer is the `max` of the
+  per-container differences, a max for the reason `crash_loop_restarts` is one. A container the
+  watermark does not name counts from 0 — where a counter starts. That is a defined default rather
+  than a case to reason about: the watermark is read only against the pod it names, and a Ready pod
+  carries a status for every container it runs, so a matched watermark names them all.
+- **A watermark that does not name this pod reads as absent.** `ReadyWatermark.pod_uid` against
+  `LivePod.uid` is the one comparison, and it is what keeps one pod's counters from being subtracted
+  from another's — a replacement pod restarts Kubernetes' counters at zero, and nothing clears the
+  field on an op change, so a record left over from a replaced pod is the ordinary case rather than
+  the exception ([ready-watermark.md](ready-watermark.md)).
+- **Absence is not evidence.** An env with no watermark for its live pod has no baseline, no delta,
+  and reads exactly as it did before the watermark existed. That is the whole of the fallback: there
+  is no second signal, because Kubernetes keeps only a container's last run.
+- **A pod that serves between crashes is still not looping.** It goes Ready, which re-stamps the
+  watermark and takes the delta back to zero, and its restarts reach the operator as
+  `environment.restarted` ([events.md](../surfaces/events.md)) rather than as a diagnosis.
 - **One detection drives both surfaces**, as for the wedge: the projection branches on this same
-  predicate to file the explaining entry ([issues-channel.md](issues-channel.md)). It is pure and
-  instantaneous over the snapshot (D046) — nothing is stored, and the verdict is gone on the first
-  read after the pod goes Ready or is replaced.
+  answer to file the explaining entry, and *which member* fired picks the curated prose
+  ([issues-channel.md](issues-channel.md)). The verdict itself is pure and instantaneous over the
+  snapshot plus the watermark (D046) — nothing is stored, and it is gone on the first read after the
+  pod goes Ready or is replaced.
 
 ## `LivePod.deleting` is consumed, but not here (D154)
 
@@ -133,8 +161,8 @@ A `Failed` pod — the node-pressure eviction that leaves the pod object behind 
 the phase and gets no *pending* rider, the second bullet being gated on the pending statuses. Its
 explanation arrives through the **first** bullet instead: the [failed-pod
 recorder](../lifecycle/departure.md) records an honest error for it, so the rider is that error's
-detail with no new rule here. Derivation stays a pure function of `(op, pod, errored)`; something else
-writes `errored`. That recorder declines a pod which reached a failed phase **without ever having been
+detail with no new rule here. Derivation stays a pure function of
+`(op, pod, watermark, errored)`; something else writes `errored`. That recorder declines a pod which reached a failed phase **without ever having been
 observed alive under the current op** ([pod-alive-marker.md](pod-alive-marker.md)), so such an env
 carries no `status_reason` — the rider has nothing stored to read. It is still explained: the
 projection files its own failed-phase entry onto the [issues channel](issues-channel.md), so the card

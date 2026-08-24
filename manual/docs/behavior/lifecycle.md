@@ -150,7 +150,7 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
 
 - an **error** means the environment **cannot run what you asked for** — a build that failed, a pod
   that terminated for good, a pod that never got off the ground at all, a pod whose container keeps
-  crashing instead of coming ready, or an environment in [recovery mode](recovery-mode.md) because
+  crashing instead of staying up, or an environment in [recovery mode](recovery-mode.md) because
   KubeCoder would not build from its `.kubecoder/config.yaml`. Whenever an environment reads `error`,
   there is an error on that list accounting for it; the status never turns up with nothing behind it.
   It does not run the other way: a recovery environment reads `running` and carries an error, because
@@ -324,15 +324,19 @@ header — *Image pull failed: …* — rather than failing it. A pull can come 
 registry that was briefly unreachable — and an environment failed for that would only have to be
 un-failed again.
 
-**A pod that comes up and then keeps crashing lands here too.** An environment whose container fails
-and is restarted over and over, without the environment ever becoming ready, reads `error` instead of
-sitting on `provisioning`/`starting`, and the card says its container keeps crashing. A single
-stumble on the way up is not that: an environment that restarts once and then comes ready is never
-failed for it. The card names no cause — the environment's own logs are where that is. Read them,
-fix what they name, then **Kill it and Start it**, as above. Only an environment that has **never**
-been ready is failed this way: once one has come ready, KubeCoder does not fail it over restarts,
-and a pod that restarts and comes back [reports that restart as it
-happens](#errors-and-warnings) instead.
+**A pod whose container keeps crashing lands here too.** An environment whose container fails and is
+restarted over and over instead of coming ready reads `error` rather than sitting on
+`provisioning`/`starting`, and the card says its container keeps crashing. A single stumble is not
+that: an environment that restarts once or twice and then comes ready is never failed for it. The
+card names no cause — the environment's own logs are where that is. Read them, fix what they name,
+then **Kill it and Start it**, as above.
+
+**It does not matter whether the environment ever worked.** One that never came ready and one that
+was up and serving and then started crashing down are both failed this way, on the same count of
+restarts with no ready in between — the card's wording is what tells them apart, the second saying
+the environment *was* up. Nothing about it is written down: come ready again and the failure clears
+itself on the next read, and a pod that restarts and does come back reports that restart as it
+happens ([above](#errors-and-warnings)) instead of failing anything.
 
 **One kind of failure is not about the pod at all.** Every environment has a small record on
 KubeCoder's storage holding its identity — the repository it was created from, its display name, and

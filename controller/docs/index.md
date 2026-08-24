@@ -10,8 +10,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   for a type checker, the `ProblemException` raise pattern, and the logging conventions.
   *Required reading for every plan.*
 - [testing.md](testing.md) — one test module per source module, driving the real app through
-  `TestClient`, the `parked_watch` rule for a test that starts a real `WatchLoop`, what "covered"
-  means, and the settled fake-k8s-vs-live-verification policy.
+  `TestClient`, the `parked_watch` rule for a test that starts a real `WatchLoop` and the autouse
+  guard that enforces it for every test, what "covered" means, and the settled
+  fake-k8s-vs-live-verification policy.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
   in-process through it), the builders and seeders, the two k8s API-group fakes (`FakeCoreV1` /
@@ -137,9 +138,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   caches ∪ the durably-known env-ids (D132), the crash-only watchdog, and what `stop()` leaves
   running.
 - [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rules
-  that a wedged-Pending pod and a crash-looping one both derive `error` (and what counts as a crash
-  loop), `LivePod.deleting` consumed elsewhere (D154), the curated `status_reason` rider (D092), how
-  a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
+  that a wedged-Pending pod and a crash-looping one both derive `error`, the two crash loops one
+  predicate tells apart (the pod that never served and the one that did) and the single threshold
+  they share, `LivePod.deleting` consumed elsewhere (D154), the curated `status_reason` rider (D092),
+  how a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
   suppression step (D092/D099).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
   (D165): `error` means the environment can't start, the stored and live producers, the three
@@ -169,6 +171,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
   and nothing else does, and its binding to the op instance — the invariant the stuck-env pass and
   the departure detector both rest on.
+- [state/ready-watermark.md](state/ready-watermark.md) — `restartsAtLastReady`: the per-container
+  restart position recorded at the last observed Ready and the pod uid it names, why it is a durable
+  *input* to a live crash-loop verdict rather than a stored one, why it re-stamps where the pod-alive
+  marker is one-shot, why pod **identity** invalidates it where `set_op` does not, and the gates that
+  keep a steady-state Ready env off the apiserver and the disk.
 - [state/shared-repos.md](state/shared-repos.md) — shared project repos as state (D122): clone-once
   into `repos/<repo-slug>/`, what makes a copy dead weight, why the primary checkout never is (D197)
   and why a recovery env's copies are neither reported nor deleted, the project-wide index built once

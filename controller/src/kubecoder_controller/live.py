@@ -242,8 +242,9 @@ class PodLiveness(StrEnum):
     over a :class:`LivePod` (or its absence) and nowhere else (slice 082).
 
     It lives here, next to the raw-k8s-object extraction it is derived from, so every consumer —
-    the pod-alive marker (``pod_alive.py``), the departure detector, the imperative ``create_pod``
-    seam — asks the same question and gets the same answer. Nobody re-derives "is this pod dead"
+    the pod-alive marker (``pod_alive.py``), the last-Ready restart watermark
+    (``ready_watermark.py``), the departure detector, the imperative ``create_pod`` seam — asks the
+    same question and gets the same answer. Nobody re-derives "is this pod dead"
     from a raw object of their own.
 
     ``alive`` = present, **not terminating**, **not failed**. ``Pending`` and ``Running`` both

@@ -14,8 +14,9 @@ synchronous resync** lists both kinds and warms both halves of the cache before 
 and before either thread starts; after that the streams keep them current, and a one-time `on_synced`
 baselines statuses without emitting so a restart does not re-announce running envs.
 
-After each cache change the loop calls `on_change` with the env-id. Four consumers are composed onto
+After each cache change the loop calls `on_change` with the env-id. Five consumers are composed onto
 it, in this order: the [pod-alive observation](pod-alive-marker.md), the
+[last-Ready restart watermark](ready-watermark.md), the
 [uncommanded-departure detector](../lifecycle/departure.md), the event reconciler, and the
 notification manager's subscriber start/stop. **Observation and detection run ahead of the
 reconciler**, so the reconcile that follows derives status from the state *this* event carries — which

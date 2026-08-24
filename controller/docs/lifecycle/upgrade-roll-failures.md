@@ -117,7 +117,7 @@ what the env is left in, and that Kill + Start is the recovery once the store is
 `metadata.json` *after* the failed write and classifies the pod through the one `pod_liveness`
 predicate — so a pod the delete *marked* before the call failed is reported as terminating, not as a
 worker still serving traffic. Where the line names a status it is the same
-`derive_status(op, pod, errored=…)` every other reader answers from — and it names one **only where
+`derive_status(op, pod, watermark, errored=…)` every other reader answers from — and it names one **only where
 the env keeps it**. A live un-deletable pod, a corpse and a pod-less env each hold the reading the
 line quotes for as long as the operator takes to get to the card. A *terminating* pod does not: it
 is still a present pod to `derive_status`, so a status word there would name what the dying pod

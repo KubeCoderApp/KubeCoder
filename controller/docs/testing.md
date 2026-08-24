@@ -53,12 +53,43 @@ that test's event loop has closed — a traceback printed by a test that already
 CI flakiness rather than as the harness leak it is.
 
 So a test that starts a real `WatchLoop`, directly or by entering the app lifespan, wraps the start in
-`parked_watch(...)` from `conftest.py`. It installs a `Watch` stand-in whose stream parks on the
-loop's own stop event, so the threads stay alive — liveness and staleness assertions still read a
-running watch, and the activity clock stays where `start()` seeded it — instead of erroring into the
-retry-and-replay path. On the way out it stops the loop and joins both watch threads and the watchdog
-under a bounded timeout it asserts on: a teardown that could hang is worse than the noise it removes.
-The production half of the same race is the [notification manager's guard](surfaces/notifications.md).
+`parked_watch(...)` from `conftest.py`. It installs a `Watch` stand-in whose stream parks **untimed**
+on the loop's own stop event, so the threads stay alive — liveness and staleness assertions still read
+a running watch, and the activity clock stays where `start()` seeded it — instead of erroring into the
+retry-and-replay path. A ceiling on that park would be a hazard rather than a safety net: one that
+fired would end the stream *cleanly*, which sends `_run` down the reconnect path and produces the full
+replay and re-seeded freshness clock the park exists to suppress. What bounds the teardown instead is
+the way out — it stops the loop and joins both watch threads and the watchdog under a timeout it
+asserts on, so a genuine hang fails loudly at the join. The production half of the same race is the
+[notification manager's guard](surfaces/notifications.md).
+
+### The invariant is enforced, not left to the rule
+
+*No watch thread outlives its test* is checked for **every** test in the suite, by the autouse
+`no_watch_thread_outlives_the_test` fixture in `conftest.py`, so a test that starts a loop by some
+other idiom cannot silently reintroduce the surviving-thread replay. The guard enforces the
+**invariant**, not the code shape: a start that is correct without going through `parked_watch` keeps
+passing, and only a live thread fails.
+
+- **It diffs thread objects, not names.** Thread names are global and the suite reuses them, so a
+  name-based check smears one leak across every test that runs in the leaked thread's window instead
+  of naming the test that made it. The guard snapshots the live `WatchLoop` threads before the test
+  and judges what is new.
+- **It matches the three names `WatchLoop.start()` uses exactly.** That is what keeps out the pooled
+  AnyIO / `ThreadPoolExecutor` workers, which legitimately outlive a single test, and the suite's own
+  test-local threads named `watch`. A test-local thread that *borrows* one of the three names is not
+  excluded and does not need to be — its own test joins it, so it is finished before the diff is
+  taken.
+- **There is no grace window,** because a window is a hole in the check rather than a gentler form of
+  it: the canonical leak — `stop()` with no join, which is what the app's own lifespan does — sits in
+  `watch.py`'s retry backoff and replays `on_change` only when it expires, so a window of any width
+  passes a test whose body ran that long and hands its live threads to the next one.
+- **The one idiom that needs telling apart is the pre-armed stop flag** — a site that calls `stop()`
+  before `start()`. `start()` has no early return on the flag, so such a site spawns all three threads
+  and joins none, and a teardown sample alone would race them. The guard patches `WatchLoop.start` for
+  the test and records the threads of a start whose flag was *already* set: those can never open a
+  stream, so they alone are joined (bounded, and a hang there still fails), while everything else is
+  judged the instant the test ends.
 
 ## What "covered" means
 
