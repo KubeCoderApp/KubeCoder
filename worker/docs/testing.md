@@ -187,6 +187,19 @@ the artifact the step writes under `t.TempDir()`. A recorder or a fake covers on
 the real home directory — a real-binary test redirects every path the tool could resolve, and proves
 the redirection rather than assuming it.
 
+**Wiring is covered only by a test that leaves the wiring alone.** A constructor that field-injects
+its collaborators hands every factory a seam to override, and an overridden seam says nothing about
+what the constructor put there: `session.NewManager` fills in `kill`, `now`, `titler`, `statusSignal`,
+`openSignaler` and the create path's `dispatchWatch`, and the package's shared factories pin `now`
+and swap `kill` for a recorder. On a suite built from those factories alone, replacing
+`kill: killTmuxSession` with a no-op ships a `Stop` that kills no tmux session and goes green — the
+mutation that names the class. So each of those defaults has a test that builds through
+`NewManager` and holds that one seam at the value the constructor gave it
+(`manager_defaults_test.go`, plus `TestNewManagerWiresTranscriptTitler` and
+`TestStartProductionDispatchIsAsync`). They assert the wiring and stop there — what the wired
+function itself guarantees is covered where that function is tested, `killTmuxSession`'s guards
+against a real tmux server included.
+
 ## Validation boundary
 
 The boundary is what no test home supplies: the real `claude` and `code` binaries are baked into the
