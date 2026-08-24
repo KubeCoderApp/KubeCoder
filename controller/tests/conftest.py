@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -278,11 +278,10 @@ def parked_watch(watch: WatchLoop) -> Iterator[WatchLoop]:
 # whole-process diff would fail on those.
 WATCH_THREAD_NAMES = frozenset({"watch-pods", "watch-services", "watch-watchdog"})
 
-# A site that pre-arms the stop flag (``stop()`` before ``start()``) still spawns all three
-# threads — ``start()`` has no early return on the flag — and joins none of them, so they can be
-# enumerated at teardown while they wind down. The guard joins before it judges; only a thread
-# still alive after the join is a leak, which is what makes it deterministic on those sites.
-WATCH_THREAD_JOIN_SECONDS = 2.0
+# Bounds the join of a doomed thread (below), so one that never exits fails fast and loudly
+# instead of stalling the suite. It is never a grace period for a thread that could still be
+# working: those are judged the instant the test ends.
+WATCH_THREAD_JOIN_SECONDS = 5.0
 
 
 def live_watch_threads() -> set[threading.Thread]:
@@ -292,12 +291,18 @@ def live_watch_threads() -> set[threading.Thread]:
 
 
 def assert_no_watch_thread_leaked(
-    before: set[threading.Thread], *, join_seconds: float = WATCH_THREAD_JOIN_SECONDS
+    before: set[threading.Thread], *, doomed: Collection[threading.Thread] = ()
 ) -> None:
-    """Fail if a ``WatchLoop`` thread started since the ``before`` snapshot is still running."""
+    """Fail if a ``WatchLoop`` thread started since the ``before`` snapshot is still running.
+
+    Only the ``doomed`` threads are joined first. Everything else is judged the instant the test
+    ends, with no grace window — a window is not a gentler form of this check but a hole in it: the
+    canonical leak (``stop()`` without a join) sits in ``watch.py``'s retry backoff and replays
+    ``on_change`` when it expires, so a window of any width lets a test whose body ran that long
+    hand its live threads to the next test and pass."""
     leaked = live_watch_threads() - before
-    for thread in leaked:
-        thread.join(timeout=join_seconds)
+    for thread in leaked.intersection(doomed):
+        thread.join(timeout=WATCH_THREAD_JOIN_SECONDS)
     alive = sorted(t.name for t in leaked if t.is_alive())
     assert not alive, (
         f"watch thread(s) {', '.join(alive)} outlived this test — wrap the WatchLoop.start() in "
@@ -305,13 +310,41 @@ def assert_no_watch_thread_leaked(
     )
 
 
+@contextmanager
+def watch_thread_leak_guard() -> Iterator[None]:
+    """The guard's whole body, as a context manager so tests can drive it; the autouse fixture
+    below wraps this and adds nothing.
+
+    A teardown sample alone cannot separate a leak from a site that pre-arms the stop flag
+    (``stop()`` before ``start()``): that site spawns all three threads too — ``start()`` has no
+    early return on the flag — and joins none of them. Intercepting ``start()`` separates them
+    exactly. Threads from a start whose flag was already set never open a stream (``_run`` returns
+    at its first flag check, ``_watchdog_loop``'s wait returns at once), so they cannot replay and
+    are joined rather than raced; every other thread is judged with no grace."""
+    doomed: list[threading.Thread] = []
+    real_start = WatchLoop.start
+
+    def recording_start(loop: WatchLoop) -> None:
+        pre_armed = loop._stop.is_set()
+        real_start(loop)
+        if pre_armed:
+            doomed.extend(t for t in [*loop._threads, loop._watchdog] if t is not None)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(WatchLoop, "start", recording_start)
+        before = live_watch_threads()
+        try:
+            yield
+        finally:
+            assert_no_watch_thread_leaked(before, doomed=doomed)
+
+
 @pytest.fixture(autouse=True)
 def no_watch_thread_outlives_the_test() -> Iterator[None]:
     """Check every test in the suite against the invariant, so a leak fails the test that made it
     instead of surfacing as noise or a flake in an innocent later one."""
-    before = live_watch_threads()
-    yield
-    assert_no_watch_thread_leaked(before)
+    with watch_thread_leak_guard():
+        yield
 
 
 class UnreadableSecretCoreV1(FakeCoreV1):

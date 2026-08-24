@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +28,7 @@ from kubecoder_controller.watch import (
     env_id_of,
 )
 
+from . import conftest
 from .conftest import (
     SAMPLE_MANIFEST,
     CaptureEmitter,
@@ -35,6 +38,7 @@ from .conftest import (
     make_context,
     parked_watch,
     seed_pod,
+    watch_thread_leak_guard,
     write_env,
 )
 
@@ -514,7 +518,7 @@ def test_watch_thread_guard_fails_the_test_that_started_the_leak() -> None:
     leaked.start()
     try:
         with pytest.raises(AssertionError, match="watch-watchdog"):
-            assert_no_watch_thread_leaked(before, join_seconds=0.05)
+            assert_no_watch_thread_leaked(before)
         assert_no_watch_thread_leaked(live_watch_threads())  # the next test's snapshot: clean
     finally:
         release.set()
@@ -544,15 +548,93 @@ def test_watch_thread_guard_ignores_the_suites_lookalike_threads() -> None:
 
 def test_watch_thread_guard_passes_the_pre_armed_stop_site() -> None:
     # Slice 184 (R2): stop() before start() does NOT skip the threads — start() has no early
-    # return on the flag — so the site spawns all three and joins none. They exit on their first
-    # read of the set flag, and the guard joins before it judges, so the site passes every run
-    # rather than by winning a race against teardown.
+    # return on the flag — so the site spawns all three and joins none. The guard reads the flag as
+    # start() runs, which is what tells it their exit condition was true before they ran: it joins
+    # them instead of racing them, so the site passes every run and not by outrunning teardown.
     loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), LiveCache())
-    before = live_watch_threads()
 
-    loop.stop()
-    loop.start()
+    with watch_thread_leak_guard():
+        loop.stop()
+        loop.start()
 
-    assert [t.name for t in loop._threads] == ["watch-pods", "watch-services"]
-    assert loop._watchdog.name == "watch-watchdog"
-    assert_no_watch_thread_leaked(before)
+        assert [t.name for t in loop._threads] == ["watch-pods", "watch-services"]
+        assert loop._watchdog.name == "watch-watchdog"
+
+    assert not any(t.is_alive() for t in [*loop._threads, loop._watchdog])
+
+
+# How long the leaked threads below stay alive on their own. A guard that judges — one
+# `threading.enumerate()` read — sees them alive; a guard that waits them out misses them, which is
+# how it misses the real leak (`watch.py`'s retry backoff, and the replay when it expires).
+LEAKED_THREAD_LIFETIME = 0.3
+
+
+@contextmanager
+def _watch_loop_stopped_but_never_joined() -> Iterator[Callable[[], None]]:
+    """Yields a callable that leaks a real ``WatchLoop`` the way the app lifespan does — ``start()``
+    then ``stop()`` with no join (``app.py``). Both stream threads are parked inside ``stream``
+    before the stop, so the leak is a fact and not a race; they wind down by themselves after
+    ``LEAKED_THREAD_LIFETIME``, and are released and joined on the way out."""
+    release = threading.Event()
+    entered = threading.Semaphore(0)
+    loops: list[WatchLoop] = []
+    timer = threading.Timer(LEAKED_THREAD_LIFETIME, release.set)
+    timer.start()
+
+    class BlockingWatch:
+        def stream(self, *_args: Any, **_kwargs: Any) -> Any:
+            entered.release()
+            release.wait()
+            return
+            yield  # pragma: no cover — make this a generator
+
+        def stop(self) -> None:
+            return
+
+    def leak() -> None:
+        loop = WatchLoop(
+            K8sClient("ns", FakeCoreV1(), None), LiveCache(), watch_factory=BlockingWatch
+        )
+        loops.append(loop)
+        loop.start()
+        assert entered.acquire(timeout=5.0) and entered.acquire(timeout=5.0)
+        loop.stop()  # sets the flag, joins nothing
+
+    try:
+        yield leak
+    finally:
+        timer.cancel()
+        release.set()
+        for loop in loops:
+            for thread in [*loop._threads, loop._watchdog]:
+                thread.join(timeout=5.0)
+                assert not thread.is_alive()
+
+
+def test_watch_thread_guard_fails_the_start_that_is_stopped_but_never_joined() -> None:
+    # Slice 184 (R2): THE leak parked_watch exists to fix, and what the app lifespan itself does —
+    # start() then stop() with no join (app.py). The threads outlive the stop and replay on_change
+    # into whatever runs next, so the guard has no grace window they could expire inside: it judges
+    # the instant the test ends, whatever the body cost.
+    with _watch_loop_stopped_but_never_joined() as leak:
+        with pytest.raises(AssertionError, match="watch-pods, watch-services"):
+            with watch_thread_leak_guard():
+                leak()
+
+
+def test_watch_thread_guard_runs_for_a_test_that_never_asked_for_it(
+    request: pytest.FixtureRequest,
+) -> None:
+    # Slice 184 (R2): the guard's whole product is one keyword over a two-line body — drop
+    # `autouse`, or cut the body back to a bare yield, and the suite stays green and unguarded.
+    # Both are pinned here: the fixture is in the fixture set of a test that requests nothing, and
+    # driving that same fixture (`__wrapped__` is the undecorated generator) over a real leak fails
+    # at its teardown.
+    assert "no_watch_thread_outlives_the_test" in request.fixturenames
+
+    guard = conftest.no_watch_thread_outlives_the_test.__wrapped__()
+    next(guard)
+    with _watch_loop_stopped_but_never_joined() as leak:
+        leak()
+        with pytest.raises(AssertionError, match="watch-pods, watch-services"):
+            next(guard)
