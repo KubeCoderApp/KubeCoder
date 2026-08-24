@@ -64,14 +64,16 @@ one line per doc — read the entry for the area you are changing.
 ## Build and verification
 
 - [packaging.md](packaging.md) — building the `.vsix`, why it is never committed, the version field
-  CI overrides, the zero-runtime-dep and devDep-pin rules, where the `engines.vscode` floor binds
-  and why raising it is free (D189), and the four hops that carry the artifact into an env pod.
+  CI overrides, the zero-runtime-dep rule and what each of the three devDependencies buys, where the
+  `engines.vscode` floor binds and why raising it is free (D189), and the four hops that carry the
+  artifact into an env pod.
 - [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
   logging, which of the two dialled surfaces carries a credential and why its value never leaves the
   header, the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
-- [testing.md](testing.md) — the `node --test` layout and gate, the three fixture patterns
-  (pure-module, localhost-http, real-directory) with what each suite actually pins, and the
-  fake-host wiring harness over `extension.js` and where its boundary is.
+- [testing.md](testing.md) — the `node --test` layout and the two-step project gate (the suite, then
+  the generated wire contracts' typecheck), the three fixture patterns (pure-module, localhost-http,
+  real-directory) with what each suite actually pins, and the fake-host wiring harness over
+  `extension.js` and where its boundary is.
 - [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
   identity and launch, the `kc project` entries, the window title, window-id routing, the warning
   surface, the viewer-presence round trip), each with the operator check that settles it.

@@ -33,8 +33,9 @@ Two ship inside the environment pod:
   attached to its pod: one re-attached terminal panel per live session on startup,
   plus this environment's warnings and the restart the operator presses to act on them.
 
-They share **`packages/kubecoder-contracts`**, the Pydantic wire models the Go worker
-consumes as a generated projection.
+They share **`packages/kubecoder-contracts`**, the Pydantic wire models projected into
+Go for the worker and into TypeScript for the extension — generated, committed and
+drift-gated on both sides.
 
 ```
 operator ─(Telegram)─▶ bot ─┐

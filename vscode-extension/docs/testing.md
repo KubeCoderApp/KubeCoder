@@ -8,13 +8,22 @@ host **behaviour** — that is [live-verification only](live-verification.md).
 
 ```bash
 npm test                    # node --test over test/*.test.js
-python3 tools/run_tests.py  # the same thing as a pass/fail gate
+npm run typecheck           # tsc --noEmit over the generated contracts/ declarations
+python3 tools/run_tests.py  # npm test as a pass/fail gate
 ```
 
-`tools/run_tests.py` is a deterministic pass/fail wrapper for humans (the pipeline gates on
-`kc project test --project vscode-extension`, which runs the same `npm test`); it shells to
-`npm test` and prints `GATE GREEN` / `GATE RED`. **Neither needs an install step** — the tested modules are
-dependency-free, which is the practical payoff of the zero-runtime-dependency rule.
+`tools/run_tests.py` is a deterministic pass/fail wrapper for humans; it shells to `npm test` and
+prints `GATE GREEN` / `GATE RED`. **Neither it nor `npm test` needs an install step** — the tested
+modules are dependency-free, which is the practical payoff of the zero-runtime-dependency rule.
+
+The pipeline gates on `kc project test --project vscode-extension`, which runs **both** steps: the
+suite, then the typecheck. That second step proves nothing about this subproject's own code — its
+input is the generated wire-contract declarations under `contracts/` and nothing else, and it is the
+local half of the repo's contracts drift gate
+([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). It needs
+`tsc`, which is why this component declares `setup: cexec frontend npm ci`; `kc project test` does
+not run `setup:` itself, so a clean checkout runs `kc project setup --project vscode-extension`
+first.
 
 Tests live under `test/` as `*.test.js`, on Node's built-in runner with `node:test` and `node:assert`
 — no test-framework dependency. There is one file per `lib/` module, plus `test/extension.test.js`

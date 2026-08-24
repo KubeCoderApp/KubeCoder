@@ -41,8 +41,9 @@ question (§2 step 4), never a permission one.
    sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a finding, not yours
    to resolve.
 
-2. **Worker-shared contracts changed? Regenerate the Go contracts and commit them first**, or the
-   CI drift gate rejects the push before any image builds ([ci-gates.md](ci-gates.md)).
+2. **Contracts changed? Regenerate the projections and commit them first** — the Go artifacts, the
+   extension's TypeScript declarations, or both, depending on which closure the change reaches — or
+   the CI drift gate rejects the push before any image builds ([ci-gates.md](ci-gates.md)).
 
 3. **Re-validate the rebased tree.** Your dispatch carries the driver's loop-tail gate sweep —
    `kc project lint` + `build` + `test`, per component, commit-stamped: green rows there are

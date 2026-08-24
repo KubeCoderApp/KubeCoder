@@ -73,14 +73,17 @@ running.
 ## Build
 
 ```bash
-npm ci          # install the two devDependencies from the committed lockfile
-npm test        # run the test suite (node --test)
-npm run package # produce kubecoder-session-restore-<version>.vsix (vsce package)
+npm ci            # install the three devDependencies from the committed lockfile
+npm test          # run the test suite (node --test)
+npm run typecheck # tsc --noEmit over the generated wire contracts in contracts/
+npm run package   # produce kubecoder-session-restore-<version>.vsix (vsce package)
 ```
 
 Plain CommonJS JavaScript against the host-provided `vscode` module — no transpile or bundle step
-beyond packaging, and **zero runtime dependencies**. The built `.vsix` is a build output and is
-never committed.
+beyond packaging, and **zero runtime dependencies**. Its own sources are not typechecked: the one
+`tsc` run here compiles `contracts/contracts.d.ts`, the committed TypeScript projection of the wire
+contracts, and is the local half of the repo's contracts drift gate. The built `.vsix` is a build
+output and is never committed; nothing under `contracts/` is packaged into it.
 
 ## How it reaches a pod
 

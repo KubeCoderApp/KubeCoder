@@ -11,8 +11,9 @@ Four suites guard the contracts, and they do **not** all run from one command:
 - **`tests/test_capabilities_fixture.py`** — the Python half of the capabilities inventory: the
   shared fixture's leaf set held against the `Capabilities` model
   ([capabilities-inventory.md](capabilities-inventory.md)).
-- **`tools/contracts_codegen/tests/`** — the emitter, its schema guards, and the local mirror of the
-  Go drift gate ([go-codegen.md](go-codegen.md)).
+- **`tools/contracts_codegen/tests/`** — the emitters, their schema guards, and the local mirror of
+  the drift gate over both projections ([go-codegen.md](go-codegen.md),
+  [typescript-codegen.md](typescript-codegen.md)).
 - **`worker/internal/contracts/contracts_roundtrip_test.go`** — Go wire fidelity.
 
 The first three are in the root `testpaths` and run under `uv run pytest`. The last is Go, outside

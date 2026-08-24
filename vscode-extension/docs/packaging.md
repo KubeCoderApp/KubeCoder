@@ -9,13 +9,16 @@ artifact once it is packaged — staging, distribution into the pod, resolution,
 ## Building
 
 ```bash
-npm ci            # install the two devDependencies from the committed lockfile
+npm ci            # install the three devDependencies from the committed lockfile
 npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
 ```
 
 `npm run package` is the local, hand-run form. **CI does not call it** — it runs the worker's
 `scripts/package-extension.sh`, which does the `npm ci` and drives `vsce` itself so there is a single
-producer. That script is the only thing the image build reads from.
+producer. That script is the only thing the image build reads from. CI installs these
+devDependencies twice, deliberately: the contracts drift-gate stage does its own `npm ci` for the
+typecheck, and the packaging stage installs only when it packages, keeping its suite install-free
+([ci-gates.md](../../docs/operations/ci-gates.md)).
 
 **A built `.vsix` is never committed.** `.gitignore` lists `*.vsix`, and the artifact is a build
 output with no source value: the source is this subproject.
@@ -36,20 +39,26 @@ same version is a no-op. The Remote-SSH path cannot lean on that, because it ins
 ## Packaging rules
 
 - **Zero runtime dependencies.** Only the host-provided `vscode` module is available at runtime; do
-  not add one. This is also what lets the test gate run with no install step
+  not add one. This is also what lets `npm test` run with no install step
   ([testing.md](testing.md)).
-- **`devDependencies` are exactly** `@vscode/vsce` (packaging) and `@types/vscode` (editor types).
-  `@types/vscode` is pinned to the `engines.vscode` floor as `~1.93` — **not** a floating `^` that
-  would resolve up to the deployed server version. No gate reads it (nothing here typechecks: no
-  `tsconfig.json`, no `jsconfig.json`, no `// @ts-check`), so the pin's whole effect is on what an
-  **editor's** language service resolves — it shows the author the API surface the extension
-  actually declares support for. **When the floor moves, the pin moves with it.**
+- **`devDependencies` are exactly** `@vscode/vsce` (packaging), `@types/vscode` (editor types) and
+  `typescript` (the contracts typecheck). `@types/vscode` is pinned to the `engines.vscode` floor as
+  `~1.93` — **not** a floating `^` that would resolve up to the deployed server version. No gate
+  reads it: the extension's own JavaScript is typechecked by nothing (no `jsconfig.json`, no
+  `// @ts-check`), and the one `tsc` run here sets `types: []` so it cannot load `@types` at all. The
+  pin's whole effect is on what an **editor's** language service resolves — it shows the author the
+  API surface the extension actually declares support for. **When the floor moves, the pin moves
+  with it.**
+- **`typescript` is pinned `~5.9.3`**, so a major move is a decision rather than a resolution. It
+  earns its place for one check and no more: `npm run typecheck` is `tsc --noEmit` over the generated
+  wire-contract declarations in `contracts/`, the local half of the repo's contracts drift gate
+  ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)).
 - The floor is `^1.93.0` because of the `registerWindowTitleVariable` workbench command, which first
   shipped in VS Code 1.93.0 ([window-title.md](window-title.md)).
 - `package.json` and `package-lock.json` are committed so CI can `npm ci`.
 - `.vscodeignore` keeps the artifact to just the shipped code: it excludes `test/`, `docs/`,
-  `CLAUDE.md`, both ignore files, `package-lock.json`, the `Dockerfile` that builds the ship image,
-  and any stray `*.vsix`.
+  `contracts/` (generated declarations, imported by nothing at runtime), `CLAUDE.md`, both ignore
+  files, `package-lock.json`, the `Dockerfile` that builds the ship image, and any stray `*.vsix`.
 
 ## Where the engine floor binds, and why it is free to raise (D189)
 

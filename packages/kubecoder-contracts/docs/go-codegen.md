@@ -11,7 +11,8 @@ CI's stage after.
 ## How the projection is built
 
 The emitter lives at the repo root (`tools/contracts_codegen/`), not in this package, because its
-output lands in `worker/` and its gate is in the root `Jenkinsfile`.
+output lands outside it — here in `worker/`, and for the second projection in `vscode-extension/`
+([typescript-codegen.md](typescript-codegen.md)) — and its gate is in the root `Jenkinsfile`.
 
 1. The worker subset is a fixed list of **root models** (`ROOT_MODELS`). `build_schema()` runs
    `models_json_schema` over them in serialization mode with `by_alias=True`, then merges
@@ -33,7 +34,7 @@ The Go types themselves come from the pinned `atombender/go-jsonschema@v0.22.0`,
 does not run and does not print — regenerating locally is two commands:
 
 ```bash
-uv run --no-sync python -m tools.contracts_codegen          # from the repo root
+uv run --no-sync python -m tools.contracts_codegen          # from the repo root; writes both projections
 # then, from worker/ (pinned; also in the Jenkinsfile and the emitter's module docstring):
 go install github.com/atombender/go-jsonschema@v0.22.0
 go-jsonschema --only-models --tags json -p contracts \
@@ -50,21 +51,21 @@ bot ever consumes these types.
 
 ## The drift gate
 
-The root `Jenkinsfile`'s `Contracts drift gate` stage runs after validate and before any image build:
-re-emit, re-run the pinned generator, then require `gofmt -l internal/contracts` to be empty, `go vet`
-and `go test ./internal/contracts/...` (which includes the Go round-trip) to pass, and finally
-`git add -A -- worker/internal/contracts` followed by
-`git diff --cached --exit-code -- worker/internal/contracts` to be clean.
-
-The **staging step is load-bearing**: a plain `git diff` ignores untracked files and would miss a
-*new* fixture the author forgot to commit.
+The committed projection is proved against a fresh emission before any image is built: CI's
+`Contracts drift gate` stage re-emits, re-runs the pinned generator **to a temp path** and `diff`s
+that against `contracts_gen.go`, then holds the package to `gofmt` / `go vet` /
+`go test ./internal/contracts/...` (the Go round-trip included). Nothing in the tree is staged or
+overwritten, so the diff's exit code is the whole signal. That same temp-path diff is the worker
+component's second `test:` step, which is how `kc project test --project worker` reproduces the half
+a Python run cannot ([ci-gates.md](../../../docs/operations/ci-gates.md)).
 
 ### The local mirror, and where it stops
 
 CI is not the first thing that reds. `tools/contracts_codegen/tests/test_contracts_drift_mirror.py`
 re-emits into a tmpdir and compares against the committed directory, inside the root `uv run pytest`
 a controller- or bot-scoped agent already runs — so a model edit that was never regenerated fails
-where it was made rather than on the push. It covers two things:
+where it was made rather than on the push. The same suite mirrors the TypeScript projection
+([typescript-codegen.md](typescript-codegen.md)); over this directory it covers two things:
 
 - **Byte-equality over everything `write_artifacts` emits** — the schema, `tooldefs.json` and its
   embed shim, both fixture sets — in both directions, the surplus one being the deleted model's
@@ -76,9 +77,9 @@ where it was made rather than on the push. It covers two things:
 
 It runs the emitter only, never the pinned generator, so everything past the projection's field names
 — types, pointer-ness, `omitempty`, enum value sets, the generated doc comments — and the `gofmt` /
-`go vet` / `go test` passes belong to the CI stage alone. Drift confined to those survives a green
-mirror, which is why every failure it raises quotes **both** regeneration commands rather than the
-Python one the reader can run on its own.
+`go vet` / `go test` passes belong to the worker component's own `test:` step and to CI's stage.
+Drift confined to those survives a green mirror, which is why every failure it raises quotes **both**
+regeneration commands rather than the Python one the reader can run on its own.
 
 Two properties it is built to keep: it emits into a tmpdir and never writes the committed directory,
 so it cannot silently repair the drift it reports, and it has no skip guard — an absent committed
@@ -122,7 +123,8 @@ round-trip's byte-equality — so a worker-closure change costs extra steps:
 
 - **A new worker-subset model** → add it to `ROOT_MODELS`, to the test suite's `EXPECTED_DEFS`, to
   `FIXTURE_MODELS` *and* `MINIMAL_FIXTURE_MODELS`, and add a Go round-trip case. CN-03 fails the build
-  if the fixture entries are missing.
+  if the fixture entries are missing. A model reaching the *TypeScript* closure costs its own step
+  ([typescript-codegen.md](typescript-codegen.md)); the two closures are independent.
 - **A new enum value reachable from the closure** → give it a non-empty slug containing none of
   `< > &`, which Go HTML-escapes on remarshal. **Know the limit of this check**: the zero-value and
   HTML-character guards inspect *fixture leaf values*, not the schema's enum arrays, so a value that

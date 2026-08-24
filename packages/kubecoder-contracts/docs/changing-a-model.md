@@ -19,7 +19,11 @@ A field added, renamed, retyped, or removed lands in the same commit as:
    suites, which is usually the bulk of the work.
 4. **The Go worker**, if the model is in the worker closure — by regenerating the projection, never
    by editing the Go. See [go-codegen.md](go-codegen.md).
-5. **The capabilities inventory**, if the change touches `Capabilities` — that block is outside the
+5. **The extension's TypeScript declarations**, if the model is in the extension-facing closure —
+   same rule, same emitter run, never by editing the `.d.ts`. The two closures are independent, so a
+   controller-side model can be in this one and not the Go one. See
+   [typescript-codegen.md](typescript-codegen.md).
+6. **The capabilities inventory**, if the change touches `Capabilities` — that block is outside the
    closure, and its shared fixture states every leaf and what `kc env describe` does with it. A leaf
    added, renamed or removed reds this package's suite until the fixture states it, and the worker's
    until the command carries it. See [capabilities-inventory.md](capabilities-inventory.md).
@@ -44,15 +48,16 @@ gofmt -l . && go vet ./... && go build ./... && go test ./...
 ```
 
 `uv run pytest` collects `packages`, `controller`, `bot`, `mcp-server` and the codegen tooling's
-tests — the last of which reads the committed Go projection and reds when its artifacts or its field
-names no longer match a fresh emission ([go-codegen.md](go-codegen.md)). Past that the worker is
+tests — the last of which reads both committed projections and reds when their artifacts, or the Go
+projection's field names, no longer match a fresh emission ([go-codegen.md](go-codegen.md),
+[typescript-codegen.md](typescript-codegen.md)). Past that the worker is
 invisible to it: **it is not in the uv workspace** — it is a standalone Go module — so nothing
 Python-side compiles or runs the Go, and a contract change that breaks a worker call site passes
 green. Running only the Python half is the failure mode this section exists to prevent.
 
-When the change touches a worker-closure model, the Go half is preceded by regenerating and
-committing the projection; the CI drift gate re-emits and fails on any difference
-([go-codegen.md](go-codegen.md)).
+When the change touches a model in either projection's closure, regenerate and commit that
+projection first; the CI drift gate re-emits and fails on any difference
+([ci-gates.md](../../../docs/operations/ci-gates.md)).
 
 `tools/run_tests.py` in this package is the package's own deterministic pass/fail gate. It runs ruff
 plus `pytest packages/kubecoder-contracts` and **nothing else** — narrower than either command above,

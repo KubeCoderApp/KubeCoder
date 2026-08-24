@@ -32,7 +32,10 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 - **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.26). It
   consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
   CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
-- **`vscode-extension/`** — its own Node project.
+- **`vscode-extension/`** — its own Node project. Like the worker it takes the contracts as a
+  generated, drift-gated projection rather than an import: TypeScript declarations committed under
+  `vscode-extension/contracts/`
+  ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md), D223).
 - **`manual/`** — not a Python package at all. Its MkDocs toolchain is the `manual` **dependency
   group** in the root `pyproject.toml`; a workspace member would drag mkdocs into
   `uv sync --all-packages` and into pytest's `testpaths` for no benefit. It is outside the default

@@ -18,41 +18,58 @@ installs only the root dev group (pytest/ruff) and none of the members or their 
 `--no-sync` on each `uv run` keeps that full environment — a re-sync would prune it back
 ([uv-workspace.md](../conventions/uv-workspace.md)).
 
-## Contracts drift gate — the Go projection must be committed
+## Contracts drift gate — the generated projections must be committed
 
-`packages/kubecoder-contracts` is the Python source of truth; the worker's Go contracts
-(`worker/internal/contracts/contracts.schema.json`, the golden fixtures, and `contracts_gen.go`) are
-a derived projection of it (D067, [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)).
-The gate re-emits that projection and fails on any diff:
+`packages/kubecoder-contracts` is the Python source of truth, and two committed trees are derived
+from it: the worker's Go contracts (`worker/internal/contracts/contracts.schema.json`, the golden
+fixtures and `contracts_gen.go` — D067,
+[go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and the VS Code extension's
+TypeScript wire declarations (`vscode-extension/contracts/contracts.d.ts` — D223,
+[typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). One emitter
+run writes the Python side of both; the gate re-emits, re-derives and fails on any difference:
 
 ```
 uv run --no-sync python -m tools.contracts_codegen
+npm --prefix vscode-extension ci
+npm --prefix vscode-extension run typecheck
 go install github.com/atombender/go-jsonschema@v0.22.0
-go-jsonschema --only-models --tags json -p contracts -o internal/contracts/contracts_gen.go internal/contracts/contracts.schema.json
+tmp=$(mktemp -d)
+go-jsonschema --only-models --tags json -p contracts -o "$tmp/contracts_gen.go" internal/contracts/contracts.schema.json
+diff -u internal/contracts/contracts_gen.go "$tmp/contracts_gen.go"
 test -z "$(gofmt -l internal/contracts)"
 go vet ./internal/contracts/... && go test ./internal/contracts/...
-git add -A -- worker/internal/contracts && git diff --cached --exit-code -- worker/internal/contracts
 ```
 
-**Staging before the diff is deliberate**: a plain `git diff` ignores untracked files, so a
-contracts change that adds a new model — and therefore a new golden fixture the author forgot to
-commit — would slip a bare diff.
+**Nothing in the tree is staged or overwritten**: the pinned generator writes to a temp path and
+`diff`'s exit code is the whole signal. Composing the re-emit with it is what makes the check
+transitive — the generator reads the freshly emitted schema, so a Python model change whose
+`contracts_gen.go` was never regenerated fails here.
 
-**Only the Go codegen closure trips this gate, not every contract change.** The projection is
-scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE
-root models — plus `ProblemType`, merged in separately because `Problem.type` is typed `str` and so
-is unreachable transitively. Adding a `ProblemType` slug or touching a worker-projected shared model
-requires a regen; the controller↔bot event and REST types (`EventType`, `EventEnvelope`,
-`Environment`, `EnvStatus`, `PortType`) are not in `ROOT_MODELS` and produce zero Go diff.
+**The `tsc` step compiles the just-emitted declarations**, not the committed copy, because the
+re-emit ran first in the same container — so regeneration and compile-proof go red together, before
+any image is built. That container (`modern-app-dev`) carries Node and npm, and this stage installs
+the extension's devDependencies itself; the packaging stage below keeps its own install-free test
+ordering and installs only when it packages.
+
+**Only what the two closures reach trips this gate, not every contract change.** The Go projection is
+scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE root
+models — plus `ProblemType`, merged in separately because `Problem.type` is typed `str` and so is
+unreachable transitively. The TypeScript projection has five roots of its own (`TS_ROOT_MODELS`) and
+emits their full closure, which reaches controller-side shapes the Go side never sees: `Environment`,
+`EnvStatus` and `PortType` produce a `.d.ts` diff and zero Go diff. `EventType` and `EventEnvelope`
+are in neither closure and produce no diff at all.
 
 **The root pytest suite mirrors the front half of this gate**, so drift that reaches an emitted
-artifact or a projection field name reds where the model was edited rather than on the push. What
-stays CI's alone is the pinned generator itself and the `gofmt` / `go vet` / `go test` passes over
-the package — everything the mirror cannot run
-([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)). Drift that never reaches a
-field name — a changed type, an `omitempty` tag, an enum value — passes the mirror and bounces here
-instead. **After any worker-shared contracts change, regenerate and commit the Go contracts before
-pushing**: reproduce the six commands above locally first.
+artifact or a projection field name reds where the model was edited rather than on the push: it
+byte-compares the Go artifacts and the TypeScript declarations, and checks `contracts_gen.go` for
+field correspondence only. What that run cannot do — execute the pinned generator, the `gofmt` /
+`go vet` / `go test` passes over the Go package, or `tsc` — lives in the `worker` and
+`vscode-extension` components' own `test:` steps, which is where `kc project test` reproduces this
+stage ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md),
+[typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). Drift that
+never reaches a field name — a changed type, an `omitempty` tag, an enum value — passes the mirror
+and bounces here instead. **After a contracts change inside either closure, regenerate and commit
+before pushing**: reproduce the commands above locally first.
 
 ## Package the VS Code extension
 
@@ -106,7 +123,9 @@ package would fail to build.
 
 `manual/docs/reference/cli/` is one page per cobra command, each the command's own `--help` output
 captured verbatim. `go test ./cmd/worker -run TestCLIReference -update` regenerates it in place,
-then the same stage-and-diff shape as the contracts gate. It runs after the Go stage — the same test
+then `git add -A -- manual/docs/reference/cli` and `git diff --cached --exit-code` over that path.
+**Staging before the diff is load-bearing here**: a plain `git diff` ignores untracked files, so a
+new command's page the author forgot to commit would slip it. It runs after the Go stage — the same test
 binary regenerates the pages, so a broken tree fails there first with a better message — and before
 the image builds, because the `kubecoder-manual` image bakes these pages and a stale one must not
 reach it.
