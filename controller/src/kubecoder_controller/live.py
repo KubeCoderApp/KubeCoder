@@ -86,6 +86,14 @@ class LivePod:
     # mid-edit file, or a recovery env's own), and it holds no k8s client to re-derive that, so it
     # filters the projected service list against these names instead.
     container_names: frozenset[str] = frozenset()
+    # ``metadata.uid`` — the apiserver's identity for this pod OBJECT, which a same-named
+    # replacement never inherits (slice 184). It is what lets a durable fact about a pod say which
+    # pod it is about: the last-Ready watermark records it, and a reader holding a different pod
+    # reads that watermark as absent rather than subtracting one pod's counters from another's
+    # (``ready_watermark.py``). Raw and tolerant, like ``deployment_id`` above — never invented,
+    # ``None`` on an object that carries none (only a hand-built one does; the apiserver assigns a
+    # uid to every pod it accepts).
+    uid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -480,6 +488,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         unschedulable=unschedulable,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
         container_names=_container_names(obj),
+        uid=_get(obj, "metadata", "uid"),
     )
 
 

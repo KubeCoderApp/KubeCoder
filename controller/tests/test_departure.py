@@ -129,14 +129,7 @@ def _live(core: FakeCoreV1, context: ControllerContext, **kwargs: Any) -> dict[s
     """A pod that is alive in BOTH worlds — the cluster (what the confirming read asks) and the
     cache (what triggers the hook)."""
     obj = seed_pod(core, ENV, **kwargs)
-    context.cache.set_pod(
-        ENV,
-        LivePod(
-            phase=kwargs.get("phase", "Running"),
-            ready=kwargs.get("ready", True),
-            deleting=kwargs.get("deleting", False),
-        ),
-    )
+    context.cache.set_pod(ENV, live_pod_from_obj(obj))
     return obj
 
 

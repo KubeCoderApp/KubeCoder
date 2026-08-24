@@ -27,7 +27,7 @@ import pytest
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.live import LiveCache, LivePod, live_pod_from_obj
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.pod_alive import PodAliveObserver
 
@@ -80,15 +80,7 @@ def _observer(store: MetadataStore, cache: LiveCache, core: FakeCoreV1) -> PodAl
 def _live(core: FakeCoreV1, cache: LiveCache, **kwargs: Any) -> None:
     """Seed a pod that is alive in BOTH worlds — the cluster (what the stamp confirms against) and
     the cache (what triggers it)."""
-    seed_pod(core, ENV, **kwargs)
-    cache.set_pod(
-        ENV,
-        LivePod(
-            phase=kwargs.get("phase", "Running"),
-            ready=kwargs.get("ready", True),
-            deleting=kwargs.get("deleting", False),
-        ),
-    )
+    cache.set_pod(ENV, live_pod_from_obj(seed_pod(core, ENV, **kwargs)))
 
 
 # --- CT-04: an observed live pod stamps the marker, with no bring-up in this process ----

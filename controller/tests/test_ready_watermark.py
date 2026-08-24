@@ -1,8 +1,8 @@
 """The last-Ready restart watermark (slice 184).
 
-The watermark means *"under the current op, this is where each of the pod's containers' restart
-counters stood the last time the controller observed the pod Ready"*. It is a durable INPUT to a
-live verdict — the crash-loop delta of a pod that has served — and never the verdict itself.
+The watermark means *"on the pod it names, this is where each container's restart counters stood
+the last time the controller observed that pod Ready"*. It is a durable INPUT to a live verdict —
+the crash-loop delta of a pod that has served — and never the verdict itself.
 
 These tests drive it the way production does — seed an env folder, the live cache **and the fake
 cluster**, then enter the **composed change hook** (``make_context``'s ``on_change``, wired like
@@ -28,12 +28,19 @@ import pytest
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, live_pod_from_obj
-from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
+from kubecoder_controller.metadata import (
+    EnvMetadata,
+    EnvOp,
+    MetadataStore,
+    ReadyWatermark,
+    new_metadata,
+)
 from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
 
 from .conftest import (
     SLOW,
     CountingCoreV1,
+    DeferredExecutor,
     FakeCoreV1,
     MovingStore,
     SlowReadStore,
@@ -65,6 +72,12 @@ def _containers(**counts: int) -> list[dict[str, Any]]:
     """Container statuses in the shape the status subresource carries them — a name and that
     container's own restart count, which is all the position reads."""
     return [{"name": name, "restart_count": count} for name, count in counts.items()]
+
+
+def _restarts(store: MetadataStore, env_id: str) -> dict[str, int] | None:
+    """The recorded position — what P3 subtracts from — off the watermark that carries it."""
+    watermark = store.read(env_id).restarts_at_last_ready
+    return None if watermark is None else watermark.restarts
 
 
 def _hook(
@@ -123,7 +136,7 @@ def test_observing_a_ready_pod_records_where_its_containers_stand(
 
     on_change(ENV)
 
-    assert metadata_store.read(ENV).restarts_at_last_ready == {"dev": 1, "postgres": 4}
+    assert _restarts(metadata_store, ENV) == {"dev": 1, "postgres": 4}
 
 
 @pytest.mark.parametrize(("phase", "ready"), [("Running", False), ("Pending", False)])
@@ -162,7 +175,7 @@ def test_a_pod_that_stops_being_ready_leaves_the_watermark_where_it_was(
         _seed_both(core, context.cache, ready=False, containers=_containers(dev=restarts))
         on_change(ENV)
 
-    assert metadata_store.read(ENV).restarts_at_last_ready == {"dev": 0}
+    assert _restarts(metadata_store, ENV) == {"dev": 0}
 
 
 @pytest.mark.parametrize("op", [EnvOp.stop, EnvOp.delete])
@@ -234,7 +247,7 @@ def test_the_recorded_position_is_the_confirmed_pods_not_the_caches(
 
     on_change(ENV)
 
-    assert metadata_store.read(ENV).restarts_at_last_ready == {"dev": 2}
+    assert _restarts(metadata_store, ENV) == {"dev": 2}
 
 
 def test_a_ready_pod_event_through_the_wired_watch_records_the_position(
@@ -249,7 +262,7 @@ def test_a_ready_pod_event_through_the_wired_watch_records_the_position(
 
     context.watch.on_event("pods", {"type": "MODIFIED", "object": pod})
 
-    assert metadata_store.read(ENV).restarts_at_last_ready == {"dev": 5}
+    assert _restarts(metadata_store, ENV) == {"dev": 5}
 
 
 # --- not a one-shot: recovery re-stamps -------------------------------------------------
@@ -266,36 +279,80 @@ def test_a_pod_that_comes_back_ready_re_stamps_the_watermark(tmp_path: Path) -> 
 
     _seed_both(core, cache, containers=_containers(dev=0))
     observer.observe(ENV)
-    assert store.read(ENV).restarts_at_last_ready == {"dev": 0}
+    assert _restarts(store, ENV) == {"dev": 0}
 
     _seed_both(core, cache, ready=False, containers=_containers(dev=2))
     observer.observe(ENV)
     _seed_both(core, cache, containers=_containers(dev=2))
     observer.observe(ENV)
 
-    assert store.read(ENV).restarts_at_last_ready == {"dev": 2}
+    assert _restarts(store, ENV) == {"dev": 2}
 
 
-# --- the record: cleared by set_op, and by nothing else ---------------------------------
+# --- the pod it was taken from: what invalidates the watermark, and what does not --------
 
 
-def test_set_op_clears_the_watermark(tmp_path: Path) -> None:
-    # The clearer, and the reason it has to exist: a replaced pod restarts k8s' counters at zero, so
-    # a watermark that outlived its pod would read as a NEGATIVE delta and silence that env for
-    # good. Every commanded pod removal records its op first, so the field is gone before the pod.
+def test_the_watermark_names_the_pod_its_position_came_from(tmp_path: Path) -> None:
+    # The one guard against measuring one pod's history against another's: k8s starts a replacement
+    # pod's counters at zero, so a position read against the wrong pod goes NEGATIVE — which reads
+    # as "not looping" and silences that env. The record says which pod it is about, and a reader
+    # holding any other pod reads it as absent.
     store, core, cache = MetadataStore(tmp_path), FakeCoreV1(), LiveCache()
     store.write(new_metadata(ENV, REPO, EnvOp.start))
-    _seed_both(core, cache, containers=_containers(dev=3))
-    _observer(store, cache, core).observe(ENV)
-    assert store.read(ENV).restarts_at_last_ready == {"dev": 3}
+    observer = _observer(store, cache, core)
 
-    assert store.set_op(ENV, EnvOp.stop).restarts_at_last_ready is None
-    assert store.read(ENV).restarts_at_last_ready is None
+    _seed_both(core, cache, uid="pod-a", containers=_containers(dev=5))
+    observer.observe(ENV)
+    assert store.read(ENV).restarts_at_last_ready == ReadyWatermark(
+        pod_uid="pod-a", restarts={"dev": 5}
+    )
+
+    # The pod is replaced: the successor is a different object, counting from zero, and it has not
+    # got to Ready yet — so nothing re-stamps.
+    _seed_both(core, cache, uid="pod-b", ready=False, containers=_containers(dev=0))
+    observer.observe(ENV)
+    assert store.read(ENV).restarts_at_last_ready.pod_uid == "pod-a"
+    assert cache.get_pod(ENV).uid == "pod-b"  # …which is not the pod on the record
+
+    # And when the successor serves, the record becomes about it.
+    _seed_both(core, cache, uid="pod-b", containers=_containers(dev=0))
+    observer.observe(ENV)
+    assert store.read(ENV).restarts_at_last_ready == ReadyWatermark(
+        pod_uid="pod-b", restarts={"dev": 0}
+    )
 
 
-def test_other_mutators_leave_the_watermark_alone(tmp_path: Path) -> None:
-    # Nothing but a new op invalidates the position — an appended issue, a rename or a cleared
-    # issues list all describe the same pod, still running, still where it was.
+def test_a_retry_on_the_still_looping_pod_keeps_the_watermark(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An op change is not a pod change. `/start` is the Retry the bot puts in front of an operator
+    # whose env has just been diagnosed, and a Retry against a live pod is a create no-op that
+    # leaves that pod — and its counters — exactly where they are (k8s.create_pod, D7). A clearer
+    # on the op would drop the baseline of the pod that goes on looping, and a pod that never reads
+    # Ready again can never restore it: the env this field exists for would go back to reading as
+    # an unexplained bring-up for the whole interval the diagnosis is owed for.
+    core = FakeCoreV1()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, executor=DeferredExecutor()
+    )
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    _seed_both(core, context.cache, containers=_containers(dev=0))
+    on_change(ENV)
+    assert _restarts(metadata_store, ENV) == {"dev": 0}
+
+    _seed_both(core, context.cache, ready=False, containers=_containers(dev=4))
+    on_change(ENV)
+
+    context.env_service.start(ENV)  # the operator's Retry (the synchronous half)
+    on_change(ENV)
+
+    assert _restarts(metadata_store, ENV) == {"dev": 0}
+
+
+def test_no_mutator_takes_the_watermark_away(tmp_path: Path) -> None:
+    # The record's own mutators describe the env, not its pod: a new op, an appended issue, a
+    # rename or a cleared issues list all leave the same pod running where it was. Only a Ready
+    # observation moves the watermark, and only a different pod invalidates it.
     from kubecoder_contracts import EnvIssue, IssueSeverity
 
     store, core, cache = MetadataStore(tmp_path), FakeCoreV1(), LiveCache()
@@ -303,13 +360,14 @@ def test_other_mutators_leave_the_watermark_alone(tmp_path: Path) -> None:
     _seed_both(core, cache, containers=_containers(dev=1))
     _observer(store, cache, core).observe(ENV)
     stamped = store.read(ENV).restarts_at_last_ready
-    assert stamped == {"dev": 1}
+    assert stamped.restarts == {"dev": 1}
 
     store.append_issue(
         ENV, EnvIssue(severity=IssueSeverity.error, title="boom", time=datetime.now(UTC))
     )
     store.clear_issues(ENV)
     store.set_name(ENV, "renamed")
+    assert store.set_op(ENV, EnvOp.start).restarts_at_last_ready == stamped
 
     assert store.read(ENV).restarts_at_last_ready == stamped
 
@@ -334,10 +392,11 @@ def test_a_record_written_before_the_field_existed_reads_as_absent(tmp_path: Pat
 def test_a_set_op_landing_under_the_confirming_read_declines_the_stamp(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The guard the clearer alone cannot give: the restart (set_op(stop) → delete_pod →
+    # The record is mutable for the whole flight: the restart (set_op(stop) → delete_pod →
     # set_op(start)) holds no job slot, so it can run to completion inside the confirming read's
-    # round trip. Checking only that the op is *still* a bring-up would let the outgoing pod's
-    # position land under the incoming start. The evidence is bound to the op INSTANCE instead.
+    # round trip. Checking only that the op is *still* a bring-up would let evidence about the
+    # outgoing pod land on the record the incoming pod's own stamp belongs to. The evidence is
+    # bound to the op INSTANCE instead.
     store = MovingStore(tmp_path)
     store.write(new_metadata(ENV, REPO, EnvOp.start))
     core, cache = FakeCoreV1(), LiveCache()
@@ -354,10 +413,10 @@ def test_a_set_op_landing_under_the_confirming_read_declines_the_stamp(
 def test_a_stamp_racing_a_set_op_never_leaves_a_bringup_carrying_the_old_position(
     tmp_path: Path,
 ) -> None:
-    # The same guard under real concurrency, on the shared SlowReadStore/race harness: with a
-    # concurrent set_op(stop) forced to interleave, the record must never end up carrying a
-    # watermark under an op that did not observe it. Either the stamp lands first and the stop then
-    # clears it, or the stamp sees the new instance and declines.
+    # The same guard under real concurrency, on the shared SlowReadStore/race harness: a
+    # concurrent set_op(stop) forced to interleave moves the instance under the stamp, which then
+    # declines rather than writing evidence the new op never observed. Nothing else would catch it
+    # — an op change clears no watermark; only a Ready observation moves one.
     store = SlowReadStore(tmp_path)
     store.write(new_metadata(ENV, REPO, EnvOp.start))
     store.read_delay["slow-mutator"] = SLOW
@@ -392,7 +451,7 @@ def test_a_steady_state_ready_env_costs_no_repeat_writes_or_confirming_reads(
     for _ in range(5):
         on_change(ENV)
 
-    assert store.read(ENV).restarts_at_last_ready == {"dev": 1}
+    assert _restarts(store, ENV) == {"dev": 1}
     assert store.writes == writes_after_stamp  # not one further write
     assert core.pod_reads == reads_after_stamp  # nor one further confirming read
 
@@ -428,7 +487,7 @@ def test_the_stuck_env_pass_backfills_an_env_that_has_been_ready_all_along(
 
     context.stuck_env.run_pass()
 
-    assert metadata_store.read(ENV).restarts_at_last_ready == {"dev": 9}
+    assert _restarts(metadata_store, ENV) == {"dev": 9}
 
 
 def test_the_composed_hook_contains_a_failing_stamp(
@@ -465,3 +524,4 @@ def test_an_env_folder_that_raced_away_is_a_no_op(tmp_path: Path) -> None:
 
     assert store.read(ENV) is None
     assert not store.metadata_path(ENV).exists()
+

@@ -245,6 +245,7 @@ def seed_pod(
     deployment_id: str | None = None,
     container_statuses: list[dict[str, Any]] | None = None,
     init_container_statuses: list[dict[str, Any]] | None = None,
+    uid: str | None = None,
 ) -> dict[str, Any]:
     """Seed ``env_id``'s pod into the fake cluster's pod collection, as the apiserver would hold it:
     env-id labelled, named after the env (``naming.pod_name``), and therefore visible to BOTH the
@@ -262,11 +263,17 @@ def seed_pod(
     (``SAMPLE_DEPLOYMENT_ID``); omit it for a pre-slice, **unstamped** pod, which the boot roll
     reads as stale. ``container_statuses`` / ``init_container_statuses`` are the status subresource
     lists verbatim (``name`` + ``restart_count`` are what the per-container restart position reads);
-    omit them for a pod whose containers have no history worth stating. Returns the seeded
-    object."""
+    omit them for a pod whose containers have no history worth stating.
+
+    ``uid`` is the apiserver's identity for the pod OBJECT, which every accepted pod carries and a
+    same-named replacement never inherits — so it defaults to one derived from the pod name, and
+    re-seeding an env's pod is the SAME pod observed again. Pass one explicitly for a pod that
+    REPLACED another: that identity is what a durable fact about a pod is matched against
+    (``metadata.ReadyWatermark.pod_uid``). Returns the seeded object."""
     obj: dict[str, Any] = {
         "metadata": {
             "name": naming.pod_name(env_id),
+            "uid": uid or f"{naming.pod_name(env_id)}-uid",
             "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
         },
         "status": {

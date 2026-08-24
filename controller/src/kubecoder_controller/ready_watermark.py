@@ -20,12 +20,16 @@ container's own restart count (``LivePod.container_restarts``), not a sum: a del
 wire field would read three containers restarting once each as one container looping three times,
 and would not see a native service sidecar at all.
 
-**The watermark must never outlive the pod it was taken from.** A replacement pod starts k8s'
-counters at zero, so a watermark carried over from its predecessor reads as a NEGATIVE delta and
-silences that env permanently. Three guards close that, all of them the pod-alive marker's:
+**The watermark must never read as a pod it was not taken from.** A replacement pod starts k8s'
+counters at zero, so a position subtracted across a pod replacement goes NEGATIVE, which reads as
+"not looping" and silences that env permanently. Three guards close that:
 
-- ``set_op`` clears the field on any op change (``metadata.py``), and every commanded pod removal
-  records its op before touching the pod.
+- The watermark **names its pod** (``ReadyWatermark.pod_uid`` — the apiserver's identity for the
+  pod object, which a same-named replacement never inherits), so a reader holding any other pod
+  reads it as absent. Identity rather than an op change, because an op change is not a pod change:
+  ``/start`` is the Retry the operator is offered for a diagnosed env, and a Retry against a live
+  pod is a create no-op that leaves that pod in place (``k8s.create_pod``) — a clearer there would
+  drop the baseline of a pod that goes on looping and can never read Ready again to restore it.
 - The stamp **confirms against the apiserver** before it writes. The cache is written only by the
   pods watch thread, so between a ``delete_pod`` returning and that pod's terminating ``MODIFIED``
   landing it still holds the pre-deletion snapshot of a pod that is already dying — and the change
@@ -34,8 +38,8 @@ silences that env permanently. Three guards close that, all of them the pod-aliv
 - The evidence is **bound to the op instance** it was gathered under (``EnvMetadata.op_instance``),
   captured before the read and re-checked inside the per-env lock immediately before the write. The
   restart (``set_op(stop)`` → ``delete_pod`` → ``set_op(start)``) holds no job slot, so it can run
-  to completion during the read's round trip; without this check the outgoing pod's position would
-  land under the incoming pod's op.
+  to completion during the read's round trip; without this check the outgoing pod's stamp would
+  land on top of the incoming pod's own.
 
 **Writes are transitions, and so is the confirming read.** An env whose record already carries the
 position just observed does nothing further: one lock-free record read gates both the apiserver
@@ -49,28 +53,28 @@ import logging
 
 from .k8s import K8sClient
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
-from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore, ReadyWatermark
 from .pod_alive import pod_snapshot_now
 
 logger = logging.getLogger(__name__)
 
 
-def _ready_position(pod: LivePod | None) -> dict[str, int] | None:
-    """Where ``pod``'s containers stand *if* it is a pod a watermark may be taken from — alive
-    (present, not terminating, not a corpse) **and** Ready. ``None`` for anything else.
+def _watermark(pod: LivePod | None) -> ReadyWatermark | None:
+    """The watermark ``pod`` stands for *if* it is a pod one may be taken from — alive (present,
+    not terminating, not a corpse) **and** Ready. ``None`` for anything else.
 
     Liveness is asked through the one predicate (``live.pod_liveness``), so a Ready pod that is on
     its way out is declined here rather than in a hand-rolled test of its own: its counters belong
     to the pod being replaced."""
     if pod is None or pod_liveness(pod) is not PodLiveness.alive or not pod.ready:
         return None
-    return dict(pod.container_restarts)
+    return ReadyWatermark(pod_uid=pod.uid, restarts=dict(pod.container_restarts))
 
 
-def _stampable(meta: EnvMetadata, position: dict[str, int]) -> bool:
-    """The record accepts ``position``: it is under a bring-up op (the ops a running pod belongs to
-    — ``BRINGUP_OPS``, shared with the pod-alive marker) and does not already carry it."""
-    return meta.op in BRINGUP_OPS and meta.restarts_at_last_ready != position
+def _stampable(meta: EnvMetadata, watermark: ReadyWatermark) -> bool:
+    """The record accepts ``watermark``: it is under a bring-up op (the ops a running pod belongs
+    to — ``BRINGUP_OPS``, shared with the pod-alive marker) and does not already carry it."""
+    return meta.op in BRINGUP_OPS and meta.restarts_at_last_ready != watermark
 
 
 class ReadyWatermarkObserver:
@@ -96,33 +100,33 @@ class ReadyWatermarkObserver:
         caller down. A failed confirmation simply does not stamp; the next hook entry retries."""
         # Gate 1 — the cache (free). A pod-less, dying or not-yet-Ready env stops here on every
         # event, which is every event a crash-looping env produces.
-        position = _ready_position(self._cache.get_pod(env_id))
-        if position is None:
+        cached = _watermark(self._cache.get_pod(env_id))
+        if cached is None:
             return
         try:
-            self._stamp(env_id, position)
+            self._stamp(env_id, cached)
         except Exception:  # noqa: BLE001 — one env's stamp must never break the watch hook
             logger.exception("last-Ready watermark stamp failed for env %s", env_id)
 
-    def _stamp(self, env_id: str, cached_position: dict[str, int]) -> None:
-        # Gate 2 — the record (one lock-free read). A record already carrying the observed position
-        # stops here, so a steady-state Ready env never reaches the apiserver: the write AND the
-        # confirming read are transitions.
+    def _stamp(self, env_id: str, cached: ReadyWatermark) -> None:
+        # Gate 2 — the record (one lock-free read). A record already carrying the observed
+        # watermark stops here, so a steady-state Ready env never reaches the apiserver: the write
+        # AND the confirming read are transitions.
         meta = self._meta.read(env_id)
         if meta is None:
             return  # the env folder raced away under a delete — a no-op, not a crash
-        if not _stampable(meta, cached_position):
+        if not _stampable(meta, cached):
             return
         # The op INSTANCE the evidence is about to be gathered under: the op's *value* is not
         # enough, because a ``/stop`` → ``/start`` returns it to ``start`` and the outgoing pod's
-        # counters must not land under the incoming pod.
+        # stamp must not land on top of the incoming pod's.
         observed_under = meta.op_instance
 
         # Gate 3 — the confirming read (authoritative, rare). The cached snapshot may predate a
         # delete that has already happened, and its counters would then belong to a pod that is
-        # already dying. Only the apiserver can say what is Ready *now*, so the position written
-        # below is the confirmed pod's, never the cached one's.
-        confirmed = _ready_position(pod_snapshot_now(self._k8s, env_id))
+        # already dying. Only the apiserver can say what is Ready *now*, so what is written below
+        # is the confirmed pod's watermark, never the cached one's.
+        confirmed = _watermark(pod_snapshot_now(self._k8s, env_id))
         if confirmed is None:
             logger.info(
                 "env %s: last-Ready watermark not stamped — the confirming read does not show a "
@@ -133,8 +137,8 @@ class ReadyWatermarkObserver:
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
         # and write only if the record is STILL the one the evidence belongs to. A ``set_op`` that
-        # landed while the read was in flight changes the instance, so the stamp declines; one that
-        # lands after this write is serialised behind the lock and clears the watermark itself.
+        # landed while the read was in flight changes the instance, so the stamp declines rather
+        # than overwriting the record the new op's own pod will stamp.
         with self._meta.locked(env_id):
             meta = self._meta.read(env_id)
             if meta is None:
@@ -155,5 +159,8 @@ class ReadyWatermarkObserver:
                 return
             self._meta.write(meta.model_copy(update={"restarts_at_last_ready": confirmed}))
         logger.info(
-            "env %s: pod observed Ready — last-Ready watermark set to %s", env_id, confirmed
+            "env %s: pod observed Ready — last-Ready watermark set to %s (pod %s)",
+            env_id,
+            confirmed.restarts,
+            confirmed.pod_uid,
         )

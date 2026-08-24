@@ -1147,6 +1147,18 @@ def test_a_container_status_without_a_name_is_dropped_from_the_restart_position(
     assert dict(live_pod_from_obj(pod).container_restarts) == {"dev": 1}
 
 
+def test_the_pod_uid_is_lifted_raw_and_never_invented() -> None:
+    # The identity a durable fact about a pod is matched against (``ReadyWatermark.pod_uid``): the
+    # apiserver's uid for the pod OBJECT, which a same-named replacement never inherits. Raw, like
+    # the deployment stamp beside it — an object carrying none reads None rather than a stand-in
+    # that two different pods would then share.
+    pod = _pod()
+    pod["metadata"]["uid"] = "8c1f4d2e-0000-4a11-9b3c-000000000001"
+    assert live_pod_from_obj(pod).uid == "8c1f4d2e-0000-4a11-9b3c-000000000001"
+    assert live_pod_from_obj(_pod()).uid is None
+    assert live_pod_from_obj({}).uid is None
+
+
 def test_the_restart_position_lifted_from_the_model_object_shape() -> None:
     # The production shape: attribute access over both status lists.
     def _status(name: str, restart_count: int) -> SimpleNamespace:
