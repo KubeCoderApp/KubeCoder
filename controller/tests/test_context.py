@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from kubecoder_contracts import Manifest
-from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.config import CodeTunnelConfig, ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.podcomposer import PodComposer
@@ -227,3 +229,39 @@ def test_both_composition_roots_wire_the_replay_union_to_the_metadata_store(
 
     for context in (production, test_root):
         assert context.watch._known_env_ids == context.metadata_store.list_env_ids
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_both_composition_roots_wire_the_tunnel_gate_from_config(
+    enabled: bool,
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+) -> None:
+    # Slice 171: ``code_tunnel.enabled`` is the gate on the reservation service, and every test that
+    # exercises it reaches the service through the test root — so a production-only mistake ships
+    # green. A production root that stopped reading the config would claim tunnel slots on a
+    # deployment with the tunnel switched off, recycle other envs' reservations at the cap, and file
+    # "no code-tunnel slot is available" warnings on environments that get no tunnel. Both roots
+    # must read the same config value, so drive both with a config that pins every neighbouring
+    # source away from it: BOTH parametrisations run (a hardcoded literal fails one), ``auto_start``
+    # is the inverse of ``enabled`` (the adjacent bool cannot stand in), and ``max_tunnels`` — the
+    # sibling constructor argument, on the same untested side of the duplication — is off its
+    # default.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    config = config.model_copy(
+        update={
+            "code_tunnel": CodeTunnelConfig(enabled=enabled, auto_start=not enabled),
+            "max_tunnels": 7,
+        }
+    )
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        assert context.tunnel_reservations._tunnel_enabled is enabled
+        assert context.tunnel_reservations._max_tunnels == 7
