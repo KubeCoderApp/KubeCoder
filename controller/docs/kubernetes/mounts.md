@@ -55,7 +55,10 @@ below.
 worker cannot create a path there directly. It is not a home overlay — the path is outside `$HOME` —
 so it is a standalone `emptyDir` plus a fixed-literal mount, the same shape `/etc/claude-code` and
 the sshd volume use. Nothing SSH-related goes in it: it is node-backed and every parity sidecar
-mounts it read-only, which is exactly what the host key must avoid.
+mounts it read-only, which is exactly what the host key must avoid. The **controller** pod has an
+unrelated memory-backed volume of its own at that same literal path
+([controller-pod-containers.md](../../../docs/platform/controller-pod-containers.md#the-pods-volume-set));
+this page covers the env pod's.
 
 ## Shared runtime scratch
 

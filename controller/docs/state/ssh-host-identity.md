@@ -51,8 +51,9 @@ injectable could not be unit-tested here at all.
   exactly that path, so moving or renaming it makes the inventory wrong.
 - **The provisioner password is never on disk.** It arrives as
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` ([settings.md](../config/settings.md)) and is written
-  into a per-call scratch dir under the **controller's own** memory-backed `/run/kubecoder`, which a
-  `finally` removes on every path, signed or not.
+  into a per-call scratch dir under the **controller's own** `/run/kubecoder`
+  ([the controller pod's volume set](../../../docs/platform/controller-pod-containers.md#the-pods-volume-set)),
+  which a `finally` removes on every path, signed or not.
 - **168h of validity, re-signed under 48h remain.** The certificate carries the env's DNS name and
   its bare id as principals, and its key id is the DNS name.
 - **This client's only call is SSH host-certificate signing, never an X.509 leaf.** The deployed

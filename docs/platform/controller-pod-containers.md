@@ -49,7 +49,38 @@ Flask app. The controller's reaper POSTs an env's `code_tunnel.json` to
 release that tunnel reservation. The ledger, the cap and the confirmation gating are the controller's
 [tunnel reservations](../../controller/docs/lifecycle/tunnel-reservations.md).
 
-It mounts **one file, read-only**: the shared account `token.json`, bound in by `subPath`
-(`system/home/.vscode-cli-shared/token.json`) from the same ZFS-share PVC the controller already
-carries. That is the entire login it needs — every per-env `code_tunnel.json` arrives in the POST
-body — so it takes no per-env mounts and holds no write access to `/zfs`.
+Its only mount is the shared account `token.json`, read-only
+([the pod's volume set](#the-pods-volume-set)). That is the entire login it needs — every per-env
+`code_tunnel.json` arrives in the POST body — so it takes no per-env mounts and holds no write access
+to `/zfs`.
+
+## The pod's volume set
+
+Three volumes, four mounts. `ingress` and `manual` serve from their own images and mount nothing at
+all, so every mount below lands on one of the other two containers.
+
+| Mount | Volume | Container | What it is |
+| --- | --- | --- | --- |
+| `/zfs` | `zfs-share`, PVC `kubecoder-<stage>-zfs-pvc` | `kubecoder-controller` | the env-storage share, read-write |
+| `/vscode-cli-shared/token.json` | `zfs-share`, `subPath` `system/home/.vscode-cli-shared/token.json` | `tunnel-reclaim` | the shared VS Code account login, read-only |
+| `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
+| `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
+
+`zfs-share` is the whole share and this pod is the only one that mounts it as a PVC
+([shared-home.md](shared-home.md)), which also makes it the pod's placement anchor
+([node-placement.md](node-placement.md)); the tree inside it is
+[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md). The `config`
+ConfigMap is rendered from `controllerConfig` and its checksum rolls the pod
+([deploy-hazards.md](../operations/deploy-hazards.md)).
+
+`run-kubecoder` exists for the one thing the controller cannot pass a subprocess in memory: the
+step-ca provisioner password, written into a per-call dir for the length of one
+`step ssh certificate` call
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)). `medium: Memory` keeps
+that material off node disk; a tmpfs page is charged against the pod's memory limit, so the volume
+carries an explicit cap.
+
+**The env pod's `/run/kubecoder` is a different volume that happens to share the path.** There, a
+node-backed per-pod `emptyDir` holds the `env-name` file the worker writes and every parity sidecar
+reads ([mounts.md](../../controller/docs/kubernetes/mounts.md)) — different pod, different backing,
+different writer, and nothing passes between the two.

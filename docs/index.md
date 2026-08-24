@@ -86,8 +86,9 @@ Code and product conventions:
   8090 (D159): the preserved `/help` prefix, the timeout ladder that keeps long `kc project` commands
   alive, and the routing rules.
 - [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
-  containers in the controller pod, which three sit on the Service path, and the loopback-only
-  tunnel-reclaim actuator.
+  containers in the controller pod, which three sit on the Service path, the loopback-only
+  tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
+  memory-backed `/run/kubecoder` scratch).
 - [platform/shared-home.md](platform/shared-home.md) — one durable ZFS home for every env pod (D061),
   the per-project pool layout (D122), and the three home tiers with what falls through to shared.
 - [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content

@@ -39,8 +39,10 @@ same split that decides whether the change can be staged across two deploys at a
 a residual prd window instead ([config-key-rollout.md](config-key-rollout.md)).
 
 The chart wires the coupling tight on purpose: `controllerConfig` renders verbatim into the
-`kubecoder-controller-config` ConfigMap (`templates/controller-config.yaml`, mounted at
-`/etc/kubecoder/controller.yaml`), and the Deployment's
+`kubecoder-controller-config` ConfigMap (`templates/controller-config.yaml`, mounted into the
+controller container —
+[the pod's volume set](../platform/controller-pod-containers.md#the-pods-volume-set)), and the
+Deployment's
 `checksum/config: {{ .Values.controllerConfig | toYaml | sha256sum }}` annotation ties a change in it
 to a pod roll. The roll does not depend on that annotation, though: the same pod template carries a
 `deployment` annotation re-rendered from `now()` on every helm render, so **any** chart push rolls
