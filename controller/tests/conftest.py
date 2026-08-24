@@ -151,14 +151,15 @@ def race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
 class MovingStore(MetadataStore):
     """A store that lets the world move **under a decision**, deterministically and on one thread.
 
-    The two watch-thread deciders — the pod-alive stamp and the departure detector — each read the
-    record, take a network round trip, and then re-read *inside* the store lock before they write,
-    because the record is mutable for the whole flight. ``arm(op)`` makes exactly that happen: the
-    next ``read`` hands the caller the record it asked for and then records ``op`` on it, so the
-    in-lock re-read sees a different op instance (and a cleared marker) — the ``/stop`` → ``/start``
-    or the operator's Stop landing mid-read. ONE copy, shared by both (the threading races in those
-    files prove the same thing under real concurrency; this is the cheap, deterministic twin used
-    where the *declined* path's observable behaviour — its log line — is what is under test)."""
+    The watch-thread deciders — the pod-alive stamp, the last-Ready restart watermark's stamp and
+    the departure detector — each read the record, take a network round trip, and then re-read
+    *inside* the store lock before they write, because the record is mutable for the whole flight.
+    ``arm(op)`` makes exactly that happen: the next ``read`` hands the caller the record it asked
+    for and then records ``op`` on it, so the in-lock re-read sees a different op instance (and a
+    cleared marker) — the ``/stop`` → ``/start`` or the operator's Stop landing mid-read. ONE copy,
+    shared by all of them (the threading races in those files prove the same thing under real
+    concurrency; this is the cheap, deterministic twin used where the *declined* path's observable
+    behaviour — its log line — is what is under test)."""
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
@@ -203,11 +204,12 @@ class CaptureEmitter:
 
 
 class CountingCoreV1(FakeCoreV1):
-    """A fake apiserver that counts imperative pod reads. ONE copy, shared by the two features whose
-    read economy is a requirement, not a nicety — both take a *confirming read* on the watch thread
+    """A fake apiserver that counts imperative pod reads. ONE copy, shared by the features whose
+    read economy is a requirement, not a nicety — each takes a *confirming read* on the watch thread
     and must not take it in the steady state: the pod-alive marker's stamp (an already-stamped env
-    never reaches the apiserver again) and the departure detector (an unmarked or already-errored
-    env issues no read at all)."""
+    never reaches the apiserver again), the last-Ready restart watermark's stamp (an env sitting
+    Ready at the recorded position reaches neither the apiserver nor the disk) and the departure
+    detector (an unmarked or already-errored env issues no read at all)."""
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -272,10 +274,13 @@ def parked_watch(watch: WatchLoop) -> Iterator[WatchLoop]:
 # guard below enforces the invariant rather than the code shape (operator ruling 2026-08-10), so a
 # site that starts a real loop by another correct idiom keeps passing.
 
-# The three threads ``WatchLoop.start()`` spawns (``watch.py``), matched exactly. The suite runs
-# test-local threads of its own named ``watch`` and ``watch-pods``, and the process carries pooled
-# AnyIO / ``ThreadPoolExecutor`` workers that legitimately outlive a single test — a prefix or a
-# whole-process diff would fail on those.
+# The three threads ``WatchLoop.start()`` spawns (``watch.py``), matched exactly. What the exact
+# set keeps out is the suite's test-local threads named ``watch`` (``test_pod_alive``,
+# ``test_departure``) and the pooled AnyIO / ``ThreadPoolExecutor`` workers the process carries,
+# which legitimately outlive a single test — a prefix match or a whole-process diff would fail on
+# those. A test-local thread that borrows one of these three names (``test_watch.py`` starts a
+# ``watch-pods``) is NOT kept out by the name set and is judged like every other: it passes because
+# its own test joins it, so it is finished before the diff below is taken.
 WATCH_THREAD_NAMES = frozenset({"watch-pods", "watch-services", "watch-watchdog"})
 
 # Bounds the join of a doomed thread (below), so one that never exits fails fast and loudly

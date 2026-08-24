@@ -366,8 +366,8 @@ class MetadataStore:
     back, and the env then never derives ``stopped``. Four threads mutate this store — the API
     thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
     (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the stuck-env thread
-    (``append_issue``) and the watch thread (the pod-alive
-    marker) — so each read-modify-write is held under the env's own lock and is one indivisible
+    (``append_issue``) and the watch thread (the pod-alive marker and the last-Ready restart
+    watermark) — so each read-modify-write is held under the env's own lock and is one indivisible
     unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
     lock guards only find-or-create, never the work), so one env's file IO never serialises
     another's, and it is held across the store's own file IO and nothing else — never a k8s call

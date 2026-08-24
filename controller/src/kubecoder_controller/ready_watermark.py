@@ -152,10 +152,12 @@ class ReadyWatermarkObserver:
                 )
                 return
             if not _stampable(meta, confirmed):
-                # The instance is unchanged, so the only way the record can already carry this
-                # position is a concurrent observation of the same pod — the watch hook and the
-                # stuck-env backfill are both live at controller start. Same evidence, so this
-                # attempt is redundant and simply declines.
+                # The record already carries the position the CONFIRMING read saw, which gate 2
+                # cannot rule out on its own: it compares the record against the CACHED position,
+                # and a cache lagging the cluster by a restart reaches here with no second observer
+                # anywhere. A concurrent observation of the same pod lands here too — the watch
+                # hook and the stuck-env backfill are both live at controller start. Either way the
+                # position is recorded already, so this attempt is redundant and simply declines.
                 return
             self._meta.write(meta.model_copy(update={"restarts_at_last_ready": confirmed}))
         logger.info(
