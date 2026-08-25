@@ -184,10 +184,11 @@ def create_app(context: ControllerContext) -> FastAPI:
     # decode. It renders through the same handler as the other two, so an unmapped failure is
     # byte-shaped like a mapped one.
     app.add_exception_handler(Exception, unhandled_exception_handler)
-    # Surface ① resolves a bearer to a principal and authorizes per route (D102): the operator token
-    # is unrestricted; a per-env self-action token is authorized only on its own env's whitelisted
-    # self-action. Every guarded route is operator-only except the four the whitelist names; the
-    # guard reads {env_id} from request.path_params (None on env-less routes).
+    # Surface ① resolves a bearer to a principal and authorizes per route (D102): a named client's
+    # opaque credential resolves to an unrestricted client principal; a per-env self-action token is
+    # authorized only on its own env's whitelisted self-action. Every guarded route is operator-only
+    # except the four the whitelist names; the guard reads {env_id} from request.path_params (None
+    # on env-less routes).
     guard = make_self_action_guard(context)
     operator_only = [Depends(guard(None))]
     restart_auth = [Depends(guard(SELF_ACTION_RESTART))]
@@ -220,7 +221,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get("/environments/{env_id}", response_model=Environment, dependencies=read_auth)
     async def get_environment(env_id: str) -> Environment:
         # `read` is on the self-action whitelist (D184), so an env principal may self-read its OWN
-        # env; the operator token stays unrestricted and a cross-env/absent token is refused by the
+        # env; a named client stays unrestricted and a cross-env/absent token is refused by the
         # guard before this runs.
         env = await anyio.to_thread.run_sync(context.store.get, env_id)
         if env is None:
