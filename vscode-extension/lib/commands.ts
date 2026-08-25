@@ -1,10 +1,8 @@
-'use strict';
-
 // The vscode-free half of the palette command surface (slice 107, R4 and R5): which
 // command a palette entry runs, the directory it runs in, and the createTerminal options
 // or task fields that host it. Plain data in, plain data out — unit-assertable with no VS
 // Code host. The `kc project` verbs' precondition and its create-offer live next door in
-// lib/project.js, which is the half that touches the filesystem.
+// lib/project.ts, which is the half that touches the filesystem.
 //
 // The entries here split across the two launch models, and the split is the operator's
 // ruling rather than a symmetry worth restoring:
@@ -25,22 +23,37 @@
 //
 // The two lifecycle verbs — Stop (slice 152) and Restart (slice 174) — run neither: each
 // is a controller call, so what they contribute here is their modal's copy and the
-// button→act mapping, and extension.js owns the calls themselves.
+// button→act mapping, and extension.ts owns the calls themselves.
+//
+// The `vscode` names below are reached by `import type`, which erases: nothing here
+// requires the host module, and the two enum members and the icon still cross the seam
+// as values the caller constructs (docs/module-split.md).
+
+import type {
+  TaskPanelKind,
+  TaskPresentationOptions,
+  TaskRevealKind,
+  Terminal,
+  TerminalOptions,
+  ThemeIcon,
+} from 'vscode';
+
+import type { Environment } from '../contracts/contracts';
 
 // The work root, read from the pod-spec env var rather than hard-coded: it is what the
 // worker resolves (`worker/internal/config/config.go`), and the same default.
-const WORK_ROOT_ENV_VAR = 'KUBECODER_WORK_ROOT';
-const DEFAULT_WORK_ROOT = '/work';
+export const WORK_ROOT_ENV_VAR = 'KUBECODER_WORK_ROOT';
+export const DEFAULT_WORK_ROOT = '/work';
 
-// Registered in extension.js and contributed in package.json under this exact id; the
+// Registered in extension.ts and contributed in package.json under this exact id; the
 // two must agree or the palette entry resolves to nothing.
-const START_SESSION_COMMAND = 'kubecoder.startSession';
+export const START_SESSION_COMMAND = 'kubecoder.startSession';
 
 // A bare name resolved off PATH, never an absolute path — the same choice, for the same
-// reason, as the attach executable in lib/plan.js: the controller sets PATH as a pod-spec
+// reason, as the attach executable in lib/plan.ts: the controller sets PATH as a pod-spec
 // env entry leading with the worker mount root, so hard-coding that root here would add a
 // use outside the one place that owns it (docs/panel-lifecycle.md).
-const KC_EXECUTABLE = 'kc';
+export const KC_EXECUTABLE = 'kc';
 
 // `--attach` attaches in place instead of asking a window to open a panel, so the panel
 // this command opens IS the session. It no longer suppresses the open-session emit here:
@@ -53,7 +66,7 @@ const KC_EXECUTABLE = 'kc';
 //
 // An argument VECTOR, not a line: it reaches the process as its own argv, so no shell
 // word-splitting or quoting layer sits between this table and `kc`.
-const START_SESSION_ARGS = Object.freeze([
+export const START_SESSION_ARGS: readonly string[] = Object.freeze([
   'session',
   '--ui',
   '--attach',
@@ -61,21 +74,64 @@ const START_SESSION_ARGS = Object.freeze([
 ]);
 
 // The env var carrying this panel's launch id into the `kc` it runs (slice 131, R2),
-// which puts it on the open-session signal it emits. It is lib/terminal.js's
+// which puts it on the open-session signal it emits. It is lib/terminal.ts's
 // KUBECODER_VSCODE_SESSION_NAME mechanism on the panel whose session name is not known
 // until `kc` reports it: injected on create, read straight back off
 // Terminal.creationOptions, and read by nothing else. The shared KUBECODER_VSCODE_
 // prefix marks it as injected-by-this-extension (D106), like the window id's.
-const LAUNCH_ID_ENV_VAR = 'KUBECODER_VSCODE_LAUNCH_ID';
+export const LAUNCH_ID_ENV_VAR = 'KUBECODER_VSCODE_LAUNCH_ID';
 
-function resolveWorkRoot(env) {
+// The launched panel's descriptor: what the command runs, where, and the id that names
+// this press. Not a wire shape — it is this module's own hand-off to extension.ts.
+export interface LaunchedCommandSpec {
+  cwd: string;
+  shellPath: string;
+  shellArgs: string[];
+  launchId: string;
+}
+
+// One `kc project` palette entry, as the table below spells it.
+export interface ProjectCommandSpec {
+  id: string;
+  title: string;
+  verb: string;
+  guarded: boolean;
+}
+
+// The task descriptor handed to extension.ts, which turns it into a vscode.Task.
+export interface ProjectTaskSpec {
+  label: string;
+  type: string;
+  source: string;
+  command: string;
+  cwd: string;
+}
+
+// A modal's copy and its one button. The buttons stay readonly because the tables they
+// come from are frozen.
+export interface ConfirmDialog {
+  message: string;
+  detail: string;
+  buttons: readonly string[];
+}
+
+// The identity a lifecycle modal names, and NOT the environment record: it is the
+// two-member projection extension.ts builds — the display name as the last pushed frame
+// carried it, and this pod's own env id. Picked off the generated Environment so the
+// name's nullability is the wire's rather than a guess.
+export type EnvironmentIdentity = Pick<Environment, 'envId' | 'name'>;
+
+export function resolveWorkRoot(env: NodeJS.ProcessEnv | undefined): string {
   const root = env ? env[WORK_ROOT_ENV_VAR] : undefined;
   return typeof root === 'string' && root.length > 0 ? root : DEFAULT_WORK_ROOT;
 }
 
-// `launchId` is minted per invocation by the caller (lib/window.js mintLaunchId) rather
+// `launchId` is minted per invocation by the caller (lib/window.ts mintLaunchId) rather
 // than here, so this stays a pure function of its inputs.
-function startSessionCommand(env, launchId) {
+export function startSessionCommand(
+  env: NodeJS.ProcessEnv | undefined,
+  launchId: string
+): LaunchedCommandSpec {
   return {
     cwd: resolveWorkRoot(env),
     shellPath: KC_EXECUTABLE,
@@ -93,7 +149,7 @@ function startSessionCommand(env, launchId) {
 //
 // Every id here is contributed in package.json under the same title; the two must agree
 // or the palette entry resolves to nothing.
-const PROJECT_COMMANDS = Object.freeze([
+export const PROJECT_COMMANDS: readonly ProjectCommandSpec[] = Object.freeze([
   { id: 'kubecoder.projectSetup', title: 'KubeCoder: Setup Project', verb: 'setup', guarded: true },
   { id: 'kubecoder.projectBuild', title: 'KubeCoder: Build Project', verb: 'build', guarded: true },
   { id: 'kubecoder.projectTest', title: 'KubeCoder: Test Project', verb: 'test', guarded: true },
@@ -105,24 +161,24 @@ const PROJECT_COMMANDS = Object.freeze([
     guarded: true,
   },
   { id: 'kubecoder.projectInfo', title: 'KubeCoder: Project Info', verb: 'info', guarded: false },
-].map(Object.freeze));
+].map((spec) => Object.freeze(spec)));
 
 // F1 → "KubeCoder: Stop Environment" (slice 152, R4). One of the two lifecycle verbs on
 // the palette, and the only one that ends the pod for good — which is why it asks first
 // (R5: the confirmation is VS Code's, and `kc env stop` has none).
 //
 // The copy and the button live here, with the id and title, so the whole decision is
-// assertable with no host; extension.js owns the showWarningMessage call and the POST.
+// assertable with no host; extension.ts owns the showWarningMessage call and the POST.
 // The id is contributed in package.json under this exact title, like every entry above.
-const STOP_COMMAND = 'kubecoder.stopEnvironment';
-const STOP_COMMAND_TITLE = 'KubeCoder: Stop Environment';
-const STOP_BUTTON = 'Stop';
-const STOP_DIALOG_BUTTONS = Object.freeze([STOP_BUTTON]);
+export const STOP_COMMAND = 'kubecoder.stopEnvironment';
+export const STOP_COMMAND_TITLE = 'KubeCoder: Stop Environment';
+export const STOP_BUTTON = 'Stop';
+const STOP_DIALOG_BUTTONS: readonly string[] = Object.freeze([STOP_BUTTON]);
 
 // `env` is the identity the caller holds: the display name as the last pushed environment
 // record carried it (so a rename shows) and the pod's own env id as the fallback when no
 // name is set — the same fallback the warning dialog's lead line takes.
-function buildStopDialog(env) {
+export function buildStopDialog(env: EnvironmentIdentity): ConfirmDialog {
   return {
     message: 'Stop environment "' + (env.name || env.envId) + '"?',
     detail:
@@ -135,27 +191,27 @@ function buildStopDialog(env) {
 }
 
 // Only the Stop button stops; Cancel, Escape and a dismissal all fire nothing.
-function stopConfirmed(choice) {
+export function stopConfirmed(choice: string | undefined): boolean {
   return choice === STOP_BUTTON;
 }
 
 // F1 → "KubeCoder: Restart" (slice 174, R1). Stop's twin, shaped the same way and for
 // the same reason: a controller call with a modal in front of it, its copy and button
-// here and its POST in extension.js.
+// here and its POST in extension.ts.
 //
 // It is a second entry rather than a way into the warning surface's restart flow, which
 // refuses outright unless a standing issue list exists — a healthy environment is
 // exactly when the operator reaches for this. Nothing here touches that flow's dialog,
 // its in-flight guard or its status-bar state.
-const RESTART_COMMAND = 'kubecoder.restartEnvironment';
-const RESTART_COMMAND_TITLE = 'KubeCoder: Restart';
-const RESTART_BUTTON = 'Restart';
-const RESTART_DIALOG_BUTTONS = Object.freeze([RESTART_BUTTON]);
+export const RESTART_COMMAND = 'kubecoder.restartEnvironment';
+export const RESTART_COMMAND_TITLE = 'KubeCoder: Restart';
+export const RESTART_BUTTON = 'Restart';
+const RESTART_DIALOG_BUTTONS: readonly string[] = Object.freeze([RESTART_BUTTON]);
 
 // `env` is the identity the caller holds, the same shape and the same fallback as
 // buildStopDialog's: the display name off the pushed environment record, the pod's own
 // env id when no name is set.
-function buildRestartCommandDialog(env) {
+export function buildRestartCommandDialog(env: EnvironmentIdentity): ConfirmDialog {
   return {
     message: 'Restart environment "' + (env.name || env.envId) + '"?',
     detail:
@@ -168,7 +224,7 @@ function buildRestartCommandDialog(env) {
 }
 
 // Only the Restart button restarts; Cancel, Escape and a dismissal all fire nothing.
-function restartCommandConfirmed(choice) {
+export function restartCommandConfirmed(choice: string | undefined): boolean {
   return choice === RESTART_BUTTON;
 }
 
@@ -191,7 +247,7 @@ const PROJECT_TASK_SOURCE = 'KubeCoder';
 //
 // The label doubles as the identity `panel: dedicated` keys terminal reuse on, so it has
 // to differ per verb or a `test` run would land in the `build` verb's panel.
-function projectTask(verb, repoDir) {
+export function projectTask(verb: string, repoDir: string): ProjectTaskSpec {
   const command = 'kc project ' + verb;
   return {
     label: command,
@@ -205,14 +261,14 @@ function projectTask(verb, repoDir) {
 // What the log line says a launched panel is running. Display only — nothing executes
 // this string, which is the whole point of carrying an argv vector, so it is free to be
 // plain.
-function describeCommand(spec) {
+export function describeCommand(spec: LaunchedCommandSpec): string {
   return [spec.shellPath].concat(spec.shellArgs).join(' ');
 }
 
 // The launched model, for Start Claude Session. shellPath/shellArgs make the command the
 // panel's own process: no shell is created, so nothing is typed anywhere, nothing reaches
 // ~/.bash_history, and the panel closes when the command exits. It is buildTerminalOptions'
-// model (lib/terminal.js), reached from a different descriptor.
+// model (lib/terminal.ts), reached from a different descriptor.
 //
 // isTransient: true keeps VS Code from reviving the panel as a dead shell across a
 // window reload — the same opt-out session panels take (EX-09).
@@ -232,10 +288,13 @@ function describeCommand(spec) {
 // never the window-wide EnvironmentVariableCollection the window id uses, which would
 // hand it to every terminal in the window.
 //
-// strictEnv is deliberately NOT set here either — see lib/terminal.js for what setting
+// strictEnv is deliberately NOT set here either — see lib/terminal.ts for what setting
 // it would silently undo (the window-id injected through the extension's
 // EnvironmentVariableCollection).
-function buildLaunchedCommandOptions(spec, iconPath) {
+export function buildLaunchedCommandOptions(
+  spec: LaunchedCommandSpec,
+  iconPath: ThemeIcon
+): TerminalOptions {
   return {
     cwd: spec.cwd,
     shellPath: spec.shellPath,
@@ -248,26 +307,33 @@ function buildLaunchedCommandOptions(spec, iconPath) {
 
 // The read-back half of the identity above: the launch id of a panel this command
 // opened, or '' for every other terminal — the same '' answer, for the same reason, as
-// lib/terminal.js sessionNameOfTerminal.
+// lib/terminal.ts sessionNameOfTerminal.
 //
 // Reading it off the LIVE terminal set is what keeps a session name recorded through
 // this channel only as live as its panel: a closed panel's id is in no live terminal,
 // so nothing recorded against it is counted and no later frame is recorded against it.
-function launchIdOfTerminal(terminal) {
+//
+// `creationOptions` is the union of the two terminal kinds and only a shell terminal's
+// half carries `env`, so the read narrows to it: a pty-backed terminal is never one of
+// this extension's panels and answers '' like any other.
+export function launchIdOfTerminal(terminal: Terminal | undefined): string {
   const options = terminal && terminal.creationOptions;
-  const env = options && options.env;
+  const env = options && 'env' in options ? options.env : undefined;
   const id = env && env[LAUNCH_ID_ENV_VAR];
   return typeof id === 'string' ? id : '';
 }
 
 // The task model's other half, for the `kc project` verbs: the ruled presentation, with
-// the two enum values passed in because only extension.js may construct them (the seam
+// the two enum values passed in because only extension.ts may construct them (the seam
 // pattern, docs/module-split.md) — which keeps the whole shape assertable with no host.
 //
 // `panel: dedicated` gives each verb a terminal of its own that the next run of that verb
 // reuses; `showReuseMessage: false` keeps the "Terminal will be reused" banner off the
 // output the operator is reading.
-function buildProjectTaskPresentation(panelKind, revealKind) {
+export function buildProjectTaskPresentation(
+  panelKind: TaskPanelKind,
+  revealKind: TaskRevealKind
+): TaskPresentationOptions {
   return {
     panel: panelKind,
     reveal: revealKind,
@@ -275,30 +341,3 @@ function buildProjectTaskPresentation(panelKind, revealKind) {
     showReuseMessage: false,
   };
 }
-
-module.exports = {
-  startSessionCommand,
-  buildStopDialog,
-  stopConfirmed,
-  buildRestartCommandDialog,
-  restartCommandConfirmed,
-  projectTask,
-  buildLaunchedCommandOptions,
-  buildProjectTaskPresentation,
-  launchIdOfTerminal,
-  describeCommand,
-  resolveWorkRoot,
-  PROJECT_COMMANDS,
-  START_SESSION_COMMAND,
-  START_SESSION_ARGS,
-  STOP_COMMAND,
-  STOP_COMMAND_TITLE,
-  STOP_BUTTON,
-  RESTART_COMMAND,
-  RESTART_COMMAND_TITLE,
-  RESTART_BUTTON,
-  LAUNCH_ID_ENV_VAR,
-  KC_EXECUTABLE,
-  WORK_ROOT_ENV_VAR,
-  DEFAULT_WORK_ROOT,
-};

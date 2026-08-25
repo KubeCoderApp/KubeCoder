@@ -1,22 +1,26 @@
-'use strict';
-
 // The vscode-free half of the `kc project` palette commands (slice 107, R5): where the
 // verbs run, whether the repo they run in is set up for them, and the starter manifest
-// the absent-manifest offer writes. `node:fs` only — extension.js owns the dialogs and
+// the absent-manifest offer writes. `node:fs` only — extension.ts owns the dialogs and
 // the editor.
 //
 // The absent manifest is the COMMON case, not an edge case: most repos carry no
 // `.kubecoder/project.yaml`, so its report is a first-class surface with an offer on it
 // rather than a bare failure.
 
-const fs = require('node:fs');
-const path = require('node:path');
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import type { WorkerEnvConfig } from '../contracts/contracts';
+// The palette table's entry type, reached by `import type` so it emits nothing: the two
+// modules behind the palette commands still require each other nowhere at runtime
+// (docs/module-split.md), while the flag this one routes on is the shipped table's own.
+import type { ProjectCommandSpec } from './commands';
 
 // The mounted per-env contract, read from the pod-spec env var rather than the literal:
 // the env var is what the worker resolves (`worker/internal/config/config.go`), and the
 // same default. It carries `repoDirs`, this surface's one input.
-const ENV_JSON_ENV_VAR = 'KUBECODER_ENV_JSON';
-const DEFAULT_ENV_JSON = '/etc/kubecoder/env.json';
+export const ENV_JSON_ENV_VAR = 'KUBECODER_ENV_JSON';
+export const DEFAULT_ENV_JSON = '/etc/kubecoder/env.json';
 
 // Resolved relative to the repo root with no upward tree-walk, exactly as `kc project`
 // resolves it (worker/internal/projectcli/seams.go DefaultProjectYAML).
@@ -28,7 +32,7 @@ const PROJECT_MANIFEST_FILE = 'project.yaml';
 // componentless manifest" — worker/internal/projectcli/manifest.go parse) and this file
 // configures nothing it was not told about. The key set mirrors the schema of record,
 // `ProjectManifest` in packages/kubecoder-contracts, which rejects unknown keys.
-const EXAMPLE_MANIFEST = `# .kubecoder/project.yaml — this repo's curated build/test/lint entry points, run by
+export const EXAMPLE_MANIFEST = `# .kubecoder/project.yaml — this repo's curated build/test/lint entry points, run by
 # \`kc project setup|build|test|lint\` and reported by \`kc project list|info\`.
 #
 # Nothing is configured yet: every line below is commented out, so \`kc project\` reads
@@ -54,11 +58,77 @@ const EXAMPLE_MANIFEST = `# .kubecoder/project.yaml — this repo's curated buil
 #     test: uv run pytest
 `;
 
-function causeOf(err) {
-  return err && err.message ? err.message : String(err);
+// The primary repo, resolved or reported. `dir` is a REQUIRED member of the resolved
+// arm, which is what lets a caller read it off the narrowed outcome.
+export interface PrimaryRepoResolved {
+  outcome: 'ok';
+  dir: string;
 }
 
-function resolveEnvJsonPath(env) {
+export interface PrimaryRepoUnresolved {
+  outcome: 'unresolved';
+  reason: string;
+}
+
+export type PrimaryRepoResolution = PrimaryRepoResolved | PrimaryRepoUnresolved;
+
+// What one invocation of a palette verb does: run in the primary repo, offer the starter
+// manifest, or report that there is no repo to run in.
+export interface ProjectCommandRun {
+  action: 'run';
+  dir: string;
+}
+
+export interface ProjectCommandOffer {
+  action: 'offer';
+  dir: string;
+}
+
+export interface ProjectCommandUnresolved {
+  action: 'unresolved';
+  reason: string;
+}
+
+export type ProjectCommandPlan = ProjectCommandRun | ProjectCommandOffer | ProjectCommandUnresolved;
+
+// The write's three outcomes. `exists` stands for the `wx` write's EEXIST alone — a
+// manifest that appeared since the check — and is never the failure a `.kubecoder` that
+// is not a directory produces.
+export interface ManifestCreated {
+  outcome: 'created';
+  path: string;
+}
+
+export interface ManifestExists {
+  outcome: 'exists';
+  path: string;
+}
+
+export interface ManifestWriteFailed {
+  outcome: 'failed';
+  path: string;
+  reason: string;
+}
+
+export type ManifestWrite = ManifestCreated | ManifestExists | ManifestWriteFailed;
+
+// The absent-manifest report, whose button is what the offer's follow-up compares the
+// operator's choice against.
+export interface ManifestOffer {
+  message: string;
+  button: string;
+}
+
+// The no-primary-repo report: the same shape, minus the offer.
+export interface UnresolvedReport {
+  message: string;
+}
+
+function causeOf(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : String(err);
+}
+
+export function resolveEnvJsonPath(env: NodeJS.ProcessEnv | undefined): string {
   const configured = env ? env[ENV_JSON_ENV_VAR] : undefined;
   return typeof configured === 'string' && configured.length > 0 ? configured : DEFAULT_ENV_JSON;
 }
@@ -68,7 +138,7 @@ function resolveEnvJsonPath(env) {
 // bare directory NAMES — the controller derives each as `repo.split("/")[-1]`
 // (manifest_reader.py) — so an unjoined entry would resolve against whatever directory the
 // extension host happens to sit in.
-function resolveRepoDir(workRoot, entry) {
+export function resolveRepoDir(workRoot: string, entry: string): string {
   return path.isAbsolute(entry) ? entry : path.join(workRoot, entry);
 }
 
@@ -83,8 +153,8 @@ function resolveRepoDir(workRoot, entry) {
 // (ELOOP) or an unsearchable parent (EACCES) still throws, and that is a third answer to the
 // same question — not a reason for the palette handler to surface VS Code's generic
 // command-failed toast.
-function repoDirProblem(dir) {
-  let stat;
+function repoDirProblem(dir: string): string | null {
+  let stat: fs.Stats | undefined;
   try {
     stat = fs.statSync(dir, { throwIfNoEntry: false });
   } catch (err) {
@@ -115,10 +185,13 @@ function repoDirProblem(dir) {
 // `/work/<Repo>` that exists non-empty without a `.git` takes the clone branch, `git
 // clone` refuses it, and bring-up never deletes (D045/D090) — no later `kc env restart`
 // heals that.
-function resolvePrimaryRepoDir(env, workRoot) {
+export function resolvePrimaryRepoDir(
+  env: NodeJS.ProcessEnv | undefined,
+  workRoot: string
+): PrimaryRepoResolution {
   const source = resolveEnvJsonPath(env);
 
-  let raw;
+  let raw: string;
   try {
     raw = fs.readFileSync(source, 'utf8');
   } catch (err) {
@@ -128,7 +201,7 @@ function resolvePrimaryRepoDir(env, workRoot) {
     };
   }
 
-  let decoded;
+  let decoded: unknown;
   try {
     decoded = JSON.parse(raw);
   } catch (err) {
@@ -138,7 +211,13 @@ function resolvePrimaryRepoDir(env, workRoot) {
     };
   }
 
-  const dirs = decoded ? decoded.repoDirs : undefined;
+  // The parse boundary: a decoded manifest is whatever was on disk, so the declared
+  // WorkerEnvConfig is reached only past the shape check, and its `repoDirs` — optional
+  // on the wire — is checked for the array it is meant to be before it is indexed.
+  const dirs =
+    typeof decoded === 'object' && decoded !== null
+      ? (decoded as WorkerEnvConfig).repoDirs
+      : undefined;
   const first = Array.isArray(dirs) ? dirs[0] : undefined;
   if (typeof first !== 'string' || first === '') {
     return {
@@ -160,22 +239,26 @@ function resolvePrimaryRepoDir(env, workRoot) {
   return { outcome: 'ok', dir };
 }
 
-function projectManifestPath(repoDir) {
+export function projectManifestPath(repoDir: string): string {
   return path.join(repoDir, PROJECT_MANIFEST_DIR, PROJECT_MANIFEST_FILE);
 }
 
 // The precondition, checked at every invocation and cached nowhere: a manifest that
 // appears after the extension host started needs no detection because nothing was
 // remembered.
-function projectManifestExists(repoDir) {
+export function projectManifestExists(repoDir: string): boolean {
   return fs.existsSync(projectManifestPath(repoDir));
 }
 
 // What one palette verb does when it is invoked: run in the primary repo, offer the
 // starter manifest, or report that there is no repo to run in. The guard set is the spec's
-// (lib/commands.js), mirroring the verbs' own exit codes: the five that exit 1 on an absent
+// (lib/commands.ts), mirroring the verbs' own exit codes: the five that exit 1 on an absent
 // manifest are guarded, `info` reports that state itself and runs ungated.
-function planProjectCommand(spec, env, workRoot) {
+export function planProjectCommand(
+  spec: ProjectCommandSpec,
+  env: NodeJS.ProcessEnv | undefined,
+  workRoot: string
+): ProjectCommandPlan {
   const resolved = resolvePrimaryRepoDir(env, workRoot);
   if (resolved.outcome !== 'ok') {
     return { action: 'unresolved', reason: resolved.reason };
@@ -198,7 +281,7 @@ function planProjectCommand(spec, env, workRoot) {
 // The mkdir has its OWN catch because a recursive mkdir over a path that is a regular file
 // also raises EEXIST, and that one means "`.kubecoder` is not a directory", not "the
 // manifest is already there".
-function writeExampleManifest(repoDir) {
+export function writeExampleManifest(repoDir: string): ManifestWrite {
   const target = projectManifestPath(repoDir);
   const problem = repoDirProblem(repoDir);
   if (problem !== null) {
@@ -212,7 +295,8 @@ function writeExampleManifest(repoDir) {
   try {
     fs.writeFileSync(target, EXAMPLE_MANIFEST, { flag: 'wx' });
   } catch (err) {
-    if (err && err.code === 'EEXIST') {
+    // Node's errno rides on the Error as `code`, which the Error type does not declare.
+    if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'EEXIST') {
       return { outcome: 'exists', path: target };
     }
     return { outcome: 'failed', path: target, reason: causeOf(err) };
@@ -225,7 +309,11 @@ function writeExampleManifest(repoDir) {
 // yields null. Keeping the decline arm here is what puts it under `node --test`; the
 // host's thenable crosses the seam as itself, the way followNotification takes it
 // (docs/module-split.md).
-function followManifestOffer(thenable, report, repoDir) {
+export function followManifestOffer(
+  thenable: Thenable<string | undefined>,
+  report: ManifestOffer,
+  repoDir: string
+): Promise<ManifestWrite | null> {
   return Promise.resolve(thenable).then((choice) =>
     choice === report.button ? writeExampleManifest(repoDir) : null
   );
@@ -233,7 +321,7 @@ function followManifestOffer(thenable, report, repoDir) {
 
 // The absent-manifest report and its offer. It names the file it wants and the verb that
 // wanted it, so the notification alone says what to do next.
-function missingManifestReport(repoDir, verb) {
+export function missingManifestReport(repoDir: string, verb: string): ManifestOffer {
   return {
     message:
       'KubeCoder: this project is not set up — ' +
@@ -247,29 +335,12 @@ function missingManifestReport(repoDir, verb) {
 
 // The no-primary-repo report: the same shape, minus the offer — there is no directory to
 // create the manifest in.
-function unresolvedReport(reason) {
+export function unresolvedReport(reason: string): UnresolvedReport {
   return {
     message: "KubeCoder: cannot locate this environment's primary repository — " + reason + '.',
   };
 }
 
-function writeFailureMessage(written) {
+export function writeFailureMessage(written: ManifestWriteFailed): string {
   return 'KubeCoder: could not create ' + written.path + ' — ' + written.reason + '.';
 }
-
-module.exports = {
-  resolveEnvJsonPath,
-  resolveRepoDir,
-  resolvePrimaryRepoDir,
-  projectManifestPath,
-  projectManifestExists,
-  planProjectCommand,
-  writeExampleManifest,
-  followManifestOffer,
-  missingManifestReport,
-  unresolvedReport,
-  writeFailureMessage,
-  ENV_JSON_ENV_VAR,
-  DEFAULT_ENV_JSON,
-  EXAMPLE_MANIFEST,
-};
