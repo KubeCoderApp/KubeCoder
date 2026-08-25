@@ -1,5 +1,3 @@
-'use strict';
-
 // Pure, vscode-free composition of the two window-title variables this extension
 // contributes: ${kubecoderRootName} (slice 071, R4 / D175) and ${kubecoderEnvironmentName}
 // (slice 174, R2). Each takes plain inputs — the environment's display name, the window's
@@ -30,18 +28,43 @@ const UNTITLED_SCHEME = 'untitled';
 const UNTITLED_LABEL = 'Untitled';
 const SUFFIX_LEAD = 'KubeCoder: ';
 
-function asString(value) {
+// The open `.code-workspace`, reduced to plain data by extension.ts. It is a projection of
+// a `vscode.Uri` and NOT a wire shape: naming the host type here would tie the one module
+// that must stay host-free to the host's typings.
+export interface WorkspaceFileShape {
+  scheme: string;
+  path: string;
+}
+
+// The window's whole title input. `displayName` is `null` on the wire when the name is
+// unset and '' from the activation seed; `folderName` is absent in an empty window, where
+// `vscode.workspace.workspaceFolders` is `undefined` rather than `[]`; `envId` is absent
+// when the pod spec's variable is missing.
+export interface WindowTitleInputs {
+  displayName?: string | null;
+  folderName?: string;
+  workspaceFile?: WorkspaceFileShape | null;
+  envId?: string;
+}
+
+// ${kubecoderEnvironmentName} reads only these two of them.
+export interface EnvironmentNameInputs {
+  displayName?: string | null;
+  envId?: string;
+}
+
+function asString(value: string | null | undefined): string {
   return typeof value === 'string' ? value : '';
 }
 
-function isBlank(value) {
+function isBlank(value: string | null | undefined): boolean {
   return asString(value).trim().length === 0;
 }
 
 // The trailing segment of a Uri path, which is always '/'-separated regardless of host
 // platform.
-function basename(path) {
-  const segments = asString(path).split('/');
+function basename(path: string): string {
+  const segments = path.split('/');
   return segments[segments.length - 1];
 }
 
@@ -49,8 +72,8 @@ function basename(path) {
 // plus the indicator (labelService.ts:348-351, :363). An untitled workspace has no
 // meaningful filename — its path is a timestamp — and renders as "Untitled (Workspace)"
 // (labelService.ts:338-339).
-function workspaceLabel(workspaceFile) {
-  if (asString(workspaceFile.scheme) === UNTITLED_SCHEME) {
+function workspaceLabel(workspaceFile: WorkspaceFileShape): string {
+  if (workspaceFile.scheme === UNTITLED_SCHEME) {
     return UNTITLED_LABEL + WORKSPACE_INDICATOR;
   }
   let name = basename(workspaceFile.path);
@@ -63,7 +86,7 @@ function workspaceLabel(workspaceFile) {
 // The label shown when the environment has no display name. This is the ONLY path the
 // " (Workspace)" indicator appears on (qa_log.md Q8): a display name replaces the whole
 // label, regardless of how the window was opened.
-function fallbackLabel(inputs) {
+function fallbackLabel(inputs: WindowTitleInputs): string {
   if (inputs.workspaceFile) {
     return workspaceLabel(inputs.workspaceFile);
   }
@@ -71,13 +94,7 @@ function fallbackLabel(inputs) {
 }
 
 // composeWindowTitle renders `<label> [KubeCoder: <env-id>]`.
-//
-// inputs:
-//   displayName   — the environment's display name, '' or null when unset
-//   folderName    — the open folder's label, '' when no folder is open
-//   workspaceFile — {scheme, path} of the open .code-workspace, null on a folder open
-//   envId         — the KubeCoder env-id
-function composeWindowTitle(inputs) {
+export function composeWindowTitle(inputs: WindowTitleInputs): string {
   const displayName = asString(inputs.displayName);
   // A whitespace-only name is treated as unset rather than as an empty label: a name is
   // carried verbatim, spaces included, so an all-space one would otherwise render a title
@@ -106,11 +123,7 @@ function composeWindowTitle(inputs) {
 // The resolution order is the display name, then the env-id, then the empty string. An
 // unset context key already resolves to the empty string rather than to a fallback, so
 // the empty resolution needs no special case (operator ruling, slice 174).
-//
-// inputs:
-//   displayName — the environment's display name, '' or null when unset
-//   envId       — the KubeCoder env-id
-function composeEnvironmentName(inputs) {
+export function composeEnvironmentName(inputs: EnvironmentNameInputs): string {
   const displayName = asString(inputs.displayName);
   if (!isBlank(displayName)) {
     return displayName;
@@ -118,5 +131,3 @@ function composeEnvironmentName(inputs) {
   const envId = asString(inputs.envId);
   return isBlank(envId) ? '' : envId;
 }
-
-module.exports = { composeWindowTitle, composeEnvironmentName };

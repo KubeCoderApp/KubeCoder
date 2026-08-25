@@ -1,13 +1,11 @@
-'use strict';
-
 // vscode-free window identity for the session-restore extension (slice 071, R1).
 //
 // Each VS Code window connected to an env pod runs its own extension host, and the
 // worker fans every open-session signal out to every connected window. Without an
 // identity, a session started from one window's terminal opens a panel in ALL of
 // them. This module mints the per-window token that fixes that and builds the
-// subscribe URL that declares it; `lib/plan.js` holds the matching rule
-// (acceptsSignal) and `extension.js` does the vscode-bound injection.
+// subscribe URL that declares it; `lib/plan.ts` holds the matching rule
+// (acceptsSignal) and `extension.ts` does the vscode-bound injection.
 //
 // It mints the other opaque token this window injects too — the per-panel launch id
 // (slice 131, R2). The two are not the same identity and must not be confused: a
@@ -17,7 +15,7 @@
 // It is `vscode`-free (node:crypto only) so both halves are unit-testable with no
 // live VS Code host.
 
-const { randomUUID } = require('node:crypto');
+import { randomUUID } from 'node:crypto';
 
 // mintWindowId returns a fresh opaque token identifying this window. It is minted
 // per activation and never persisted: the EnvironmentVariableCollection VS Code
@@ -28,7 +26,7 @@ const { randomUUID } = require('node:crypto');
 // The token is opaque on both sides: the worker neither parses nor validates it,
 // and both sides compare it verbatim. A UUID is used only because it is collision-
 // free without coordination; nothing reads structure out of it.
-function mintWindowId() {
+export function mintWindowId(): string {
   return randomUUID();
 }
 
@@ -37,11 +35,11 @@ function mintWindowId() {
 // The panel's picker decides which session it lands on, so there is no name to inject
 // at create time — the id goes in instead, `kc` puts it on the open-session signal,
 // and the frame carrying it back tells this window which session that panel is on
-// (slice 131, R2; the rule for reading such a frame is lib/plan.js isOwnLaunch).
+// (slice 131, R2; the rule for reading such a frame is lib/plan.ts isOwnLaunch).
 //
 // Opaque on both sides, like the window id: the worker never parses or validates it,
 // and a UUID is used only because it is collision-free without coordination.
-function mintLaunchId() {
+export function mintLaunchId(): string {
   return randomUUID();
 }
 
@@ -61,11 +59,12 @@ function mintLaunchId() {
 // everything. That is the same fail-open direction acceptsSignal takes, and the
 // two must fail open together: a window that filters but does not declare (or
 // declares but does not filter) reintroduces the failure Q11 exists to remove.
-function declaredEventsPath(basePath, windowId) {
+//
+// The id is taken as `unknown` for that same reason: a mint that produced something
+// other than a string declares nothing rather than declaring a coerced token.
+export function declaredEventsPath(basePath: string, windowId: unknown): string {
   if (typeof windowId !== 'string' || windowId.length === 0) {
     return basePath;
   }
   return basePath + '?windowId=' + encodeURIComponent(windowId);
 }
-
-module.exports = { mintWindowId, mintLaunchId, declaredEventsPath };

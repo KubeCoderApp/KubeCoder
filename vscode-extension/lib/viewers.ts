@@ -1,5 +1,3 @@
-'use strict';
-
 // vscode-free viewer-presence reporter (slice 108): the extension half of the worker's
 // phantom-attach reaper. While this window is connected it POSTs the tmux client pids of
 // the session panels it has open to the worker's unauthenticated localhost surface
@@ -21,35 +19,75 @@
 // persist, so a cause that repeats across heartbeats is not logged again until it
 // changes — and the heartbeat keeps running.
 
-const http = require('node:http');
+import * as http from 'node:http';
+
+// The viewer report, written to the wire by this module alone. It is one of exactly two
+// shapes the extension touches that has no contract model behind it — the localhost route
+// is worker-internal and Go-only — so it is declared here by ruling (slice 186) rather
+// than generated. Nothing else in the extension may hand-write a wire shape.
+export interface ViewerReport {
+  pids: number[];
+}
+
+// Where to dial and how long to wait — the extension's own call options, not a wire shape.
+export interface ViewerPostOptions {
+  host?: string;
+  port?: number;
+  path?: string;
+  timeoutMs?: number;
+}
+
+// One open panel, as collect() hands it over. `key` identifies the panel across reports
+// and is only ever compared by identity — extension.ts passes the `vscode.Terminal`
+// itself, a host value this module must not name — and `read()` hands over that panel's
+// pid thenable, whose answer is carried unvalidated to viewerPids.
+export interface ViewerPanel {
+  key: unknown;
+  read: () => unknown;
+}
+
+export interface ViewerReporterOptions extends ViewerPostOptions {
+  collect: () => ViewerPanel[] | PromiseLike<ViewerPanel[]>;
+  intervalMs?: number;
+}
+
+// The disposable the caller pushes into context.subscriptions, plus the off-heartbeat
+// report the panel open/close events fire.
+export interface ViewerReporter {
+  stop(): void;
+  report(): Promise<void>;
+}
 
 const DEFAULT_TIMEOUT_MS = 1500;
 
-function timeoutOf(options) {
-  return options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+function timeoutOf(options: ViewerPostOptions): number {
+  return typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
 }
 
 // The ruled heartbeat: six reports missed before the worker's 30s grace window elapses,
 // which is well past any event-loop stall and still stops a session falsely reporting
 // itself connected within half a minute of a real disconnect.
-const DEFAULT_INTERVAL_MS = 5000;
+export const DEFAULT_INTERVAL_MS = 5000;
 
 // The pids a report may carry. `Terminal.processId` resolves to a number; anything that
 // is not a positive integer is dropped rather than reported. A snapshot that names nothing is
 // still a valid report: claims union in the worker, so an empty set clears nothing and
 // the claims it does not name simply age out.
-function viewerPids(processIds) {
-  const pids = [];
+//
+// This is the parse boundary for a panel's answer: the host owns that value and nothing
+// upstream of here checks it, which is why the argument is taken un-narrowed.
+export function viewerPids(processIds?: readonly unknown[]): number[] {
+  const pids: number[] = [];
   for (const value of processIds || []) {
-    if (Number.isInteger(value) && value > 0 && !pids.includes(value)) {
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0 && !pids.includes(value)) {
       pids.push(value);
     }
   }
   return pids;
 }
 
-function describe(err) {
-  return err && err.message ? err.message : String(err);
+function describe(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : String(err);
 }
 
 // The marker for a panel that would not give its pid up. `Terminal.processId` is
@@ -60,22 +98,32 @@ function describe(err) {
 // detaches every claimed client in this window on.
 const UNREADABLE = Symbol('unreadable panel pid');
 
-// One panel's pid read, held for as long as the panel is open. A reaction attached to a
-// thenable that never settles is held by that thenable for as long as it lives, and the
-// host owns this one — nothing on this side can detach it. So a panel is read ONCE and
-// every later report takes its answer off this record rather than subscribing again:
-// what the host holds is then bounded by the panels this window has open, where
-// subscribing per report made it grow with the window's uptime at the heartbeat's rate.
+// One panel's pid read, held for as long as the panel is open. Answering `unknown` is the
+// point: the value is whatever the host's thenable delivered, and viewerPids is where a
+// pid is decided. A read that has already settled answers with the value in hand, one
+// still in flight with a promise that resolves by `timeoutMs` at the latest — callers
+// await either way.
+export interface PanelPidReader {
+  (timeoutMs: number): unknown;
+  waiterCount(): number;
+}
+
+// A reaction attached to a thenable that never settles is held by that thenable for as
+// long as it lives, and the host owns this one — nothing on this side can detach it. So a
+// panel is read ONCE and every later report takes its answer off this record rather than
+// subscribing again: what the host holds is then bounded by the panels this window has
+// open, where subscribing per report made it grow with the window's uptime at the
+// heartbeat's rate.
 //
 // A report that gives up on a slow panel leaves the read running, and the pid that
 // arrives late is claimed by the next report — a panel that stays unclaimed is a phantom
 // the worker's reaper detaches, which is a worse fault than the wait.
-function panelPid(read) {
-  const waiters = new Set();
-  let answer = UNREADABLE;
+export function panelPid(read: () => unknown): PanelPidReader {
+  const waiters = new Set<(value: unknown) => void>();
+  let answer: unknown = UNREADABLE;
   let settled = false;
 
-  function settle(value) {
+  function settle(value: unknown): void {
     if (settled) {
       return;
     }
@@ -90,14 +138,14 @@ function panelPid(read) {
 
   Promise.resolve(read()).then(settle, () => settle(UNREADABLE));
 
-  function pid(timeoutMs) {
+  function pid(timeoutMs: number): unknown {
     if (settled) {
       return answer;
     }
     // The waiter is dropped on both ways out, so a panel that will not answer costs one
     // subscription per report IN FLIGHT rather than one per report ever made.
-    return new Promise((resolve) => {
-      function waiter(value) {
+    return new Promise<unknown>((resolve) => {
+      function waiter(value: unknown): void {
         clearTimeout(timer);
         resolve(value);
       }
@@ -113,7 +161,7 @@ function panelPid(read) {
   // startViewerReporter can observe, so dropping the removal above would cost nothing that
   // any test could see. This is what a test reads instead: an inspection property, not a
   // control — reading it moves nothing.
-  pid.waiterCount = () => waiters.size;
+  pid.waiterCount = (): number => waiters.size;
   return pid;
 }
 
@@ -121,18 +169,19 @@ function panelPid(read) {
 // logs, so this stays a pure statement of what happened. It NEVER rejects.
 //
 // The promise settles exactly once and every terminal path removes the listeners and
-// destroys the request, the lib/sessions.js cleanup pattern: the 'error' listener stays
+// destroys the request, the lib/sessions.ts cleanup pattern: the 'error' listener stays
 // attached deliberately, because destroying a request can emit a late 'error' and an
 // http.ClientRequest carrying none throws it as an unhandled exception.
 //
 // The localhost surface carries NO bearer token by design — the 127.0.0.1 bind is the
 // security boundary (D071).
-function postViewers(options, pids) {
-  const host = (options && options.host) || '127.0.0.1';
-  const port = (options && options.port) || 44556;
-  const path = (options && options.path) || '/local/viewers';
+function postViewers(options: ViewerPostOptions, pids: number[]): Promise<string | null> {
+  const host = options.host || '127.0.0.1';
+  const port = options.port || 44556;
+  const path = options.path || '/local/viewers';
   const timeoutMs = timeoutOf(options);
-  const body = JSON.stringify({ pids });
+  const report: ViewerReport = { pids };
+  const body = JSON.stringify(report);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -148,13 +197,13 @@ function postViewers(options, pids) {
       },
     });
 
-    function cleanup() {
+    function cleanup(): void {
       req.removeListener('response', onResponse);
       req.removeListener('timeout', onTimeout);
       req.destroy();
     }
 
-    function settle(reason) {
+    function settle(reason: string | null): void {
       if (settled) {
         return;
       }
@@ -163,17 +212,17 @@ function postViewers(options, pids) {
       resolve(reason);
     }
 
-    function onResponse(res) {
+    function onResponse(res: http.IncomingMessage): void {
       // Nothing to read back — the worker answers 204 with no body — so drain and settle.
       res.resume();
       settle(res.statusCode === 204 ? null : 'non-204 status ' + res.statusCode);
     }
 
-    function onError(err) {
+    function onError(err: unknown): void {
       settle('request error: ' + describe(err));
     }
 
-    function onTimeout() {
+    function onTimeout(): void {
       settle('timeout after ' + timeoutMs + 'ms');
     }
 
@@ -194,32 +243,32 @@ function postViewers(options, pids) {
 // Reports are idempotent full snapshots, so two in flight at once need no coalescing:
 // the later claim simply re-stamps pids the earlier one named, and a pid neither names
 // ages out. The disposable stops the heartbeat and makes every later report a no-op.
-function startViewerReporter(options) {
-  const collect = options && options.collect;
+export function startViewerReporter(options: ViewerReporterOptions): ViewerReporter {
+  const collect = options.collect;
   const intervalMs =
-    options && typeof options.intervalMs === 'number' ? options.intervalMs : DEFAULT_INTERVAL_MS;
+    typeof options.intervalMs === 'number' ? options.intervalMs : DEFAULT_INTERVAL_MS;
   const timeoutMs = timeoutOf(options);
 
   let stopped = false;
   // The cause last warned. A clean report clears it, so a cause that returns is named
   // again; one that simply persists is not repeated every five seconds for the life of
   // the window.
-  let warned = null;
+  let warned: string | null = null;
 
   // One read per open panel, keyed by the identity collect() gave it. Rebuilt from every
   // collect(), so a panel that closed drops out of it with its read.
-  let reads = new Map();
+  let reads = new Map<unknown, PanelPidReader>();
 
-  function readPanels(panels) {
-    const open = new Map();
-    for (const panel of panels || []) {
+  function readPanels(panels: ViewerPanel[]): PanelPidReader[] {
+    const open = new Map<unknown, PanelPidReader>();
+    for (const panel of panels) {
       open.set(panel.key, reads.get(panel.key) || panelPid(panel.read));
     }
     reads = open;
     return Array.from(open.values());
   }
 
-  function note(reason) {
+  function note(reason: string | null): void {
     if (reason === warned) {
       return;
     }
@@ -229,7 +278,7 @@ function startViewerReporter(options) {
     }
   }
 
-  function report() {
+  function report(): Promise<void> {
     if (stopped) {
       return Promise.resolve();
     }
@@ -251,7 +300,7 @@ function startViewerReporter(options) {
               ' panels unclaimed: pid read did not answer';
         return postViewers(options, viewerPids(values)).then((failure) => failure || dropped);
       })
-      .catch((err) => 'panel read failed: ' + describe(err))
+      .catch((err: unknown) => 'panel read failed: ' + describe(err))
       .then(note);
   }
 
@@ -261,7 +310,7 @@ function startViewerReporter(options) {
   report();
 
   return {
-    stop() {
+    stop(): void {
       if (stopped) {
         return;
       }
@@ -271,5 +320,3 @@ function startViewerReporter(options) {
     report,
   };
 }
-
-module.exports = { startViewerReporter, viewerPids, panelPid, DEFAULT_INTERVAL_MS };

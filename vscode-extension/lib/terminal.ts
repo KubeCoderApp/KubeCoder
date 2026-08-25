@@ -1,20 +1,22 @@
-'use strict';
-
 // Pure, vscode-free construction of the createTerminal options object for a
 // session panel (slice 037), and the read-back of the identity that object
 // injects (slice 071, R5 step 1). It takes plain inputs — the panel descriptor
-// from lib/plan.js and the already-constructed icon value — and returns the plain
-// options object handed to vscode.window.createTerminal. It imports nothing and
-// performs no I/O, so both halves are unit-assertable under `node --test` with no
-// live VS Code host.
+// from lib/plan.ts and the already-constructed icon value — and returns the plain
+// options object handed to vscode.window.createTerminal. It imports nothing at
+// runtime — both type imports below erase — and performs no I/O, so both halves are
+// unit-assertable under `node --test` with no live VS Code host.
 //
 // isTransient: true opts the terminal out of VS Code's terminal persistence, so
 // VS Code does not revive it as a dead shell across a window reload / close+reopen
 // (EX-09). The extension is then the sole opener of session panels: it re-opens
 // exactly the currently-live sessions, freshly attached, by construction.
 //
-// The icon is constructed on the extension.js side (the only module allowed to
+// The icon is constructed on the extension.ts side (the only module allowed to
 // import `vscode`) and passed in as iconPath, so this module stays vscode-free.
+
+import type { Terminal, TerminalOptions, ThemeIcon } from 'vscode';
+
+import type { PanelDescriptor } from './plan';
 
 // The env var carrying the session name a panel is attached to. It is injected into
 // the terminal's own environment on create and read straight back off
@@ -43,7 +45,7 @@
 // terminal, and it is a dedup key that nothing else reads — the KUBECODER_VSCODE_
 // prefix it shares with KUBECODER_VSCODE_WINDOW_ID marks both as
 // injected-by-this-extension and keeps the two names from reading as each other.
-const SESSION_NAME_ENV_VAR = 'KUBECODER_VSCODE_SESSION_NAME';
+export const SESSION_NAME_ENV_VAR = 'KUBECODER_VSCODE_SESSION_NAME';
 
 // `env` is layered OVER the inherited environment: strictEnv is deliberately NOT
 // set. Setting it would make the terminal use this object EXACTLY as given and so
@@ -64,7 +66,10 @@ const SESSION_NAME_ENV_VAR = 'KUBECODER_VSCODE_SESSION_NAME';
 //     and `kc session attach` needs nothing a shell would set up: it reads no
 //     environment variables, is cwd-independent, and resolves off the PATH the pod
 //     spec already sets.
-function buildTerminalOptions(panel, iconPath) {
+export function buildTerminalOptions(
+  panel: PanelDescriptor,
+  iconPath: ThemeIcon
+): TerminalOptions {
   return {
     cwd: panel.cwd,
     shellPath: panel.shellPath,
@@ -88,15 +93,13 @@ function buildTerminalOptions(panel, iconPath) {
 // A terminal created before this version activated is equally a non-match, which is
 // harmless: isTransient: true means no extension-created terminal survives a reload,
 // so after one there are none of ours to recognise and restore runs fresh.
-function sessionNameOfTerminal(terminal) {
+//
+// `creationOptions` is the union of the two terminal kinds and only a shell terminal's
+// half carries `env`, so the read narrows to it: a pty-backed terminal is never one of
+// this extension's panels and answers '' like any other.
+export function sessionNameOfTerminal(terminal: Terminal | undefined): string {
   const options = terminal && terminal.creationOptions;
-  const env = options && options.env;
+  const env = options && 'env' in options ? options.env : undefined;
   const name = env && env[SESSION_NAME_ENV_VAR];
   return typeof name === 'string' ? name : '';
 }
-
-module.exports = {
-  buildTerminalOptions,
-  sessionNameOfTerminal,
-  SESSION_NAME_ENV_VAR,
-};

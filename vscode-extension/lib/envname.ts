@@ -1,9 +1,7 @@
-'use strict';
-
 // vscode-free read of the per-pod env display-name file (/run/kubecoder/env-name).
 //
 // The file is the window's SEED for the environment's display name, not its live source:
-// extension.js reads it once, at activation, so the first title paint is populated before
+// extension.ts reads it once, at activation, so the first title paint is populated before
 // any frame has arrived, and every value after that comes off the controller's pushed
 // environment record (slice 173).
 //
@@ -17,15 +15,15 @@
 // node:fs only — no runtime dependency, and no `vscode`, so it is unit-testable under
 // `node --test`.
 
-const fs = require('node:fs');
+import * as fs from 'node:fs';
 
 // The dev container mounts a per-pod writable emptyDir here (podcomposer.py:103-110,
 // RUN_KUBECODER_MOUNT_PATH), so the directory itself exists for the whole life of the pod
 // even when no name has ever been written to it.
-const ENV_NAME_DIR = '/run/kubecoder';
-const ENV_NAME_FILE = 'env-name';
+export const ENV_NAME_DIR = '/run/kubecoder';
+export const ENV_NAME_FILE = 'env-name';
 
-function envNamePath(dir) {
+function envNamePath(dir: string): string {
   return dir + '/' + ENV_NAME_FILE;
 }
 
@@ -38,24 +36,20 @@ function envNamePath(dir) {
 // Exactly one trailing newline is trimmed, mirroring the writer's `name + "\n"` and the
 // Go reader's TrimSuffix (envname.go:31, :60) — a name's own spaces and brackets survive
 // verbatim.
-function readEnvName(dir) {
-  let content;
+export function readEnvName(dir: string): string {
+  let content: string;
   try {
     content = fs.readFileSync(envNamePath(dir), 'utf8');
   } catch (err) {
-    if (!err || err.code !== 'ENOENT') {
+    // Node's errno rides on the Error as `code`, which the Error type does not declare.
+    const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
+    if (code !== 'ENOENT') {
       console.warn(
         '[kubecoder-session-restore] env-name read failed: ' +
-          (err && err.message ? err.message : err)
+          (err instanceof Error && err.message ? err.message : String(err))
       );
     }
     return '';
   }
   return content.endsWith('\n') ? content.slice(0, -1) : content;
 }
-
-module.exports = {
-  readEnvName,
-  ENV_NAME_DIR,
-  ENV_NAME_FILE,
-};
