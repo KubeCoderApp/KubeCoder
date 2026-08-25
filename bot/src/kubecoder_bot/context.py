@@ -1,15 +1,16 @@
 """The wired-together bot runtime: settings, the PTB :class:`~telegram.ext.Application`
-(inbound Telegram), the controller client (surface ①), the bot-global state, and the
-surface-② event renderer.
+(inbound Telegram), the controller client (surface ①), the bot-global state, the renderer that
+turns the controller's pushed state into Telegram messages, and the subscription that feeds it.
 
 Built once at startup (:mod:`kubecoder_bot.main`) and shared by the FastAPI app
 (:mod:`kubecoder_bot.app`). Tests construct an :class:`~telegram.ext.Application` directly
 with a recording transport and build a :class:`BotContext` around it.
 
-The Application is built only when a bot token is configured; a token-less boot leaves it
-``None`` so the service still starts (health + the offline sink) without contacting
-Telegram. PTB's :class:`~telegram.ext.AIORateLimiter` is enabled at build time — it is the
-built-in handling for Telegram's 429s, and opting in later would touch every send path.
+The Application is built only when a bot token is configured; a token-less boot leaves it —
+and, with it, the renderer and the subscription — ``None`` so the service still starts (health,
+offline) without contacting Telegram or the controller. PTB's
+:class:`~telegram.ext.AIORateLimiter` is enabled at build time — it is the built-in handling for
+Telegram's 429s, and opting in later would touch every send path.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from .controller_client import CONTROLLER_TIMEOUT_SECONDS, ControllerClient
 from .events import EventRenderer
 from .handlers import register_handlers
 from .state import BotState
+from .stream import FleetSubscriber
 
 
 @dataclass
@@ -33,7 +35,8 @@ class BotContext:
     controller: ControllerClient
     state: BotState
     application: Application | None  # None ⇒ token-less offline boot (no Telegram)
-    events: EventRenderer | None  # None ⇒ no bot to render surface ② events to
+    # The fleet subscription, which owns the renderer it feeds — None ⇒ nothing to render to.
+    stream: FleetSubscriber | None
     enable_polling: bool = False  # drive updater.start_polling() from the lifespan
     http_clients: list[httpx.AsyncClient] = field(default_factory=list)
 
@@ -74,16 +77,17 @@ def build_context(settings: Settings) -> BotContext:
     state = BotState()
     if settings.bot_token:
         application = build_application(settings, controller, state)
-        events = EventRenderer(application, state, settings, controller)
+        renderer = EventRenderer(application, state, settings, controller)
+        stream = FleetSubscriber(renderer, open_stream=controller.open_stream)
     else:
         application = None
-        events = None
+        stream = None
     return BotContext(
         settings=settings,
         controller=controller,
         state=state,
         application=application,
-        events=events,
+        stream=stream,
         enable_polling=bool(settings.bot_token),
         http_clients=[controller_http],
     )

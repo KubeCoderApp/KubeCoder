@@ -5,10 +5,10 @@ whether that is a lifecycle moment the operator should hear about — and which 
 card — is the client's job, because only the client knows how many seats it is speaking to
 (D024). This module is that decision, kept apart from the rendering that acts on it.
 
-One entry per env, seeded at startup from ``GET /environments`` and advanced by every change
-the bot observes. It is all in memory and the bot stays diskless: an env present at the seed is
-adopted **silently**, and a change the bot did not observe — one that landed while it was
-restarting, or a status that flipped and reversed between two observations — is never
+One entry per env, seeded from ``GET /environments`` on every connect to the fleet stream and
+advanced by every change the bot observes. It is all in memory and the bot stays diskless: an env
+present at the seed is adopted **silently**, and a change the bot did not observe — one that landed
+while it was restarting, or a status that flipped and reversed between two observations — is never
 announced. That is the accepted consequence of deciding this at the client, not a defect.
 """
 
@@ -71,11 +71,15 @@ class FleetView:
         self._restarts: dict[str, _RestartFacts] = {}
 
     def seed(self, envs: Iterable[Environment]) -> None:
-        """Adopt the fleet as it stands. Silent by construction: nothing here is observed, so an
-        env already failed, or already restarted, at startup announces nothing."""
-        for env in envs:
-            self._envs[env.env_id] = env
-            self._restarts[env.env_id] = _restart_facts(env)
+        """Adopt the fleet as it stands, REPLACING what was held. Silent by construction: nothing
+        here is observed, so an env already failed, or already restarted, at startup announces
+        nothing.
+
+        Replacing rather than merging is what the reconnect needs: an env deleted while the bot was
+        away rides no departure frame it can see, so a seed that only added would leave it standing
+        in the list a chat is showing forever."""
+        self._envs = {env.env_id: env for env in envs}
+        self._restarts = {env_id: _restart_facts(env) for env_id, env in self._envs.items()}
 
     def observe(self, env: Environment) -> Observation:
         """Fold one pushed projection into what the bot holds and say what it means.
@@ -115,6 +119,12 @@ class FleetView:
         showing loses it too."""
         self._envs.pop(env_id, None)
         self._restarts.pop(env_id, None)
+
+    def environment(self, env_id: str) -> Environment | None:
+        """The env as the bot last held it, or ``None`` for one it never held. It is where the
+        display name a frame does not carry comes from — the departure line's label and repo, and a
+        notification's label."""
+        return self._envs.get(env_id)
 
     def environments(self) -> list[Environment]:
         """The fleet as the bot holds it, for the env-list render. Unordered — ``render.env_list``

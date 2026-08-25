@@ -1,15 +1,20 @@
 """Rendering the controller's pushed environment state to Telegram.
 
-This is **not** a Telegram handler — it's driven by the ``/callbacks`` sink's background
-task (see :mod:`kubecoder_bot.app`). It edits the env's tracked message(s) in place, or
-broadcasts a fresh message to the allow-listed chats for an env it hasn't rendered yet
-(created out-of-band, or seen post-restart) — R4/R7. De-duplication by event ``id`` happens
-at the sink (D025), so by the time we render an event it is new.
+This is **not** a Telegram handler — it is driven by the fleet subscription
+(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the three entry points
+below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
+:meth:`EventRenderer.handle_gone` and ``notification`` to
+:meth:`EventRenderer.handle_notification`. It edits the env's tracked
+message(s) in place, or broadcasts a fresh message to the allow-listed chats for an env it hasn't
+rendered yet (created out-of-band, or seen post-restart) — R4/R7. A state frame carries the whole
+environment and is idempotent, so a redelivered one renders the same card and there is nothing to
+de-duplicate.
 
-What a delivery *means* is decided here, not upstream: the controller pushes an environment's
-projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed`
-at startup and advanced by every change the bot observes — says which word heads the card and
-which standalone messages fire. Nothing on the wire carries a display word.
+What a frame *means* is decided here, not upstream: the controller pushes an environment's
+projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
+every connect and advanced by every change the bot observes — says which word heads the card and
+which standalone messages fire. Nothing on the wire carries a display word, a name for a departed
+env or a name for a notification's env: the fleet the bot holds is where all three come from.
 
 Every rendered change also re-renders the fleet-wide env list a chat is showing, from the fleet
 the bot holds, which is what makes that list live rather than a snapshot of the moment it was
@@ -18,19 +23,12 @@ asked for.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from datetime import datetime
 
 from telegram.error import BadRequest
 from telegram.ext import Application
 
-from kubecoder_contracts import (
-    AgentNotificationData,
-    EnvironmentDeletedData,
-    EventEnvelope,
-    EventType,
-)
+from kubecoder_contracts import AgentNotification, Environment
 
 from . import render
 from .config import Settings
@@ -46,8 +44,13 @@ logger = logging.getLogger(__name__)
 class EventRenderer:
     """Renders the controller's pushed env state to Telegram, given the PTB ``bot``, the
     bot-global state and the controller client — the client is what seeds the fleet this holds
-    (:meth:`seed`), since a delivery carries one env while the decisions taken here are made
-    against all of them."""
+    (:meth:`seed`), since a frame carries one env while the decisions taken here are made against
+    all of them.
+
+    The three entry points are driven from the subscription's single task, one frame at a time and
+    in arrival order: that is why nothing here serializes per env. The concurrency that remains is
+    a Telegram handler rendering beside them — a separate task — which is what
+    ``BotState.list_lock`` covers."""
 
     def __init__(
         self,
@@ -60,111 +63,28 @@ class EventRenderer:
         self.state = state
         self.settings = settings
         self.controller = controller
-        # R3 / D142: per-env serialization + a per-env high-water mark of the last rendered
-        # envelope time. The controller's surface-② is at-least-once and *unordered* and the sink
-        # renders each event in its own background task, so two events for one env can race; these
-        # impose an ordered, at-most-latest display *at the edge*, per env, without serializing
-        # unrelated envs against one another. Both are keyed on env_id and live for the process
-        # (disposable like the rest of BotState — the bot reconciles from the controller). They are
-        # deliberately NOT dropped on ``deleted``: the mark is a timestamp, so a genuinely new env
-        # (env ids carry a fresh random suffix, never reused) always has a newer time and is never
-        # blocked, while dropping it would let a stale post-``deleted`` event re-render — the exact
-        # out-of-order this fixes.
-        self._env_locks: dict[str, asyncio.Lock] = {}
-        self._last_rendered: dict[str, datetime] = {}
         self._fleet = FleetView()
 
     async def seed(self) -> None:
-        """Adopt the fleet as it stands at startup, before anything can deliver a change to it.
+        """Adopt the fleet as it stands, before any frame on this connection is read.
 
         This is the baseline every later decision is taken against, and it is a *fetch*: the bot
-        keeps no durable last-rendered store, so a restart re-reads the fleet rather than
-        remembering it. A controller that will not answer fails the boot — announcing against an
-        empty baseline would call the whole fleet new."""
+        keeps no durable last-rendered store, so a restart — and every reconnect — re-reads the
+        fleet rather than remembering it. The subscriber runs it on each connect, with the stream
+        already open, and renders nothing until it has returned: announcing against an empty
+        baseline would call the whole fleet new."""
         self._fleet.seed(await self.controller.list_environments())
 
-    async def handle_event(self, envelope: EventEnvelope) -> None:
-        """Render one surface-② event. ``agent.notification`` is a standalone broadcast handled
-        outside R3's ordering (R2 governs its degraded delivery); every other type renders
-        through the per-env serialized, ordered path (R3 / D142) and then refreshes the env list
-        — a notification changes no env state, so it leaves the list alone."""
-        if envelope.type == EventType.agent_notification:
-            data = envelope.data
-            message = data.message if isinstance(data, AgentNotificationData) else ""
-            name = data.name if isinstance(data, AgentNotificationData) else None
-            label = render.display_label_or(name, envelope.env_id)
-            await self._broadcast_notification(envelope.env_id, label, message)
-            return
-        # R3 / D142: serialize the tracked env-detail edit path per env and drop an event that is
-        # stale by envelope time. The stale compare and the render share one critical section, so
-        # two concurrent tasks can never both pass the check before either renders. Different envs
-        # take different locks and still render concurrently.
-        lock = self._env_locks.get(envelope.env_id)
-        if lock is None:
-            lock = self._env_locks[envelope.env_id] = asyncio.Lock()
-        async with lock:
-            last = self._last_rendered.get(envelope.env_id)
-            if last is not None and envelope.time < last:
-                logger.info(
-                    "dropping stale event %s (%s) for env %s: time %s < last-rendered %s",
-                    envelope.id,
-                    envelope.type,
-                    envelope.env_id,
-                    envelope.time,
-                    last,
-                )
-                return
-            self._last_rendered[envelope.env_id] = envelope.time
-            await self._render_envelope(envelope)
-        # Outside the per-env lock: the list is fleet-wide, so it takes the list lock instead, and
-        # a dropped stale event needs no refresh — the newer event that superseded it took one.
-        await self._refresh_env_list()
-
-    async def _refresh_env_list(self) -> None:
-        """Re-render every chat's tracked env-list message from the fleet the bot holds, so the
-        list a chat is showing follows both statuses and membership without the operator asking
-        again — and without a controller round-trip per change.
-
-        The "is a list on screen?" test, the read and the edits all share ``BotState.list_lock``
-        with every other writer of that message, which is what keeps a burst of changes for
-        different envs — rendered concurrently by design — from leaving the list behind the fleet.
-        The test belongs INSIDE the lock, with the read and the edits: every writer resolves the
-        fleet under the lock, so whichever goes second resolved later and its write lands last. A
-        render tracks its message only after both of its awaits, so a chat can be unclaimed while a
-        render is in flight; a change that tested for a claim outside the lock would find none
-        there, take no refresh, and let that render's older fleet land last with nothing scheduled
-        to correct it. Waiting for the lock instead puts this refresh after it, on a fleet resolved
-        later — the handler path still resolves its fleet by fetching. Per-chat edit failures are
-        isolated like the card path."""
-        async with self.state.list_lock:
-            if not self.state.list_messages():
-                return
-            rendered = render.env_list(self._fleet.environments())
-            for chat_id, message_id in self.state.list_messages():
-                await self._edit_safe(chat_id, message_id, rendered)
-
-    async def _render_envelope(self, envelope: EventEnvelope) -> None:
-        """Render one ordered change for an env — the terminal ``deleted`` line, or ONE env-detail
-        edit/broadcast plus the standalone broadcasts the observation fires. Always called inside
-        the per-env lock, so it is the serialized critical section for an env."""
-        if envelope.type == EventType.deleted:
-            data = envelope.data
-            repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
-            name = data.name if isinstance(data, EnvironmentDeletedData) else None
-            label = render.display_label_or(name, envelope.env_id)
-            await self._render_event(
-                envelope.env_id, render.deleted(envelope.env_id, label, repo), broadcast=False
-            )
-            self.state.untrack_env(envelope.env_id)
-            self._fleet.forget(envelope.env_id)
-            return
-        env = envelope.data  # the whole Environment rides every non-deleted delivery
+    async def handle_state(self, env: Environment) -> None:
+        """Render one ``state`` frame: fold the projection into the fleet the bot holds, render the
+        env's card with the word the observation earned, fire the standalone messages it fires, and
+        refresh the env list a chat is showing."""
         # One observed change, one card: a change carrying both a status flip and a restart heads
         # the single card with one word rather than racing two renders against each other.
         observed = self._fleet.observe(env)
         rendered = render.env_detail(env, header_word=observed.header_word)
-        await self._render_event(
-            envelope.env_id,
+        await self._render_frame(
+            env.env_id,
             rendered,
             broadcast=True,
             silent=observed.header_word != FAILED_WORD,
@@ -182,8 +102,55 @@ class EventRenderer:
         # broadcasts, and every one of them reports a reason — that is the announcement gate.
         if observed.restarted:
             await self._broadcast_fresh(render.restart_notification(env))
+        await self._refresh_env_list()
 
-    async def _render_event(
+    async def handle_gone(self, env_id: str) -> None:
+        """Render one ``gone`` frame: the terminal deleted line on whatever the env's card was, then
+        drop the env from the tracking and from the fleet.
+
+        The frame carries the env id and nothing else, so the label and the repo come from the env
+        the bot holds — read here, BEFORE :meth:`~kubecoder_bot.fleet.FleetView.forget` drops it. A
+        departure for an env the bot never held renders nothing anyway: there is no card to edit and
+        this line never broadcasts."""
+        env = self._fleet.environment(env_id)
+        label = render.display_label_or(env.name if env else None, env_id)
+        repo = env.repo if env else ""
+        await self._render_frame(env_id, render.deleted(env_id, label, repo), broadcast=False)
+        self.state.untrack_env(env_id)
+        self._fleet.forget(env_id)
+        await self._refresh_env_list()
+
+    async def handle_notification(self, note: AgentNotification) -> None:
+        """Render one ``notification`` frame — an agent's message to a human, broadcast standalone
+        to every allow-listed chat. It changes no env state, so it leaves the env list alone; its
+        display label comes from the env the bot holds, since the frame carries only the fact."""
+        env = self._fleet.environment(note.env_id)
+        label = render.display_label_or(env.name if env else None, note.env_id)
+        await self._broadcast_notification(note.env_id, label, note.message)
+
+    async def _refresh_env_list(self) -> None:
+        """Re-render every chat's tracked env-list message from the fleet the bot holds, so the
+        list a chat is showing follows both statuses and membership without the operator asking
+        again — and without a controller round-trip per change.
+
+        The "is a list on screen?" test, the read and the edits all share ``BotState.list_lock``
+        with every other writer of that message, which is what keeps a handler's own render — a
+        separate task, resolving its own fleet by fetching — from leaving the list behind the fleet
+        the stream holds. The test belongs INSIDE the lock, with the read and the edits: every
+        writer resolves the fleet under the lock, so whichever goes second resolved later and its
+        write lands last. A render tracks its message only after both of its awaits, so a chat can
+        be unclaimed while a render is in flight; a frame that tested for a claim outside the lock
+        would find none there, take no refresh, and let that render's older fleet land last with
+        nothing scheduled to correct it. Waiting for the lock instead puts this refresh after it,
+        on a fleet resolved later. Per-chat edit failures are isolated like the card path."""
+        async with self.state.list_lock:
+            if not self.state.list_messages():
+                return
+            rendered = render.env_list(self._fleet.environments())
+            for chat_id, message_id in self.state.list_messages():
+                await self._edit_safe(chat_id, message_id, rendered)
+
+    async def _render_frame(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
     ) -> None:
         """Edit the env's tracked message(s) in place, or — when ``broadcast`` and nothing is
@@ -191,7 +158,7 @@ class EventRenderer:
         the fresh broadcast (BT-07): a routine broadcast is silent, an env the bot watched arrive
         at ``error`` is loud. Edits inherently never notify, so ``silent`` is ignored on the edit
         path. ``silent`` stays an opaque bool here — the observation→loudness decision is made in
-        :meth:`_render_envelope`, keeping this method ignorant of what was observed."""
+        :meth:`handle_state`, keeping this method ignorant of what was observed."""
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:
@@ -209,7 +176,7 @@ class EventRenderer:
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
 
     async def _broadcast_notification(self, env_id: str, label: str, message: str) -> None:
-        """Broadcast an ``agent.notification`` fresh to every allow-listed chat (R2). The agent's
+        """Broadcast one notification frame fresh to every allow-listed chat (R2). The agent's
         text is sent **verbatim** first so valid Telegram HTML from the agent renders (the
         contract's pass-through); on a Telegram ``BadRequest`` — malformed markup or an
         over-length body — the message is re-sent HTML-escaped as plain text, clamped to the

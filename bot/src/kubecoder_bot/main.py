@@ -1,5 +1,5 @@
-"""Entrypoint: load settings, wire the runtime, and serve the bot (the surface-②
-callback sink + health) on :8080 while long-polling Telegram for updates."""
+"""Entrypoint: load settings, wire the runtime, and serve the bot's health probes on :8080 while
+it subscribes to the controller's fleet stream and long-polls Telegram for updates."""
 
 from __future__ import annotations
 

@@ -13,6 +13,9 @@ swallows it and returns ``None``.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import httpx
 
 from kubecoder_contracts import (
@@ -33,6 +36,11 @@ from kubecoder_contracts import (
 )
 
 CONTROLLER_TIMEOUT_SECONDS = 15.0
+
+# The fleet stream is long-lived, so it cannot run under the request timeout above: the read budget
+# is ~3× the stream's own 20s keepalive, so a stalled or half-open socket trips
+# ``httpx.ReadTimeout`` and reconnects, while a healthy idle stream never does.
+STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
 
 
 class ControllerError(Exception):
@@ -99,6 +107,25 @@ class ControllerClient:
             detail="Couldn't reach the controller — please try again in a moment.",
         )
         return ControllerError(503, problem)
+
+    # --- the fleet stream -------------------------------------------------------------
+
+    @asynccontextmanager
+    async def open_stream(self) -> AsyncIterator[AsyncIterator[str]]:
+        """Open the fleet stream (``GET /stream``) and yield its SSE text lines.
+
+        ``httpx`` does not parse SSE, so the caller is handed lines and frames them itself. A
+        non-2xx — a refused bearer — raises ``httpx.HTTPStatusError`` rather than this client's
+        ``ControllerError``: the subscriber reconnects on every failure alike and has no operator
+        to render a refusal to."""
+        async with self._client.stream(
+            "GET",
+            f"{self._base}/stream",
+            headers={**self._headers(), "Accept": "text/event-stream"},
+            timeout=STREAM_TIMEOUT,
+        ) as response:
+            response.raise_for_status()
+            yield response.aiter_lines()
 
     # --- environments ------------------------------------------------------------------
 

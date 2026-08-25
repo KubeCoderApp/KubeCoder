@@ -24,7 +24,7 @@ def test_list_message_tracking_latest_wins_per_chat() -> None:
 
 def test_one_message_renders_one_view() -> None:
     # A message that becomes the list stops being the env card it was, and vice versa — otherwise
-    # a later event rewrites one view into the other.
+    # a later frame rewrites one view into the other.
     state = BotState()
     state.track_message("env-1", chat_id=10, message_id=100)
     state.track_message("env-1", chat_id=20, message_id=100)  # same id, another chat
@@ -44,19 +44,3 @@ def test_untracking_a_list_message_is_keyed_on_the_message() -> None:
     assert state.list_messages() == [(10, 100)]
     state.untrack_list_message(chat_id=10, message_id=100)
     assert state.list_messages() == []
-
-
-def test_event_dedup() -> None:
-    state = BotState(seen_max=3)
-    assert state.mark_seen("a") is True
-    assert state.mark_seen("a") is False  # duplicate
-    assert state.mark_seen("b") is True
-
-
-def test_event_dedup_evicts_oldest_beyond_cap() -> None:
-    state = BotState(seen_max=2)
-    state.mark_seen("a")
-    state.mark_seen("b")
-    state.mark_seen("c")  # evicts "a"
-    assert state.mark_seen("a") is True  # "a" forgotten → treated as new again
-    assert state.mark_seen("c") is False  # "c" still remembered

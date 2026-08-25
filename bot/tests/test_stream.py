@@ -1,0 +1,210 @@
+"""The bot's fleet subscription (surface ①) — dial → seed → dispatch → reconnect.
+
+Every collaborator is injected, so the subscriber runs here with no network and no live loop: the
+stream is a scripted list of SSE lines (:class:`~bot.tests.conftest.FakeStream`), the renderer is
+the real one behind the recording Telegram transport, and the injected ``sleep`` is what ends a
+loop whose production job is to run forever.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+
+from kubecoder_bot.stream import BACKOFF_BASE_SECONDS, FleetSubscriber
+
+from .conftest import (
+    CHAT_ID,
+    FakeStream,
+    controller_down_error,
+    drive,
+    gone_frame_lines,
+    make_env,
+    notification_frame_lines,
+    ready_env,
+    state_frame_lines,
+)
+
+
+class _Stop(Exception):
+    """Ends ``run()``, which never returns on its own — raised from the injected backoff sleep."""
+
+
+class Sleeper:
+    """The injected backoff sleep: records every delay and stops the run after ``stop_after``."""
+
+    def __init__(self, stop_after: int = 1) -> None:
+        self.delays: list[float] = []
+        self._stop_after = stop_after
+
+    async def __call__(self, delay: float) -> None:
+        self.delays.append(delay)
+        if len(self.delays) >= self._stop_after:
+            raise _Stop
+
+
+async def _consume(d, stream: FakeStream, *, stop_after: int = 1) -> Sleeper:
+    """Run the subscriber against ``stream`` until the injected sleep has fired ``stop_after``
+    times — one per connect attempt, since every attempt ends in a backoff."""
+    sleeper = Sleeper(stop_after)
+    subscriber = FleetSubscriber(d.events, open_stream=stream.open, sleep=sleeper)
+    with pytest.raises(_Stop):
+        await subscriber.run()
+    return sleeper
+
+
+def test_a_state_frame_renders_the_envs_card(controller) -> None:  # V02
+    async def body(d) -> None:
+        await _consume(d, FakeStream(state_frame_lines(ready_env("e-1"))))
+        sends = d.rec.of("sendMessage")
+        assert [p["chat_id"] for p in sends] == [CHAT_ID]
+        assert "Ready" in sends[0]["text"]
+
+    drive(controller, body)
+
+
+def test_a_gone_frame_renders_the_deleted_line_from_the_seed(controller) -> None:  # V07
+    # The frame carries the env id alone, so what the line says comes from the fleet the seed
+    # established — here, the display name the controller answered the fetch with.
+    controller.list_result = [make_env("e-1", name="My Env")]
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await _consume(d, FakeStream(gone_frame_lines("e-1")))
+        edits = d.rec.of("editMessageText")
+        assert [p["message_id"] for p in edits] == [55]
+        assert "Deleted" in edits[0]["text"]
+        assert "My Env" in edits[0]["text"]
+
+    drive(controller, body)
+
+
+def test_a_notification_frame_broadcasts_and_its_id_is_ignored(controller) -> None:  # V05
+    # The one frame kind carrying an ``id:``. The bot reads it as nothing — it keeps no position,
+    # because the controller holds this client's cursor — and renders the message.
+    async def body(d) -> None:
+        lines = notification_frame_lines("e-1", "Build <b>done</b>", frame_id=7)
+        await _consume(d, FakeStream(lines))
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 1
+        assert "Build <b>done</b>" in sends[0]["text"]
+
+    drive(controller, body)
+
+
+def test_keepalive_comments_are_ignored(controller) -> None:
+    # The 20s keepalive is a comment line: it keeps the stream inside the ingress read timeout and
+    # is not a frame.
+    async def body(d) -> None:
+        lines = [": keepalive", "", *state_frame_lines(ready_env("e-1")), ": keepalive", ""]
+        await _consume(d, FakeStream(lines))
+        assert len(d.rec.of("sendMessage")) == 1
+
+    drive(controller, body)
+
+
+def test_a_malformed_frame_is_skipped_and_the_stream_survives(controller) -> None:
+    async def body(d) -> None:
+        lines = ["event: state", "data: {not-json", "", *state_frame_lines(ready_env("e-1"))]
+        await _consume(d, FakeStream(lines))
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 1  # the good frame after it still rendered
+        assert "Ready" in sends[0]["text"]
+
+    drive(controller, body)
+
+
+def test_an_unknown_frame_kind_is_ignored(controller) -> None:
+    # A kind this build does not know is skipped rather than dropping the subscription — the state
+    # it would have carried rides the next state frame anyway.
+    async def body(d) -> None:
+        lines = ["event: tomorrow", "data: {}", "", *state_frame_lines(ready_env("e-1"))]
+        await _consume(d, FakeStream(lines))
+        assert len(d.rec.of("sendMessage")) == 1
+
+    drive(controller, body)
+
+
+def test_the_seed_runs_with_the_stream_open_and_before_any_frame(controller) -> None:  # V03/V10
+    # Subscribe, then fetch, then render: at the moment the fleet is fetched the stream is already
+    # open (so a change landing between the two is not lost), and nothing has been rendered yet (so
+    # nothing is ever announced against an empty baseline).
+    async def body(d) -> None:
+        stream = FakeStream(state_frame_lines(ready_env("e-1")))
+        at_fetch: list[tuple[bool, int]] = []
+        d.controller.on_call = lambda call: at_fetch.append(
+            (stream.dialed.is_set(), len(d.rec.of("sendMessage")))
+        )
+        await _consume(d, stream)
+        assert at_fetch == [(True, 0)]
+        assert len(d.rec.of("sendMessage")) == 1  # and the frame rendered after it
+
+    drive(controller, body)
+
+
+def test_a_dropped_stream_reconnects_and_re_seeds(controller) -> None:
+    # EOF is a reconnect, and the reconnect takes the same sequence: the fetch is what reconciles
+    # whatever changed while the bot was away.
+    async def body(d) -> None:
+        stream = FakeStream([], state_frame_lines(ready_env("e-1")))
+        sleeper = await _consume(d, stream, stop_after=2)
+        assert stream.opens == 2
+        assert sleeper.delays == [BACKOFF_BASE_SECONDS, BACKOFF_BASE_SECONDS]
+        assert d.controller.calls == [("list_environments",), ("list_environments",)]
+        assert len(d.rec.of("sendMessage")) == 1  # the frame the second connect carried
+
+    drive(controller, body)
+
+
+def test_a_connect_failure_backs_off_exponentially(controller) -> None:
+    async def body(d) -> None:
+        sleeper = await _consume(d, FakeStream(httpx.ConnectError("refused")), stop_after=3)
+        assert sleeper.delays == [0.5, 1.0, 2.0]
+
+    drive(controller, body)
+
+
+def test_the_backoff_resets_on_a_good_connect(controller) -> None:
+    # A healthy reconnect returns to base cadence: the failed attempt doubles the delay, the
+    # connect that follows resets it.
+    async def body(d) -> None:
+        stream = FakeStream(httpx.ConnectError("refused"), [])
+        sleeper = await _consume(d, stream, stop_after=2)
+        assert sleeper.delays == [BACKOFF_BASE_SECONDS, BACKOFF_BASE_SECONDS]
+
+    drive(controller, body)
+
+
+def test_a_seed_the_controller_refuses_renders_nothing_and_reconnects(controller) -> None:
+    # The successor to the boot-failing seed: a controller that will not answer the fetch is a
+    # reconnect, and the frames waiting on that connection are never read — so no change is
+    # rendered against a baseline the bot does not have.
+    controller.raise_on["list_environments"] = controller_down_error()
+
+    async def body(d) -> None:
+        stream = FakeStream(state_frame_lines(ready_env("e-1")))
+        sleeper = await _consume(d, stream, stop_after=2)
+        assert stream.opens == 2  # it kept trying
+        assert sleeper.delays == [BACKOFF_BASE_SECONDS, BACKOFF_BASE_SECONDS]
+        assert d.rec.of("sendMessage") == []  # and rendered nothing
+
+    drive(controller, body)
+
+
+def test_stop_cancels_the_subscription(controller) -> None:
+    async def body(d) -> None:
+        stream = FakeStream(state_frame_lines(ready_env("e-1")), park=True)
+        subscriber = FleetSubscriber(d.events, open_stream=stream.open)
+        subscriber.start()
+        for _ in range(100):  # let it connect, seed, render and park
+            if stream.drained.is_set():
+                break
+            await asyncio.sleep(0)
+        assert stream.drained.is_set()
+        await subscriber.stop()
+        assert stream.opens == 1  # cancelled while parked, never re-dialled
+        await subscriber.stop()  # idempotent: a second shutdown has nothing to join
+
+    drive(controller, body)

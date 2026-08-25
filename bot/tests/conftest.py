@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -41,19 +42,18 @@ from kubecoder_bot.context import BotContext, build_application
 from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.events import EventRenderer
 from kubecoder_bot.state import BotState
+from kubecoder_bot.stream import FleetSubscriber
 from kubecoder_contracts import (
-    AgentNotificationData,
+    AgentNotification,
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
     Endpoints,
     Environment,
-    EnvironmentDeletedData,
+    EnvironmentGone,
     EnvIssue,
     EnvMode,
     EnvStatus,
-    EventEnvelope,
-    EventType,
     GithubCapability,
     GithubLevel,
     IssueSeverity,
@@ -94,7 +94,6 @@ def make_settings(**overrides: Any) -> Settings:
         "bot_token": TOKEN,
         "controller_url": "http://controller:8080",
         "api_token": "api-token",
-        "callback_secret": "cb-secret",
         "allowed_chat_ids": frozenset({CHAT_ID}),
     }
     base.update(overrides)
@@ -134,10 +133,10 @@ class RecordingRequest(BaseRequest):
         # An optional async hook ``(endpoint, payload) -> None`` awaited MID-CALL — after the call
         # is recorded, before its canned answer returns. It exists to model the one thing source
         # order cannot: another coroutine running while a Telegram round-trip is in flight. The
-        # ``/callbacks`` sink dispatches surface-② events with ``background.add_task`` onto this
-        # same loop, so an event genuinely interleaves with any ``await`` inside a handler — and a
-        # flow whose message bookkeeping is only correct between awaits (a consume racing the
-        # tracking, D173) is a bug the non-interleaved harness cannot see.
+        # fleet subscription dispatches its frames from its own task on this same loop, so a frame
+        # genuinely interleaves with any ``await`` inside a handler — and a flow whose message
+        # bookkeeping is only correct between awaits (a consume racing the tracking, D173) is a bug
+        # the non-interleaved harness cannot see.
         self.on_request: Callable[[str, dict], Any] | None = None
 
     @property
@@ -275,8 +274,19 @@ class Driver:
             )
         )
 
-    async def event(self, envelope: EventEnvelope) -> None:
-        await self.events.handle_event(envelope)
+    async def state_frame(self, env: Environment) -> None:
+        """Deliver one ``state`` frame to the renderer — what the fleet subscription does with the
+        whole ``Environment`` the controller pushes when that env changes."""
+        await self.events.handle_state(env)
+
+    async def gone_frame(self, env_id: str) -> None:
+        """Deliver one ``gone`` frame — the env departed; the frame carries its id and nothing
+        else, so what the line says comes from the fleet the bot holds."""
+        await self.events.handle_gone(env_id)
+
+    async def notification_frame(self, env_id: str, message: str) -> None:
+        """Deliver one ``notification`` frame — an agent's message to a human."""
+        await self.events.handle_notification(AgentNotification(env_id=env_id, message=message))
 
     async def seed(self, *envs: Environment) -> None:
         """Seed the fleet the bot holds through its production entry point — the startup fetch.
@@ -539,46 +549,6 @@ def make_session(
     )
 
 
-def event(
-    type_: EventType,
-    env: Environment,
-    *,
-    time: datetime | None = None,
-    event_id: str | None = None,
-) -> EventEnvelope:
-    return EventEnvelope(
-        id=event_id or f"evt-{env.env_id}-{type_.value}",
-        type=type_,
-        time=time or datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-
-
-def deleted_event(
-    env_id: str, repo: str, *, name: str | None = None, event_id: str = "evt-del"
-) -> EventEnvelope:
-    return EventEnvelope(
-        id=event_id,
-        type=EventType.deleted,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env_id,
-        data=EnvironmentDeletedData(env_id=env_id, name=name, repo=repo),
-    )
-
-
-def agent_notification_event(
-    env_id: str, message: str, *, name: str | None = None, event_id: str = "evt-notif"
-) -> EventEnvelope:
-    return EventEnvelope(
-        id=event_id,
-        type=EventType.agent_notification,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env_id,
-        data=AgentNotificationData(env_id=env_id, name=name, message=message),
-    )
-
-
 def admission_error() -> ControllerError:
     problem = Problem(
         type="admission-blocked",
@@ -819,27 +789,92 @@ class FakeController:
         return self.capacity_view
 
 
-def make_sink_context(
+class FakeStream:
+    """A scripted fleet stream: what the subscriber reads on each connect attempt.
+
+    One positional entry per attempt — the SSE text lines that connect hands over, or an exception
+    to raise instead of connecting; the last entry repeats for every further attempt, so a one-entry
+    stream is a stream that always behaves the same way. ``park`` keeps a connect open after its
+    lines, which is what a real stream does and what stops a lifespan test's subscriber from
+    reconnecting; without it the lines end in EOF, which is how a reconnect is driven.
+
+    The two :class:`threading.Event` fields are the signals a ``TestClient`` test — whose body runs
+    on another thread — can wait on: ``dialed`` once a connect has been made, ``drained`` once every
+    line of it has been consumed, which is past the seed the subscriber awaits before the first
+    line and past the render of the last frame.
+    """
+
+    def __init__(self, *attempts: list[str] | BaseException, park: bool = False) -> None:
+        self.attempts: list[list[str] | BaseException] = list(attempts) or [[]]
+        self.park = park
+        self.opens = 0
+        self.dialed = threading.Event()
+        self.drained = threading.Event()
+
+    @asynccontextmanager
+    async def open(self) -> AsyncIterator[AsyncIterator[str]]:
+        attempt = self.attempts[min(self.opens, len(self.attempts) - 1)]
+        self.opens += 1
+        self.dialed.set()
+        if isinstance(attempt, BaseException):
+            raise attempt
+
+        async def lines() -> AsyncIterator[str]:
+            for line in attempt:
+                yield line
+            self.drained.set()
+            if self.park:
+                await asyncio.Event().wait()
+
+        yield lines()
+
+
+def sse_frame(kind: str, payload: str, *, frame_id: int | None = None) -> list[str]:
+    """The SSE text lines one frame arrives as — what ``httpx``'s line iterator hands the
+    subscriber, including the blank line that ends the frame."""
+    lines = [f"event: {kind}"]
+    if frame_id is not None:
+        lines.append(f"id: {frame_id}")
+    return [*lines, f"data: {payload}", ""]
+
+
+def state_frame_lines(env: Environment) -> list[str]:
+    return sse_frame("state", env.model_dump_json(by_alias=True))
+
+
+def gone_frame_lines(env_id: str) -> list[str]:
+    return sse_frame("gone", EnvironmentGone(env_id=env_id).model_dump_json(by_alias=True))
+
+
+def notification_frame_lines(env_id: str, message: str, *, frame_id: int = 1) -> list[str]:
+    payload = AgentNotification(env_id=env_id, message=message).model_dump_json(by_alias=True)
+    return sse_frame("notification", payload, frame_id=frame_id)
+
+
+def make_app_context(
     controller: FakeController,
     *,
     settings: Settings | None = None,
     rec: RecordingRequest | None = None,
+    stream: FakeStream | None = None,
 ) -> tuple[BotContext, RecordingRequest]:
-    """A :class:`BotContext` wired with an Application that records its Telegram calls, for
-    the ``/callbacks`` sink tests under ``TestClient``. ``enable_polling=False`` so the
-    lifespan initialises the bot (so events can render) but never starts long-polling. Pass a
-    pre-built ``rec`` (e.g. one with ``fail_endpoints``) to drive a transport-failure path."""
+    """A :class:`BotContext` wired with an Application that records its Telegram calls and a
+    subscriber reading a scripted stream, for the lifespan tests under ``TestClient``.
+    ``enable_polling=False`` so the lifespan initialises the bot (so frames can render) but never
+    starts long-polling. Pass a pre-built ``rec`` (e.g. one with ``fail_endpoints``) to drive a
+    transport-failure path, and a pre-built ``stream`` to script what the subscription reads."""
     settings = settings or make_settings()
     rec = rec or RecordingRequest()
     state = BotState()
     app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
     events = EventRenderer(app, state, settings, controller)  # type: ignore[arg-type]
+    stream = stream or FakeStream(park=True)
     context = BotContext(
         settings=settings,
         controller=controller,  # type: ignore[arg-type]
         state=state,
         application=app,
-        events=events,
+        stream=FleetSubscriber(events, open_stream=stream.open),
         enable_polling=False,
         http_clients=[],
     )

@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
 from kubecoder_contracts import EnvStatus
@@ -526,3 +527,45 @@ def test_restart_refusal_raises_carrying_title_and_detail() -> None:  # TS-03-03
         assert exc.status == 422
         assert exc.problem.title == ".kubecoder/config.yaml is invalid"
         assert exc.problem.detail == "ports.0.port: input should be a valid integer"
+
+
+def test_open_stream_gets_the_fleet_stream_with_no_position() -> None:
+    # The subscription's request shaping: GET /stream, the bot's own bearer, the SSE Accept — and
+    # NOTHING that claims a position. The controller holds this client's notification cursor and
+    # replays from it, so a Last-Event-ID header would be a second, untrusted source of truth.
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["headers"] = dict(request.headers)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b": keepalive\n\n",
+        )
+
+    async def read() -> list[str]:
+        async with _client(handler).open_stream() as lines:
+            return [line async for line in lines]
+
+    assert asyncio.run(read()) == [": keepalive", ""]
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/stream"
+    assert seen["headers"]["authorization"] == "Bearer api-token"
+    assert seen["headers"]["accept"] == "text/event-stream"
+    assert "last-event-id" not in seen["headers"]
+
+
+def test_open_stream_raises_on_a_refused_bearer() -> None:
+    # A non-2xx is the subscriber's reconnect path, so it must surface as an httpx status error
+    # rather than being handed over as an empty stream.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"type": "forbidden", "title": "nope", "status": 403})
+
+    async def read() -> None:
+        async with _client(handler).open_stream():
+            pass
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(read())
