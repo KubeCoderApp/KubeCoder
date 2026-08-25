@@ -319,13 +319,18 @@ def test_an_agent_notification_reaches_the_fleet_streams_notification_channel(
 # --- the poison-record repair's own publish (slice 063) ---------------------------------
 
 
-def test_a_read_that_reconciles_nothing_still_publishes_the_repair(
+def test_a_read_that_reconciles_nothing_publishes_the_repair_to_both_streams(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # THE case this exception exists for. A corrupt record is repaired at the READ, and the reads
     # that meet one are mostly the lifecycle services' own — which reconcile nothing afterwards, so
     # without the repair pushing for itself the env would sit stale on both streams until something
-    # unrelated moved it. Here nothing else runs at all: one store read, one frame.
+    # unrelated moved it. Here nothing else runs at all: one store read, one frame per stream.
+    #
+    # BOTH hubs, because a repaired record is a state change like any other: the client on this
+    # env's own stream (D216) has no second way to learn its env quarantined a poison record. No
+    # subscriber attaches here, so ``_last`` takes no cold-path seed from ``_attach`` and an entry
+    # there is proof this publish ran.
     fleet = RecordingFleetHub(metadata_store.root)
     ctx = make_context(config, settings, metadata_store, fleet_hub=fleet)
     write_corrupt_env(metadata_store, "e-poison")
@@ -334,6 +339,9 @@ def test_a_read_that_reconciles_nothing_still_publishes_the_repair(
 
     assert [(e.env_id, e.status) for e in fleet.published] == [("e-poison", EnvStatus.error)]
     assert QUARANTINE_FILENAME in (fleet.published[0].issues[0].detail or "")
+    per_env = ctx.env_state_hub._last["e-poison"]
+    assert per_env.status is EnvStatus.error
+    assert QUARANTINE_FILENAME in (per_env.issues[0].detail or "")
 
 
 def test_the_repair_publishes_once_per_corruption_not_once_per_read(
