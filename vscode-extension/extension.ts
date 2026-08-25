@@ -1,14 +1,12 @@
-'use strict';
-
 // Thin vscode-aware wiring for the session-restore extension (slice 034, 047, 071)
 // and the environment warning surface (slice 120, slice 164).
 //
 // This is the only module that imports `vscode`; all decision logic lives in the
-// pure lib/plan.js, lib/title.js and lib/warnings.js, the one-shot HTTP read in
-// lib/sessions.js, the two long-lived SSE consumers in lib/events.js, the
-// viewer-presence reporter in lib/viewers.js, the env-name seed read in lib/envname.js,
-// the controller surface-① client in lib/controller.js, and the palette commands' shape
-// and precondition in lib/commands.js and lib/project.js. On activation it runs the
+// pure lib/plan.ts, lib/title.ts and lib/warnings.ts, the one-shot HTTP read in
+// lib/sessions.ts, the two long-lived SSE consumers in lib/events.ts, the
+// viewer-presence reporter in lib/viewers.ts, the env-name seed read in lib/envname.ts,
+// the controller surface-① client in lib/controller.ts, and the palette commands' shape
+// and precondition in lib/commands.ts and lib/project.ts. On activation it runs the
 // restore once, registers the palette commands, starts the open-session consumer so
 // sessions created after startup open immediately, starts the viewer reporter so the
 // worker can tell a live panel from a phantom tmux client, subscribes to the
@@ -20,20 +18,29 @@
 // It never throws on activation (EX-08) with exactly one deliberate, documented
 // exception: the registerWindowTitleVariable calls at the end of activate are
 // unguarded — see establishWindowTitle.
+//
+// Every import below emits a bare `require` of the literal specifier it names
+// (esModuleInterop is off, tsconfig.json), which is what the test harness intercepts:
+// it keys on this file's resolved filename and on five of these strings verbatim
+// (test/support/harness.js:224, :284-324). Renaming one of the five, or wrapping its
+// require, disables that seam silently.
 
-const vscode = require('vscode');
-const { fetchSessions } = require('./lib/sessions');
-const { startOpenSessionConsumer, startEnvStateConsumer } = require('./lib/events');
-const { startViewerReporter } = require('./lib/viewers');
-const {
+import * as vscode from 'vscode';
+import { fetchSessions } from './lib/sessions';
+import { startOpenSessionConsumer, startEnvStateConsumer } from './lib/events';
+import type { EnvironmentFrame, SseConsumer } from './lib/events';
+import { startViewerReporter } from './lib/viewers';
+import type { ViewerPanel, ViewerReporter } from './lib/viewers';
+import {
   planRestore,
   planOpen,
   acceptsSignal,
   isOwnLaunch,
   isWellFormed,
-} = require('./lib/plan');
-const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
-const {
+} from './lib/plan';
+import type { PanelDescriptor } from './lib/plan';
+import { buildTerminalOptions, sessionNameOfTerminal } from './lib/terminal';
+import {
   startSessionCommand,
   buildStopDialog,
   stopConfirmed,
@@ -49,24 +56,27 @@ const {
   START_SESSION_COMMAND,
   STOP_COMMAND,
   RESTART_COMMAND,
-} = require('./lib/commands');
-const {
+} from './lib/commands';
+import type { LaunchedCommandSpec, ProjectCommandSpec, ProjectTaskSpec } from './lib/commands';
+import {
   planProjectCommand,
   followManifestOffer,
   missingManifestReport,
   unresolvedReport,
   writeFailureMessage,
-} = require('./lib/project');
-const { mintWindowId, mintLaunchId, declaredEventsPath } = require('./lib/window');
-const { composeWindowTitle, composeEnvironmentName } = require('./lib/title');
-const { readEnvName, ENV_NAME_DIR } = require('./lib/envname');
-const {
+} from './lib/project';
+import { mintWindowId, mintLaunchId, declaredEventsPath } from './lib/window';
+import { composeWindowTitle, composeEnvironmentName } from './lib/title';
+import type { WindowTitleInputs } from './lib/title';
+import { readEnvName, ENV_NAME_DIR } from './lib/envname';
+import {
   readControllerConfig,
   openEnvStateRequest,
   requestRestart,
   requestStop,
-} = require('./lib/controller');
-const {
+} from './lib/controller';
+import type { ControllerConfig } from './lib/controller';
+import {
   itemPresentation,
   restartingPresentation,
   buildNotification,
@@ -74,7 +84,8 @@ const {
   buildRestartDialog,
   restartConfirmed,
   failureCause,
-} = require('./lib/warnings');
+} from './lib/warnings';
+import type { IssueNotification, ItemPresentation } from './lib/warnings';
 
 const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
@@ -111,7 +122,7 @@ const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 // dialog, and it drives none of this surface's state.
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 
-let output = null;
+let output: vscode.OutputChannel | null = null;
 
 // This window's minted id (slice 071, R1) — empty when the mint or the injection
 // failed, which is the fail-open state: this window then declares nothing when it
@@ -127,17 +138,17 @@ let windowId = '';
 // Liveness belongs to the live terminal set, not to this map: openSessionNames counts
 // an entry only while its panel is open, so a recording cannot outlive its panel and
 // suppress a restore that should legitimately re-open that session.
-const launchedSessionNames = new Map();
+const launchedSessionNames = new Map<string, string>();
 
 // The long-lived open-session SSE consumer (slice 047). It is stored at module
 // scope so deactivate can stop it even though it is also registered as a
 // context.subscriptions disposable (C3); set back to null once stopped.
-let openConsumer = null;
+let openConsumer: SseConsumer | null = null;
 
 // The viewer-presence reporter (slice 108), held at module scope for the same reason as
 // the SSE consumer: deactivate stops its heartbeat even if the host never disposed the
 // subscription. Set back to null once stopped.
-let viewerReporter = null;
+let viewerReporter: ViewerReporter | null = null;
 
 // runRestore() is serialized by a single module-level in-flight guard so two
 // near-simultaneous invocations (the onStartupFinished re-fire on a window reload
@@ -146,14 +157,14 @@ let viewerReporter = null;
 // (every createTerminal returns a new terminal; the host coalesces nothing).
 // It serializes runs; the injected identity is what provides the compare.
 // REQ-18 / EX-06.
-let inFlight = null;
+let inFlight: Promise<void> | null = null;
 
 // The warning surface's state (slice 120, slice 164). Every pushed frame sets the
 // environment; the item is disposed and nulled again on a frame that yields no
 // presentation at all.
-let controllerConfig = null;
-let lastEnvironment = null;
-let warningItem = null;
+let controllerConfig: ControllerConfig | null = null;
+let lastEnvironment: EnvironmentFrame | null = null;
+let warningItem: vscode.StatusBarItem | null = null;
 
 // True for exactly as long as the item stands on a non-empty issue list — which is what
 // has been announced to the operator, and the one state the restart flow may run in.
@@ -165,11 +176,11 @@ let issuesStanding = false;
 // surface this activation stands up and kept for the life of the activation: a retired
 // item leaves it registered, because re-registering the same id throws and runWarningFlow
 // already refuses to run with no issue surface standing.
-let warningCommand = null;
+let warningCommand: vscode.Disposable | null = null;
 
 // The pushed-state consumer (slice 164), held at module scope like the two loops above
 // so deactivate stops it even if the host never disposed the subscription.
-let envStateConsumer = null;
+let envStateConsumer: SseConsumer | null = null;
 
 // True from the moment the restarting presentation is put on the item until the branch
 // that terminates the flow takes it off again. The restart is THIS window's own act and
@@ -182,21 +193,27 @@ let restartInFlight = false;
 // runRestore: a second entry-point activation while a flow (dialog + restart) is under
 // way awaits the running one rather than opening a second dialog over an in-flight
 // restart, so the item can never show two overlapping states.
-let warningFlowInFlight = null;
+let warningFlowInFlight: Promise<void> | null = null;
 
 // The window-title inputs that do not move, captured once at activation, and the value
-// the title's context key currently carries — null until the first paint. See
-// captureWindowTitleInputs.
-let windowShape = null;
+// the title's context key currently carries — the shape empty and the title null until
+// then. See captureWindowTitleInputs.
+let windowShape: WindowTitleInputs = {};
 let seededName = '';
-let renderedTitle = null;
+let renderedTitle: string | null = null;
 
-function log(message) {
+function log(message: string): void {
   if (output) {
     output.appendLine(message);
   } else {
     console.log('[kubecoder-session-restore] ' + message);
   }
+}
+
+// What a caught value says for itself. Every failure reported below is a rejection or a
+// throw, so it arrives untyped and is narrowed here rather than at each site.
+function causeOf(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : String(err);
 }
 
 // Mint this window's id and inject it into the terminals this window creates, so a
@@ -214,7 +231,7 @@ function log(message) {
 // extension: returning '' leaves this window opening every session, which is the
 // pre-R1 behaviour. It is deliberately NOT the other way round — a window that
 // filters on an id it never injected would open nothing at all.
-function establishWindowId(context) {
+function establishWindowId(context: vscode.ExtensionContext): string {
   try {
     const id = mintWindowId();
     context.environmentVariableCollection.persistent = false;
@@ -225,10 +242,7 @@ function establishWindowId(context) {
     log('window id ' + id + ' injected as ' + WINDOW_ID_ENV_VAR);
     return id;
   } catch (err) {
-    log(
-      'window id mint/injection failed, this window opens every session: ' +
-        (err && err.message ? err.message : err)
-    );
+    log('window id mint/injection failed, this window opens every session: ' + causeOf(err));
     return '';
   }
 }
@@ -259,7 +273,7 @@ function establishWindowId(context) {
 // that carries no controller config and so subscribes to nothing (EX-08): that window
 // keeps the seeded name and stops tracking renames, the same degradation the warning
 // surface already takes there.
-function captureWindowTitleInputs() {
+function captureWindowTitleInputs(): void {
   const workspaceFile = vscode.workspace.workspaceFile;
   const folders = vscode.workspace.workspaceFolders;
   windowShape = {
@@ -280,7 +294,7 @@ function captureWindowTitleInputs() {
 // source — a rename lands a frame of its own — so it wins outright from the first frame
 // on, and the seed is never re-read. `name` is null on the wire when the name is unset,
 // which composes exactly as the seed's '' does: both variables fall back the same way.
-function displayName() {
+function displayName(): string | null | undefined {
   return lastEnvironment ? lastEnvironment.name : seededName;
 }
 
@@ -292,7 +306,7 @@ function displayName() {
 // the title moves if and only if the name does, so a title that holds means the
 // environment name held with it, and a frame that leaves both composed values where they
 // stand sets neither context key again.
-function applyWindowTitle() {
+function applyWindowTitle(): Promise<unknown> {
   const name = displayName();
   const title = composeWindowTitle({
     displayName: name,
@@ -320,7 +334,7 @@ function applyWindowTitle() {
 // degrade to a default title. That is the one deliberate exception to this file's
 // never-throw-on-activation posture, which is why this runs last and its promise is what
 // activate returns — everything else is already wired by the time it can fail.
-function establishWindowTitle() {
+function establishWindowTitle(): Promise<unknown> {
   // Set both keys BEFORE registering either variable: an unset context key resolves to
   // the empty string rather than to a fallback, so registering first would render an
   // empty title segment until the first value landed.
@@ -349,7 +363,7 @@ function establishWindowTitle() {
 // two places, never both:
 //
 //   - the name injected at create time and read back off the terminal's own env, which
-//     survives the tab being retitled (lib/terminal.js sessionNameOfTerminal). That is
+//     survives the tab being retitled (lib/terminal.ts sessionNameOfTerminal). That is
 //     every restore/SSE panel, whose session is known before it is opened.
 //   - the name recorded off the frame this panel's own `kc` emitted, keyed by the
 //     launch id injected instead (slice 131, R2). That is the Start Claude Session
@@ -358,8 +372,8 @@ function establishWindowTitle() {
 // Terminals this extension did not create carry neither and drop out here, so the
 // operator's own shells can never be mistaken for session panels. Reading the recorded
 // names off the LIVE terminal set is what retires a recording with its panel.
-function openSessionNames() {
-  const names = [];
+function openSessionNames(): string[] {
+  const names: string[] = [];
   for (const terminal of vscode.window.terminals) {
     const injected = sessionNameOfTerminal(terminal);
     if (injected !== '') {
@@ -376,7 +390,7 @@ function openSessionNames() {
 
 // The launch ids of the panels Start Claude Session opened that are still open — the
 // "did this window launch it, and is it still here" half of the frame read.
-function launchedPanelIds() {
+function launchedPanelIds(): string[] {
   return vscode.window.terminals
     .map((terminal) => launchIdOfTerminal(terminal))
     .filter((id) => id !== '');
@@ -395,14 +409,14 @@ function launchedPanelIds() {
 // is authoritative — and the heartbeat is what adopts it once it becomes one.
 //
 // Each panel's read is handed over on its own, unjoined: the host owns that thenable and
-// a panel whose process never reported may never settle it, which lib/viewers.js bounds
+// a panel whose process never reported may never settle it, which lib/viewers.ts bounds
 // and isolates so one such panel drops out instead of silencing the whole window.
 //
 // The terminal object is the panel's identity across reports, and `read` is called at
 // most once per panel: a session panel is transient (EX-09) and has exactly one process,
 // so its `Terminal.processId` is one thenable that settles once — reading it again per
 // heartbeat only piles reactions onto a panel that never answers.
-function collectViewerPanels() {
+function collectViewerPanels(): ViewerPanel[] {
   return vscode.window.terminals
     .filter(
       (terminal) => sessionNameOfTerminal(terminal) !== '' || launchIdOfTerminal(terminal) !== ''
@@ -411,7 +425,7 @@ function collectViewerPanels() {
 }
 
 // Report now rather than at the next heartbeat, on the two events that change the set.
-function reportViewers() {
+function reportViewers(): void {
   if (viewerReporter) {
     viewerReporter.report();
   }
@@ -422,7 +436,7 @@ function reportViewers() {
 // session panel. It re-reads the live terminal set immediately before the create — a
 // cheap complement to the restore loop's serialization that also covers any terminal
 // the host opened between snapshot and create.
-function openPanel(panel) {
+function openPanel(panel: PanelDescriptor): void {
   // Keyed on the panels' identities, not on t.name — the same list the planners
   // dedupe against, so the two guards can never disagree about what is already open.
   // A foreign terminal contributes nothing to it and a panel descriptor's name is
@@ -462,7 +476,7 @@ function openPanel(panel) {
 // picker inside it decides which session it lands on (slice 131, R2): its `kc` puts
 // that id on the open-session signal it emits, and the frame coming back is what gives
 // this panel an identity the double-open guard can see.
-function runLaunchedCommand(spec) {
+function runLaunchedCommand(spec: LaunchedCommandSpec): void {
   log('launching ' + describeCommand(spec) + ' in ' + spec.cwd);
   const terminal = vscode.window.createTerminal(
     buildLaunchedCommandOptions(spec, new vscode.ThemeIcon('sparkle'))
@@ -480,7 +494,7 @@ function runLaunchedCommand(spec) {
 // nothing may be written into a repository's .vscode/ (D073). It is executed directly and
 // never provided: no taskDefinitions is contributed and no TaskProvider is registered, so
 // nothing appears under "Tasks: Run Task".
-function runProjectTask(spec) {
+function runProjectTask(spec: ProjectTaskSpec): Thenable<vscode.TaskExecution> {
   log('running ' + spec.command + ' in ' + spec.cwd);
   const task = new vscode.Task(
     { type: spec.type },
@@ -504,11 +518,11 @@ function runProjectTask(spec) {
 // The absent-manifest offer (slice 107, R5). The absent case is the common one — most
 // repos carry no `.kubecoder/project.yaml` — so it gets a button rather than a bare
 // failure, and accepting writes a starter file and opens it. The file is honest about
-// configuring nothing: it is all comments (lib/project.js EXAMPLE_MANIFEST).
+// configuring nothing: it is all comments (lib/project.ts EXAMPLE_MANIFEST).
 //
 // A manifest that appeared since the check is opened, not overwritten, so the 'exists'
 // outcome joins 'created' here.
-async function offerProjectManifest(repoDir, verb) {
+async function offerProjectManifest(repoDir: string, verb: string): Promise<void> {
   const report = missingManifestReport(repoDir, verb);
   const written = await followManifestOffer(
     vscode.window.showErrorMessage(report.message, report.button),
@@ -532,7 +546,7 @@ async function offerProjectManifest(repoDir, verb) {
 // run, offer, or report no repo — is planProjectCommand's, taken at invocation over the
 // env's primary repo, so nothing is cached and a manifest written since activation just
 // works. This is the host half: the task, the notification and the editor.
-async function runProjectCommand(spec) {
+async function runProjectCommand(spec: ProjectCommandSpec): Promise<vscode.TaskExecution | void> {
   const plan = planProjectCommand(spec, process.env, resolveWorkRoot(process.env));
   if (plan.action === 'unresolved') {
     log('project command ' + spec.verb + ' not run: ' + plan.reason);
@@ -548,14 +562,14 @@ async function runProjectCommand(spec) {
   return runProjectTask(projectTask(spec.verb, plan.dir));
 }
 
-// Apply a lib/warnings.js presentation to the standing item. The ThemeColor is
+// Apply a lib/warnings.ts presentation to the standing item. The ThemeColor is
 // constructed here because only this module may import vscode; the pure module hands
 // back the colour's id (the seam pattern, docs/module-split.md).
 //
 // Having no item to apply to is a reachable state, not a bug: a pushed frame can retire
 // the item while the restart flow is awaiting its dialog, on a fresher truth than the
 // flow holds.
-function applyWarningPresentation(presentation) {
+function applyWarningPresentation(presentation: ItemPresentation): void {
   if (!warningItem) {
     return;
   }
@@ -569,7 +583,10 @@ function applyWarningPresentation(presentation) {
 // Build the item and, with it, the command behind its click. The registration is made
 // once per activation and kept: re-registering the same id throws, and a retired item
 // leaves it standing for the next one.
-function buildWarningItem(context, presentation) {
+function buildWarningItem(
+  context: vscode.ExtensionContext,
+  presentation: ItemPresentation
+): void {
   if (!warningCommand) {
     warningCommand = vscode.commands.registerCommand(WARNINGS_COMMAND, () =>
       runWarningFlow(context)
@@ -597,30 +614,35 @@ function buildWarningItem(context, presentation) {
 // here: followNotification owns both of the thenable's arms, which is what keeps a
 // rejecting host thenable off the unhandled-rejection path and puts the handler under
 // `node --test`.
-function announceIssues(context, issues) {
-  const notification = buildNotification(issues);
+function announceIssues(
+  context: vscode.ExtensionContext,
+  notification: IssueNotification
+): void {
   followNotification(
     vscode.window.showWarningMessage(notification.message, notification.button),
     notification,
     () => runWarningFlow(context),
     (err) => {
-      log('warning notification failed: ' + (err && err.message ? err.message : err));
+      log('warning notification failed: ' + causeOf(err));
     }
   );
 }
 
 // Apply the last pushed environment to the surface — the one place that decides what a
-// frame produces. lib/warnings.js decides what the item shows and whether one stands at
+// frame produces. lib/warnings.ts decides what the item shows and whether one stands at
 // all; a frame that yields nothing retires a standing item, and one that yields a
 // presentation rebuilds the item in place when it stands and builds it from nothing when
-// it does not.
+// it does not. A window that has taken no frame at all presents nothing for the same
+// reason and by the same branch: this function is the item's only builder, so there is
+// nothing standing for it to retire.
 //
 // The issue list is tracked in its own right rather than read off the item, because the
 // item now also stands for a running setup: issues arriving under a setup spinner rebuild
 // the item without standing one up, and must still be announced.
-function presentSurface(context) {
-  const presentation = itemPresentation(lastEnvironment);
-  if (!presentation) {
+function presentSurface(context: vscode.ExtensionContext): void {
+  const environment = lastEnvironment;
+  const presentation = environment && itemPresentation(environment);
+  if (!environment || !presentation) {
     if (warningItem) {
       warningItem.dispose();
       warningItem = null;
@@ -633,14 +655,16 @@ function presentSurface(context) {
   } else {
     buildWarningItem(context, presentation);
   }
-  const issues = lastEnvironment.issues;
-  if (issues.length === 0) {
+  // A null notification IS the empty issue list — lib/warnings.ts owns both the copy and
+  // the emptiness test, so the two say the same thing by construction.
+  const notification = buildNotification(environment.issues);
+  if (!notification) {
     issuesStanding = false;
     return;
   }
   if (!issuesStanding) {
     issuesStanding = true;
-    announceIssues(context, issues);
+    announceIssues(context, notification);
   }
 }
 
@@ -648,7 +672,10 @@ function presentSurface(context) {
 // last frame delivered is the last one applied and there is nothing to serialize. A
 // dropped stream delivers nothing at all, which is why a disconnect cannot be read as an
 // empty issue list: the window keeps what it last knew until the next frame.
-function presentPushedEnvironment(context, env) {
+function presentPushedEnvironment(
+  context: vscode.ExtensionContext,
+  env: EnvironmentFrame
+): void {
   lastEnvironment = env;
   // The title tracks the name on every frame, a frame landing mid-restart included: the
   // restart guard holds the warning ITEM's in-place state, and the name is no part of it.
@@ -663,8 +690,16 @@ function presentPushedEnvironment(context, env) {
 // the item's click and the startup notification's Restart button — land here and
 // nowhere else, and neither restarts on its own: the dialog always comes first. A
 // dismissed dialog fires nothing and changes nothing on screen, because nothing ran.
-async function warningFlowOnce(context) {
-  const dialog = buildRestartDialog(lastEnvironment);
+//
+// The environment the dialog quotes and the controller the POST goes to are read by
+// runWarningFlow, which is what establishes that the flow may run at all; the state
+// AFTER the restart is read here, off the module, because that is the part that moved.
+async function warningFlowOnce(
+  context: vscode.ExtensionContext,
+  environment: EnvironmentFrame,
+  config: ControllerConfig
+): Promise<void> {
+  const dialog = buildRestartDialog(environment);
   const choice = await vscode.window.showWarningMessage(
     dialog.message,
     { modal: true, detail: dialog.detail },
@@ -679,7 +714,7 @@ async function warningFlowOnce(context) {
   // a call that never rejects.
   applyWarningPresentation(restartingPresentation());
   restartInFlight = true;
-  const outcome = await requestRestart(controllerConfig);
+  const outcome = await requestRestart(config);
   // The restart ended. Presenting the last pushed environment is what takes the item out
   // of the restarting state on EVERY branch, refusals included, and it is the freshest
   // state there is: the frames the restart itself caused arrived while the flow held the
@@ -702,16 +737,22 @@ async function warningFlowOnce(context) {
 // may still be on screen, and its Restart press must not resurrect a surface a later
 // frame took down. An item left standing on a running setup is not that surface — there
 // is no issue list to quote, so the dialog has nothing to say and nothing to act on.
-function runWarningFlow(context) {
-  if (!issuesStanding) {
+//
+// A standing issue surface is a pushed frame's, and only a pod that read its controller
+// config subscribes to one — so refusing without both is the same refusal, stated over
+// the two values the flow needs rather than over the flag alone.
+function runWarningFlow(context: vscode.ExtensionContext): Promise<void> {
+  const environment = lastEnvironment;
+  const config = controllerConfig;
+  if (!issuesStanding || !environment || !config) {
     return Promise.resolve();
   }
   if (warningFlowInFlight) {
     return warningFlowInFlight;
   }
-  warningFlowInFlight = warningFlowOnce(context)
-    .catch((err) => {
-      log('restart flow failed: ' + (err && err.message ? err.message : err));
+  warningFlowInFlight = warningFlowOnce(context, environment, config)
+    .catch((err: unknown) => {
+      log('restart flow failed: ' + causeOf(err));
     })
     .finally(() => {
       warningFlowInFlight = null;
@@ -721,13 +762,13 @@ function runWarningFlow(context) {
 
 // F1 → "KubeCoder: Stop Environment" (slice 152, R4). The host half of one of the
 // palette's two lifecycle entries: the modal, the POST and the report. Its copy, its
-// button and the Cancel/Escape mapping are lib/commands.js's, so what is left here needs
+// button and the Cancel/Escape mapping are lib/commands.ts's, so what is left here needs
 // a host.
 //
 // The controller config is read at invocation, the way the project commands re-check
 // their own precondition: this entry is registered unconditionally and must not depend
 // on the warning surface having been built, or on there being any issue at all.
-async function runStopCommand() {
+async function runStopCommand(): Promise<void> {
   const configRead = readControllerConfig(process.env);
   if (configRead.outcome !== 'ok') {
     log('stop not issued: ' + configRead.reason);
@@ -770,7 +811,7 @@ async function runStopCommand() {
 // new pod's extension host activates on onStartupFinished and the session panels come
 // back through the restore. That is what the dialog's copy warns about, and it is all
 // that happens.
-async function runRestartCommand() {
+async function runRestartCommand(): Promise<void> {
   const configRead = readControllerConfig(process.env);
   if (configRead.outcome !== 'ok') {
     log('restart not issued: ' + configRead.reason);
@@ -812,26 +853,30 @@ async function runRestartCommand() {
 // A pod missing any of the three variables subscribes to nothing and builds no surface,
 // leaving the restore, the open-session consumer and the window title alone (EX-08); the
 // report names the absent variables and never the token's value.
-function subscribeEnvironmentState(context) {
+function subscribeEnvironmentState(context: vscode.ExtensionContext): void {
   const configRead = readControllerConfig(process.env);
   if (configRead.outcome !== 'ok') {
     log('environment state not subscribed: ' + configRead.reason);
     return;
   }
-  controllerConfig = configRead.config;
+  // Held at module scope for the restart flow, which is entered from a command
+  // registration that carries nothing, and closed over here for the reconnect: the
+  // config is this pod's environment, read once because that is where it comes from.
+  const config = configRead.config;
+  controllerConfig = config;
   envStateConsumer = startEnvStateConsumer({
-    openRequest: () => openEnvStateRequest(controllerConfig),
+    openRequest: () => openEnvStateRequest(config),
     onEnvironment: (env) => {
       try {
         presentPushedEnvironment(context, env);
       } catch (err) {
-        log('environment state frame failed: ' + (err && err.message ? err.message : err));
+        log('environment state frame failed: ' + causeOf(err));
       }
     },
   });
 }
 
-async function runRestoreOnce() {
+async function runRestoreOnce(): Promise<void> {
   const sessions = await fetchSessions({
     host: SESSIONS_HOST,
     port: SESSIONS_PORT,
@@ -851,7 +896,7 @@ async function runRestoreOnce() {
 
 // The serialized wrapper. If a run is in flight, await it and return rather than
 // starting a second, interleaving run.
-function runRestore() {
+function runRestore(): Promise<void> {
   if (inFlight) {
     return inFlight;
   }
@@ -861,7 +906,7 @@ function runRestore() {
   return inFlight;
 }
 
-function activate(context) {
+export function activate(context: vscode.ExtensionContext): Promise<unknown> {
   output = vscode.window.createOutputChannel('KubeCoder Session Restore');
   context.subscriptions.push(output);
 
@@ -878,8 +923,8 @@ function activate(context) {
     vscode.commands.registerCommand('kubecoder.restoreSessions', () =>
       // Mirror the activation catch so the on-demand command never surfaces an
       // unhandled rejection either (parity with the activation path below).
-      runRestore().catch((err) => {
-        log('restore failed: ' + (err && err.message ? err.message : err));
+      runRestore().catch((err: unknown) => {
+        log('restore failed: ' + causeOf(err));
       })
     )
   );
@@ -919,8 +964,8 @@ function activate(context) {
   // a failed activation (EX-08).
   Promise.resolve()
     .then(() => runRestore())
-    .catch((err) => {
-      log('restore failed on activation: ' + (err && err.message ? err.message : err));
+    .catch((err: unknown) => {
+      log('restore failed on activation: ' + causeOf(err));
     });
 
   // Start the long-lived open-session SSE consumer (slice 047). Newly-created
@@ -946,9 +991,14 @@ function activate(context) {
         // picker landed on (slice 131, R2). Record it as that panel's identity — from
         // here it is one of openSessionNames, so a later restore dedupes against it
         // instead of opening a second panel and a second tmux client.
-        if (isOwnLaunch(signal, launchedPanelIds())) {
-          launchedSessionNames.set(signal.launchId, signal.name);
-          log('session ' + signal.name + ' recorded against launched panel ' + signal.launchId);
+        //
+        // The id is read out first because it is the recording's KEY, and the map is
+        // keyed by what launchIdOfTerminal reads back off a live terminal: a string.
+        // isOwnLaunch is the decider and answers false for a frame carrying none.
+        const launchId = signal.launchId;
+        if (launchId !== undefined && isOwnLaunch(signal, launchedPanelIds())) {
+          launchedSessionNames.set(launchId, signal.name);
+          log('session ' + signal.name + ' recorded against launched panel ' + launchId);
           return;
         }
         // Read the live open panels' session names, then decide. planOpen applies
@@ -967,7 +1017,7 @@ function activate(context) {
         // The isWellFormed guard is what keeps that explanation honest without
         // depending on the order planOpen happens to apply its checks in: a signal
         // that is BOTH malformed and addressed elsewhere must not be reported as a
-        // routing skip. lib/events.js already rejects such frames before onSignal
+        // routing skip. lib/events.ts already rejects such frames before onSignal
         // fires, so this is about the attribution being correct by construction
         // rather than by coincidence of a check order in another module.
         if (isWellFormed(signal) && !acceptsSignal(signal, windowId)) {
@@ -981,7 +1031,7 @@ function activate(context) {
           );
         }
       } catch (err) {
-        log('open-session signal failed: ' + (err && err.message ? err.message : err));
+        log('open-session signal failed: ' + causeOf(err));
       }
     },
   });
@@ -1045,7 +1095,7 @@ function activate(context) {
   return establishWindowTitle();
 }
 
-function deactivate() {
+export function deactivate(): void {
   // Belt-and-braces with the context.subscriptions disposables above: if the host
   // calls deactivate without disposing subscriptions, still stop the long-lived
   // loops this activation started.
@@ -1062,5 +1112,3 @@ function deactivate() {
     envStateConsumer = null;
   }
 }
-
-module.exports = { activate, deactivate };
