@@ -2,10 +2,13 @@
 
 Surface ① resolves a presented bearer to a **principal** and authorizes per route (D102):
 
-- **Operator principal** — the bearer equals the global operator token (``settings.api_token``, the
-  ESO-materialised ``KUBECODER_API_TOKEN`` the bot presents). Constant-time compared; a controller
-  with **no** token configured rejects everything (no "open when unset" fallback). Unrestricted: it
-  authorizes every route exactly as the old single-token check did.
+- **Client principal** — the bearer is the opaque credential of one of the **named clients**
+  (:class:`ClientRegistry`, built from the ``KUBECODER_CLIENT_TOKEN_<NAME>`` vars the pod carries).
+  Nothing parses a credential: the registry holds a digest and the client's stable **name**, and
+  resolution digests the presented bearer once and constant-time-compares it against each stored
+  digest. A controller with **no** client registered rejects every client bearer (no "open when
+  unset" fallback). Every named client is unrestricted — the authorization model is flat, exactly
+  as the single shared token was.
 - **Env-scoped principal** — a per-env **self-action token** ``"<env-id>.<secret>"`` minted on first
   create, reused across later bring-ups rather than rotated (D128), and stored under the
   ``{env_id}-control`` Secret's ``selfActionToken`` key (distinct from the control token — the
@@ -19,14 +22,20 @@ whitelisted self-action route (``restart``, ``stop``, ``rename`` and ``read``) a
 route's ``{env_id}`` is the principal's own env. Everything else → ``403 forbidden``;
 absent/garbage/unknown → ``401 unauthenticated``. The whitelist is data so each new self-action is
 one added entry, never a guard rewrite.
+
+The resolved principal is put on ``request.state.principal`` and read back by
+:func:`current_principal`, so a handler can key per-caller state by the client name that let the
+request in.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fastapi import Header, Request
@@ -75,6 +84,77 @@ WHITELIST_SELF_ACTIONS = frozenset(
 # would otherwise slip past this primary guard and reach the read; the fail-closed read-back catch
 # still turns that into a clean 401, but the primary guard must not be bypassable).
 _ENV_ID_SHAPE = re.compile(r"[a-z0-9-]+")
+
+
+@dataclass(frozen=True)
+class ClientPrincipal:
+    """A named client of surface ① — the bot, the MCP adapter — resolved from its own opaque
+    credential. ``name`` is the client's stable identity: it lives in the registry record and not in
+    the credential, so replacing a client's credential swaps the secret and leaves the name, which
+    is what makes the name fit to key durable per-client state by."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class EnvPrincipal:
+    """A per-env self-action principal: the env whose stored ``selfActionToken`` the full presented
+    bearer matched."""
+
+    env_id: str
+
+
+Principal = ClientPrincipal | EnvPrincipal
+
+
+def _credential_digest(credential: str) -> bytes:
+    return hashlib.sha256(credential.encode("utf-8")).digest()
+
+
+class ClientRegistry:
+    """The named clients surface ① knows, each held as ``(name, digest)``.
+
+    A credential is **opaque** — nothing parses one — and the registry never keeps it in a form
+    anything can read back: a record holds the credential's SHA-256 digest beside the client's
+    stable name. :meth:`resolve` digests the presented bearer once and ``secrets.compare_digest``s
+    that digest against each stored one. It is a **scan**, deliberately not a mapping keyed by the
+    digest, whose ``__eq__`` would be the plain ``==`` the constant-time compare exists to avoid;
+    the registered set is a handful of static clients, so the scan costs nothing. Every record is
+    compared on every resolve — no early break, so the time taken does not narrow down which client
+    matched.
+    """
+
+    def __init__(self, credentials: Mapping[str, str]) -> None:
+        self._records = tuple(
+            (name, _credential_digest(credential))
+            for name, credential in sorted(credentials.items())
+            if credential
+        )
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The registered client names, sorted. This is the loggable half of a record — the other
+        half is a digest, and neither is a credential."""
+        return tuple(name for name, _ in self._records)
+
+    def resolve(self, token: str) -> ClientPrincipal | None:
+        """The client principal whose credential is ``token``, or ``None``. An empty registry
+        resolves nothing, which is what makes a controller with no client configured deny every
+        client bearer rather than open surface ①."""
+        presented = _credential_digest(token)
+        matched: str | None = None
+        for name, stored in self._records:
+            if secrets.compare_digest(presented, stored):
+                matched = name
+        return ClientPrincipal(matched) if matched is not None else None
+
+
+def current_principal(request: Request) -> Principal:
+    """The principal the guard resolved for this request — usable from a handler that takes a
+    ``Request``, or declared as ``Depends(current_principal)``. A route's guard is a route-level
+    dependency, which FastAPI solves before the endpoint's own parameter dependencies, so the
+    attribute is set by the time a handler reads it."""
+    return request.state.principal
 
 
 def _bearer(authorization: str | None) -> str | None:
@@ -192,10 +272,12 @@ def make_self_action_guard(
                     401, ProblemType.unauthenticated, "Missing or invalid API token"
                 )
 
-            api_token = context.settings.api_token
-            # Operator principal — byte-for-byte the old check (incl. "no token configured → deny"
-            # via the ``api_token and …`` short-circuit). Unrestricted: authorizes every route.
-            if api_token and secrets.compare_digest(token, api_token):
+            # Client principal — a named client, resolved by constant-time digest compare against
+            # the registry. Unrestricted: authorizes every route, exactly as the single shared
+            # token did. An empty registry resolves nothing, so "none configured" denies.
+            client = context.settings.clients.resolve(token)
+            if client is not None:
+                request.state.principal = client
                 return
 
             # Env-scoped principal: parse the env-id prefix, validate its charset BEFORE any read,
@@ -214,6 +296,7 @@ def make_self_action_guard(
                 raise ProblemException(
                     401, ProblemType.unauthenticated, "Missing or invalid API token"
                 )
+            request.state.principal = EnvPrincipal(env_from_token)
 
             # A recognized env principal. Authorize: default-deny except its own whitelisted
             # self-action on its own env.

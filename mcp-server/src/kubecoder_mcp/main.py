@@ -1,7 +1,8 @@
 """Entrypoint: load settings, wire the runtime, and serve the Streamable-HTTP MCP surface.
 
-The adapter is useless without its surface-① operator bearer, so a missing ``KUBECODER_API_TOKEN``
-is a **fail-fast** at startup (a clear message, not a runtime surprise on the first tool call).
+The adapter is useless without its surface-① client credential, so a missing
+``KUBECODER_API_TOKEN`` is a **fail-fast** at startup (a clear message, not a runtime surprise on
+the first tool call).
 """
 
 from __future__ import annotations
@@ -18,13 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 class MissingApiTokenError(RuntimeError):
-    """Raised at startup when the surface-① operator bearer is not configured."""
+    """Raised at startup when the adapter's surface-① client credential is not configured."""
 
     def __init__(self) -> None:
         super().__init__(
             "KUBECODER_API_TOKEN is not set — the MCP adapter cannot call the controller (surface "
-            "①) without the operator bearer. Provide the kubecoder-api-token Secret (the same "
-            "token the bot uses) and restart."
+            "①) without its own client credential. Provide the kubecoder-client-token-mcp Secret "
+            "and restart."
         )
 
 

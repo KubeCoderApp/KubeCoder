@@ -38,6 +38,7 @@ from kubecoder_contracts import (
 
 from . import naming
 from .app import create_app
+from .auth import ClientRegistry
 from .config import ControllerConfig, Settings
 from .constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -166,6 +167,11 @@ SAMPLE_CATALOG_KEYS = (
     "kubeconfig-prd-write",
 )
 
+# The named surface-① clients a sample runtime knows: the two static clients production carries,
+# each with its own credential. ``bot``'s is ``test-token``, which is what every driver in this repo
+# and in the bot's cross-app suite presents.
+SAMPLE_CLIENT_TOKENS = {"bot": "test-token", "mcp": "mcp-test-token"}
+
 SAMPLE_MANIFEST = {
     "profile": "claude-dev",
     "ref": "develop",
@@ -178,13 +184,14 @@ SAMPLE_MANIFEST = {
 
 
 def sample_settings(root: Path) -> Settings:
-    """A sample :class:`Settings` rooted under ``root`` — the surface-① bearer is ``test-token``, so
-    a driver authenticates with ``Authorization: Bearer test-token``."""
+    """A sample :class:`Settings` rooted under ``root``, carrying the two named surface-① clients in
+    :data:`SAMPLE_CLIENT_TOKENS`: a driver authenticates as the ``bot`` client with
+    ``Authorization: Bearer test-token``."""
     return Settings(
         config_path=root / "controller.yaml",
         namespace="kubecoder-prd",
         node_name="srvk8s4",
-        api_token="test-token",
+        clients=ClientRegistry(SAMPLE_CLIENT_TOKENS),
         github_token="gh-token",
         catalog_secret_name="kubecoder-secret-catalog",
         deployment_id=SAMPLE_DEPLOYMENT_ID,

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import PortType
 from kubecoder_controller.config import (
+    CLIENT_TOKEN_ENV_PREFIX,
     DEPLOYMENT_ID_ENV,
     STEP_CA_PROVISIONER_PASSWORD_ENV,
     ConfigError,
@@ -966,9 +967,15 @@ def test_sourced_deployment_id_logs_at_info_and_does_not_warn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # CT-02: a wired chart says so at info — and, crucially, does NOT warn (the warning is the one
-    # signal that distinguishes "the chart is wired" from "the chart line was dropped").
+    # signal that distinguishes "the chart is wired" from "the chart line was dropped"). The
+    # environment is wired whole, client credential included, so any warning at all is a defect.
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.config"):
-        load_settings({DEPLOYMENT_ID_ENV: "2026-07-13 09:41:07Z"})
+        load_settings(
+            {
+                DEPLOYMENT_ID_ENV: "2026-07-13 09:41:07Z",
+                f"{CLIENT_TOKEN_ENV_PREFIX}BOT": "bot-credential",
+            }
+        )
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("2026-07-13 09:41:07Z" in r.getMessage() for r in caplog.records)
 
@@ -1002,9 +1009,12 @@ def test_deployment_id_fallback_warns_with_the_env_var_and_the_consequence(
     # goes on (no ConfigError).
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.config"):
         settings = load_settings(environ)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and DEPLOYMENT_ID_ENV in r.getMessage()
+    ]
     assert len(warnings) == 1
-    assert DEPLOYMENT_ID_ENV in warnings[0]
     assert "every env will be restarted on every controller start" in warnings[0]
     assert settings.deployment_id in warnings[0]
 
@@ -1147,3 +1157,66 @@ def test_profile_no_longer_carries_a_code_tunnel_block(tmp_path: Path) -> None:
     data["profiles"]["claude-dev"]["codeTunnel"] = {"autoStart": True}
     with pytest.raises(ConfigError, match="codeTunnel"):
         load_config(_write(tmp_path, data), {})
+
+
+# --- slice 182b: the surface ① client registry is discovered from the pod environment -------
+
+
+def test_client_registry_is_every_client_token_var_by_lowercased_suffix() -> None:
+    # The registry is whatever KUBECODER_CLIENT_TOKEN_<NAME> vars the pod carries — the suffix,
+    # lowercased, is the client's stable name. Adding a static client is a chart entry, never a
+    # controller edit, so nothing here hard-codes the set.
+    settings = load_settings(
+        {
+            f"{CLIENT_TOKEN_ENV_PREFIX}BOT": "bot-credential",
+            f"{CLIENT_TOKEN_ENV_PREFIX}MCP": "mcp-credential",
+            f"{CLIENT_TOKEN_ENV_PREFIX}CONVERTER": "converter-credential",
+            "KUBECODER_NAMESPACE": "kubecoder-prd",
+        }
+    )
+    assert settings.clients.names == ("bot", "converter", "mcp")
+    assert settings.clients.resolve("mcp-credential").name == "mcp"
+    assert settings.clients.resolve("nothing-registered") is None
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+def test_a_blank_client_token_is_a_client_that_is_not_registered(blank: str) -> None:
+    # Revocation is dropping the client's chart entry and redeploying, and a key that materialised
+    # empty arrives as "" — neither may register a client or refuse startup.
+    settings = load_settings(
+        {f"{CLIENT_TOKEN_ENV_PREFIX}BOT": blank, f"{CLIENT_TOKEN_ENV_PREFIX}MCP": "mcp-credential"}
+    )
+    assert settings.clients.names == ("mcp",)
+
+
+def test_no_client_token_var_loads_an_empty_registry_and_warns() -> None:
+    # An empty registry denies every client bearer (auth.py) instead of opening surface ①, and the
+    # controller still boots — the degradation is loud, never fatal.
+    settings = load_settings({})
+    assert settings.clients.names == ()
+
+
+def test_empty_client_registry_warns_with_the_env_prefix_and_the_consequence(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.config"):
+        load_settings({})
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and CLIENT_TOKEN_ENV_PREFIX in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "rejects every client bearer" in warnings[0]
+
+
+def test_registered_clients_are_logged_by_name_and_never_by_credential(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The names are what an operator needs to see to tell a wired deploy from a dropped chart line;
+    # the credential is never loggable.
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.config"):
+        load_settings({f"{CLIENT_TOKEN_ENV_PREFIX}BOT": "bot-credential"})
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("bot" in m for m in messages)
+    assert not any("bot-credential" in m for m in messages)

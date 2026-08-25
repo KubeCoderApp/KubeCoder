@@ -6,9 +6,10 @@ Everything below is provided by the chart's deployment tail (the same shape the 
 
 - ``KUBECODER_CONTROLLER_URL`` — base URL of the controller REST API (surface ①), e.g.
   ``http://kubecoder-controller:8080``.
-- ``KUBECODER_API_TOKEN`` — the surface ① **operator** bearer (ESO leaf ``kubecoder-api-token``;
-  the *same* token the bot holds — unrestricted over all envs, and via sessions push-to-origin).
-  Required: the adapter is useless without it (``main`` fails fast when it is unset).
+- ``KUBECODER_API_TOKEN`` — the adapter's **own** surface ① credential (ESO leaf
+  ``kubecoder-client-token-mcp``), which the controller resolves to the named ``mcp`` client —
+  unrestricted over all envs, and via sessions push-to-origin. Required: the adapter is useless
+  without it (``main`` fails fast when it is unset).
 - ``KUBECODER_MCP_HOST`` / ``KUBECODER_MCP_PORT`` — the adapter's own Streamable-HTTP bind
   host/port (the north surface the MCP client dials). Default ``0.0.0.0:8080``.
 - ``KUBECODER_MCP_AUTH_TOKEN`` — an **optional** inbound bearer for the north hop (MCP client →
@@ -35,7 +36,7 @@ class Settings:
     """Operational settings from the pod environment (secret-backed where sensitive)."""
 
     controller_url: str  # surface ① base URL
-    api_token: str | None  # surface ① operator bearer (south leg)
+    api_token: str | None  # surface ① client credential (south leg)
     mcp_host: str  # Streamable-HTTP bind host (north surface)
     mcp_port: int  # Streamable-HTTP bind port
     mcp_auth_token: str | None  # optional inbound bearer (north leg — the flagged auth knob)

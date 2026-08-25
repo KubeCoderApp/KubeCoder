@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from kubecoder_contracts import RepoItem, RepoSort
+from kubecoder_controller.auth import ClientRegistry
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.repos import GithubRepoFetcher, GithubUnavailable, RepoService
@@ -20,7 +21,7 @@ def _settings() -> Settings:
         config_path=Path("/tmp/x.yaml"),
         namespace="kubecoder-prd",
         node_name="srvk8s4",
-        api_token="t",
+        clients=ClientRegistry({"bot": "t"}),
         github_token="gh",
         catalog_secret_name="cat",
         deployment_id="2026-07-13 09:41:07Z",

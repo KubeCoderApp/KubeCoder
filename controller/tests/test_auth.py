@@ -1,9 +1,10 @@
 """Adversarial guard suite for surface ①'s principal model + self-action guard (slice 039, D102).
 
 Drives the guard through the real FastAPI app (``TestClient`` + ``FakeCoreV1``) — no cluster, no
-network. The operator path must stay byte-for-byte unchanged (CT-04); an env-scoped principal is
-authorized ONLY on its own env's whitelisted self-actions — ``restart``, ``stop``, ``rename`` and
-``read``, the in-pod verb set ruled once in slice 152 (CT-05). Every other outcome is a 403
+network. Every **named client** is unrestricted and resolves to its own principal (CT-04); an
+env-scoped principal is authorized ONLY on its own env's whitelisted self-actions — ``restart``,
+``stop``, ``rename`` and ``read``, the in-pod verb set ruled once in slice 152 (CT-05). Every other
+outcome is a 403
 (recognized env principal, non-whitelisted/cross-env — CT-06/CT-07) or a 401 (absent / garbage /
 charset-invalid / unknown-env / wrong-body — CT-08).
 """
@@ -13,11 +14,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
+from fastapi import Depends
 
 from kubecoder_controller.app import create_app
+from kubecoder_controller.auth import (
+    ClientPrincipal,
+    Principal,
+    current_principal,
+    make_self_action_guard,
+)
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
@@ -34,7 +42,8 @@ from .conftest import (
 
 ENV_ID = "pvginkel-da-abc"
 OTHER_ENV_ID = "netide-thing-def"
-OPERATOR = {"Authorization": "Bearer test-token"}
+BOT = {"Authorization": "Bearer test-token"}  # sample_settings' `bot` client
+MCP = {"Authorization": "Bearer mcp-test-token"}  # sample_settings' `mcp` client
 SELF_ACTION_BODY = "self-action-body"
 
 
@@ -106,30 +115,33 @@ def _running_env_setup(
     return context
 
 
-# --- CT-04: the operator token is unrestricted (no regression to the bot path) ----------
+# --- CT-04: every named client is unrestricted (no regression to the shared-token path) -
 
 
-def test_operator_token_unrestricted_on_env_and_non_env_routes(
+def test_client_token_unrestricted_on_env_and_non_env_routes(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-01 (CT-04): the operator token authorizes a non-env route (GET /environments) AND an
-    # own-env lifecycle route (POST .../stop) exactly as today — unrestricted principal.
+    # TS-01-01 (CT-04): a named client's credential authorizes a non-env route (GET /environments)
+    # AND an own-env lifecycle route (POST .../stop) exactly as the shared token did — the
+    # authorization model is flat, so BOTH named clients drive both routes.
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
-    assert client.get("/environments", headers=OPERATOR).status_code == 200
-    # stop is a self-action now; the operator token still drives it unchanged (2xx).
-    assert client.post(f"/environments/{ENV_ID}/stop", headers=OPERATOR).status_code in (200, 202)
+    assert client.get("/environments", headers=BOT).status_code == 200
+    assert client.get("/environments", headers=MCP).status_code == 200
+    # stop is a self-action now; a client credential still drives it unchanged (2xx).
+    assert client.post(f"/environments/{ENV_ID}/stop", headers=BOT).status_code in (200, 202)
+    assert client.post(f"/environments/{ENV_ID}/stop", headers=MCP).status_code in (200, 202)
 
 
-def test_missing_and_bad_operator_bearer_401(
+def test_missing_and_bad_client_bearer_401(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-02 (CT-08): no Authorization header and a wrong bearer both → 401 (operator-path
-    # failure semantics preserved).
+    # TS-01-02 (CT-08): no Authorization header and a wrong bearer both → 401 (the client path's
+    # failure semantics are the shared token's, unchanged).
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     from fastapi.testclient import TestClient
@@ -238,8 +250,9 @@ def test_env_token_non_whitelisted_routes_403(
 def test_garbage_no_dot_bearer_401(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-07 (CT-08): a bearer with no '.' (garbage, or a control-token-shaped value) never parses
-    # to an env principal → 401 (a control token can never authorize surface ①).
+    # TS-01-07 (CT-08): a bearer with no '.' that no client registered (garbage, or a
+    # control-token-shaped value) never parses to an env principal → 401 (a control token can never
+    # authorize surface ①).
     core = FakeCoreV1()
     context = _running_env_setup(config, settings, metadata_store, core)
     from fastapi.testclient import TestClient
@@ -530,17 +543,17 @@ def test_env_token_cross_env_rename_403_no_rename(
     assert metadata_store.read(OTHER_ENV_ID).name is None  # B was never renamed
 
 
-def test_operator_token_rename_unrestricted(
+def test_client_token_rename_unrestricted(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-08-03 (CT-10): the operator (global-token) principal is unrestricted on the rename route.
+    # TS-08-03 (CT-10): a named client principal is unrestricted on the rename route.
     core = FakeCoreV1()
     context = _rename_setup(config, settings, metadata_store, core)
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
     resp = client.post(
-        f"/environments/{ENV_ID}/rename", headers=OPERATOR, json={"name": "by-operator"}
+        f"/environments/{ENV_ID}/rename", headers=BOT, json={"name": "by-operator"}
     )
     assert resp.status_code == 200
     assert metadata_store.read(ENV_ID).name == "by-operator"
@@ -608,18 +621,18 @@ def test_self_read_absent_or_garbage_bearer_401(
     assert client.get(f"/environments/{ENV_ID}", headers=_bearer("no-dot-here")).status_code == 401
 
 
-def test_operator_self_read_unrestricted_and_unknown_env_404(
+def test_client_self_read_unrestricted_and_unknown_env_404(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The operator token stays unrestricted on the self-read (200 for a real env); an unknown env
-    # under the operator token still 404s — the response shape/behaviour is otherwise unchanged.
+    # A named client stays unrestricted on the self-read (200 for a real env); an unknown env
+    # under a client credential still 404s — the response shape/behaviour is otherwise unchanged.
     core = FakeCoreV1()
     context = _self_read_setup(config, settings, metadata_store, core)
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
-    assert client.get(f"/environments/{ENV_ID}", headers=OPERATOR).status_code == 200
-    assert client.get("/environments/ghost-000000", headers=OPERATOR).status_code == 404
+    assert client.get(f"/environments/{ENV_ID}", headers=BOT).status_code == 200
+    assert client.get("/environments/ghost-000000", headers=BOT).status_code == 404
 
 
 # --- slice 164: the pushed state stream rides the same `read` self-action ----------------
@@ -673,3 +686,195 @@ def test_state_stream_absent_or_garbage_bearer_401(
     assert client.get(f"/environments/{ENV_ID}/state").status_code == 401
     garbage = client.get(f"/environments/{ENV_ID}/state", headers=_bearer("no-dot-here"))
     assert garbage.status_code == 401
+
+
+# --- slice 182b: named client principals (registry, identity, empty-registry deny) -------
+
+
+def _app_with_whoami(context: Any) -> Any:
+    """The real app plus a probe route carrying the production guard dependency, whose handler
+    declares the principal accessor exactly as a real handler would. It is how a test reads the
+    name the guard resolved without inventing a production route to carry it."""
+    app = create_app(context)
+
+    @app.get("/probe/whoami", dependencies=[Depends(make_self_action_guard(context)(None))])
+    def whoami(principal: Annotated[Principal, Depends(current_principal)]) -> dict[str, str]:
+        assert isinstance(principal, ClientPrincipal)
+        return {"name": principal.name}
+
+    return app
+
+
+def _with_clients(settings: Settings, credentials: dict[str, str]) -> Settings:
+    from dataclasses import replace
+
+    from kubecoder_controller.auth import ClientRegistry
+
+    return replace(settings, clients=ClientRegistry(credentials))
+
+
+def test_client_principal_name_reaches_a_handler(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05: the guard resolves a bearer to a NAMED principal a handler can read — the identity a
+    # later slice keys durable per-client state by. Driven through the real guard on the real app,
+    # so this fails if the guard stops publishing the principal.
+    from fastapi.testclient import TestClient
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    client = TestClient(_app_with_whoami(context))
+    assert client.get("/probe/whoami", headers=BOT).json() == {"name": "bot"}
+    assert client.get("/probe/whoami", headers=MCP).json() == {"name": "mcp"}
+
+
+def test_production_routes_publish_the_resolved_principal(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05: not just the probe route — the guard as app.py attaches it publishes the principal on
+    # every guarded route. A middleware reads request.state after the real handler ran (Starlette
+    # backs request.state with the shared scope), so this pins the production wiring, not a
+    # test-local route. Both principals appear: the client by name, the env by env-id.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.auth import EnvPrincipal
+
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    app = create_app(context)
+    seen: list[Any] = []
+
+    @app.middleware("http")
+    async def _capture(request: Any, call_next: Any) -> Any:
+        response = await call_next(request)
+        seen.append(getattr(request.state, "principal", None))
+        return response
+
+    client = TestClient(app)
+    assert client.get("/environments", headers=MCP).status_code == 200
+    own = client.get(f"/environments/{ENV_ID}", headers=_bearer(_env_token(ENV_ID)))
+    assert own.status_code == 200
+    assert seen == [ClientPrincipal("mcp"), EnvPrincipal(ENV_ID)]
+
+
+def test_empty_registry_denies_every_client_bearer_and_still_boots(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V08: "no token configured means deny" survives the move to a registry — a controller with no
+    # client registered starts and serves, rejects every client bearer with 401, and still resolves
+    # the env-scoped principal. That is what keeps a half-landed deploy a 401 window, not a
+    # crashloop.
+    from fastapi.testclient import TestClient
+
+    core = FakeCoreV1()
+    context = _running_env_setup(config, _with_clients(settings, {}), metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+
+    client = TestClient(create_app(context))
+    assert client.get("/healthz").status_code == 200  # the controller booted
+    assert client.get("/environments", headers=BOT).status_code == 401
+    assert client.get("/environments", headers=MCP).status_code == 401
+    own = client.post(f"/environments/{ENV_ID}/restart", headers=_bearer(_env_token(ENV_ID)))
+    assert own.status_code == 202  # the env-scoped principal is untouched by an empty registry
+
+
+def test_dropping_one_client_leaves_the_other_authorizing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01/V11: revocation is dropping that client's declaration and redeploying — the controller
+    # then no longer holds the credential (401) while the surviving client authorizes unchanged.
+    from fastapi.testclient import TestClient
+
+    context = make_context(
+        config,
+        _with_clients(settings, {"mcp": "mcp-test-token"}),
+        metadata_store,
+        core_v1=FakeCoreV1(),
+    )
+    client = TestClient(create_app(context))
+    assert client.get("/environments", headers=BOT).status_code == 401
+    assert client.get("/environments", headers=MCP).status_code == 200
+
+
+def test_rotating_a_credential_keeps_the_client_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: identity lives in the record, not in the credential. Replacing the `bot` client's
+    # credential denies the old value and resolves the new one to the SAME name — so per-client
+    # state keyed by that name survives a rotation.
+    from fastapi.testclient import TestClient
+
+    rotated = _with_clients(settings, {"bot": "rotated-credential"})
+    context = make_context(config, rotated, metadata_store, core_v1=FakeCoreV1())
+    client = TestClient(_app_with_whoami(context))
+    assert client.get("/probe/whoami", headers=BOT).status_code == 401  # the old value is dead
+    rotated_resp = client.get("/probe/whoami", headers=_bearer("rotated-credential"))
+    assert rotated_resp.json() == {"name": "bot"}
+
+
+def test_a_credential_is_never_parsed_and_client_resolution_comes_first(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07: credentials are opaque — a credential that happens to be shaped like a self-action token
+    # is still resolved by lookup, as its own client, and never split into an env-id. Client
+    # resolution is tried first, where the shared-token check sat.
+    from fastapi.testclient import TestClient
+
+    core = FakeCoreV1()
+    shaped = f"{ENV_ID}.looks-like-a-self-action-token"
+    context = _running_env_setup(
+        config, _with_clients(settings, {"bot": shaped}), metadata_store, core
+    )
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+
+    client = TestClient(create_app(context))
+    # Unrestricted (a client), not confined to ENV_ID's whitelisted self-actions (an env principal).
+    assert client.get("/repos", headers=_bearer(shaped)).status_code == 200
+
+
+def test_registry_scans_every_record_with_compare_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # V07: the match is decided by secrets.compare_digest over a SCAN of the records — not by a
+    # mapping keyed by the digest, whose __eq__ would be the plain `==` the constant-time property
+    # forbids. Every record is compared on a hit too, so the time taken never narrows down which
+    # client matched.
+    from kubecoder_controller import auth
+    from kubecoder_controller.auth import ClientRegistry
+
+    registry = ClientRegistry({"bot": "bot-credential", "mcp": "mcp-credential"})
+    calls: list[tuple[bytes, bytes]] = []
+    real = auth.secrets.compare_digest
+
+    def _spy(a: bytes, b: bytes) -> bool:
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(auth.secrets, "compare_digest", _spy)
+    assert registry.resolve("bot-credential") == ClientPrincipal("bot")
+    assert len(calls) == 2  # both records compared, no early break
+    calls.clear()
+    assert registry.resolve("nothing") is None
+    assert len(calls) == 2
+
+
+def test_registry_holds_digests_and_names_never_a_readable_credential() -> None:
+    # V07 (ruling — hashed, not encrypted): a registered credential is not recoverable from the
+    # registry; only the client's name is. `names` is the loggable half.
+    from kubecoder_controller.auth import ClientRegistry
+
+    registry = ClientRegistry({"bot": "bot-credential", "mcp": "mcp-credential"})
+    assert registry.names == ("bot", "mcp")
+    held = repr(registry) + repr(vars(registry))
+    assert "bot-credential" not in held
+    assert "mcp-credential" not in held
+
+
+def test_registry_skips_a_client_whose_credential_is_empty() -> None:
+    # An ESO key that materialised empty must not register a client whose credential is the empty
+    # string — that would admit an empty bearer as a named principal.
+    from kubecoder_controller.auth import ClientRegistry
+
+    registry = ClientRegistry({"bot": "", "mcp": "mcp-credential"})
+    assert registry.names == ("mcp",)
+    assert registry.resolve("") is None

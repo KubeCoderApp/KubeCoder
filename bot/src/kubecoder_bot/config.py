@@ -7,7 +7,8 @@ needs is operational and secret-backed:
 - ``KUBECODER_CONTROLLER_URL`` — base URL of the controller REST API (surface ①), e.g.
   ``http://kubecoder-controller:8080``.
 - ``KUBECODER_API_TOKEN`` — the surface ① bearer the bot calls the controller with
-  (ESO leaf ``kubecoder-api-token``; the same token the controller validates).
+  (ESO leaf ``kubecoder-client-token-bot``): the bot's **own** credential, which the controller
+  resolves to the named ``bot`` client. It is opaque — the bot presents it and never reads it.
 - ``KUBECODER_CALLBACK_SECRET`` — the shared secret the bot validates on inbound
   ``POST /callbacks`` (ESO leaf ``kubecoder-callback-secret``; surface ②).
 - ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of authorised Telegram chat ids (R5/Q013;

@@ -10,7 +10,8 @@ Two layers (slices/controller.md "Config model"):
   into the env pod (Phase 3b). Authoring keys are camelCase to match k8s (``mainContainer``,
   ``codeTunnel``, ``defaultProfile`` …).
 - **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
-  surface ① API token, the controller's read-only GitHub token (R5), the ESO catalog
+  surface ① client credentials (one ``KUBECODER_CLIENT_TOKEN_<NAME>`` per named client,
+  :func:`_load_client_registry`), the controller's read-only GitHub token (R5), the ESO catalog
   Secret name, the step-ca provisioner password the controller signs env SSH host keys
   with, the event callback fan-out, the node the controller (and every env pod) runs on
   (downward API ``spec.nodeName``), and this controller's own deployment identity
@@ -61,9 +62,17 @@ from kubecoder_contracts import (
     is_valid_env_var_name,
 )
 
+from .auth import ClientRegistry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
+
+# The prefix each named client's surface ① credential arrives under: ``KUBECODER_CLIENT_TOKEN_BOT``
+# carries the ``bot`` client's credential. The registry is whatever such vars the pod environment
+# actually carries, never a list the controller hard-codes — so adding a static client costs a chart
+# entry and dropping one (a revocation) is an absent variable, not a startup failure.
+CLIENT_TOKEN_ENV_PREFIX = "KUBECODER_CLIENT_TOKEN_"
 
 # The controller's own deployment identity, handed in by the chart's Downward API from the
 # controller pod's per-render `deployment` annotation (slice 083).
@@ -905,7 +914,7 @@ class Settings:
     config_path: Path
     namespace: str
     node_name: str | None  # downward API spec.nodeName — the placement node (admission)
-    api_token: str | None  # surface ① bearer (the bot's token)
+    clients: ClientRegistry  # surface ① named clients, one per KUBECODER_CLIENT_TOKEN_<NAME>
     github_token: str | None  # the controller's read-only GitHub token (R5)
     catalog_secret_name: str  # the ESO-materialised catalog Secret to secretKeyRef from
     # This controller's deployment identity: a per-process constant, resolved once at settings load
@@ -925,6 +934,32 @@ class Settings:
 
 def _split_csv(value: str | None) -> list[str]:
     return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
+    """The named clients this deployment carries: every ``KUBECODER_CLIENT_TOKEN_<NAME>`` holding a
+    non-blank value, registered under the lowercased suffix as the client's stable name. An absent
+    or blank variable is a client that is not registered rather than a startup error — that is what
+    makes revoking one (drop its chart entry, redeploy) a 401 for that client instead of a
+    crashloop for the controller, and it keeps the client set a fact about the chart values.
+
+    Blank is not a defensive case: a ``secretKeyRef`` to a key that materialised empty arrives here
+    as ``""``, and registering it would admit an empty bearer. The value is otherwise carried
+    verbatim — a credential is opaque, so nothing trims or parses it."""
+    credentials = {
+        name.removeprefix(CLIENT_TOKEN_ENV_PREFIX).lower(): value
+        for name, value in environ.items()
+        if name.startswith(CLIENT_TOKEN_ENV_PREFIX) and value.strip()
+    }
+    registry = ClientRegistry(credentials)
+    if registry.names:
+        logger.info("surface ① clients registered: %s", ", ".join(registry.names))
+    else:
+        logger.warning(
+            "no %s* variable is set — surface ① rejects every client bearer until one is",
+            CLIENT_TOKEN_ENV_PREFIX,
+        )
+    return registry
 
 
 def _resolve_deployment_id(environ: Mapping[str, str]) -> str:
@@ -961,7 +996,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         config_path=Path(environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH)),
         namespace=environ.get("KUBECODER_NAMESPACE", "kubecoder-prd"),
         node_name=environ.get("KUBECODER_NODE_NAME"),
-        api_token=environ.get("KUBECODER_API_TOKEN"),
+        clients=_load_client_registry(environ),
         github_token=environ.get("KUBECODER_GITHUB_TOKEN"),
         catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
         deployment_id=_resolve_deployment_id(environ),

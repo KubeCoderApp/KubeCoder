@@ -22,7 +22,7 @@ from kubecoder_contracts import (
     ProblemType,
 )
 from kubecoder_controller import naming
-from kubecoder_controller.auth import read_control_token, read_self_action_token
+from kubecoder_controller.auth import ClientRegistry, read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_gate import JobKind, SafePoint
@@ -152,7 +152,7 @@ class Harness:
             config_path=tmp_path / "c.yaml",
             namespace="kubecoder-prd",
             node_name="srvk8s4",
-            api_token="t",
+            clients=ClientRegistry({"bot": "t"}),
             github_token="gh",
             catalog_secret_name="kubecoder-secret-catalog",
             deployment_id="2026-07-13 09:41:07Z",
