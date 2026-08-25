@@ -194,6 +194,20 @@ def test_forget_drops_the_env_from_the_fleet() -> None:
     assert fleet.observe(_env("e-1", count=9, reason="OOMKilled")).restarted is False
 
 
+def test_a_second_seed_replaces_the_held_fleet() -> None:
+    # Every connect to the fleet stream seeds. An env deleted while the bot was away rode a
+    # departure frame no subscriber was there to read, so the re-seed is the only thing that can
+    # drop it: a seed that merged would keep it in the list a chat is showing for the life of the
+    # process.
+    fleet = FleetView()
+    fleet.seed([_env("e-1"), _env("e-2")])
+    fleet.seed([_env("e-1")])
+    assert [e.env_id for e in fleet.environments()] == ["e-1"]
+    assert fleet.environment("e-2") is None
+    # and what it held about it went too: a later sighting of that id is a first sighting
+    assert fleet.observe(_env("e-2", count=9, reason="OOMKilled")).restarted is False
+
+
 def test_the_held_fleet_is_the_latest_state_of_every_env() -> None:
     fleet = FleetView()
     fleet.seed([_env("e-1", status=EnvStatus.running)])
