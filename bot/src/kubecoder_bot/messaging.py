@@ -47,11 +47,11 @@ async def send_or_edit(
     makes Telegram answer "message is not modified", a benign no-op we swallow.
 
     ``disable_notification`` is **default-loud** and applied **only on the fresh send** (BT-07):
-    the event-broadcast path passes silent for every event but ``environment.error``; every
-    handler-driven send keeps the default and stays loud. The edit path ignores it (edits never
-    notify). A fresh send attaches a reply keyboard when the rendered message carries one (the
-    intro, the typed-input placeholders), else its inline keyboard, else nothing — never both;
-    the edit path never attaches a reply keyboard."""
+    the frame-driven broadcast path passes silent for every change but an env observed arriving at
+    ``error``; every handler-driven send keeps the default and stays loud. The edit path ignores it
+    (edits never notify). A fresh send attaches a reply keyboard when the rendered message carries
+    one (the intro, the typed-input placeholders), else its inline keyboard, else nothing — never
+    both; the edit path never attaches a reply keyboard."""
     if message_id is not None:
         try:
             await bot.edit_message_text(

@@ -36,7 +36,7 @@ failure between the two steps must leave the env neither *quietly running a stal
   in ``stopping`` with the stale worker alive, a state the automatic stuck-env pass deliberately
   never re-drives (``stuck_env.py``);
 - **any env the roll leaves not-running is left under a bring-up op with a recorded error**, so it
-  derives ``error`` and fires the existing loud ``environment.error`` event.
+  derives ``error``, which the bot announces loudly.
 
 The bring-up op there is load-bearing, and it is the one trap in this module: ``derive_status``
 consults the recorded error **only** under a bring-up op — with ``op=stop`` it answers
@@ -49,8 +49,8 @@ which is exactly the lie Q5 forbids. So the failure is recorded straight on the 
 ``append_issue`` + reconcile — the shape ``EnvironmentService._record_error`` already uses).
 
 Worst case is therefore an env that is **down and loudly reported**, never one quietly running a
-stale worker. Visibility is otherwise **logging plus the lifecycle events the ``stop``/``start`` ops
-already emit**: no new notification surface, no new event type, no wire-contract change
+stale worker. Visibility is otherwise **logging plus the state changes the ``stop``/``start`` ops
+already publish**: no new notification surface, no new frame kind, no wire-contract change
 (``qa_log.md`` Q3).
 
 That guarantee is bought with a **recorded** error, so it holds while the metadata store is
@@ -569,7 +569,7 @@ class UpgradeRollService:
 
     def _record_failure(self, env_id: str, error: EnvIssue, *, pod: LivePod | None) -> None:
         """Leave the env under a **bring-up op** with the error recorded, then reconcile — so status
-        derives ``error`` and the reconciler emits the existing loud ``environment.error``.
+        derives ``error`` and the reconciler publishes it — the arrival the bot announces loudly.
 
         ``pod`` is the pod the env is **left with**, which only the caller knows: ``None`` from
         ``_restart`` (``stop()`` took it down), and the live one from ``_tear_down`` (neither delete

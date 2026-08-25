@@ -3,7 +3,8 @@
 The controller pushes *state*, never words: it says what an environment is, and working out
 whether that is a lifecycle moment the operator should hear about — and which word heads the
 card — is the client's job, because only the client knows how many seats it is speaking to
-(D024). This module is that decision, kept apart from the rendering that acts on it.
+(the ruling behind slice 182: user-facing decisions belong to the user-facing part of the system).
+This module is that decision, kept apart from the rendering that acts on it.
 
 One entry per env, seeded from ``GET /environments`` on every connect to the fleet stream and
 advanced by every change the bot observes. It is all in memory and the bot stays diskless: an env

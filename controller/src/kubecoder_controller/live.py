@@ -33,10 +33,11 @@ class LivePod:
     # native service sidecars included (slice 142, #531) — and 0 on a pod that has been Ready,
     # whose k8s counter cannot be split at the Ready it lost (:func:`_crash_loop_restarts`). Three
     # things separate it from ``restart_count`` above, which stays what it is (``pod.restartCount``
-    # on the wire and one third of the ``environment.restarted`` fingerprint): it is a max rather
-    # than a sum, so N containers restarting once each never read as one container looping N times;
-    # it sees the sidecars, which contribute nothing to that sum; and it says nothing at all about
-    # a pod that has served. It exists for :func:`crash_loop_kind` and nothing else.
+    # on the wire and one third of the restart facts a client announces a restart from): it is a
+    # max rather than a sum, so N containers restarting once each never read as one container
+    # looping N times; it sees the sidecars, which contribute nothing to that sum; and it says
+    # nothing at all about a pod that has served. It exists for :func:`crash_loop_kind` and nothing
+    # else.
     crash_loop_restarts: int = 0
     # Every container's OWN restart count, keyed by container name — the native service sidecars
     # (``status.init_container_statuses``) beside the main containers (slice 184). A raw POSITION,
@@ -57,9 +58,9 @@ class LivePod:
     # Why the pod *died* (slice 110, #211): the terminal reason of the instance that just died —
     # container `state.terminated`, or a pod-level `status.reason` terminal token the corpse carries
     # beyond `Evicted` (an admission reject's `NodeAffinity`). Kept DISTINCT from restart_reason on
-    # purpose: that answers "why did it *restart*" and feeds the `environment.restarted`
-    # fingerprint, which must not advance on a death. Both None where the corpse carries no terminal
-    # token (the #213 posture — never a synthesized cause).
+    # purpose: that answers "why did it *restart*" and rides the projected `Environment` as the
+    # fact a restart is announced from, which must not move on a death. Both None where the corpse
+    # carries no terminal token (the #213 posture — never a synthesized cause).
     death_reason: str | None = None
     death_exit_code: int | None = None
     # The raw `state.waiting.reason` of the first container in a waiting state (init or main)
@@ -222,7 +223,7 @@ def crash_loop_kind(pod: LivePod, watermark: ReadyWatermark | None) -> CrashLoop
     last Ready for a pod that has served. Both hold steady through a back-off cycle, which is what
     lets this ignore ``waiting_reason``: a looping container sits in ``CrashLoopBackOff`` only
     *between* attempts, so reading it would flap the env ``error``↔``starting`` and every flap is a
-    loud ``environment.error`` push.
+    loud error card.
 
     A pod that has served reaches this ONLY through the watermark, because k8s keeps a container's
     last run alone: with no watermark for the live pod there is no baseline, no delta, and that env

@@ -161,7 +161,10 @@ class FleetSubscriber:
                 # `id:` is deliberately ignored: the controller holds this client's cursor and
                 # replays from it on connect, so the bot keeps no position.
             # A frame the stream cut in half is dropped, never parsed: a complete frame ends with
-            # its blank line, so a half one at EOF is the frame the reconnect's peer resends.
+            # its blank line, and nothing resends it — the reconnect opens with no snapshot. A
+            # truncated `state` frame is recovered by the reconnect's own seed fetch; a truncated
+            # `notification` is lost, the controller's cursor having advanced as it went out
+            # (``api/controller-api.md``, §``GET /stream``).
 
     async def _deliver(self, name: str | None, data: list[str]) -> None:
         """Hand one complete frame to the renderer. A frame kind this build does not know, and one

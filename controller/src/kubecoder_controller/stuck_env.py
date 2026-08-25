@@ -300,8 +300,8 @@ class StuckEnvService:
         tick and one whose card says nothing, so the failure is written as the bring-up op and the
         error **together**, under the store's per-env lock — the shape
         ``upgrade_roll._record_failure`` settled (``docs/lifecycle/upgrade-roll-failures.md``):
-        status then derives ``error`` and the reconciler emits the existing loud
-        ``environment.error``. It does not reach back through ``start()`` to get there.
+        status then derives ``error`` and the reconciler publishes it — the arrival the bot
+        announces loudly. It does not reach back through ``start()`` to get there.
 
         The start is **submitted, not awaited** (``EnvironmentService.start`` answers its
         pre-bring-up snapshot), which is what keeps this as cheap as the walk: the pass runs inside

@@ -241,9 +241,11 @@ class FleetStreamHub:
 
     @staticmethod
     def _wake(sub: _Subscriber) -> None:
-        # The publisher is never the loop thread (the reconciler's callers are watch threads and
-        # anyio worker threads), and the loop is another thread's object that can close under a
-        # stream outliving the lifespan — which is the RuntimeError.
+        # Every publisher goes through `call_soon_threadsafe`, on the loop or off it: the state
+        # publishers are watch threads and anyio worker threads, while the notification publisher
+        # runs on the loop itself (`EventReconciler.publish_agent_notification`), where it is valid
+        # too. The loop is another thread's object that can close under a stream outliving the
+        # lifespan — which is the RuntimeError.
         if sub.loop.is_closed():
             return
         try:

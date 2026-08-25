@@ -213,9 +213,9 @@ class EventRenderer:
         Reuses ``send_or_edit``'s fresh send with the same per-chat error isolation as the
         lifecycle broadcast, never consulting or updating the env's tracked detail snapshot, and
         **loud** — a standalone message exists because the operator should see it now, where the
-        card path is silent for everything but ``environment.error``. A bot-rendered message is
-        already escaped + budgeted, so there is no degrade path here — ``agent.notification`` takes
-        its own degrade-aware :meth:`_broadcast_notification`."""
+        card path is silent for everything but an env observed arriving at ``error``. A
+        bot-rendered message is already escaped + budgeted, so there is no degrade path here — an
+        agent notification takes its own degrade-aware :meth:`_broadcast_notification`."""
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)

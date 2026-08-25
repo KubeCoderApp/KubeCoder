@@ -557,7 +557,7 @@ _ISSUE_TITLE_BUDGET = 120  # each entry's one-line title
 # sentence, which is what a keep-start cut at this budget throws away.
 _ISSUE_DETAIL_BUDGET = 400  # each entry's optional longer detail
 
-# The agent.notification degrade budget (R2). A malformed or over-length agent notification is
+# The agent-notification degrade budget (R2). A malformed or over-length agent notification is
 # re-sent HTML-escaped + clamped to this budget by :func:`agent_notification_degraded` so it fits
 # Telegram's ~4096 rendered-char limit under the small `<b>{label}</b>` header (the env id/name is
 # a few dozen chars) with generous headroom.
@@ -1186,7 +1186,7 @@ def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
 
 
 def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage:
-    """An `agent.notification` broadcast: a minimal ``<b>{label}</b>`` scoping label (the display
+    """An agent-notification broadcast: a minimal ``<b>{label}</b>`` scoping label (the display
     name when set, else the env_id, escaped) followed by the agent's ``message`` passed through
     **verbatim** so its own Telegram HTML markup renders. The message body is deliberately *not*
     escaped — malformed HTML from the agent is the agent's problem. One inline ``Open`` button
@@ -1199,7 +1199,7 @@ def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage
 
 
 def agent_notification_degraded(env_id: str, label: str, message: str) -> RenderedMessage:
-    """The **degraded** ``agent.notification`` fallback (R2), used only when the verbatim send
+    """The **degraded** agent-notification fallback (R2), used only when the verbatim send
     raises a Telegram ``BadRequest`` (malformed markup, or an over-length body): the agent's
     ``message`` is HTML-escaped — so broken markup can no longer raise — and clamped to
     :data:`_NOTIFICATION_BUDGET`, under the same ``<b>{label}</b>`` scoping header and single

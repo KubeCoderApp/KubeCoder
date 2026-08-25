@@ -205,7 +205,7 @@ class EnvironmentService:
         env_id = naming.new_env_id(repo)
         self._meta.write(new_metadata(env_id, repo, EnvOp.create))
         self._meta.record_recent(repo)
-        self._events.reconcile(env_id)  # best-effort environment.provisioning
+        self._events.reconcile(env_id)  # best-effort: publish the env's new state
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
         self._executor.submit(self._bring_up, env_id, repo, gen)
@@ -440,7 +440,9 @@ class EnvironmentService:
         try:
             self._events.reconcile(env_id)
         except Exception:  # noqa: BLE001 — the record landed, so the env already derives `error`
-            logger.exception("env %s: the failed restart was recorded but emitted no event", env_id)
+            logger.exception(
+                "env %s: the failed restart was recorded but published no state change", env_id
+            )
 
     # --- reset -------------------------------------------------------------------------
 
@@ -515,7 +517,7 @@ class EnvironmentService:
         like any other bring-up failure, not an uncaught worker-thread exception.
 
         Catches everything: a failure here has no pod to read a Failed phase from, so it is
-        recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``.
+        recorded on metadata.json (→ status ``error``) and published as the env's state.
 
         **The attempt owns the stored issue list.** It clears it as its first act (rule 2, below),
         appends to it as it runs, and on success drops the errors while keeping the warnings

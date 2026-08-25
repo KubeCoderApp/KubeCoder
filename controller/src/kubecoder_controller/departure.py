@@ -15,13 +15,13 @@ pass's 300 s grace, and was then handed an error claiming *"the controller resta
 mid-bring-up"* — which was untrue. This detector catches the departure **the moment the pod starts
 terminating**, while the pod is still there to prove it existed, and records an **honest** error.
 The corpse's failure was the mirror image — *loud but mute*: ``derive_status`` already read its
-failed phase as ``error`` and already emitted ``environment.error``, but nothing recorded **why**,
-so the operator's error card explained nothing. Now it does.
+failed phase as ``error`` — the one arrival the bot announces loudly — but nothing recorded
+**why**, so the operator's error card explained nothing. Now it does.
 
 **The policy: error + notify at once, never auto-re-drive.** The env reaches ``error`` within
 seconds and the operator re-drives with the Retry they already have. The notification is the
-existing ``environment.error`` event — already the only *loud* Telegram event (D107), so there is
-no contract change and no bot change. An API eviction and a manual ``kubectl delete
+env's own arrival at ``error`` — already the only *loud* thing the bot announces (D107), so there
+is no contract change and no bot change. An API eviction and a manual ``kubectl delete
 pod`` are indistinguishable at the watch, so no policy branches on which one it was. **This module
 creates no pod and submits no bring-up. Ever.**
 
@@ -103,8 +103,8 @@ stamp the marker: that would re-open the Retry re-fire above, which is worse.
 observed alive under the current op** carries no marker, so gate 2 declines and no explanatory error
 is recorded. Two ways in: a pod created and evicted between two observations, and the one-off env
 whose corpse already existed when this controller first started. Such an env still derives ``error``
-from the phase and still emits exactly one loud ``environment.error`` — no worse than before the
-slice — but its card carries no explanation. That is the documented price of the marker
+from the phase and is still announced exactly once, loudly — no worse than before the slice —
+but its card carries no explanation. That is the documented price of the marker
 (``stuck-env.md``); the fix is *not* to let a failed pod count as evidence.
 
 **The write half is serialised, and the verdict is bound to the op *instance* it was decided
@@ -174,7 +174,7 @@ _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
 # eviction branch keys off, and it reaches this module on ``LivePod.restart_reason`` (lifted
 # unconditionally by ``live._restart_reason``), NOT on the death field — ``live._death_reason``
 # excludes ``Evicted`` on purpose (task 01), so the eviction stays this detector's own branch and a
-# death never advances the ``environment.restarted`` fingerprint.
+# death never moves the restart facts a client gates its restart announcement on.
 #
 # Every OTHER terminal cause reaches :func:`failed_pod_error` on ``LivePod.death_reason`` (task 01,
 # slice 110): an admission reject (``NodeAffinity``, ``UnexpectedAdmissionError``), or a container
@@ -213,7 +213,7 @@ def failed_pod_error(
 
     A node-pressure eviction does not remove the pod object — it leaves it in a ``Failed`` phase
     with ``status.reason=Evicted``. That env was already *loud* (``derive_status`` reads a failed
-    phase as ``error``, which emits ``environment.error``) but **mute**: nothing recorded why, so
+    phase as ``error``, which the bot announces loudly) but **mute**: nothing recorded why, so
     the operator's error card explained nothing. This is the explanation, and it is what the
     operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
     bot's error card.
@@ -545,7 +545,8 @@ class DepartureDetector:
             self._meta.append_issue(env_id, record(datetime.now(UTC)))
         # The reconcile that follows in the composed hook then derives ``error`` (a recorded error
         # wins over the pod — so this holds even while the terminating pod, or the corpse, is still
-        # present) and emits ``environment.error``, which IS the notification.
+        # present) and publishes it, which IS the notification: the bot reads that arrival at
+        # ``error`` and announces it loudly.
         #
         # TWO incidents, TWO lines — the same split the two curated error texts make one layer up
         # (``failed_pod_error`` vs ``departure_error``). One line carrying a liveness field for both

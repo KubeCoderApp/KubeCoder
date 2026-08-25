@@ -113,8 +113,8 @@ class PodInfo(CamelModel):
     # code is normal and does NOT mean none was reported: a container mid-backoff surfaces its
     # waiting reason and no code at all, and an involuntary termination need not carry one either.
     # Both are None on a clean pod. These are pod FACTS beside the count, not advisories: D165 binds
-    # the one `issues` channel, and this pair is what `environment.restarted` — a transient event —
-    # reports about the pod it names. The nested `PodRestart` advisory D165 retired stays retired.
+    # the one `issues` channel, and this pair is what a client reads to announce an involuntary
+    # restart for the pod it names. The nested `PodRestart` advisory D165 retired stays retired.
     restart_reason: str | None = None
     restart_exit_code: int | None = None
 
