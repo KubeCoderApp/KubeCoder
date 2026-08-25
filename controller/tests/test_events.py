@@ -36,6 +36,7 @@ from kubecoder_controller.events import (
 from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
@@ -64,6 +65,11 @@ class CaptureEmitter:
         self.events.append(envelope)
 
 
+def _cursors(meta: MetadataStore) -> NotificationCursorStore:
+    """The fleet hub's cursor store on the test's own share root — the production wiring."""
+    return NotificationCursorStore(meta.root)
+
+
 def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStore):
 
     cache = LiveCache()
@@ -71,7 +77,7 @@ def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStor
     store = make_store(config, settings, meta, cache, worker_status_cache)
     emitter = CaptureEmitter()
     hub = EnvStateHub(store.get)
-    rec = EventReconciler(store, meta, emitter, hub, FleetStreamHub())
+    rec = EventReconciler(store, meta, emitter, hub, FleetStreamHub(_cursors(meta)))
     return rec, cache, worker_status_cache, emitter
 
 
@@ -1273,10 +1279,11 @@ class RecordingHub(EnvStateHub):
 class RecordingFleetHub(FleetStreamHub):
     """The real fleet hub, plus the call log — the feed is what these tests assert on."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, meta: MetadataStore) -> None:
+        super().__init__(_cursors(meta))
         self.published: list[tuple[str, EnvStatus, str | None]] = []
         self.forgotten: list[str] = []
+        self.notifications: list[tuple[str, str]] = []
 
     def publish(self, env_id: str, env: Environment) -> None:
         self.published.append((env_id, env.status, env.name))
@@ -1286,6 +1293,10 @@ class RecordingFleetHub(FleetStreamHub):
         self.forgotten.append(env_id)
         super().forget(env_id)
 
+    def publish_notification(self, env_id: str, message: str) -> None:
+        self.notifications.append((env_id, message))
+        super().publish_notification(env_id, message)
+
 
 def _reconciler_with_hub(
     config: ControllerConfig, settings: Settings, meta: MetadataStore
@@ -1293,7 +1304,7 @@ def _reconciler_with_hub(
     cache = LiveCache()
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
     hub = RecordingHub(store)
-    fleet = RecordingFleetHub()
+    fleet = RecordingFleetHub(meta)
     return EventReconciler(store, meta, CaptureEmitter(), hub, fleet), cache, hub, fleet
 
 
@@ -1401,6 +1412,26 @@ def test_both_vanish_paths_reach_the_fleet_stream(
     rec.emit_deleted("v-2", "pvginkel/DA", None)
 
     assert fleet.forgotten == ["v-1", "v-2"]
+
+
+def test_an_agent_notification_reaches_the_fleet_streams_notification_channel(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The producer stays where it is; what changes is where its output goes. The re-emit hands the
+    # message to the fleet hub verbatim — env-id and text, no display name and no projection, since
+    # a client of that stream holds the env already.
+    rec, cache, _hub, fleet = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "n-1", "pvginkel/DA", op=EnvOp.create)
+    metadata_store.set_name("n-1", "My Env")
+    cache.set_pod("n-1", _ready_pod())
+    rec.baseline()
+
+    published = list(fleet.published)
+    rec.emit_agent_notification("n-1", "hello <b>world</b>")
+
+    assert fleet.notifications == [("n-1", "hello <b>world</b>")]
+    # A notification is not a status transition: the state channel does not move for it.
+    assert fleet.published == published
 
 
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------
@@ -1888,7 +1919,7 @@ def test_a_stale_snapshot_can_never_emit_after_a_newer_one(
         metadata_store,
         emitter,
         EnvStateHub(store.get),
-        FleetStreamHub(),
+        FleetStreamHub(_cursors(metadata_store)),
     )
     fresh_done = threading.Event()
 

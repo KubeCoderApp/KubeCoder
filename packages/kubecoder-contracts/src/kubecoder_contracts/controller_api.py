@@ -32,6 +32,19 @@ class EnvironmentGone(CamelModel):
     env_id: str
 
 
+class AgentNotification(CamelModel):
+    """The fleet stream's notification frame (`event: notification`): the agent in `envId` addressed
+    a message to a human.
+
+    The whole payload — no environment and no display name. A client of that stream holds the env's
+    last-known state, so it renders the message against what it already has; what the frame carries
+    is the one fact no fetch of that state can hand it back.
+    """
+
+    env_id: str
+    message: str  # the verbatim agent text (may carry Telegram HTML markup)
+
+
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
 

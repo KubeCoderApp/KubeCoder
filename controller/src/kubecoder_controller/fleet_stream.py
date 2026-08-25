@@ -20,8 +20,23 @@ The policies this stream runs under, which are the wire contract's
 - **Coalescing, latest-wins, per env.** A subscriber holds one pending value per env, not a queue,
   so a client that stops draining is caught up rather than backfilled — which is what keeps
   :meth:`publish` (called under the reconciler's lock) independent of whether anyone is reading.
-- **Unidentified, never replayed.** No frame ids and no cursor: a client that missed frames recovers
-  from the latest state it holds plus its own fetch.
+- **Unidentified, never replayed.** No id on a state frame and no cursor: a client that missed
+  frames recovers from the latest state it holds plus its own fetch.
+
+The same subscription carries a second kind of frame under the opposite policy — **notification
+frames** (``event: notification``), for the one fact no later fetch recovers: an agent's message to
+a human. They are identified, ordered and replayable, held in a bounded in-memory log
+(:data:`NOTIFICATION_LOG_LIMIT`) that every subscriber reads from at its own position:
+
+- **The controller holds each client's cursor**, keyed by the client principal's name and persisted
+  on the share (:class:`~kubecoder_controller.notification_cursors.NotificationCursorStore`), so a
+  notification emitted while a client is restarting is delivered afterwards. Nothing the client
+  sends — ``Last-Event-ID`` included — is read as its identity or its position.
+- **A connect is never refused over the cursor.** A client with no cursor, a cursor ahead of the log
+  (the normal state after a controller restart, since the log resets and the cursor does not) and a
+  cursor that has fallen off the bounded log's back all connect and are handed what is still there.
+- **The log is in-memory**, so a controller restart loses entries no client had pulled yet — the
+  accepted durability boundary of this channel.
 """
 
 from __future__ import annotations
@@ -29,17 +44,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections import deque
 from collections.abc import AsyncIterator
 
-from kubecoder_contracts import Environment, EnvironmentGone
+from kubecoder_contracts import AgentNotification, Environment, EnvironmentGone
 
 # The same 20s the per-env stream keepalives at, for the same reason (the pod's nginx read timeout
 # on `location /`) — one definition, so the two streams cannot drift apart under one ingress.
 from .env_state_stream import KEEPALIVE_SECONDS
+from .notification_cursors import NotificationCursorStore
 
 logger = logging.getLogger(__name__)
 
 _KEEPALIVE_FRAME = b": keepalive\n\n"
+
+# How many notifications the log holds. It exists to cover a client's restart window, not to be an
+# event store (D024): past this the oldest entries are dropped, and a client whose cursor fell off
+# the back is handed what is still there.
+NOTIFICATION_LOG_LIMIT = 256
 
 
 def _state_frame(env: Environment) -> bytes:
@@ -53,35 +75,65 @@ def _gone_frame(env_id: str) -> bytes:
     return b"event: gone\ndata: " + payload.encode() + b"\n\n"
 
 
+def _notification_frame(entry_id: int, note: AgentNotification) -> bytes:
+    """The one frame kind carrying an ``id:`` — its position in the log, which is what the
+    controller-held cursor records."""
+    payload = note.model_dump_json(by_alias=True)
+    return (
+        b"event: notification\nid: "
+        + str(entry_id).encode()
+        + b"\ndata: "
+        + payload.encode()
+        + b"\n\n"
+    )
+
+
 class _Subscriber:
-    """One attached client: its per-env coalescing slots plus the loop-bound event that wakes its
-    generator.
+    """One attached client: its per-env coalescing slots, its position in the notification log, and
+    the loop-bound event that wakes its generator.
 
     ``pending`` maps env-id to the value that env's next frame carries — an ``Environment`` for a
     state frame, ``None`` for a departure. It is written by the publishing thread and drained by the
     generator, both under the hub's lock; ``wake`` is an asyncio primitive and is only ever set
     through ``call_soon_threadsafe``.
+
+    Notifications get no slot: they are ordered rather than coalescing, so the subscriber reads the
+    hub's shared log from ``cursor`` — the last id it has been sent — and that same field is what is
+    persisted under ``client``.
     """
 
-    __slots__ = ("loop", "pending", "wake")
+    __slots__ = ("client", "cursor", "loop", "pending", "wake")
 
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, client: str, cursor: int) -> None:
         self.loop = loop
+        self.client = client
+        self.cursor = cursor
         self.pending: dict[str, Environment | None] = {}
         self.wake = asyncio.Event()
 
 
 class FleetStreamHub:
-    """Fleet-wide fan-out of the controller's projected environment state to its client
-    subscribers."""
+    """Fleet-wide fan-out to the client subscribers: the controller's projected environment state,
+    and the notification channel that rides the same subscription."""
 
-    def __init__(self, *, keepalive_seconds: float = KEEPALIVE_SECONDS) -> None:
+    def __init__(
+        self,
+        cursors: NotificationCursorStore,
+        *,
+        keepalive_seconds: float = KEEPALIVE_SECONDS,
+        log_limit: int = NOTIFICATION_LOG_LIMIT,
+    ) -> None:
+        self._cursors = cursors
         self._keepalive = keepalive_seconds
         self._lock = threading.Lock()
         self._subs: set[_Subscriber] = set()
         # The last projection published per env — the change gate, and what makes a departure for an
         # env this hub never carried a no-op.
         self._last: dict[str, Environment] = {}
+        # The notification log and the id it last handed out. Ids are monotonic within THIS process
+        # and restart at 1 with it, which is the case a persisted cursor has to degrade through.
+        self._log: deque[tuple[int, AgentNotification]] = deque(maxlen=log_limit)
+        self._last_id = 0
 
     # --- the reconciler's side ----------------------------------------------------------
 
@@ -116,18 +168,43 @@ class FleetStreamHub:
         for sub in subs:
             self._wake(sub)
 
+    def publish_notification(self, env_id: str, message: str) -> None:
+        """Append one agent notification to the log and wake every subscriber.
+
+        Called from the reconciler's lock-free notification path, and O(1) like :meth:`publish`: the
+        entry is appended once and read from the log by each subscriber at its own position, so a
+        client that is not draining costs an append and nothing more."""
+        with self._lock:
+            self._last_id += 1
+            self._log.append((self._last_id, AgentNotification(env_id=env_id, message=message)))
+            subs = list(self._subs)
+        for sub in subs:
+            self._wake(sub)
+
     # --- the route's side ---------------------------------------------------------------
 
-    async def open(self) -> AsyncIterator[bytes]:
-        """Attach a subscriber and return its SSE byte stream.
+    async def open(self, client: str) -> AsyncIterator[bytes]:
+        """Attach ``client`` as a subscriber and return its SSE byte stream.
 
-        Attaching cannot fail and reads nothing: this stream opens with no snapshot, so there is no
-        projection to pick and no env to be unknown. Registration happens here rather than on the
-        generator's first step, so every projection published from the moment the route answers
-        reaches this subscriber."""
-        sub = _Subscriber(asyncio.get_running_loop())
+        Attaching cannot fail: this stream opens with no snapshot, so there is no projection to pick
+        and no env to be unknown, and the persisted cursor is read for its position rather than for
+        permission — every unusable value degrades to the head of the log. Registration happens here
+        rather than on the generator's first step, so every projection published from the moment the
+        route answers reaches this subscriber."""
+        persisted = await asyncio.to_thread(self._cursors.read, client)
+        loop = asyncio.get_running_loop()
         with self._lock:
+            # `min` is all three degrade cases at once: no cursor and a cursor ahead of the log both
+            # land on the head (nothing already logged is owed), and a cursor that fell off the back
+            # stays where it is, so the drain hands over whatever the bound left.
+            cursor = self._last_id if persisted is None else min(persisted, self._last_id)
+            sub = _Subscriber(loop, client, cursor)
             self._subs.add(sub)
+            replay = bool(self._log) and self._log[-1][0] > cursor
+        if replay:
+            # Nothing else will wake this subscriber if no further frame is ever published, and what
+            # it missed is owed to it now.
+            sub.wake.set()
         return self._frames(sub)
 
     def _detach(self, sub: _Subscriber) -> None:
@@ -147,8 +224,18 @@ class FleetStreamHub:
                 sub.wake.clear()
                 with self._lock:
                     drained, sub.pending = sub.pending, {}
+                    missed = [entry for entry in self._log if entry[0] > sub.cursor]
                 for env_id, env in drained.items():
                     yield _state_frame(env) if env is not None else _gone_frame(env_id)
+                if missed:
+                    # The cursor records what this client has been SENT, and it is advanced before
+                    # the frames go out: a client that dies mid-flight loses that entry rather than
+                    # being handed it twice on reconnect, which is what "delivered exactly once"
+                    # means here. The write is off-loop — the drain is on the request's own task.
+                    sub.cursor = missed[-1][0]
+                    await asyncio.to_thread(self._cursors.record, sub.client, sub.cursor)
+                    for entry_id, note in missed:
+                        yield _notification_frame(entry_id, note)
         finally:
             self._detach(sub)
 

@@ -583,12 +583,17 @@ class EventReconciler:
         self._emitter.emit(self._envelope(EventType.error, env))
 
     def emit_agent_notification(self, env_id: str, message: str) -> None:
-        """Re-emit a worker ``notification`` forward as the surface-② ``agent.notification``
-        event. A notification is *not* a status transition, so this holds no lock and never
-        reads or writes ``_last`` (unlike ``reconcile``/``emit_deleted``).
+        """Re-emit a worker ``notification`` forward — onto the fleet stream's notification channel,
+        and as the surface-② ``agent.notification`` event. A notification is *not* a status
+        transition, so this holds no lock and never reads or writes ``_last`` (unlike
+        ``reconcile``/``emit_deleted``).
 
-        The env still exists at notification time, so the display name is resolved here from the
-        durable record (``None`` when unset or when the record can't be read; slice 052)."""
+        It is the one fact no later fetch recovers, which is why that channel is identified and
+        replayable where the state frames are neither. The stream frame carries the env-id and the
+        message only: a client of that stream holds the env, so the display name is one it already
+        has. The surface-② envelope resolves it here from the durable record instead (``None`` when
+        unset or when the record can't be read; slice 052)."""
+        self._fleet_hub.publish_notification(env_id, message)
         meta = self._meta.read(env_id)
         self._emitter.emit(
             EventEnvelope(

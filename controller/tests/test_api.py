@@ -31,6 +31,7 @@ from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerUnreachable
@@ -917,6 +918,42 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
     assert gone == b'event: gone\ndata: {"envId":"netide-thing-def"}\n\n'
     # The client departed (http.disconnect), so the hub holds nothing for it.
     assert built.context.fleet_stream_hub._subs == set()
+
+
+def test_the_fleet_stream_resumes_notifications_at_the_clients_own_position(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 182 at the route level: the notification channel rides the same subscription, and the
+    # position is keyed by the client the CREDENTIAL resolved to — the request carries nothing that
+    # claims it. What was emitted while that client was away is delivered when it comes back.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+
+    def notify() -> None:
+        built.context.fleet_stream_hub.publish_notification(env_id, "hello <b>op</b>")
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, on_open=notify)
+    )
+    assert status == 200
+    head, _, payload = frames[0].partition(b"\ndata: ")
+    assert head == b"event: notification\nid: 1"
+    assert json.loads(payload) == {"envId": env_id, "message": "hello <b>op</b>"}
+
+    # Emitted with nobody attached — the log holds it, and the reconnect is handed it.
+    built.context.fleet_stream_hub.publish_notification(env_id, "while away")
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH))
+    assert status == 200
+    assert json.loads(frames[0].partition(b"\ndata: ")[2])["message"] == "while away"
+
+    # The position lives on the share under the client's name (`test-token` is the `bot` client),
+    # so the next connect is owed nothing and no other client inherited the reads.
+    cursors = NotificationCursorStore(metadata_store.root)
+    assert cursors.read("bot") == 2
+    assert cursors.read("mcp") is None
 
 
 def test_a_rename_reaches_the_state_stream_as_it_lands(

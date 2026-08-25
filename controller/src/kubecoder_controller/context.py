@@ -23,6 +23,7 @@ from .gitclient import GitClient
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
+from .notification_cursors import NotificationCursorStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer, SecretCatalog
@@ -152,8 +153,9 @@ def build_context(
     env_state_hub = EnvStateHub(store.get)
     # 182 — surface ①'s fleet-wide client stream, fed from the same reconciler: one subscription
     # carrying every env's projection, and no snapshot on connect (the client's own list is its
-    # reconcile).
-    fleet_stream_hub = FleetStreamHub()
+    # reconcile). The same subscription carries the notification channel, whose per-client position
+    # is durable — hence the share, beside the repo MRU rather than in a ConfigMap (D046/D061).
+    fleet_stream_hub = FleetStreamHub(NotificationCursorStore(metadata_store.root))
     reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub, fleet_stream_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what emits: the
     # startup baseline that most often meets one is emit-free, so nothing else ever would. Wired

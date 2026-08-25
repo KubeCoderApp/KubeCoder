@@ -8,6 +8,7 @@ the controller, worker, and bot (decision D037).
 from __future__ import annotations
 
 from .controller_api import (
+    AgentNotification,
     CapacityEnvironment,
     CapacityView,
     CatalogPortView,
@@ -128,6 +129,7 @@ from .worker_input import (
 
 __all__ = [
     # controller_api
+    "AgentNotification",
     "CapacityEnvironment",
     "CapacityView",
     "CatalogPortView",

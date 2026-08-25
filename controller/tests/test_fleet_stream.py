@@ -1,8 +1,9 @@
-"""The fleet-wide client stream (slice 182, P1) — :class:`FleetStreamHub`.
+"""The fleet-wide client stream (slice 182) — :class:`FleetStreamHub`.
 
 The route-level assertions live in ``test_api.py`` and the feed's in ``test_events.py``; the
 policies that only exist a layer down — nothing on connect, one subscription carrying every env,
-coalescing per env, the departure frame — are here.
+coalescing per env, the departure frame, and the notification channel's opposite policy (identified,
+ordered, replayed from a controller-held cursor) — are here.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 import json
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from kubecoder_contracts import (
@@ -28,9 +30,19 @@ from kubecoder_contracts import (
     Storage,
 )
 from kubecoder_controller.fleet_stream import FleetStreamHub
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 
 ENV_A = "pvginkel-da-abc"
 ENV_B = "pvginkel-kc-def"
+BOT = "bot"
+
+
+def _hub(tmp_path: Path, *, keepalive_seconds: float = 5.0, log_limit: int = 256) -> FleetStreamHub:
+    """A hub whose cursors land on a throwaway share root — the production wiring, with the share
+    the composition roots hand it (context.py)."""
+    return FleetStreamHub(
+        NotificationCursorStore(tmp_path), keepalive_seconds=keepalive_seconds, log_limit=log_limit
+    )
 
 
 def _env(
@@ -59,20 +71,26 @@ def _env(
     )
 
 
+def _fields(frame: bytes) -> dict[str, str]:
+    """An SSE frame's fields, by name — `event`, `data` and, on a notification frame, `id`."""
+    assert frame.endswith(b"\n\n"), frame
+    return dict(line.split(": ", 1) for line in frame[:-2].decode().splitlines())
+
+
 def _kind(frame: bytes) -> str:
-    head, _, _rest = frame.partition(b"\ndata: ")
-    return head.removeprefix(b"event: ").decode()
+    return _fields(frame)["event"]
 
 
 def _payload(frame: bytes) -> dict[str, Any]:
-    _head, sep, rest = frame.partition(b"\ndata: ")
-    assert sep and frame.endswith(b"\n\n"), frame
-    return json.loads(rest[:-2])
+    return json.loads(_fields(frame)["data"])
 
 
 async def _quiet(stream: Any, seconds: float = 0.05) -> bool:
     """Whether ``stream`` writes nothing within ``seconds`` — how "no snapshot on connect" and
-    "unchanged is suppressed" are observed, since both are the absence of a frame."""
+    "unchanged is suppressed" are observed, since both are the absence of a frame.
+
+    The timeout cancels the pending ``__anext__``, which ends the generator: a stream checked this
+    way is finished, so this is the LAST thing a scenario asks of it."""
     try:
         await asyncio.wait_for(anext(stream), seconds)
     except TimeoutError:
@@ -80,25 +98,25 @@ async def _quiet(stream: Any, seconds: float = 0.05) -> bool:
     return False
 
 
-def test_a_subscriber_is_sent_nothing_on_connect() -> None:
+def test_a_subscriber_is_sent_nothing_on_connect(tmp_path: Path) -> None:
     # Ruled: "Drop it — clients fetch on connect". The stream opens carrying nothing, so a client's
     # own GET /environments is its reconcile — even though the hub is holding state for the env.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
+        hub = _hub(tmp_path)
         hub.publish(ENV_A, _env())
-        stream = await hub.open()
+        stream = await hub.open(BOT)
         assert await _quiet(stream)
         await stream.aclose()
 
     asyncio.run(scenario())
 
 
-def test_one_subscription_carries_every_environment() -> None:
+def test_one_subscription_carries_every_environment(tmp_path: Path) -> None:
     # The whole point of the fleet shape: one connection, every env's projection, each frame the
     # whole Environment rather than a poke or a delta.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
-        stream = await hub.open()
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
         hub.publish(ENV_A, _env(ENV_A, status=EnvStatus.provisioning))
         hub.publish(ENV_B, _env(ENV_B))
 
@@ -113,12 +131,13 @@ def test_one_subscription_carries_every_environment() -> None:
     asyncio.run(scenario())
 
 
-def test_frames_carry_no_identity() -> None:
-    # Unidentified and never replayed: no `id:` line, so there is nothing for a client to resume
-    # from and no cursor to keep. A client that missed frames holds its last state and refetches.
+def test_state_frames_carry_no_identity(tmp_path: Path) -> None:
+    # Unidentified and never replayed: no `id:` line on either state-channel frame, so there is
+    # nothing for a client to resume from and no cursor to keep. A client that missed frames holds
+    # its last state and refetches. Only the notification frame is identified (below).
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
-        stream = await hub.open()
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
         hub.publish(ENV_A, _env())
         hub.forget(ENV_A)
         state, gone = await anext(stream), await anext(stream)
@@ -128,12 +147,12 @@ def test_frames_carry_no_identity() -> None:
     asyncio.run(scenario())
 
 
-def test_an_unchanged_projection_is_suppressed() -> None:
+def test_an_unchanged_projection_is_suppressed(tmp_path: Path) -> None:
     # The hub's own change gate is a comparison over the WHOLE Environment it was handed — the
     # reconciler hands it every projection it derives, including the ones nothing moved on.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
-        stream = await hub.open()
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
         hub.publish(ENV_A, _env(name="alpha"))
         assert _payload(await anext(stream))["name"] == "alpha"
         hub.publish(ENV_A, _env(name="alpha"))
@@ -143,15 +162,15 @@ def test_an_unchanged_projection_is_suppressed() -> None:
     asyncio.run(scenario())
 
 
-def test_a_departed_env_rides_a_gone_frame_once() -> None:
+def test_a_departed_env_rides_a_gone_frame_once(tmp_path: Path) -> None:
     # An env that is gone must say so, or a client holding state keeps a tombstone forever. The
     # frame carries the env-id and nothing else: the client already holds the rest. The second
     # vanish path to run for one teardown finds nothing left to forget, so the departure is one
     # frame rather than one per path.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
+        hub = _hub(tmp_path)
         hub.publish(ENV_A, _env())
-        stream = await hub.open()
+        stream = await hub.open(BOT)
         hub.forget(ENV_A)
 
         gone = await anext(stream)
@@ -165,14 +184,14 @@ def test_a_departed_env_rides_a_gone_frame_once() -> None:
     asyncio.run(scenario())
 
 
-def test_a_re_created_env_is_announced_again_after_its_departure() -> None:
+def test_a_re_created_env_is_announced_again_after_its_departure(tmp_path: Path) -> None:
     # `forget` drops the gate's memory as well as sending the frame, so the same env-id coming back
     # is a change again rather than a suppressed repeat.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
+        hub = _hub(tmp_path)
         hub.publish(ENV_A, _env(status=EnvStatus.running))
         hub.forget(ENV_A)
-        stream = await hub.open()
+        stream = await hub.open(BOT)
         hub.publish(ENV_A, _env(status=EnvStatus.running))
         frame = await anext(stream)
         assert _kind(frame) == "state" and _payload(frame)["status"] == "running"
@@ -181,13 +200,13 @@ def test_a_re_created_env_is_announced_again_after_its_departure() -> None:
     asyncio.run(scenario())
 
 
-def test_a_subscriber_that_stops_draining_cannot_stall_the_publisher() -> None:
+def test_a_subscriber_that_stops_draining_cannot_stall_the_publisher(tmp_path: Path) -> None:
     # publish runs under the reconciler's global lock, so a client that stops reading must cost
     # nothing. The publisher runs on its own thread and the loop is blocked on the join — if
     # publish needed the loop, or waited on the subscriber, this would deadlock.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
-        stream = await hub.open()
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
 
         def publisher() -> None:
             for i in range(50):
@@ -214,13 +233,13 @@ def test_a_subscriber_that_stops_draining_cannot_stall_the_publisher() -> None:
     asyncio.run(scenario())
 
 
-def test_a_departure_coalesces_with_that_envs_pending_state() -> None:
+def test_a_departure_coalesces_with_that_envs_pending_state(tmp_path: Path) -> None:
     # Latest-wins is per env across BOTH frame kinds: an env that changed and then departed before
     # the subscriber drained is one departure, not a state frame for a state that no longer exists.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
+        hub = _hub(tmp_path)
         hub.publish(ENV_A, _env(status=EnvStatus.running))
-        stream = await hub.open()
+        stream = await hub.open(BOT)
         hub.publish(ENV_A, _env(status=EnvStatus.stopping))
         hub.forget(ENV_A)
 
@@ -232,12 +251,14 @@ def test_a_departure_coalesces_with_that_envs_pending_state() -> None:
     asyncio.run(scenario())
 
 
-def test_every_subscriber_gets_its_own_copy_and_a_departing_one_leaves_nothing() -> None:
+def test_every_subscriber_gets_its_own_copy_and_a_departing_one_leaves_nothing(
+    tmp_path: Path,
+) -> None:
     # Fan-out is per subscriber — the bot and a second client hold their own streams — and the last
     # one to leave takes its bookkeeping with it.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=5.0)
-        first, second = await hub.open(), await hub.open()
+        hub = _hub(tmp_path)
+        first, second = await hub.open(BOT), await hub.open("mcp")
         hub.publish(ENV_A, _env(name="alpha"))
         assert _payload(await anext(first))["name"] == "alpha"
         assert _payload(await anext(second))["name"] == "alpha"
@@ -252,13 +273,166 @@ def test_every_subscriber_gets_its_own_copy_and_a_departing_one_leaves_nothing()
     asyncio.run(scenario())
 
 
-def test_an_idle_stream_keepalives_rather_than_going_silent() -> None:
+def test_an_idle_stream_keepalives_rather_than_going_silent(tmp_path: Path) -> None:
     # The pod's nginx caps `location /` at a 660s read timeout, so a quiet stream still writes.
     async def scenario() -> None:
-        hub = FleetStreamHub(keepalive_seconds=0.01)
-        stream = await hub.open()
+        hub = _hub(tmp_path, keepalive_seconds=0.01)
+        stream = await hub.open(BOT)
         assert await anext(stream) == b": keepalive\n\n"
         assert await anext(stream) == b": keepalive\n\n"
         await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+# --- the notification channel and its controller-held cursor -----------------------------
+
+
+def test_notifications_ride_the_same_subscription_identified_and_ordered(tmp_path: Path) -> None:
+    # The second kind of frame, under the opposite policy: identified (the only kind carrying an
+    # `id:`), ordered, and NOT coalesced — two messages for one env are two frames, because a
+    # message a client did not see is a message no later fetch can hand it.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish(ENV_A, _env())
+        hub.publish_notification(ENV_A, "first")
+        hub.publish_notification(ENV_A, "second <b>bold</b>")
+
+        state, first, second = [await anext(stream) for _ in range(3)]
+        assert _kind(state) == "state" and "id" not in _fields(state)
+        assert (_kind(first), _kind(second)) == ("notification", "notification")
+        assert (_fields(first)["id"], _fields(second)["id"]) == ("1", "2")
+        # The payload is the fact and nothing else: no environment, no display name.
+        assert _payload(first) == {"envId": ENV_A, "message": "first"}
+        assert _payload(second) == {"envId": ENV_A, "message": "second <b>bold</b>"}
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_publishing_a_notification_never_waits_on_a_subscriber(tmp_path: Path) -> None:
+    # Like `publish`: the producer runs on its own thread while the loop is blocked on the join, so
+    # a client that is not draining costs an append and nothing more. What comes out afterwards is
+    # every message in order — the notification channel has no latest-wins slot to collapse into.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+
+        def publisher() -> None:
+            for i in range(50):
+                hub.publish_notification(ENV_A, f"n{i}")
+
+        thread = threading.Thread(target=publisher, name="notifier")
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "publish_notification blocked on a parked subscriber"
+
+        seen = [_payload(await anext(stream))["message"] for _ in range(50)]
+        assert seen == [f"n{i}" for i in range(50)]
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_client_with_no_cursor_starts_at_the_head(tmp_path: Path) -> None:
+    # Degrade case 1: a brand-new client is not owed notifications emitted before it existed. What
+    # comes out is the message published after it attached, and only that one.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_notification(ENV_A, "before you existed")
+        stream = await hub.open(BOT)
+        hub.publish_notification(ENV_A, "after")
+
+        frame = await anext(stream)
+        assert _payload(frame)["message"] == "after"
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_a_cursor_ahead_of_the_log_starts_at_the_head(tmp_path: Path) -> None:
+    # Degrade case 2 — the normal state after a CONTROLLER restart: the log is in-memory and resets,
+    # the cursor on the share does not. The connect succeeds and the client resumes on the new ids
+    # rather than being refused or replayed from a position that no longer means anything.
+    async def scenario() -> None:
+        NotificationCursorStore(tmp_path).record(BOT, 5_000)
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_notification(ENV_A, "post-restart")
+
+        # Ids restart with the process, so an unclamped cursor would swallow this frame forever.
+        frame = await anext(stream)
+        assert _fields(frame)["id"] == "1"
+        assert _payload(frame)["message"] == "post-restart"
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_a_cursor_that_fell_off_the_back_is_handed_what_is_left(tmp_path: Path) -> None:
+    # Degrade case 3: the bound dropped entries this client had not been sent. It connects and gets
+    # what the log still holds — the dropped ones are gone, which is the accepted loss.
+    async def scenario() -> None:
+        hub = _hub(tmp_path, log_limit=3)
+        for i in range(1, 6):
+            hub.publish_notification(ENV_A, f"n{i}")
+        NotificationCursorStore(tmp_path).record(BOT, 1)
+
+        stream = await hub.open(BOT)
+        frames = [await anext(stream) for _ in range(3)]
+        assert [_fields(f)["id"] for f in frames] == ["3", "4", "5"]
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_notification_emitted_while_the_client_was_away_is_delivered_once(tmp_path: Path) -> None:
+    # The point of the whole channel: a message emitted while the bot is restarting reaches it
+    # afterwards — and reaches it once. The cursor is the controller's, on the share, so the client
+    # supplies nothing on reconnect.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_notification(ENV_A, "while connected")
+        assert _payload(await anext(stream))["message"] == "while connected"
+        await stream.aclose()
+
+        hub.publish_notification(ENV_A, "while away")
+        hub.publish_notification(ENV_B, "while away too")
+
+        reconnected = await hub.open(BOT)
+        missed = [await anext(reconnected) for _ in range(2)]
+        assert [_payload(f)["message"] for f in missed] == ["while away", "while away too"]
+        assert await _quiet(reconnected)
+        await reconnected.aclose()
+
+        # A third connect is owed nothing: the position advanced as the frames went out.
+        again = await hub.open(BOT)
+        assert await _quiet(again)
+        await again.aclose()
+        assert NotificationCursorStore(tmp_path).read(BOT) == 3
+
+    asyncio.run(scenario())
+
+
+def test_each_client_holds_its_own_position(tmp_path: Path) -> None:
+    # The cursor is keyed by the client principal, so one client draining the log does not move
+    # another's position — and a client that has never connected is not handed the backlog.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        bot = await hub.open(BOT)
+        hub.publish_notification(ENV_A, "one")
+        assert _payload(await anext(bot))["message"] == "one"
+        await bot.aclose()
+
+        mcp = await hub.open("mcp")
+        assert await _quiet(mcp)
+        await mcp.aclose()
+
+        cursors = NotificationCursorStore(tmp_path)
+        assert cursors.read(BOT) == 1
+        assert cursors.read("mcp") is None
 
     asyncio.run(scenario())

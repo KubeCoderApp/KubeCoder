@@ -40,6 +40,7 @@ from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.podcomposer import (
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
@@ -176,7 +177,11 @@ class Harness:
         )
         self.emitter = FakeEmitter()
         self.reconciler = EventReconciler(
-            self.store, self.meta, self.emitter, EnvStateHub(self.store.get), FleetStreamHub()
+            self.store,
+            self.meta,
+            self.emitter,
+            EnvStateHub(self.store.get),
+            FleetStreamHub(NotificationCursorStore(self.meta.root)),
         )
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).

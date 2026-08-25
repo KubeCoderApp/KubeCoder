@@ -20,6 +20,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Query, Response
@@ -60,6 +61,8 @@ from .auth import (
     SELF_ACTION_RENAME,
     SELF_ACTION_RESTART,
     SELF_ACTION_STOP,
+    ClientPrincipal,
+    current_principal,
     make_self_action_guard,
 )
 from .config import profile_memory_limit
@@ -240,14 +243,18 @@ def create_app(context: ControllerContext) -> FastAPI:
         return StreamingResponse(frames, media_type="text/event-stream")
 
     @app.get("/stream", dependencies=operator_only)
-    async def stream_fleet_state() -> StreamingResponse:
+    async def stream_fleet_state(
+        principal: Annotated[ClientPrincipal, Depends(current_principal)],
+    ) -> StreamingResponse:
         # 182 — the fleet-wide client stream: one subscription carrying the controller's projection
         # of EVERY env, as an `event: state` frame per change and an `event: gone` frame per
         # departure. It opens carrying nothing — the client's own `GET /environments` is its
         # reconcile — so unlike the per-env stream there is no snapshot to pick and no 404 arm. The
         # frames come from the reconciler's chokepoint via the hub, so this route observes nothing
-        # itself. Operator-only: an env-scoped principal has no business reading the whole fleet.
-        frames = await context.fleet_stream_hub.open()
+        # itself. Operator-only: an env-scoped principal has no business reading the whole fleet,
+        # and the guard refused one before this ran — so the principal here is always the named
+        # client whose notification cursor the hub keys by.
+        frames = await context.fleet_stream_hub.open(principal.name)
         return StreamingResponse(frames, media_type="text/event-stream")
 
     @app.post(

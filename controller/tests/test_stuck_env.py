@@ -39,6 +39,7 @@ from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.pod_alive import PodAliveObserver
 from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
 from kubecoder_controller.storage import StorageManager
@@ -115,7 +116,11 @@ def _build(
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
     reconciler = EventReconciler(
-        store, metadata_store, emitter, EnvStateHub(store.get), FleetStreamHub()
+        store,
+        metadata_store,
+        emitter,
+        EnvStateHub(store.get),
+        FleetStreamHub(NotificationCursorStore(metadata_store.root)),
     )
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
