@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from kubecoder_bot import events, handlers, render, typing_indicator
+from kubecoder_bot import events, fleet, handlers, render, typing_indicator
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     Environment,
@@ -1706,32 +1706,57 @@ def test_stopped_event_shows_status_icon_exactly_once(controller) -> None:  # BT
     drive(controller, body)
 
 
-# --- slice 101: `environment.updated` is a detail re-render, not a lifecycle moment -------
+# --- slice 101 / CT-22: a change carrying no delta the bot has a word for ----------------
 
-# The controller's detail re-render carries no curated word: `_EVENT_HEADER_WORD` deliberately
-# has no `updated` entry, so the card re-heads with the env's OWN status word. Adding one would
-# revert a card to a lifecycle word that is no longer true — what the separate type prevents.
-_UPDATED_FALLBACK = [
-    (EnvStatus.running, "Running", ("Ready", "Resumed")),
-    (EnvStatus.provisioning, "Provisioning", ("Creating…",)),
+# The bot heads the card with a word only for a change it HAS one for — an arrival at a status, or
+# a restart. A change to an env it already holds at that status carries neither, so the card
+# re-heads with the env's OWN status word: heading it with the arrival word would revert the card
+# to a lifecycle moment that has already passed.
+_DETAIL_RERENDER = [
+    (EnvStatus.running, "Running", "Ready"),
+    (EnvStatus.provisioning, "Provisioning", "Creating…"),
 ]
 
 
-@pytest.mark.parametrize(("status", "word", "absent"), _UPDATED_FALLBACK)
-def test_updated_event_heads_the_card_with_the_status_word(
-    controller, status, word, absent
+@pytest.mark.parametrize(("status", "word", "arrival_word"), _DETAIL_RERENDER)
+def test_change_with_no_delta_heads_the_card_with_the_status_word(
+    controller, status, word, arrival_word
 ) -> None:  # CT-22
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=status))  # the bot already holds it at this status
         d.state.track_message("e-1", CHAT_ID, 55)
         await d.event(event(EventType.updated, make_env("e-1", status=status)))
         assert d.rec.of("sendMessage") == []  # a re-render edits the tracked card
         text = d.rec.of("editMessageText")[-1]["text"]
         assert word in text  # the env's own status word…
-        for lifecycle_word in absent:
-            assert lifecycle_word not in text  # …never a curated lifecycle one
+        assert arrival_word not in text  # …never the word its arrival announced
         assert render._STATUS_EMOJI[status] in text  # the icon comes from the status either way
 
     drive(controller, body)
+
+
+def test_the_delivery_type_decides_no_word(controller) -> None:  # V08/V09
+    # Nothing on the wire tells the bot what to display: the same arrival delivered under two
+    # different event types heads the card with the same word — the one the bot derived from the
+    # status it watched the env arrive at.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.starting))
+        await d.event(event(EventType.updated, ready_env("e-1")))
+        first = d.rec.last_text()
+        await d.seed(make_env("e-2", status=EnvStatus.starting))
+        await d.event(event(EventType.ready, ready_env("e-2")))
+        assert "Ready" in first
+        assert first.replace("e-1", "e-x") == d.rec.last_text().replace("e-2", "e-x")
+
+    drive(controller, body)
+
+
+def test_resumed_is_gone_from_the_vocabulary() -> None:  # V08
+    # "Collapse to one word": an env arriving at running announces as Ready however it got there,
+    # so the resume-only word is gone from the bot outright — there is no desired-op marker on the
+    # wire to distinguish it by, and nothing may reintroduce one.
+    for module in (events, fleet, render):
+        assert "Resumed" not in inspect.getsource(module)
 
 
 # --- transient-state progress events (slice 021) ----------------------------------------
@@ -2042,22 +2067,6 @@ class _FleetController(FakeController):
         return self._fleets.pop(0) if len(self._fleets) > 1 else self._fleets[0]
 
 
-def _reads_at_list_edit(d, message_id: int) -> list[int]:
-    """Snapshot, at each fleet read, how many edits of the list message have already landed, and
-    return the (filling) log. ``[0, 1, …]`` is one render at a time — resolve, write, resolve,
-    write. A repeated number is two renders that each resolved their own fleet before either had
-    written, which is the last-write-wins hole: the one that read the older fleet can land last
-    and leave the list behind it, with nothing scheduled to correct it (V24)."""
-    reads: list[int] = []
-
-    def observe(call: tuple) -> None:
-        if call[0] == "list_environments":
-            reads.append(len(_edits_on(d, message_id)))
-
-    d.controller.on_call = observe
-    return reads
-
-
 def test_shown_env_list_re_renders_on_an_event(controller) -> None:  # V07
     # The complaint: the list is a snapshot of the moment it was asked for. It now follows the
     # fleet — no operator action, no control to tap.
@@ -2076,29 +2085,43 @@ def test_shown_env_list_re_renders_on_an_event(controller) -> None:  # V07
 
 
 def test_shown_env_list_follows_fleet_membership(controller) -> None:  # V08
-    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
-
+    # Membership follows the fleet the bot HOLDS: an env that shows up joins the list, and a
+    # deleted one leaves it, without the controller being asked again.
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running))
         await d.message("/ls")
         assert f"{_LIST_HEADER} (1)" in d.rec.last_text()
-        controller.list_result = [make_env("e-1"), ready_env("e-2")]  # created out of band
-        await d.event(event(EventType.ready, ready_env("e-2")))
+        await d.event(event(EventType.ready, ready_env("e-2")))  # created out of band
         assert f"{_LIST_HEADER} (2)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
-        controller.list_result = [make_env("e-1")]
         await d.event(deleted_event("e-2", "pvginkel/DesignAssistant"))
         assert f"{_LIST_HEADER} (1)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
 
     drive(controller, body)
 
 
-def test_event_with_no_list_on_screen_resolves_no_fleet(controller) -> None:
-    # Nothing is showing the list, so the refresh costs no controller call and touches no message
-    # but the env's own card.
+def test_event_with_no_list_on_screen_touches_only_the_card(controller) -> None:
+    # Nothing is showing the list, so the refresh touches no message but the env's own card.
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 55)
         await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
-        assert ("list_environments",) not in controller.calls
         assert [p["message_id"] for p in d.rec.of("editMessageText")] == [55]
+
+    drive(controller, body)
+
+
+def test_list_refresh_reads_the_held_fleet_not_the_controller(controller) -> None:
+    # The successor to the fetch-per-event refresh: the list a chat is showing re-renders off what
+    # the bot holds, so a change costs no controller call at all — and a controller that would
+    # refuse one cannot leave the list stale.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running))
+        await d.message("/ls")
+        seen = len(d.controller.calls)
+        d.controller.raise_on["list_environments"] = controller_down_error()
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert d.controller.calls[seen:] == []  # the refresh asked the controller nothing
+        rows = d.rec.buttons_of(_edits_on(d, SENT_MESSAGE_ID)[-1])
+        assert any("stopped" in b["text"] for b in rows)  # …and still followed the change
 
     drive(controller, body)
 
@@ -2150,45 +2173,39 @@ def test_create_picker_raised_from_the_list_is_not_re_rendered_as_the_list(contr
 
 
 def test_concurrent_events_cannot_leave_the_list_behind(controller) -> None:  # V24
-    # Two envs' events render concurrently by design (their per-env locks are different) and both
-    # edit the ONE fleet-wide list message, each having resolved its own fleet.
-    fleets = [
-        [make_env("e-a"), make_env("e-b")],  # the /ls read
-        [make_env("e-a", status=EnvStatus.stopped), make_env("e-b")],
-        [make_env("e-a", status=EnvStatus.stopped)],  # e-b deleted: the newest fleet
-    ]
-
+    # Two envs' changes render concurrently by design (their per-env locks are different) and both
+    # edit the ONE fleet-wide list message, each reading the fleet the bot holds when it takes the
+    # list lock. Whichever writes last read last, so the newest fleet is the one left on screen.
     async def body(d) -> None:
+        await d.seed(make_env("e-a"), make_env("e-b"))
         await d.message("/ls")
-        reads = _reads_at_list_edit(d, SENT_MESSAGE_ID)
         await asyncio.gather(
             d.event(event(EventType.stopped, make_env("e-a", status=EnvStatus.stopped),
                           time=_at(1), event_id="a")),
             d.event(deleted_event("e-b", "pvginkel/DesignAssistant", event_id="b")),
         )
-        assert reads == [0, 1]  # neither read overtook the other's write…
-        assert f"{_LIST_HEADER} (1)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]  # …newest last
+        edits = _edits_on(d, SENT_MESSAGE_ID)
+        assert len(edits) == 2  # both changes refreshed the list…
+        assert f"{_LIST_HEADER} (1)" in edits[-1]["text"]  # …and the newest fleet landed last
+        assert any("stopped" in b["text"] for b in RecordingRequest.buttons_of(edits[-1]))
 
-    drive(_FleetController(fleets), body)
+    drive(controller, body)
 
 
 def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None:  # V24
-    # The operator's own render of the list resolves a fleet and writes the same message, so an
-    # event refresh landing between its resolve and its write would leave the operator's older
-    # fleet on screen — the same hole, with the operator as one of the two writers.
-    fleets = [
-        [make_env("e-a"), make_env("e-b")],
-        [make_env("e-a")],  # e-b deleted while the operator's render was in flight
-    ]
+    # The operator's own render of the list still resolves its fleet by FETCHING, and writes the
+    # same message. A change refresh landing between that fetch and its write would leave the
+    # operator's older fleet on screen with nothing scheduled to correct it — the hole the shared
+    # lock closes, with the operator as one of the two writers. The fetch answers the fleet as it
+    # stood before the deletion, so a stale write is the one thing the assertion can see.
+    fleets = [[make_env("e-a"), make_env("e-b")]]
 
     async def body(d) -> None:
+        await d.seed(make_env("e-a"), make_env("e-b"))
         d.state.track_list_message(CHAT_ID, 55)  # a list already on screen
         spawned: list[asyncio.Task] = []
-        reads = _reads_at_list_edit(d, 55)
-        observe = d.controller.on_call
 
         def spawn_event(call: tuple) -> None:
-            observe(call)
             if call[0] == "list_environments" and not spawned:
                 spawned.append(
                     asyncio.create_task(d.event(deleted_event("e-b", "pvginkel/DesignAssistant")))
@@ -2197,7 +2214,6 @@ def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None
         d.controller.on_call = spawn_event
         await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back re-renders the list in place
         await asyncio.gather(*spawned)
-        assert reads == [0, 1]
         assert f"{_LIST_HEADER} (1)" in _edits_on(d, 55)[-1]["text"]
 
     drive(_FleetController(fleets), body)
@@ -2209,10 +2225,7 @@ def test_event_during_the_render_that_claims_the_list_still_refreshes_it(control
     # arrives on a message whose claim the env card released. An event landing while that render is
     # in flight must still refresh the list the render is about to become; dropping it leaves the
     # operator's older fleet on screen with nothing scheduled to correct it.
-    fleets = [
-        [make_env("e-1", status=EnvStatus.running)],  # the render's own read
-        [make_env("e-1", status=EnvStatus.stopped)],  # the fleet the event announces
-    ]
+    fleets = [[make_env("e-1", status=EnvStatus.running)]]  # the render's own read
 
     async def body(d) -> None:
         spawned: list[asyncio.Task] = []
@@ -2232,22 +2245,6 @@ def test_event_during_the_render_that_claims_the_list_still_refreshes_it(control
         assert any("stopped" in b["text"] for b in rows)
 
     drive(_FleetController(fleets, yields=10), body)
-
-
-def test_unresolvable_fleet_leaves_the_list_and_the_card_alone(controller) -> None:
-    # A surface-② render has no operator waiting on it, so a fleet that will not resolve is logged
-    # and the list is left as it was — without taking the env's own card down with it.
-    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
-
-    async def body(d) -> None:
-        await d.message("/ls")
-        d.state.track_message("e-1", CHAT_ID, 55)
-        controller.raise_on["list_environments"] = controller_down_error()
-        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
-        assert "Stopped" in _edits_on(d, 55)[-1]["text"]  # the card still rendered
-        assert _edits_on(d, SENT_MESSAGE_ID) == []  # the list untouched
-
-    drive(controller, body)
 
 
 # --- R2: malformed agent.notification arrives degraded, not lost ------------------------
@@ -2298,29 +2295,26 @@ def test_well_formed_notification_not_degraded(controller) -> None:  # R2 (no fa
 
 # --- BT-07/BT-08: silent/loud fresh-send hygiene ----------------------------------------
 
-# Every event type that renders the env card + the env status it carries — the lifecycle types
-# and `updated`, the detail re-render, alike; all but error broadcast SILENT.
+# Every status the env card can carry. The card broadcast is silent for all of them — only an
+# observed arrival at `error` is loud (below), and only the standalone messages page.
 _SILENT_BROADCASTS = [
-    (EventType.provisioning, EnvStatus.provisioning),
-    (EventType.stopping, EnvStatus.stopping),
-    (EventType.starting, EnvStatus.starting),
-    (EventType.deleting, EnvStatus.deleting),
-    (EventType.ready, EnvStatus.running),
-    (EventType.started, EnvStatus.running),
-    (EventType.stopped, EnvStatus.stopped),
-    (EventType.restarted, EnvStatus.running),
-    (EventType.updated, EnvStatus.running),  # CT-22
+    EnvStatus.provisioning,
+    EnvStatus.stopping,
+    EnvStatus.starting,
+    EnvStatus.deleting,
+    EnvStatus.running,
+    EnvStatus.stopped,
 ]
 
 
-@pytest.mark.parametrize(("event_type", "status"), _SILENT_BROADCASTS)
-def test_card_broadcast_is_silent(controller, event_type, status) -> None:  # TS-05-01
+@pytest.mark.parametrize("status", _SILENT_BROADCASTS)
+def test_card_broadcast_is_silent(controller, status) -> None:  # TS-05-01
     async def body(d) -> None:
-        await d.event(event(event_type, make_env("e-1", status=status)))
+        await d.event(event(EventType.updated, make_env("e-1", status=status)))
         sends = d.rec.of("sendMessage")
         assert sends  # it broadcast (untracked env) — never vacuously silent
-        # The card is the FIRST send: `restarted` posts its standalone restart broadcast after it,
-        # and that message is loud by ruling (see below) — it is not the card.
+        # The card is the FIRST send: an announced restart posts its standalone broadcast after
+        # it, and that message is loud by ruling (see below) — it is not the card.
         assert sends[0]["disable_notification"] is True  # exact True — the card disables it
 
     drive(controller, body)
@@ -2361,6 +2355,7 @@ def test_restart_broadcast_is_loud(controller) -> None:  # #349 (R3) — loud by
     # happens, which a silent send (or the card's in-place edit) would not do. Select on the text
     # rather than the position so the card can never satisfy it.
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running))
         await d.event(event(EventType.restarted, restarted_env("e-1")))
         wanted = "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
         broadcast = [s for s in d.rec.of("sendMessage") if s["text"] == wanted]
@@ -3063,11 +3058,13 @@ def _cleaned_env(env_id: str = "e-1", *, name: str | None = None) -> Environment
     return make_env(env_id, name=name, status=EnvStatus.running)
 
 
-def test_started_event_with_cleanup_pending_broadcasts_notification(controller) -> None:  # CT-15
-    # The proactive trigger SURVIVES D165: a started event whose Environment has a cleanup pending
-    # still posts unsolicited. The existing detail-card edit is UNCHANGED (edits the tracked
-    # message), and a SECOND, separate fresh message carries the issues + the one Clean up control.
+def test_arrival_at_running_with_cleanup_pending_broadcasts_notification(controller) -> None:
+    # CT-15 — the proactive trigger SURVIVES D165 and moves to what the bot observes: an env the
+    # bot watches ARRIVE at running with a cleanup pending still posts unsolicited. The detail-card
+    # render is unchanged (edits the tracked message), and a SECOND, separate fresh message carries
+    # the issues + the one Clean up control.
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.starting))
         d.state.track_message("e-1", CHAT_ID, 77)
         env = make_env(
             "e-1",
@@ -3075,11 +3072,11 @@ def test_started_event_with_cleanup_pending_broadcasts_notification(controller) 
             issues=[dead_weight_issue("pvginkel/Shared")],
             cleanup_pending=True,
         )
-        await d.event(event(EventType.started, env))
-        # the existing started detail-card render is unchanged (edited in place on the tracked msg)
+        await d.event(event(EventType.updated, env))
+        # the arrival's detail-card render is unchanged (edited in place on the tracked msg)
         edits = d.rec.of("editMessageText")
         assert edits[-1]["message_id"] == 77
-        assert "Resumed" in edits[-1]["text"]
+        assert "Ready" in edits[-1]["text"]
         # a SECOND, standalone fresh message: the issues, rendered generically, plus ONE control
         sends = d.rec.of("sendMessage")
         assert len(sends) == 1
@@ -3098,7 +3095,7 @@ def test_started_event_with_cleanup_pending_broadcasts_notification(controller) 
     drive(controller, body)
 
 
-def test_started_event_broadcasts_to_every_allow_listed_chat(controller) -> None:  # CT-15
+def test_cleanup_notification_broadcasts_to_every_allow_listed_chat(controller) -> None:  # CT-15
     # "Unsolicited to EVERY allow-listed chat" — the fan-out is part of the surviving trigger, and
     # a single-chat harness would let a regression to "the tracked chat only" pass unnoticed.
     settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
@@ -3123,28 +3120,25 @@ def test_started_event_broadcasts_to_every_allow_listed_chat(controller) -> None
     drive(controller, body, settings=settings)
 
 
-def test_started_event_without_cleanup_pending_no_notification(controller) -> None:  # CT-15
+def test_arrival_without_cleanup_pending_no_notification(controller) -> None:  # CT-15
     # Nothing pending → no notification (only the tracked detail edit) — including for an env that
     # HAS issues but no actionable cleanup: the flag is the trigger, never the issue list.
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.starting))
         d.state.track_message("e-1", CHAT_ID, 77)
-        await d.event(event(EventType.started, make_env("e-1", status=EnvStatus.running)))
+        await d.event(event(EventType.updated, make_env("e-1", status=EnvStatus.running)))
         assert d.rec.of("sendMessage") == []  # no standalone notification produced
         noisy = make_env("e-1", status=EnvStatus.running, issues=[env_issue(title="Pod restarted")])
-        await d.event(event(EventType.started, noisy))
+        await d.event(event(EventType.updated, noisy))
         assert d.rec.of("sendMessage") == []  # a warning alone does not trigger the broadcast
 
     drive(controller, body)
 
 
-@pytest.mark.parametrize("event_type", [EventType.ready, EventType.updated])
-def test_issues_notification_not_surfaced_on_other_event_types(
-    controller, event_type
-) -> None:  # CT-15 / CT-22
-    # The notification fires on `started` ONLY — a `ready` event with a cleanup pending produces
-    # none (the handler /start response would otherwise double-fire it), and neither does the
-    # `environment.updated` detail re-render, which reaches a `cleanup_pending` env on every
-    # detail change and would otherwise repost the untracked notification each time.
+def test_cleanup_notification_fires_once_per_observed_arrival(controller) -> None:  # CT-15 / CT-22
+    # The arrival is the trigger, so a detail re-render of an env the bot ALREADY holds at running
+    # produces none — it reaches a `cleanup_pending` env on every detail change and would otherwise
+    # repost the untracked notification each time. One arrival, one notification.
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         env = make_env(
@@ -3153,8 +3147,31 @@ def test_issues_notification_not_surfaced_on_other_event_types(
             issues=[dead_weight_issue()],
             cleanup_pending=True,
         )
-        await d.event(event(event_type, env))
-        assert d.rec.of("sendMessage") == []  # cleanup pending, other type → still no notification
+        await d.event(event(EventType.ready, env))  # the arrival: one notification
+        assert len(d.rec.of("sendMessage")) == 1
+        await d.event(event(EventType.updated, env))  # already held at running: none
+        assert len(d.rec.of("sendMessage")) == 1
+
+    drive(controller, body)
+
+
+def test_first_build_reaching_ready_gets_the_cleanup_notice(controller) -> None:  # CT-15
+    # The resume-only narrowing went with the controller's desired-op read: a FIRST build arriving
+    # at running over a repo carrying dead weight now gets the notice too. Accepted widening.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.provisioning))
+        env = make_env(
+            "e-1",
+            status=EnvStatus.running,
+            issues=[dead_weight_issue()],
+            cleanup_pending=True,
+        )
+        await d.event(event(EventType.updated, env))
+        notices = [
+            p for p in d.rec.of("sendMessage")
+            if cb(render.CB_CLEANUP, "e-1") in str(p.get("reply_markup", ""))
+        ]
+        assert len(notices) == 1
 
     drive(controller, body)
 
@@ -3320,25 +3337,21 @@ def test_the_shared_stash_machinery_survives_the_retirement() -> None:  # CT-16
 # --- #349 (R3): the standalone restart broadcast ----------------------------------------
 
 
-def test_restart_broadcast_is_never_gated_on_the_reason(controller) -> None:  # #349
-    # The broadcast fires on the EVENT, never on the reason surviving into the snapshot. The
-    # controller emits `restarted` off the live pod, and the envelope's Environment can straddle a
-    # cache update, so an envelope with no reason — or with no pod at all — is a real shape. Gating
-    # the message on it would tell the operator nothing at all about that restart: the card is
-    # silent when it broadcasts, and merely re-states its header word when it edits in place.
+def test_clean_restart_reporting_no_reason_announces_nothing(controller) -> None:  # #349 / V20
+    # The gate is the bot's now, and it reads the pod facts on the snapshot it renders: a restart
+    # that reports no reason is a clean one and says nothing to the operator. The card still
+    # re-renders — it is a change like any other — but no standalone message goes out, and the
+    # card takes the env's own status word rather than "Restarted".
     async def body(d) -> None:
-        no_pod = make_env("e-1", status=EnvStatus.running)
-        assert no_pod.pod is None
-        await d.event(event(EventType.restarted, no_pod))
-        no_reason = make_env("e-2", status=EnvStatus.running).model_copy(
-            update={"pod": PodInfo(phase="Running", ready=True)}
+        await d.seed(make_env("e-1", status=EnvStatus.running))
+        clean = make_env("e-1", status=EnvStatus.running).model_copy(
+            update={"pod": PodInfo(phase="Running", ready=True, restart_count=1)}
         )
-        await d.event(event(EventType.restarted, no_reason))
+        await d.event(event(EventType.restarted, clean))
         texts = [p["text"] for p in d.rec.of("sendMessage")]
-        # each env: the card, then the standalone broadcast degraded to a bare "Restarted"
-        assert len(texts) == 4
-        assert texts[1] == "<b>e-1</b>\nRestarted"
-        assert texts[3] == "<b>e-2</b>\nRestarted"
+        assert len(texts) == 1  # the card alone — nothing standalone
+        assert "Restarted" not in texts[0]
+        assert "Running" in texts[0]
 
     drive(controller, body)
 

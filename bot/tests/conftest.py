@@ -278,6 +278,14 @@ class Driver:
     async def event(self, envelope: EventEnvelope) -> None:
         await self.events.handle_event(envelope)
 
+    async def seed(self, *envs: Environment) -> None:
+        """Seed the fleet the bot holds through its production entry point — the startup fetch.
+        The envs become the controller's answer to ``list_environments`` too, so a handler that
+        renders the list afterwards sees the same fleet the bot adopted. Seeding is silent: what
+        it establishes is the baseline the announcements later in the test are observed against."""
+        self.controller.list_result = list(envs)
+        await self.events.seed()
+
 
 def drive(
     controller: FakeController,

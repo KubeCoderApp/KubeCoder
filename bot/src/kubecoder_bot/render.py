@@ -193,12 +193,10 @@ _STATUS_EMOJI = {
     EnvStatus.error: "❌",
 }
 
-# The synthesized header word for the tap-detail path (no surface-② event header). On an
-# event edit it is overridden only for event types that have an _EVENT_HEADER_WORD entry
-# (e.g. the ready-vs-resumed distinction, which shares the `running` status); event types
-# without one — including the transient stopping/starting/deleting — fall through to this
-# synthesized word. The icon comes from _env_icon either way — _STATUS_EMOJI, except that a
-# running env carrying a warning heads ⚠️.
+# The synthesized header word: what the card heads with when no caller supplies one — the
+# tap-detail path, and every pushed change the bot has no word of its own for (`fleet.Observation`
+# carries `None` then, including for the transient stopping/starting/deleting). The icon comes from
+# _env_icon either way — _STATUS_EMOJI, except that a running env carrying a warning heads ⚠️.
 _STATUS_WORD = {
     EnvStatus.provisioning: "Provisioning",
     EnvStatus.running: "Running",
@@ -992,9 +990,9 @@ def _env_icon(env: Environment) -> str:
 
 def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
-    (the icon from :func:`_env_icon`, the word from ``header_word`` when an event drives the
-    edit, else synthesized from the env's status), the de-iconed bold env id, the
-    ``repo · ref · profile`` meta line, the env's error/warning channel, and the port links (on
+    (the icon from :func:`_env_icon`, the word from ``header_word`` when the caller observed a
+    change it has a word for, else synthesized from the env's status), the de-iconed bold env id,
+    the ``repo · ref · profile`` meta line, the env's error/warning channel, and the port links (on
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
 
@@ -1271,9 +1269,10 @@ def restart_notification(env: Environment) -> RenderedMessage:
     the pod reported one — an involuntary termination need not carry one); the Kubernetes tokens
     get no curation here.
 
-    The controller emits ``environment.restarted`` only for a pod that reports a reason, but
-    neither field is bounded by the contract and a stopped env carries no ``pod`` at all, so a
-    snapshot without one still renders — as the bare ``Restarted`` line."""
+    Total over the wire model like every renderer here — ``pod`` is optional on ``Environment``
+    and neither field is bounded by the contract — so a snapshot carrying no reason renders the
+    bare ``Restarted`` line. The bot announces a restart only for a pod that reports one
+    (``fleet.FleetView.observe``), which is the gate this message rides."""
     pod = env.pod
     line = "Restarted"
     if pod is not None and pod.restart_reason:

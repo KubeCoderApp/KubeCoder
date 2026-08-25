@@ -8,18 +8,22 @@ returns.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from telegram.ext import Application, Updater
 
 from kubecoder_bot import render
 from kubecoder_bot.app import create_app
+from kubecoder_bot.controller_client import ControllerError
 from kubecoder_contracts import EnvStatus, EventType
 
 from .conftest import (
     CHAT_ID,
     RecordingRequest,
+    controller_down_error,
     drive,
     event,
+    make_env,
     make_sink_context,
     ready_env,
     restarted_env,
@@ -78,10 +82,12 @@ def test_malformed_body_is_400(controller) -> None:
 
 
 def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  # BT-01
-    # Never-seen env → the card broadcasts to the allow-listed chat with the distinct "Restarted"
-    # header word, and the standalone restart message follows it in the same chat.
+    # An env the bot holds as a clean running pod restarts under it → the card broadcasts to the
+    # allow-listed chat with the distinct "Restarted" header word, and the standalone restart
+    # message follows it in the same chat.
     env = restarted_env("e-1", reason="OOMKilled", exit_code=137)
     body = event(EventType.restarted, env).model_dump(by_alias=True, mode="json")
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]  # the startup seed
     context, rec = make_sink_context(controller)
     with TestClient(create_app(context)) as client:
         resp = client.post("/callbacks", json=body, headers=_HEADERS)
@@ -105,6 +111,7 @@ def test_restarted_event_edits_the_card_and_still_broadcasts_the_reason(
     # Tracked env → the card is edited in place, and the restart still reaches the operator as its
     # own fresh message: the transient fact is the point of the second send (R3).
     async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running))
         d.state.track_message("e-1", CHAT_ID, 88)
         await d.event(event(EventType.restarted, restarted_env("e-1", reason="Evicted",
                                                                exit_code=None)))
@@ -155,10 +162,11 @@ def test_startup_delete_commands_failure_is_non_fatal(controller) -> None:  # R8
     assert resp.json() == {"status": "ok"}
 
 
-def test_polling_startup_pulls_nothing_from_the_controller(controller, monkeypatch) -> None:  # #521
-    # D024: the bot is an adapter — it reconciles on demand (`Envs` / `/ls`) and from each event's
-    # snapshot, so the polling branch of the lifespan issues no controller call of its own. The two
-    # calls that would reach Telegram's long-poll are stubbed; everything else runs for real.
+def test_polling_startup_seeds_the_fleet_and_pulls_nothing_else(controller, monkeypatch) -> None:
+    # #521's successor: the startup pull is the fleet seed and nothing else — one list, no per-env
+    # read — and rendering a change still pulls nothing, from the card to the list refresh. D024
+    # holds: the seed is a fetch the bot keeps in memory, not a store. The two calls that would
+    # reach Telegram's long-poll are stubbed; everything else runs for real.
     async def noop(self, *args, **kwargs) -> None:
         return None
 
@@ -168,10 +176,20 @@ def test_polling_startup_pulls_nothing_from_the_controller(controller, monkeypat
     context.enable_polling = True
     with TestClient(create_app(context)) as client:
         resp = client.post("/callbacks", json=_event_json(), headers=_HEADERS)
-    assert controller.calls == []  # nothing pulled at startup, nothing pulled to render the event
+    assert controller.calls == [("list_environments",)]  # the seed, and nothing more
     assert "deleteMyCommands" in rec.endpoints  # the startup chrome still ran
     assert resp.status_code == 200  # and the sink still serves
-    assert len(rec.of("sendMessage")) == 1  # the event rendered from its own snapshot
+    assert len(rec.of("sendMessage")) == 1  # the change rendered from its own snapshot
+
+
+def test_a_seed_the_controller_refuses_fails_the_boot(controller) -> None:
+    # The seed is NOT best-effort, unlike the chrome above: a bot that booted with an empty
+    # baseline would announce the whole fleet as new. Failing the boot leaves the restart to
+    # Kubernetes, which is the one thing that can retry it.
+    controller.raise_on["list_environments"] = controller_down_error()
+    context, _ = make_sink_context(controller)
+    with pytest.raises(ControllerError), TestClient(create_app(context)):
+        pass  # the lifespan raises on enter
 
 
 def test_startup_chrome_failure_is_non_fatal(controller) -> None:  # TS-03-02

@@ -1,4 +1,4 @@
-"""Surface ② (controller → bot) event rendering.
+"""Rendering the controller's pushed environment state to Telegram.
 
 This is **not** a Telegram handler — it's driven by the ``/callbacks`` sink's background
 task (see :mod:`kubecoder_bot.app`). It edits the env's tracked message(s) in place, or
@@ -6,8 +6,14 @@ broadcasts a fresh message to the allow-listed chats for an env it hasn't render
 (created out-of-band, or seen post-restart) — R4/R7. De-duplication by event ``id`` happens
 at the sink (D025), so by the time we render an event it is new.
 
-Every rendered event also re-renders the fleet-wide env list a chat is showing, which is what
-makes that list live rather than a snapshot of the moment it was asked for.
+What a delivery *means* is decided here, not upstream: the controller pushes an environment's
+projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed`
+at startup and advanced by every change the bot observes — says which word heads the card and
+which standalone messages fire. Nothing on the wire carries a display word.
+
+Every rendered change also re-renders the fleet-wide env list a chat is showing, from the fleet
+the bot holds, which is what makes that list live rather than a snapshot of the moment it was
+asked for.
 """
 
 from __future__ import annotations
@@ -28,32 +34,20 @@ from kubecoder_contracts import (
 
 from . import render
 from .config import Settings
-from .controller_client import ControllerClient, ControllerError
+from .controller_client import ControllerClient
+from .fleet import FAILED_WORD, FleetView
 from .messaging import send_or_edit
 from .render import RenderedMessage
 from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# Surface ② event → the status header *word* that overrides the env's synthesized word, so the
-# ready-vs-resumed distinction survives until the env's next detail re-render (deleted is
-# special-cased). The header *icon* comes from the status-icon map in render.env_detail, so it is
-# never doubled up. `environment.updated` is deliberately absent — a detail re-render is no
-# lifecycle moment, so it heads the card with the env's own status word.
-_EVENT_HEADER_WORD = {
-    EventType.provisioning: "Creating…",
-    EventType.ready: "Ready",
-    EventType.started: "Resumed",
-    EventType.stopped: "Stopped",
-    EventType.error: "Failed",
-    EventType.restarted: "Restarted",
-}
-
 
 class EventRenderer:
-    """Renders surface ② events to Telegram, given the PTB ``bot``, the bot-global state and the
-    controller client — the env list is fleet-wide while an event carries one env, so re-rendering
-    it needs a fleet the envelope cannot supply."""
+    """Renders the controller's pushed env state to Telegram, given the PTB ``bot``, the
+    bot-global state and the controller client — the client is what seeds the fleet this holds
+    (:meth:`seed`), since a delivery carries one env while the decisions taken here are made
+    against all of them."""
 
     def __init__(
         self,
@@ -78,6 +72,16 @@ class EventRenderer:
         # out-of-order this fixes.
         self._env_locks: dict[str, asyncio.Lock] = {}
         self._last_rendered: dict[str, datetime] = {}
+        self._fleet = FleetView()
+
+    async def seed(self) -> None:
+        """Adopt the fleet as it stands at startup, before anything can deliver a change to it.
+
+        This is the baseline every later decision is taken against, and it is a *fetch*: the bot
+        keeps no durable last-rendered store, so a restart re-reads the fleet rather than
+        remembering it. A controller that will not answer fails the boot — announcing against an
+        empty baseline would call the whole fleet new."""
+        self._fleet.seed(await self.controller.list_environments())
 
     async def handle_event(self, envelope: EventEnvelope) -> None:
         """Render one surface-② event. ``agent.notification`` is a standalone broadcast handled
@@ -117,39 +121,32 @@ class EventRenderer:
         await self._refresh_env_list()
 
     async def _refresh_env_list(self) -> None:
-        """Re-render every chat's tracked env-list message from a fleet resolved **now**, so the
+        """Re-render every chat's tracked env-list message from the fleet the bot holds, so the
         list a chat is showing follows both statuses and membership without the operator asking
-        again.
+        again — and without a controller round-trip per change.
 
-        The "is a list on screen?" test, the resolve and the edits all share ``BotState.list_lock``
-        with every other writer of that message, which is what keeps a burst of events for
+        The "is a list on screen?" test, the read and the edits all share ``BotState.list_lock``
+        with every other writer of that message, which is what keeps a burst of changes for
         different envs — rendered concurrently by design — from leaving the list behind the fleet.
-        The test belongs INSIDE the lock, with the resolve and the edits: every writer resolves the
+        The test belongs INSIDE the lock, with the read and the edits: every writer resolves the
         fleet under the lock, so whichever goes second resolved later and its write lands last. A
         render tracks its message only after both of its awaits, so a chat can be unclaimed while a
-        render is in flight; an event that tested for a claim outside the lock would find none
+        render is in flight; a change that tested for a claim outside the lock would find none
         there, take no refresh, and let that render's older fleet land last with nothing scheduled
         to correct it. Waiting for the lock instead puts this refresh after it, on a fleet resolved
-        later. Per-chat edit failures are isolated like the card path;
-        a fleet that will not resolve leaves the list untouched, since a surface-② render has no
-        operator waiting on it to report to."""
+        later — the handler path still resolves its fleet by fetching. Per-chat edit failures are
+        isolated like the card path."""
         async with self.state.list_lock:
             if not self.state.list_messages():
                 return
-            try:
-                envs = await self.controller.list_environments()
-            except ControllerError:
-                logger.warning("failed to resolve the fleet for an env-list refresh", exc_info=True)
-                return
-            rendered = render.env_list(envs)
+            rendered = render.env_list(self._fleet.environments())
             for chat_id, message_id in self.state.list_messages():
                 await self._edit_safe(chat_id, message_id, rendered)
 
     async def _render_envelope(self, envelope: EventEnvelope) -> None:
-        """Render one ordered event for an env — the terminal ``deleted`` line, or the env-detail
-        edit/broadcast plus, on ``started`` and ``restarted``, a second standalone broadcast.
-        Always called inside the per-env lock, so it is the serialized critical section for an
-        env."""
+        """Render one ordered change for an env — the terminal ``deleted`` line, or ONE env-detail
+        edit/broadcast plus the standalone broadcasts the observation fires. Always called inside
+        the per-env lock, so it is the serialized critical section for an env."""
         if envelope.type == EventType.deleted:
             data = envelope.data
             repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
@@ -159,29 +156,31 @@ class EventRenderer:
                 envelope.env_id, render.deleted(envelope.env_id, label, repo), broadcast=False
             )
             self.state.untrack_env(envelope.env_id)
+            self._fleet.forget(envelope.env_id)
             return
-        env = envelope.data  # full Environment snapshot for every non-deleted event
-        rendered = render.env_detail(env, header_word=_EVENT_HEADER_WORD.get(envelope.type))
+        env = envelope.data  # the whole Environment rides every non-deleted delivery
+        # One observed change, one card: a change carrying both a status flip and a restart heads
+        # the single card with one word rather than racing two renders against each other.
+        observed = self._fleet.observe(env)
+        rendered = render.env_detail(env, header_word=observed.header_word)
         await self._render_event(
             envelope.env_id,
             rendered,
             broadcast=True,
-            silent=envelope.type != EventType.error,
+            silent=observed.header_word != FAILED_WORD,
         )
-        # A pending repo cleanup surfaces on a controller-driven resume only (slice 058, C1;
-        # trigger preserved by D165's A2a): ``environment.started`` fires on every completed resume
-        # (manual AND auto-start), so this gives one notification per start without double-firing
-        # (the handler /start response does NOT surface it). It is a SECOND, standalone fresh
-        # broadcast — distinct from the detail card edited above — carrying the env's issues and the
-        # one Clean up control. Nothing pending → no notification.
-        if envelope.type == EventType.started and env.cleanup_pending:
+        # A pending repo cleanup surfaces when the bot watches an env ARRIVE at running (slice 058,
+        # C1; trigger preserved by D165's A2a) — one notification per arrival, so the handler
+        # /start response cannot double-fire it. It is a SECOND, standalone fresh broadcast —
+        # distinct from the detail card edited above — carrying the env's issues and the one Clean
+        # up control. Nothing pending → no notification.
+        if observed.cleanup_notice:
             await self._broadcast_fresh(render.issues_notification(env))
         # An involuntary restart is a TRANSIENT fact: the card above says only that it happened and
         # keeps saying it until the next re-render, so the reason goes out as its own message, which
-        # is gone from the operator's attention once read. EVERY `restarted` broadcasts — never
-        # gated on the reason being present. An envelope whose snapshot lost it (or carries no pod
-        # at all) would otherwise leave the operator with no notice of the restart whatsoever.
-        elif envelope.type == EventType.restarted:
+        # is gone from the operator's attention once read. Every restart the bot announces
+        # broadcasts, and every one of them reports a reason — that is the announcement gate.
+        if observed.restarted:
             await self._broadcast_fresh(render.restart_notification(env))
 
     async def _render_event(
@@ -189,10 +188,10 @@ class EventRenderer:
     ) -> None:
         """Edit the env's tracked message(s) in place, or — when ``broadcast`` and nothing is
         tracked — post a fresh broadcast to every allow-listed chat. ``silent`` applies only to
-        the fresh broadcast (BT-07): a routine broadcast is silent, an
-        ``environment.error`` is loud. Edits inherently never notify, so ``silent`` is ignored on
-        the edit path. ``silent`` stays an opaque bool here — the EventType→loudness decision is
-        made in :meth:`_render_envelope`, keeping this method ignorant of event types."""
+        the fresh broadcast (BT-07): a routine broadcast is silent, an env the bot watched arrive
+        at ``error`` is loud. Edits inherently never notify, so ``silent`` is ignored on the edit
+        path. ``silent`` stays an opaque bool here — the observation→loudness decision is made in
+        :meth:`_render_envelope`, keeping this method ignorant of what was observed."""
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:

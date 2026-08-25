@@ -5,9 +5,11 @@ Telegram is reached *outbound* via PTB long-polling, driven from this lifespan. 
 probes are unauthenticated. On startup, when a bot token is configured, the lifespan
 initialises the PTB Application, clears any stale native "/" command menu (``deleteMyCommands``)
 and sets the bot's profile description + short description (identity chrome), and starts polling;
-on shutdown it stops the updater, the application, and the clients in order. Startup pulls no state
-from the controller: the bot is an adapter that reconciles on demand (``Envs`` / ``/ls``) and from
-each surface-② event's snapshot (D024). The native slash-command menu is deliberately not
+on shutdown it stops the updater, the application, and the clients in order. Startup pulls the fleet
+once, to seed the state the bot holds (``EventRenderer.seed``): the bot decides for itself what a
+pushed change means, and it can only do that against a baseline. D024 is untouched by that — the
+seed is a fetch, not a store, and the bot still reconciles on demand (``Envs`` / ``/ls``) and from
+each delivery's own snapshot. The native slash-command menu is deliberately not
 registered — the persistent reply-keyboard action bar is the entry surface, and
 ``deleteMyCommands`` keeps any menu left by an earlier build cleared. A token-less boot skips all
 of that so tests and a no-token deploy start fully offline.
@@ -73,6 +75,11 @@ def create_app(context: BotContext) -> FastAPI:
                 await application.bot.set_my_short_description(_BOT_SHORT_DESCRIPTION)
             except Exception:  # noqa: BLE001 — cosmetic startup chrome; don't block startup on it
                 logger.warning("setting bot startup chrome failed", exc_info=True)
+            if context.events is not None:
+                # Before the sink can serve: an env present at the seed is adopted silently, so
+                # only a change observed against it is announced. Unlike the chrome above this is
+                # NOT best-effort — a boot that seeded nothing would announce the whole fleet.
+                await context.events.seed()
             if context.enable_polling:
                 await application.start()
                 await application.updater.start_polling()
