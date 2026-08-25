@@ -17,7 +17,6 @@ from kubecoder_contracts import (
     EnvIssue,
     EnvMode,
     EnvStatus,
-    EventType,
     IssueSeverity,
     ProblemType,
 )
@@ -35,12 +34,10 @@ from kubecoder_controller.environment_service import (
 )
 from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
 from kubecoder_controller.events import EventReconciler
-from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
-from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.podcomposer import (
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
@@ -58,6 +55,7 @@ from .conftest import (
     DeferredExecutor,
     FakeCoreV1,
     InlineExecutor,
+    RecordingFleetHub,
     RecordingReclaimClient,
     make_store,
     seed_secret_catalog,
@@ -72,18 +70,6 @@ _PORTED_MANIFEST = {
     "cwd": "DesignAssistant",
     "ports": [{"name": "web", "port": 5000, "type": "http"}],
 }
-
-
-class FakeEmitter:
-    def __init__(self) -> None:
-        self.events: list[Any] = []
-
-    @property
-    def enabled(self) -> bool:
-        return True
-
-    def emit(self, envelope: Any) -> None:
-        self.events.append(envelope)
 
 
 def _write_manifest(dest: Any, manifest: Any) -> None:
@@ -175,14 +161,8 @@ class Harness:
         self.store = make_store(
             config, settings, self.meta, self.cache, self.worker_status_cache
         )
-        self.emitter = FakeEmitter()
-        self.reconciler = EventReconciler(
-            self.store,
-            self.meta,
-            self.emitter,
-            EnvStateHub(self.store.get),
-            FleetStreamHub(NotificationCursorStore(self.meta.root)),
-        )
+        self.fleet = RecordingFleetHub(self.meta.root)
+        self.reconciler = EventReconciler(self.store, EnvStateHub(self.store.get), self.fleet)
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).
         self.executor = executor or InlineExecutor()
@@ -216,8 +196,10 @@ class Harness:
             reservations=self.reservations,
         )
 
-    def types(self) -> list[EventType]:
-        return [e.type for e in self.emitter.events]
+    def statuses(self) -> list[EnvStatus]:
+        """The statuses the reconciler published, in order — the controller ships no typed events,
+        so what a client sees is the sequence of projections it was handed."""
+        return [e.status for e in self.fleet.published]
 
 
 def _recorded(h: Harness, env_id: str) -> EnvIssue | None:
@@ -296,8 +278,7 @@ def test_create_drops_default_manifest_and_applies_objects(tmp_path: Path) -> No
     assert f"{env_id}-control" in h.core.secrets
     assert env_id in h.core.pods_named
     assert env_id not in h.core.services_named  # port-less env → no LoadBalancer Service
-    # best-effort provisioning event
-    assert EventType.provisioning in h.types()
+    assert EnvStatus.provisioning in h.statuses()
 
 
 def test_create_makes_service_subfolders_under_sidecars(tmp_path: Path) -> None:
@@ -432,7 +413,7 @@ def test_an_unreadable_catalog_enters_recovery_with_a_live_pod(tmp_path: Path) -
     assert refreshed.status != EnvStatus.error
     assert refreshed.mode is EnvMode.recovery
     assert _recorded(h, env.env_id) is None  # a mode, not a recorded error
-    assert EventType.error not in h.types()
+    assert h.fleet.errored() == set()
     assert env.env_id in h.core.pods_named  # the pod the old behaviour never created
     # …and a pod that can actually start: it names no key of the Secret that is missing. Every
     # catalog reference is a non-optional Secret volume or secretKeyRef, so one here would trade
@@ -970,7 +951,7 @@ def test_create_invalid_overlay_enters_recovery_and_persists_no_refused_overlay(
     assert refreshed is not None
     assert refreshed.status != EnvStatus.error
     assert _recorded(h, env_id) is None
-    assert EventType.error not in h.types()
+    assert h.fleet.errored() == set()
     assert env_id in h.core.pods_named  # the environment runs
     meta = h.meta.read(env_id)
     assert meta is not None and meta.mode is EnvMode.recovery
@@ -1037,7 +1018,7 @@ def test_create_enters_recovery_on_a_corrupt_manifest(tmp_path: Path) -> None:
     assert refreshed is not None
     assert refreshed.status != EnvStatus.error
     assert _recorded(h, env.env_id) is None
-    assert EventType.error not in h.types()
+    assert h.fleet.errored() == set()
     assert env.env_id in h.core.pods_named  # the pod the old behaviour never created
     meta = h.meta.read(env.env_id)
     assert meta is not None and meta.mode is EnvMode.recovery
@@ -1993,7 +1974,7 @@ def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
     assert h.meta.read(env_id) is not None  # the env is retained for inspection
 
 
-def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
+def test_delete_tears_down_everything_and_publishes_the_departure(tmp_path: Path) -> None:
     h = _harness(tmp_path)
     env = h.service.create(REPO)
     env_dir = h.meta.env_dir(env.env_id)
@@ -2004,34 +1985,23 @@ def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
     kinds = {kind for kind, _ in h.core.deleted}
     assert kinds == {"pod", "service", "secret", "config_map"}
     assert not env_dir.exists()  # rm -rf'd the env folder
-    deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
-    assert deleted_events and deleted_events[0].data.repo == REPO
-    assert deleted_events[0].data.name is None  # slice 052: None when no display name was set
+    # The departure carries the env-id and nothing else: a client of the stream holds the env's
+    # last-known state, so its name and repo are facts it already has.
+    assert h.fleet.forgotten == [env.env_id]
 
 
-def test_delete_threads_display_name_to_deleted_event(tmp_path: Path) -> None:
-    # slice 052: the env's display name is captured at delete-request time and threaded through
-    # teardown, so the deleted event carries it even though teardown rm -rf's metadata.json first.
+def test_delete_publishes_deleting_before_the_departure(tmp_path: Path) -> None:
     h = _harness(tmp_path)
     env = h.service.create(REPO)
-    h.meta.set_name(env.env_id, "My Env")
+    _running(h, env.env_id)  # running first, so the delete is a real transition to publish
 
     h.service.delete(env.env_id)
 
-    deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
-    assert deleted_events and deleted_events[0].data.name == "My Env"
-
-
-def test_delete_emits_deleting_before_deleted(tmp_path: Path) -> None:
-    h = _harness(tmp_path)
-    env = h.service.create(REPO)
-    _running(h, env.env_id)  # running first so the delete is a real transition the reconciler emits
-
-    h.service.delete(env.env_id)
-
-    types = h.types()
-    assert EventType.deleting in types and EventType.deleted in types
-    assert types.index(EventType.deleting) < types.index(EventType.deleted)
+    assert EnvStatus.deleting in h.fleet.transitions(env.env_id)
+    assert h.fleet.forgotten == [env.env_id]
+    # …and the departure is the LAST thing that happened for this env: a publish behind it would
+    # have re-seeded the hub's change gate.
+    assert env.env_id not in h.fleet._last
 
 
 def test_bring_up_composes_a_pod_that_names_no_service_account(tmp_path: Path) -> None:
@@ -2048,14 +2018,13 @@ def test_bring_up_composes_a_pod_that_names_no_service_account(tmp_path: Path) -
 
 def test_teardown_of_an_env_whose_objects_are_absent_is_404_tolerant(tmp_path: Path) -> None:
     # CT-07: a teardown of an env whose per-env objects were never created (deletes hit 404) still
-    # succeeds and emits deleted — the deletes are tolerant.
+    # succeeds and publishes the departure — the deletes are tolerant.
     h = _harness(tmp_path)
     h.meta.write(new_metadata("pvginkel-ghost-aaaaaa", REPO, EnvOp.create))
 
     h.service.delete("pvginkel-ghost-aaaaaa")
 
-    deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
-    assert deleted_events  # no raise despite the absent objects
+    assert h.fleet.forgotten == ["pvginkel-ghost-aaaaaa"]  # no raise despite the absent objects
 
 
 def test_delete_unknown_env_is_404(tmp_path: Path) -> None:

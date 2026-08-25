@@ -23,7 +23,6 @@ from kubecoder_contracts import (
     WorkerStatus,
 )
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
-from kubecoder_controller.events import _restart_fingerprint
 from kubecoder_controller.live import (
     FAILED_PHASES,
     CrashLoop,
@@ -499,10 +498,10 @@ def test_missing_fields_yield_no_death_reason() -> None:
     assert partial.death_exit_code is None
 
 
-def test_death_field_does_not_disturb_the_restart_fingerprint() -> None:
-    # CT-07: a corpse carrying a death cause but no survived-restart token keeps the restart
-    # fingerprint at (count, None, None) — events._restart_fingerprint never sees the death field,
-    # so a death cannot advance the environment.restarted trigger.
+def test_death_field_does_not_disturb_the_restart_facts() -> None:
+    # CT-07: a corpse carrying a death cause but no survived-restart token leaves the three restart
+    # facts at (count, None, None) — the extraction never lifts the death field onto them, so a
+    # death cannot look like a restart to the client that watches those fields move.
     pod = _pod(
         phase="Failed",
         ready=False,
@@ -513,7 +512,7 @@ def test_death_field_does_not_disturb_the_restart_fingerprint() -> None:
     live = live_pod_from_obj(pod)
     assert live.death_reason == "Error"
     assert live.death_exit_code == 1
-    assert _restart_fingerprint(live) == (0, None, None)
+    assert (live.restart_count, live.restart_reason, live.restart_exit_code) == (0, None, None)
 
 
 def test_death_reason_lifted_from_model_object_shape() -> None:

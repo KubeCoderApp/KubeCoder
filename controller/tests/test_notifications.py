@@ -42,7 +42,13 @@ from kubecoder_controller.notifications import (
 )
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_context, write_env
+from .conftest import (
+    FakeCoreV1,
+    RecordingFleetHub,
+    UnreadableSecretCoreV1,
+    make_context,
+    write_env,
+)
 
 
 def _worker_status(
@@ -636,14 +642,17 @@ def test_composed_on_change_calls_both_reconciler_and_manager(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The watch's single on_change is composed (build_context / make_context) so BOTH the
-    # reconciler (status transition → event) and the manager (start/stop SSE task) fire from
-    # the one hook — the composition does not drop the existing reconciler wiring. Drive the
+    # reconciler (the projection → the state streams) and the manager (start/stop SSE task) fire
+    # from the one hook — the composition does not drop the existing reconciler wiring. Drive the
     # REAL combinator the context wired (ctx.watch._on_change) and observe both side effects.
     async def scenario() -> None:
         from kubecoder_contracts import EnvStatus
 
         stream = FakeStream([httpx.ConnectError("hold")] * 10)
-        ctx = make_context(config, settings, metadata_store, notifications_stream=stream)
+        fleet = RecordingFleetHub(metadata_store.root)
+        ctx = make_context(
+            config, settings, metadata_store, notifications_stream=stream, fleet_hub=fleet
+        )
         manager = ctx.notifications
         await manager.start()
         await _settle(manager)
@@ -654,8 +663,8 @@ def test_composed_on_change_calls_both_reconciler_and_manager(
 
         # manager side effect: a subscriber task now exists for the running env.
         assert "e-g" in manager._tasks
-        # reconciler side effect: it re-derived + recorded the env's status in _last.
-        assert ctx.env_service._events._last["e-g"] == EnvStatus.running
+        # reconciler side effect: it re-derived the env and published it onto the fleet stream.
+        assert [(e.env_id, e.status) for e in fleet.published] == [("e-g", EnvStatus.running)]
         await manager.stop()
 
     asyncio.run(scenario())

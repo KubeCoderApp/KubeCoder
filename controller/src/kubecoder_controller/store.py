@@ -773,7 +773,7 @@ class EnvironmentBuilder:
                 state=ws.code_tunnel.state if ws else TunnelState.inactive,
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep
                 # link (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.
-                # This seam also covers surface-② events (they serialize the full Environment).
+                # This seam also covers the pushed state (a frame is the full Environment).
                 url=(
                     self._config.tunnel_open_url(meta.env_id)
                     if (ws and ws.code_tunnel.url is not None)
@@ -857,8 +857,8 @@ class EnvironmentBuilder:
             # None iff headlampLogsUrl is unset (the builder owns that rule), which is exactly when
             # the route would 404. Unlike the tunnel link this is NOT gated on status or on a
             # worker-cache entry: logs are what the operator wants when the env is unhealthy, which
-            # is why consumers render it on the setup-failed block. This seam also covers surface-②
-            # events (they serialize the full Environment).
+            # is why consumers render it on the setup-failed block. This seam also covers the
+            # pushed state (a frame is the full Environment).
             logs_url=self._config.logs_redirect_url(meta.env_id),
             memory_limit=memory_limit,
             storage=Storage(

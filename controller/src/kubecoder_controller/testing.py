@@ -834,7 +834,7 @@ def make_context(
     notifications_stream: Any | None = None,
     stuck_env_clock: Any | None = None,
     executor: Any | None = None,
-    emitter: Any | None = None,
+    fleet_hub: Any | None = None,
     reclaim_client: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
@@ -842,7 +842,7 @@ def make_context(
     from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.env_state_stream import EnvStateHub
     from kubecoder_controller.environment_service import EnvironmentService
-    from kubecoder_controller.events import EventEmitter, EventReconciler
+    from kubecoder_controller.events import EventReconciler
     from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.notification_cursors import NotificationCursorStore
     from kubecoder_controller.notifications import NotificationSubscriptionManager
@@ -888,17 +888,15 @@ def make_context(
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
-    # The event sink. The default ``EventEmitter`` is *disabled* here (no callback URLs configured
-    # in the sample settings), so it drops every envelope — a test that asserts on emissions passes
-    # its own recording stub instead (``emitter=``), and gets exactly what the wired reconciler
-    # emits through the composed hook.
-    emitter = emitter or EventEmitter(settings.callback_urls, settings.callback_secret)
     # 164 — the pushed-state hub, wired exactly as the production root (context.py).
     env_state_hub = EnvStateHub(store.get)
-    fleet_stream_hub = FleetStreamHub(NotificationCursorStore(metadata_store.root))
-    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub, fleet_stream_hub)
-    # 063 — the poison-record repair's own emit, IDENTICAL to the production root (context.py).
-    metadata_store.on_quarantine = reconciler.emit_error
+    # 182 — the fleet-wide client stream. A test that asserts on what reached subscribers passes a
+    # recording subclass instead (``fleet_hub=``), and gets exactly what the wired reconciler
+    # publishes through the composed hook.
+    fleet_stream_hub = fleet_hub or FleetStreamHub(NotificationCursorStore(metadata_store.root))
+    reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
+    # 063 — the poison-record repair's own publish, IDENTICAL to the production root (context.py).
+    metadata_store.on_quarantine = reconciler.publish_repaired
     # Forward the optional test seams to WatchLoop; None falls through to its production
     # defaults (kubernetes.watch.Watch / time.monotonic / os._exit).
     watch_kwargs: dict[str, Any] = {}
@@ -979,7 +977,7 @@ def make_context(
         k8s,
         httpx.AsyncClient(),
         worker_client,
-        emit=reconciler.emit_agent_notification,
+        emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
         open_stream=notifications_stream,
@@ -1078,7 +1076,6 @@ def make_context(
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
         rename_service=rename_service,
-        emitter=emitter,
         executor=executor,
         http_client=None,
         notifications=notifications,

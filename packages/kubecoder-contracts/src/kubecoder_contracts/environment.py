@@ -1,10 +1,7 @@
-"""The `Environment` resource — the central object of surface ① (controller REST API)
-and the `data` payload of surface ② (events). One schema for reads *and* events.
-
-Because one schema serves both surfaces, it mirrors **two** markdown contracts and a field
-change moves both in lockstep: KubeCoderSpecs/api/controller-api.md (the `Environment`
-resource block) and KubeCoderSpecs/api/controller-events.md (the `environment.ready`
-example, whose `data` is a full snapshot).
+"""The `Environment` resource — the central object of surface ① (controller REST API), and the
+payload of the state frames its streams push. One schema for reads *and* the pushed state, so a
+field change moves both at once; the contract is KubeCoderSpecs/api/controller-api.md (the
+`Environment` resource block).
 """
 
 from __future__ import annotations

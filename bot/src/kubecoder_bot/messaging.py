@@ -1,9 +1,9 @@
-"""The single send/edit path to Telegram, shared by the update handlers and the surface-②
-event renderer.
+"""The single send/edit path to Telegram, shared by the update handlers and the stream
+renderer.
 
 A :class:`~kubecoder_bot.render.RenderedMessage` carries text + button rows; here we wrap
 the rows in an :class:`~telegram.InlineKeyboardMarkup` and post or edit. Editing a tracked
-message in place (button-driven navigation, surface-② events) keeps the chat tidy; a fresh
+message in place (button-driven navigation, stream frames) keeps the chat tidy; a fresh
 send is used when there is no message to edit (typed commands, broadcasts).
 
 A fresh send carries **exactly one** of {a persistent reply keyboard, an inline keyboard,
@@ -18,7 +18,7 @@ bar-carrying message must never be passed back here as ``message_id``; the typed
 fresh-send their result below the placeholder instead (D173).
 
 The returned message id is what lets a flow track a fresh-sent result card (the typed rename's
-env card) so later surface-② events edit it in place.
+env card) so later stream frames edit it in place.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ async def send_or_edit(
     *,
     disable_notification: bool = False,
 ) -> int:
-    """Edit ``message_id`` in place when given (button navigation / surface-② edits), else
+    """Edit ``message_id`` in place when given (button navigation / stream-driven edits), else
     post a new message. Returns the message id. On edit we always pass ``reply_markup`` —
     an empty keyboard clears stale buttons (e.g. on delete); re-rendering identical content
     makes Telegram answer "message is not modified", a benign no-op we swallow.

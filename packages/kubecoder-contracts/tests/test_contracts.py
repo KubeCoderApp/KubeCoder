@@ -1,5 +1,5 @@
-"""Round-trip tests for the shared wire models: camelCase JSON ↔ snake_case fields,
-the event-data union, manifest parsing, and the worker input contract.
+"""Round-trip tests for the shared wire models: camelCase JSON ↔ snake_case fields, the fleet
+stream's frame payloads, manifest parsing, and the worker input contract.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from kubecoder_contracts import (
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
-    AgentNotificationData,
+    AgentNotification,
     AgentNotificationForward,
     Autopatch,
     Capabilities,
@@ -31,12 +31,10 @@ from kubecoder_contracts import (
     DeadWeightKind,
     Endpoints,
     Environment,
-    EnvironmentDeletedData,
+    EnvironmentGone,
     EnvIssue,
     EnvMode,
     EnvStatus,
-    EventEnvelope,
-    EventType,
     ExposedPort,
     ExtraRepo,
     GithubCapability,
@@ -252,26 +250,6 @@ def test_environment_logs_url_round_trips_from_camel_case() -> None:
     assert Environment.model_validate(wire) == env
 
 
-def test_logs_url_survives_event_payload() -> None:
-    # D171: one schema serves reads AND surface-② events, so the derived logs link rides the event
-    # payload too — the bot renders the same link from either path (D083), which is what makes the
-    # single projection seam in the controller sufficient.
-    env = _sample_environment()
-    env.logs_url = "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
-    ev = EventEnvelope(
-        id="0f8d",
-        type=EventType.ready,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    wire = ev.model_dump(by_alias=True)
-    assert wire["data"]["logsUrl"] == "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
-    parsed = EventEnvelope.model_validate(wire)
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.logs_url == env.logs_url
-
-
 def test_samba_capability_round_trips_from_camel_case() -> None:
     # CT-01: the samba capability is a required member carrying a required `enabled` bool. The
     # wire key is the bare `samba` (to_camel is identity here — no explicit alias needed).
@@ -291,25 +269,6 @@ def test_environment_rejects_missing_samba_capability() -> None:
     del wire["capabilities"]["samba"]
     with pytest.raises(ValidationError):
         Environment.model_validate(wire)
-
-
-def test_samba_capability_survives_event_payload() -> None:
-    # CT-01: one schema serves reads AND surface-② events, so the samba signal rides the event
-    # payload too — the bot reconciles the same field from either path (D083).
-    env = _sample_environment()
-    env.capabilities.samba.enabled = False
-    ev = EventEnvelope(
-        id="0f8c",
-        type=EventType.ready,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    wire = ev.model_dump(by_alias=True)
-    assert wire["data"]["capabilities"]["samba"] == {"enabled": False}
-    parsed = EventEnvelope.model_validate(wire)
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.capabilities.samba.enabled is False
 
 
 def test_sshd_capability_round_trips_and_is_required() -> None:
@@ -338,22 +297,6 @@ def test_sshd_capability_rests_at_disabled_with_no_link() -> None:
     caps = SshdCapability(enabled=True)
     assert caps.state is SshdState.disabled
     assert caps.model_dump(by_alias=True) == {"enabled": True, "state": "disabled", "url": None}
-
-
-def test_sshd_capability_survives_event_payload() -> None:
-    # 170 CT-01: one schema serves reads AND surface-(2) events, so the transport's state rides
-    # the event payload too — the bot reconciles it from either path (D083).
-    env = _sample_environment()
-    ev = EventEnvelope(
-        id="0f8c",
-        type=EventType.ready,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.capabilities.sshd.state is SshdState.running
 
 
 def test_sshd_state_vocabulary_is_closed_and_hyphenated() -> None:
@@ -492,52 +435,6 @@ def test_env_issue_rejects_a_machine_readable_discriminator() -> None:
         EnvIssue.model_validate({"severity": "warning", "title": "t", "kind": "dead-weight"})
 
 
-def test_event_data_union_picks_environment() -> None:
-    env = _sample_environment()
-    ev = EventEnvelope(
-        id="0f8c",
-        type=EventType.ready,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    wire = ev.model_dump(by_alias=True)
-    parsed = EventEnvelope.model_validate(wire)
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.env_id == env.env_id
-
-
-def test_event_data_union_picks_deleted() -> None:
-    ev = EventEnvelope(
-        id="abc",
-        type=EventType.deleted,
-        time=datetime(2026, 6, 16, 18, 30, 0, tzinfo=UTC),
-        env_id="pvginkel-designassistant-a3efb1",
-        data=EnvironmentDeletedData(
-            env_id="pvginkel-designassistant-a3efb1", repo="pvginkel/DesignAssistant"
-        ),
-    )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert isinstance(parsed.data, EnvironmentDeletedData)
-    assert parsed.data.repo == "pvginkel/DesignAssistant"
-
-
-def test_environment_deleted_data_name_absent_is_none() -> None:
-    # The optional display name defaults to None (null when unset) and serialises as a present
-    # null key (the codebase-wide present-but-null convention).
-    data = EnvironmentDeletedData(env_id="env-1", repo="pvginkel/x")
-    assert data.name is None
-    assert data.model_dump(by_alias=True)["name"] is None
-
-
-def test_environment_deleted_data_name_round_trips_from_camel_case() -> None:
-    # With the display name set, the wire key is `name` and it round-trips camelCase both ways.
-    data = EnvironmentDeletedData(env_id="env-1", name="My Env", repo="pvginkel/x")
-    wire = data.model_dump(by_alias=True)
-    assert wire["name"] == "My Env"
-    assert EnvironmentDeletedData.model_validate(wire) == data
-
-
 def test_pod_info_keeps_restart_count_after_the_restart_advisory_is_retired() -> None:
     # 103 CT-06: `PodInfo.restart` is gone, but `restartCount` is NOT — it is a plain count, not an
     # advisory, so it survives the retirement alongside the rest of the pod block. 111 CT-02: the
@@ -576,110 +473,21 @@ def test_pod_info_carries_the_involuntary_restart_reason_as_flat_fields() -> Non
     assert PodInfo.model_validate(wire) == killed
 
 
-def test_event_data_union_picks_environment_on_restarted() -> None:
-    # CN-02: an environment.restarted envelope validates with a full Environment in data. What the
-    # payload says about the restart has moved twice (a nested pod advisory, then the issue channel,
-    # now the flat pod fields), but the union selection this test exists for is unchanged — the
-    # entry below is arbitrary sample prose, not a claim about where the reason lives.
-    env = _sample_environment()
-    env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=1)
-    env.issues = [
-        EnvIssue(
-            severity=IssueSeverity.warning, title="Pod restarted", detail="OOMKilled (exit 137)"
-        )
-    ]
-    ev = EventEnvelope(
-        id="r3st",
-        type=EventType.restarted,
-        time=datetime(2026, 6, 20, 9, 15, 0, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert parsed.type is EventType.restarted
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.pod is not None
-    assert parsed.data.pod.restart_count == 1
-    assert [i.detail for i in parsed.data.issues] == ["OOMKilled (exit 137)"]
-
-
-def test_event_data_union_picks_environment_on_updated() -> None:
-    # 101 CT-21: an environment.updated envelope — the non-lifecycle re-render type — carries the
-    # published wire slug and validates with a full Environment in data, same as every other
-    # non-deleted event type.
-    env = _sample_environment()
-    ev = EventEnvelope(
-        id="upd8",
-        type=EventType.updated,
-        time=datetime(2026, 7, 26, 9, 15, 0, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    wire = ev.model_dump(by_alias=True)
-    assert wire["type"] == "environment.updated"
-    parsed = EventEnvelope.model_validate(wire)
-    assert parsed.type is EventType.updated
-    assert isinstance(parsed.data, Environment)
-
-
-@pytest.mark.parametrize(
-    ("event_type", "status"),
-    [
-        (EventType.stopping, EnvStatus.stopping),
-        (EventType.starting, EnvStatus.starting),
-        (EventType.deleting, EnvStatus.deleting),
-    ],
-)
-def test_event_data_union_picks_environment_for_transient(
-    event_type: EventType, status: EnvStatus
-) -> None:
-    # CN-01: each transient event type validates through the data union with a full
-    # Environment whose status is the matching transient EnvStatus.
-    env = _sample_environment()
-    env.status = status
-    ev = EventEnvelope(
-        id="tr4n",
-        type=event_type,
-        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert parsed.type is event_type
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.status is status
-    assert parsed.data.env_id == env.env_id
-
-
-def test_transient_event_type_values() -> None:
-    # CN-01: the new event types carry the expected wire values.
-    assert EventType.stopping.value == "environment.stopping"
-    assert EventType.starting.value == "environment.starting"
-    assert EventType.deleting.value == "environment.deleting"
-
-
-def test_event_environment_serialises_present_but_null() -> None:
-    # CN-02 / 103 CT-28: an EventEnvelope carrying an Environment with unset optionals keeps those
-    # optionals as present `null` keys — never dropped — matching the codebase-wide
-    # present-but-null convention (slice 007 CN-01, D083).
+def test_environment_serialises_present_but_null() -> None:
+    # CN-02 / 103 CT-28: an Environment with unset optionals keeps those optionals as present
+    # `null` keys — never dropped — matching the codebase-wide present-but-null convention (slice
+    # 007 CN-01, D083). The same serialization is what the fleet stream's state frame carries, so
+    # this covers the pushed path and the read alike.
     #
     # The NESTED half of that guarantee used to ride on `pod.restart`; with the advisory retired,
-    # an `issues` ENTRY is the nested optional the envelope path most needs covered, since D083 is
-    # literally about events. So the fixture carries a populated entry with `detail` and `time`
-    # deliberately unset, and both keys must survive serialization inside the list element.
+    # an `issues` ENTRY is the nested optional most in need of cover. So the fixture carries a
+    # populated entry with `detail` and `time` deliberately unset, and both keys must survive
+    # serialization inside the list element.
     env = _sample_environment()
     env.ref = None  # exercise an unset top-level optional
     env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
     env.issues = [EnvIssue(severity=IssueSeverity.warning, title="Pod restarted")]
-    ev = EventEnvelope(
-        id="nul1",
-        type=EventType.starting,
-        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    wire = ev.model_dump(by_alias=True)
-    data = wire["data"]
+    data = env.model_dump(by_alias=True)
     # top-level optionals: present keys, null values (not dropped)
     for key in ("ref", "statusReason", "setup"):
         assert key in data, f"{key} key dropped"
@@ -688,9 +496,9 @@ def test_event_environment_serialises_present_but_null() -> None:
     assert data["setup"] is None
     # the retired advisories are absent from the payload entirely — not present-and-null
     for key in ("lastError", "deadWeightCopies"):
-        assert key not in data, f"{key} survived on the event payload"
+        assert key not in data, f"{key} survived on the payload"
     assert "restart" not in data["pod"]
-    # the channel and its actionability flag ride the envelope alongside them
+    # the channel and its actionability flag ride alongside them
     assert data["cleanupPending"] is False
     # nested: an issue entry's own unset optionals are present-but-null INSIDE the list element
     entry = data["issues"][0]
@@ -700,22 +508,14 @@ def test_event_environment_serialises_present_but_null() -> None:
         assert key in entry, f"issues[0].{key} key dropped"
     assert entry["detail"] is None
     assert entry["time"] is None
-    assert EventEnvelope.model_validate(wire).data == env
+    assert Environment.model_validate(data) == env
 
 
-def test_event_environment_serialises_an_empty_issue_list_as_present() -> None:
-    # 103 CT-01/CT-28: the always-present guarantee on the ENVELOPE path — an env with no issues
-    # serialises `issues` as a present `[]`, never null and never dropped, so an event consumer
-    # renders the channel unconditionally exactly as a read consumer does.
-    env = _sample_environment()
-    ev = EventEnvelope(
-        id="nul2",
-        type=EventType.ready,
-        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    data = ev.model_dump(by_alias=True)["data"]
+def test_environment_serialises_an_empty_issue_list_as_present() -> None:
+    # 103 CT-01/CT-28: the always-present guarantee — an env with no issues serialises `issues` as a
+    # present `[]`, never null and never dropped, so a stream consumer renders the channel
+    # unconditionally exactly as a read consumer does.
+    data = _sample_environment().model_dump(by_alias=True)
     assert data["issues"] == []
     assert data["cleanupPending"] is False
 
@@ -2467,23 +2267,6 @@ def test_environment_setup_absent_by_default() -> None:
     assert Environment.model_validate(wire) == env
 
 
-def test_event_environment_setup_rides_into_events() -> None:
-    # TS-03-05: setup rides into an environment.ready envelope verbatim — no event change.
-    env = _sample_environment()
-    env.setup = _sample_setup_status()
-    ev = EventEnvelope(
-        id="0f8c",
-        type=EventType.ready,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
-        env_id=env.env_id,
-        data=env,
-    )
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert isinstance(parsed.data, Environment)
-    assert parsed.data.setup is not None
-    assert parsed.data.setup.overall == SetupStepStatus.running
-    assert parsed.data.setup.steps[0].status == SetupStepStatus.succeeded
-
 
 def _sample_runtime_state() -> RuntimeState:
     return RuntimeState(
@@ -2974,65 +2757,40 @@ def test_session_log_response_round_trips_and_empty_is_valid() -> None:
     assert SessionLogResponse.model_validate({"lines": []}).lines == []
 
 
-# --- TS-01: agent.notification event + AgentNotificationData -----------------------------
+# --- the fleet stream's two non-Environment frame payloads (slice 182) -------------------
 
 
-def _sample_agent_notification_event() -> EventEnvelope:
-    return EventEnvelope(
-        id="n0t1",
-        type=EventType.agent_notification,
-        time=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
-        env_id="pvginkel-designassistant-a3efb1",
-        data=AgentNotificationData(
-            env_id="pvginkel-designassistant-a3efb1",
-            message="build finished",
-        ),
-    )
+def test_agent_notification_round_trips_camel_case() -> None:
+    note = AgentNotification(env_id="env-1", message="hello")
+    wire = note.model_dump(by_alias=True)
+    assert wire == {"envId": "env-1", "message": "hello"}
+    assert AgentNotification.model_validate(wire) == note
 
 
-def test_agent_notification_data_round_trips_camel_case() -> None:
-    # TS-01-01
-    data = AgentNotificationData(env_id="env-1", message="hello")
-    wire = data.model_dump(by_alias=True)
-    assert wire == {"envId": "env-1", "message": "hello", "name": None}
-    assert AgentNotificationData.model_validate(wire) == data
+def test_agent_notification_carries_the_message_and_nothing_else() -> None:
+    # The notification frame is the one fact no fetch recovers, and only that: a client of the
+    # stream holds the env, so its display name is one it already has.
+    assert set(AgentNotification.model_fields) == {"env_id", "message"}
 
 
-def test_agent_notification_data_name_absent_is_none() -> None:
-    # The optional display name defaults to None (null when unset) and serialises as a present
-    # null key (the codebase-wide present-but-null convention).
-    data = AgentNotificationData(env_id="env-1", message="hello")
-    assert data.name is None
-    assert data.model_dump(by_alias=True)["name"] is None
-
-
-def test_agent_notification_data_name_round_trips_from_camel_case() -> None:
-    # With the display name set, the wire key is `name` and it round-trips camelCase both ways.
-    data = AgentNotificationData(env_id="env-1", name="My Env", message="hello")
-    wire = data.model_dump(by_alias=True)
-    assert wire["name"] == "My Env"
-    assert AgentNotificationData.model_validate(wire) == data
-
-
-def test_event_data_union_picks_agent_notification() -> None:
-    # TS-01-02
-    ev = _sample_agent_notification_event()
-    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
-    assert isinstance(parsed.data, AgentNotificationData)
-    assert not isinstance(parsed.data, Environment | EnvironmentDeletedData)
-    assert parsed.data.message == "build finished"
-
-
-def test_agent_notification_event_type_value() -> None:
-    # TS-01-03
-    assert EventType.agent_notification.value == "agent.notification"
-
-
-def test_agent_notification_data_rejects_extra_key() -> None:
-    # TS-01-04
+def test_agent_notification_rejects_extra_key() -> None:
     payload = {"envId": "env-1", "message": "hello", "repo": "pvginkel/x"}
     with pytest.raises(ValidationError):
-        AgentNotificationData.model_validate(payload)
+        AgentNotification.model_validate(payload)
+
+
+def test_environment_gone_round_trips_and_is_the_whole_payload() -> None:
+    # The departure frame carries the env-id alone. A client holding last-known state already knows
+    # the name and repo of the env that just vanished, so restating them would be a second source.
+    gone = EnvironmentGone(env_id="env-1")
+    assert gone.model_dump(by_alias=True) == {"envId": "env-1"}
+    assert EnvironmentGone.model_validate({"envId": "env-1"}) == gone
+    assert set(EnvironmentGone.model_fields) == {"env_id"}
+
+
+def test_environment_gone_rejects_extra_key() -> None:
+    with pytest.raises(ValidationError):
+        EnvironmentGone.model_validate({"envId": "env-1", "repo": "pvginkel/x"})
 
 
 # --- TS-02: worker→controller SSE notification forward -----------------------------------

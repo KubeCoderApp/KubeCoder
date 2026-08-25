@@ -95,9 +95,6 @@ async def _run_upgrade_roll(context: ControllerContext) -> None:
 def create_app(context: ControllerContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        # Start the event emitter before the watch, so the baseline/transitions can emit.
-        if context.emitter is not None:
-            context.emitter.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
         # 105 — the tunnel-reservation reaper: a one-shot startup kick (R2 delayed delete + the
@@ -148,7 +145,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             yield
         finally:
             # Join the background roll before ANY teardown step: its stop/start ops drive the
-            # executor and emit through the emitter, both of which the lines below shut down.
+            # executor, which the lines below shut down.
             await roll
             context.watch.stop()
             context.stuck_env_loop.stop()
@@ -158,8 +155,6 @@ def create_app(context: ControllerContext) -> FastAPI:
             await context.ssh_identity_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
-            if context.emitter is not None:
-                context.emitter.stop()
             if context.executor is not None:
                 context.executor.shutdown(wait=False)
             for client in (

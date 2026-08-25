@@ -11,8 +11,8 @@ The push cases set ``LivePod.pod_ip`` EXPLICITLY: it defaults to ``None`` and a 
 ``_resolve_running`` skip the push, which would render the "pushed once" assertion vacuous.
 
 The reconcile the service drives (slice 173) is injected as a recording callable, except in the
-one case below that needs the COMPOSED reconciler: what surface ② does about a rename is a property
-of the real one. The wired route — a rename reaching a subscriber's stream — is pinned in
+one case below that needs the COMPOSED reconciler: what the state streams do about a rename is a
+property of the real one. The wired route — a rename reaching a subscriber's stream — is pinned in
 ``test_api.py``.
 """
 
@@ -36,8 +36,8 @@ from kubecoder_controller.rename_service import RenameService
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import (
-    CaptureEmitter,
     FakeCoreV1,
+    RecordingFleetHub,
     UnreadableSecretCoreV1,
     make_context,
     make_store,
@@ -428,21 +428,20 @@ def test_a_refused_rename_reconciles_nothing(
     assert calls == []
 
 
-def test_a_rename_fires_no_surface_two_envelope(
+def test_a_rename_reaches_both_state_streams(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The reconcile the rename now drives is the FULL one, so "a rename fires no surface-② envelope
-    # and does not re-render the bot's card" holds only while ``name`` stays outside the D166
-    # tracked tuple — a property of the COMPOSED reconciler that no injected recorder above can
-    # see. Adding ``name`` to ``_detail_for``'s tuple fails here and nowhere else.
-    emitter = CaptureEmitter()
-    ctx = make_context(config, settings, metadata_store, emitter=emitter)
+    # The reconcile the rename drives is the FULL one, and ``name`` is an ``Environment`` field, so
+    # the new name rides both streams' whole-projection change gate — a property of the COMPOSED
+    # reconciler that no injected recorder above this can see. That is what re-renders the card
+    # under its new title.
+    fleet = RecordingFleetHub(metadata_store.root)
+    ctx = make_context(config, settings, metadata_store, fleet_hub=fleet)
     write_env(metadata_store, ENV_ID, "pvginkel/DA")
-    ctx.watch._on_change(ENV_ID)  # first sight: seeds the tracked tuple, emits the transition
-    emitter.events.clear()
+    ctx.watch._on_change(ENV_ID)  # first sight: seeds both gates
+    fleet.published.clear()
 
     ctx.rename_service.validate_and_persist(ENV_ID, "the new name")
 
-    assert emitter.events == []
-    # ...and the quiet is not a reconcile that never ran: surface ① carries the new name.
+    assert [(e.env_id, e.name) for e in fleet.published] == [(ENV_ID, "the new name")]
     assert ctx.env_state_hub._last[ENV_ID].name == "the new name"

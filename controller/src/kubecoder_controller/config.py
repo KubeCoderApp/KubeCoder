@@ -13,7 +13,7 @@ Two layers (slices/controller.md "Config model"):
   surface ① client credentials (one ``KUBECODER_CLIENT_TOKEN_<NAME>`` per named client,
   :func:`_load_client_registry`), the controller's read-only GitHub token (R5), the ESO catalog
   Secret name, the step-ca provisioner password the controller signs env SSH host keys
-  with, the event callback fan-out, the node the controller (and every env pod) runs on
+  with, the node the controller (and every env pod) runs on
   (downward API ``spec.nodeName``), and this controller's own deployment identity
   (downward API ``metadata.annotations['deployment']`` → ``KUBECODER_DEPLOYMENT_ID``; see
   :func:`_resolve_deployment_id`).
@@ -37,7 +37,7 @@ import os
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -923,17 +923,11 @@ class Settings:
     # the boot roll would find every env's stamp fresh and roll nothing, forever. Every construction
     # site states its id; production has one (:func:`load_settings`), which always resolves a value.
     deployment_id: str
-    callback_urls: list[str] = field(default_factory=list)  # event fan-out (3c)
-    callback_secret: str | None = None
     # The step-ca provisioner password `step` reads when the controller signs an env's SSH host key
     # (slice 170). None ⇒ no signing credential; ``assert_sshd_config`` already refuses startup when
     # that is paired with a configured ``sshd.stepCa``, so the None case here is a transport with no
     # CA configured at all.
     step_ca_provisioner_password: str | None = None
-
-
-def _split_csv(value: str | None) -> list[str]:
-    return [item.strip() for item in (value or "").split(",") if item.strip()]
 
 
 def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
@@ -1000,7 +994,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         github_token=environ.get("KUBECODER_GITHUB_TOKEN"),
         catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
         deployment_id=_resolve_deployment_id(environ),
-        callback_urls=_split_csv(environ.get("KUBECODER_CALLBACK_URLS")),
-        callback_secret=environ.get("KUBECODER_CALLBACK_SECRET"),
         step_ca_provisioner_password=environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV),
     )

@@ -1,7 +1,7 @@
 """The advisory per-env setup-status shape (slice 005).
 
 Surfaced on the worker `/status` response (surface ③ — `WorkerStatus.setup`) and,
-**verbatim**, on the controller's `Environment` (surface ① + the surface ② event
+**verbatim**, on the controller's `Environment` (surface ①'s reads and its state-frame
 payload — `Environment.setup`). Like `session.py`, it spans more than one surface by
 design, so it is its own module rather than living in `worker_api.py` or
 `environment.py`.

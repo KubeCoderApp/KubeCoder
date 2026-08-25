@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -35,11 +35,9 @@ from kubecoder_controller.departure import departure_error
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.events import EventReconciler
-from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.pod_alive import PodAliveObserver
 from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
 from kubecoder_controller.storage import StorageManager
@@ -48,9 +46,9 @@ from kubecoder_controller.stuck_env import GRACE, StuckEnvLoop, StuckEnvService
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
-    CaptureEmitter,
     DeferredExecutor,
     FakeCoreV1,
+    RecordingFleetHub,
     make_context,
     make_store,
     parked_watch,
@@ -105,23 +103,17 @@ def _build(
     metadata_store: MetadataStore,
     core: FakeCoreV1 | None = None,
 ) -> tuple[
-    StuckEnvService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock, _StubEnvService
+    StuckEnvService, LiveCache, EnvironmentStore, RecordingFleetHub, FakeClock, _StubEnvService
 ]:
-    """A StuckEnvService over real metadata store + cache + reconciler + storage with a capturing
-    emitter, a light env-service stub (records resume-delete dispatches), an injected datetime clock
-    (defaults to BASE), and a fake apiserver the two backfills confirm against (seed pods into it
-    with ``seed_pod``)."""
+    """A StuckEnvService over real metadata store + cache + reconciler + storage with a recording
+    fleet hub, a light env-service stub (records resume-delete dispatches), an injected datetime
+    clock (defaults to BASE), and a fake apiserver the two backfills confirm against (seed pods into
+    it with ``seed_pod``)."""
     core = core if core is not None else FakeCoreV1()
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
-    emitter = CaptureEmitter()
-    reconciler = EventReconciler(
-        store,
-        metadata_store,
-        emitter,
-        EnvStateHub(store.get),
-        FleetStreamHub(NotificationCursorStore(metadata_store.root)),
-    )
+    fleet = RecordingFleetHub(metadata_store.root)
+    reconciler = EventReconciler(store, EnvStateHub(store.get), fleet)
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()
@@ -138,7 +130,7 @@ def _build(
         ready_watermark=ReadyWatermarkObserver(metadata_store, cache, k8s),
         clock=clock,
     )
-    return service, cache, store, emitter, clock, env_service
+    return service, cache, store, fleet, clock, env_service
 
 
 def _stamp_marker(store: MetadataStore, env_id: str, when: datetime) -> None:
@@ -173,10 +165,6 @@ def _cluster_pod(env_id: str) -> dict:
     }
 
 
-def _error_types(emitter: CaptureEmitter) -> list[EventType]:
-    return [e.type for e in emitter.events]
-
-
 # --- TS-01: detection + record-error ---------------------------------------------------
 
 
@@ -184,7 +172,7 @@ def test_within_grace_is_not_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-01: op=start, no pod, no error, op_set_at exactly GRACE-1s old → NOT stuck.
-    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, fleet, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-grace",
@@ -197,7 +185,7 @@ def test_within_grace_is_not_stuck(
 
     assert metadata_store.read("env-grace").issues == []
     assert store.get("env-grace").status == EnvStatus.starting
-    assert EventType.error not in _error_types(emitter)
+    assert fleet.errored() == set()
 
 
 def test_at_grace_boundary_is_stuck(
@@ -234,7 +222,7 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     # pod cache — nothing else — so it may claim nothing about the env's OBJECTS, and (see CT-26b)
     # nothing about whether a BRING-UP IS RUNNING for the env. The assertions are on the claims the
     # operator would read, not on the prose.
-    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, fleet, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-create",
@@ -265,7 +253,7 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     env = store.get("env-create")
     assert env.status == EnvStatus.error
     assert env.status_reason == meta.latest_error.detail
-    assert EventType.error in _error_types(emitter)
+    assert fleet.errored() == {"env-create"}
 
 
 def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
@@ -342,7 +330,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     # backfill cannot clear or re-stamp it (there is no live pod in the cache for this env), so the
     # judgement branch reads the marker exactly as the restart left it on disk.
     core = FakeCoreV1()
-    service, cache, store, emitter, _clock, env_service = _build(
+    service, cache, store, fleet, _clock, env_service = _build(
         config, settings, metadata_store, core
     )
     write_env(metadata_store, "env-gone", REPO, op=EnvOp.start,
@@ -359,7 +347,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     # event was ever delivered for it, and the restarted controller's relist never sees it.
     core.pods = []
     cache.set_pod("env-gone", None)
-    emitter.events.clear()
+    fleet.published.clear()
 
     service.run_pass()
 
@@ -368,7 +356,7 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     assert not meta.has_error  # and nothing is recorded on it: a re-drive is not a failure
     assert meta.issues == []
     assert store.get("env-gone").status != EnvStatus.error
-    assert EventType.error not in _error_types(emitter)
+    assert fleet.errored() == set()
 
 
 def test_a_marked_env_the_pass_may_not_touch_is_not_started(
@@ -378,7 +366,7 @@ def test_a_marked_env_the_pass_may_not_touch_is_not_started(
     # environments come back. Two markered envs the pass must leave alone: one that already carries
     # a recorded error (the operator's judgement, not the pass's — and the shape that keeps the
     # re-drive from thrashing), and one whose pod is alive right now (nothing departed).
-    service, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
+    service, cache, store, fleet, _clock, env_service = _build(config, settings, metadata_store)
     for env_id in ("env-errored", "env-alive"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start,
                   op_set_at=BASE - timedelta(seconds=GRACE + 600))
@@ -392,7 +380,7 @@ def test_a_marked_env_the_pass_may_not_touch_is_not_started(
 
     assert env_service.started == []
     assert store.get("env-alive").status != EnvStatus.error
-    assert EventType.error not in _error_types(emitter)
+    assert fleet.errored() == set()
 
 
 def test_the_bring_back_is_one_attempt_and_the_next_pass_errors_it(
@@ -461,13 +449,13 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
     # And this is the ONE error text that may say KubeCoder tried, because this is the one path that
     # knows it did: it names the attempt and the cause it was refused with, and never says Retry.
     env_id = "pvginkel-da-capped"
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context = make_context(
         config,
         settings,
         metadata_store,
         core_v1=FakeCoreV1(),
-        emitter=emitter,
+        fleet_hub=fleet,
         stuck_env_clock=FakeClock(),
     )
     for i in range(2):  # SAMPLE_CONFIG caps srvk8s4 at 2 environments, and both are taken
@@ -477,7 +465,7 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
     write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
               op_set_at=BASE - timedelta(seconds=GRACE + 600))
     _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
-    emitter.events.clear()
+    fleet.published.clear()
 
     context.stuck_env.run_pass()
 
@@ -488,7 +476,7 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
     env = context.store.get(env_id)
     assert env.status == EnvStatus.error
     assert env.status_reason == meta.latest_error.detail
-    assert EventType.error in _error_types(emitter)
+    assert fleet.errored() == {env_id}
     text = f"{meta.latest_error.title} {meta.latest_error.detail}".lower()
     assert "started the environment again" in text  # the attempt it KNOWS it made…
     assert "environment limit" in text  # …and the refusal's own words, not an invented cause
@@ -500,7 +488,7 @@ def test_already_errored_env_is_skipped_no_thrash(
 ) -> None:
     # TS-01-04: an env flagged on a prior pass (an error entry stored) is already error →
     # skipped on every subsequent pass, with no second append and no re-emit (D2 no anti-thrash).
-    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, fleet, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-errored",
@@ -512,7 +500,7 @@ def test_already_errored_env_is_skipped_no_thrash(
     error_meta = metadata_store.read("env-errored")
     assert error_meta.has_error
     first_error_time = error_meta.latest_error.time
-    emitter.events.clear()
+    fleet.published.clear()
 
     service.run_pass()  # second pass
 
@@ -521,7 +509,7 @@ def test_already_errored_env_is_skipped_no_thrash(
     assert len(again.issues) == 1  # and not appended beneath — the store APPENDS, so a second
     # pass that recorded again would leave two entries with the newest carrying a later time
     assert store.get("env-errored").status == EnvStatus.error
-    assert emitter.events == []  # no second emission
+    assert fleet.published == []  # no second frame — the projection did not move
 
 
 def test_representative_mix_only_stuck_env_flagged(
@@ -530,7 +518,7 @@ def test_representative_mix_only_stuck_env_flagged(
     # TS-01-05 / TS-04-04: a mix of envs — only the genuinely stuck one gets an entry; the
     # op=delete env is dispatched to delete-resume (not left untouched, slice 062); all others
     # untouched.
-    service, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
+    service, cache, store, fleet, _clock, env_service = _build(config, settings, metadata_store)
 
     # running env (op=start/create with a ready pod)
     write_env(metadata_store, "env-running", REPO, op=EnvOp.create,
@@ -558,10 +546,8 @@ def test_representative_mix_only_stuck_env_flagged(
     assert store.get("env-stuck").status == EnvStatus.error
     for env_id in ("env-running", "env-stopped", "env-create-pod", "env-young", "env-deleting"):
         assert metadata_store.read(env_id).issues == [], env_id
-    # exactly one error event, for the stuck env
-    error_events = [e for e in emitter.events if e.type == EventType.error]
-    assert len(error_events) == 1
-    assert error_events[0].env_id == "env-stuck"
+    # exactly one env arrives at error — the stuck one
+    assert fleet.errored() == {"env-stuck"}
     # the op=delete env was dispatched to delete-resume (and ONLY it — nothing recorded on it)
     assert env_service.resumed == ["env-deleting"]
 
@@ -801,7 +787,7 @@ def test_delete_resume_completes_interrupted_teardown(
 ) -> None:
     # TS-04-02 (CT-A10): an op=delete on disk (an interrupted teardown) plus its per-env objects
     # present in the fake, no teardown in flight → run_pass resumes the teardown: the objects
-    # + LB Service are deleted, the folder removed, and environment.deleted emitted. Idempotent.
+    # + LB Service are deleted, the folder removed, and the departure published. Idempotent.
     env_id = "env-resume"
     write_env(metadata_store, env_id, REPO, op=EnvOp.delete,
               op_set_at=BASE - timedelta(seconds=10))
@@ -811,11 +797,15 @@ def test_delete_resume_completes_interrupted_teardown(
     core.services_named[env_id] = {"metadata": {"name": env_id}}
     core.secrets[f"{env_id}-control"] = SimpleNamespace(data={})
     core.config_maps[f"{env_id}-env"] = {"metadata": {"name": f"{env_id}-env"}}
+    fleet = RecordingFleetHub(metadata_store.root)
     context = make_context(
-        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        fleet_hub=fleet,
+        stuck_env_clock=FakeClock(),
     )
-    emitted: list[Any] = []
-    context.emitter.emit = lambda envelope: emitted.append(envelope)  # type: ignore[method-assign]
     assert metadata_store.env_dir(env_id).exists()
 
     context.stuck_env.run_pass()  # the startup-kick path resumes the teardown (InlineExecutor)
@@ -829,7 +819,7 @@ def test_delete_resume_completes_interrupted_teardown(
     assert f"{env_id}-control" not in core.secrets
     assert f"{env_id}-env" not in core.config_maps
     assert not metadata_store.env_dir(env_id).exists()  # the folder was removed
-    assert EventType.deleted in [e.type for e in emitted]
+    assert env_id in fleet.forgotten  # the departure reached the stream's subscribers
 
     context.stuck_env.run_pass()  # idempotent: no op=delete left on disk → nothing to resume
 
@@ -883,7 +873,7 @@ def test_a_warning_only_env_is_still_judged_stuck(
     # empty" it would STOP FIRING on an env whose only stored entry is a warning — a genuinely
     # stuck bring-up would then sit pod-less and unflagged forever because composition once noted
     # something it carried on past. A warning is not a recorded failure; the pass must still fire.
-    service, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    service, _cache, store, fleet, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-warned",
@@ -902,4 +892,4 @@ def test_a_warning_only_env_is_still_judged_stuck(
     assert meta.has_error  # the pass fired and recorded its no-pod error…
     assert meta.issues[0].severity is IssueSeverity.warning  # …beneath the warning it kept
     assert store.get("env-warned").status == EnvStatus.error
-    assert [e.type for e in emitter.events] == [EventType.error]
+    assert [(e.env_id, e.status) for e in fleet.published] == [("env-warned", EnvStatus.error)]

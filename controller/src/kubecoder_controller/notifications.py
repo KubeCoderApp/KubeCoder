@@ -4,8 +4,8 @@ running env's worker ``GET /notifications`` stream (slice 004).
 The controller dials in as the SSE *client* (D002 holds — no worker→controller call is
 introduced) and acts on the forwards the worker pushes:
 
-- a ``notification`` forward → re-emit the message verbatim as the surface-② ``agent.notification``
-  event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
+- a ``notification`` forward → hand the message verbatim to surface ①'s fleet-stream
+  notification channel, through the :class:`~kubecoder_controller.events.EventReconciler`;
 - a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044) and

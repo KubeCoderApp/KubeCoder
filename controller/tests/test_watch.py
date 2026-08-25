@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import EventType
+from kubecoder_contracts import EnvStatus
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -31,8 +31,8 @@ from kubecoder_controller.watch import (
 from . import conftest
 from .conftest import (
     SAMPLE_MANIFEST,
-    CaptureEmitter,
     FakeCoreV1,
+    RecordingFleetHub,
     assert_no_watch_thread_leaked,
     live_watch_threads,
     make_context,
@@ -468,25 +468,28 @@ def test_a_port_less_env_whose_pod_vanished_in_the_gap_reconciles_to_stopped(
     # R6 (test 12), end to end through the composed hook: a stopping env that declares no ports has
     # no Service, so once its pod DELETE is missed during a stream gap it sits in neither cache. The
     # relist drops the pod; only the metadata half of the union then carries the env into the replay
-    # that derives `stopped` and emits it. Cache-only, the card stays on `stopping` for ever.
+    # that derives `stopped` and publishes it. Cache-only, the card stays on `stopping` for ever.
     env_id = "pvginkel-da-abc"
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     core = FakeCoreV1()
-    ctx = make_context(config, settings, metadata_store, core_v1=core, emitter=emitter)
+    ctx = make_context(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     seed_pod(core, env_id)
 
     # Pre-arm the stop flag, then start(). The synchronous half runs in full (warm both caches +
-    # the emit-free baseline); the three threads start() still spawns read the set flag on their
-    # first check and exit without opening a stream, so none of them can race the assertions.
+    # the baseline); the three threads start() still spawns read the set flag on their first check
+    # and exit without opening a stream, so none of them can race the assertions.
     ctx.watch.stop()
     ctx.watch.start()
-    assert emitter.events == []  # baseline seeded `stopping` without emitting
+    # The baseline seeds both hubs' change gates with `stopping` — what a client attaching now
+    # would already hold from its own fetch.
+    assert [(e.env_id, e.status) for e in fleet.published] == [(env_id, EnvStatus.stopping)]
+    fleet.published.clear()
 
     core.pods = []  # the pod goes away during the gap; no event is delivered
     ctx.watch._resync_and_replay("pods")
 
-    assert [(e.type, e.env_id) for e in emitter.events] == [(EventType.stopped, env_id)]
+    assert [(e.env_id, e.status) for e in fleet.published] == [(env_id, EnvStatus.stopped)]
 
 
 def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:

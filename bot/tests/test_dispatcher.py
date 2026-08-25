@@ -96,7 +96,7 @@ def _final_state(d) -> dict[int, dict]:
     """The **last** payload written to each message id — what the operator is actually looking at
     once the flow settles. Mirrors the transport's sequential send ids (the k-th recorded
     sendMessage owns ``SENT_MESSAGE_ID + k - 1``, conftest). A flow that writes a message more
-    than once (a surface-② event landing mid-round-trip, later overwritten by a consume) can only
+    than once (a frame landing mid-round-trip, later overwritten by a consume) can only
     be judged on its final state; counting payloads would call a correctly self-correcting
     sequence a duplicate."""
     state: dict[int, dict] = {}
@@ -1550,7 +1550,7 @@ def test_restart_cancel_returns_to_detail_with_no_action(controller) -> None:  #
 
 
 def test_restart_lifecycle_event_lands_the_card_in_place(controller) -> None:  # TS-02-05 / BT-03
-    # The restart bounces the pod, so surface-② events follow it. The card the confirm became is
+    # The restart bounces the pod, so state frames follow it. The card the confirm became is
     # the tracked message, so `stopping` / `starting` / `ready` edit THAT message — there is only
     # ever one card, which is what the generic lifecycle helper buys over the old two-message flow.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
@@ -2375,7 +2375,7 @@ def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
 # The link rides `Environment.logs_url`, which the controller derives and surfaces (D171), so these
 # drive it off the fixture snapshot — there is no bot-side setting to configure. That the SAME
 # value reaches both surfaces is the point: the controller sets it at one projection seam, so a
-# surface-① read and a surface-② event carry it identically.
+# surface-① read and a state frame carry it identically.
 
 _LOGS_URL = "https://kubecoder.home/logs/e-1"
 
@@ -2710,7 +2710,7 @@ def test_rename_typed_placeholder_then_card_fresh_sent_below(controller) -> None
         placeholder_id = SENT_MESSAGE_ID + sends_before  # sends answer sequential ids (conftest)
         card_id = placeholder_id + 1
         assert _edits_on(d, placeholder_id) == []  # the bar-carrying placeholder is never edited
-        # tracking moved to the NEW card — a later surface-② event edits it, not the placeholder
+        # tracking moved to the NEW card — a later frame edits it, not the placeholder
         assert d.state.messages_for("e-1") == [(CHAT_ID, card_id)]
         await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
         assert d.rec.of("editMessageText")[-1]["message_id"] == card_id
@@ -2743,7 +2743,7 @@ def test_rename_typed_consumes_the_prompt_into_a_button_less_line(controller) ->
     # `Clear` is dead once the conversation has ENDed (renclr: is registered only in AWAITING_NAME,
     # so it reaches the catch-all, which has no renclr branch and does nothing), and its `« Back`
     # would route to _show_env, whose track_message is latest-wins per chat — one tap would
-    # re-point every later surface-② edit at this stale message above the live card.
+    # re-point every later stream-driven edit at this stale message above the live card.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -3156,7 +3156,7 @@ def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:
 def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
     # The reason the retired tree carried its own verbs, preserved without them: this message is a
     # fresh untracked broadcast, and neither the broadcast nor the Clean up re-render may track it
-    # — doing so would re-point the env's surface-② edits here and orphan the real detail card.
+    # — doing so would re-point the env's stream-driven edits here and orphan the real detail card.
     controller.cleanup_returns = _cleaned_env()
 
     async def body(d) -> None:

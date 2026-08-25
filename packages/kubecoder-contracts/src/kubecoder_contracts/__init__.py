@@ -1,8 +1,8 @@
 """KubeCoder shared wire-contract models.
 
-Single source of truth for the three API surfaces (controller REST ①, events ②,
-worker REST ③), the repo-owned manifest, and the worker input contract. Imported by
-the controller, worker, and bot (decision D037).
+Single source of truth for the two API surfaces (controller REST ①, worker REST ③), the
+repo-owned manifest, and the worker input contract. Imported by the controller, worker, and bot
+(decision D037).
 """
 
 from __future__ import annotations
@@ -47,12 +47,6 @@ from .environment import (
     SshdCapability,
     Storage,
     port_type_l4_protocols,
-)
-from .events import (
-    AgentNotificationData,
-    EnvironmentDeletedData,
-    EventEnvelope,
-    EventType,
 )
 from .manifest import (
     PLATFORM_ENV_NAMES,
@@ -167,11 +161,6 @@ __all__ = [
     "SshdCapability",
     "Storage",
     "port_type_l4_protocols",
-    # events
-    "AgentNotificationData",
-    "EnvironmentDeletedData",
-    "EventEnvelope",
-    "EventType",
     # manifest
     "PLATFORM_ENV_NAMES",
     "PLATFORM_ENV_PREFIX",

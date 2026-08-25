@@ -130,7 +130,7 @@ def test_a_change_after_connect_is_pushed_whole() -> None:
 def test_a_field_outside_the_reconcilers_tracked_tuple_is_still_pushed() -> None:
     # The hub compares the WHOLE projection it was handed, so a field outside the reconciler's
     # tracked tuple (D166) — a display name, a port, a service — rides a frame whenever anything
-    # drives a reconcile, while moving no surface-② envelope. Every mutating route reaches a
+    # drives a reconcile. Every mutating route reaches a
     # reconcile (slice 173 gave the rename and repo-cleanup routes the one they used to skip), so
     # such a field reaches this gate as the change lands.
     async def scenario() -> None:

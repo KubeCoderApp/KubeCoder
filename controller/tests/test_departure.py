@@ -33,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
+from kubecoder_contracts import Environment, EnvIssue, EnvStatus, IssueSeverity
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
@@ -47,11 +47,11 @@ from kubecoder_controller.pod_alive import pod_now
 
 from .conftest import (
     SLOW,
-    CaptureEmitter,
     CountingCoreV1,
     DeferredExecutor,
     FakeCoreV1,
     MovingStore,
+    RecordingFleetHub,
     SlowReadStore,
     _api_exception,
     make_context,
@@ -203,8 +203,16 @@ def _evict(core: FakeCoreV1, context: ControllerContext) -> None:
     context.cache.set_pod(ENV, None)
 
 
-def _errors(emitter: CaptureEmitter) -> list[Any]:
-    return [e for e in emitter.events if e.type is EventType.error]
+def _verdict(env: Environment) -> tuple[EnvStatus, str | None, list[EnvIssue]]:
+    """Everything the departure recorder can put on a projection. A frame whose verdict is
+    unchanged is a frame this recorder had no part in."""
+    return (env.status, env.status_reason, env.issues)
+
+
+def _errored(fleet: RecordingFleetHub) -> bool:
+    """Did the env's published projection reach ``error``? The recorder pages nobody now — it
+    records, and the client derives the page from the arrival it watches on the stream."""
+    return EnvStatus.error in fleet.transitions(ENV)
 
 
 # --- CT-11: the invariant as a property — no marker, no branch, ever --------------------
@@ -224,9 +232,9 @@ def test_no_marker_no_branch_for_any_cache_shape_from_any_entry_point(
     # because nothing ever observed this env's pod alive under this op. Holds from every entry
     # point the composed hook has.
     core = CountingCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, _on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)  # unmarked: no pod ever seen alive
     core.services = [_service_obj()]  # so the env survives a relist (it is replayed)
@@ -250,7 +258,7 @@ def test_no_marker_no_branch_for_any_cache_shape_from_any_entry_point(
     meta = metadata_store.read(ENV)
     assert meta.pod_alive_at is None  # the gate this test is ABOUT — assert it, don't assume it
     assert meta.issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
     assert core.pod_reads == 0  # and an unmarked env never even reaches the apiserver (CT-16)
 
 
@@ -288,9 +296,9 @@ def test_the_real_eviction_sequence_produces_no_starting_flicker(
     # make exactly ONE transition, straight to error: the recorded error wins over the pod
     # (status.py), so even the still-present terminating pod cannot derive `starting`.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
 
@@ -300,10 +308,8 @@ def test_the_real_eviction_sequence_produces_no_starting_flicker(
     core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
     context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
 
-    types = [e.type for e in emitter.events]
-    assert types == [EventType.ready, EventType.error]  # ONE transition, and it is the right one
-    assert EventType.starting not in types
-    assert EventType.provisioning not in types
+    # ONE transition, and it is the right one.
+    assert fleet.transitions(ENV) == [EnvStatus.running, EnvStatus.error]
     assert context.store.get(ENV).status is EnvStatus.error
 
 
@@ -434,9 +440,9 @@ def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     # was removed without KubeCoder stopping it" would be a plain lie about what the operator is
     # looking at — the two incidents stay distinguishable, which is the whole point of the split.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
 
@@ -453,7 +459,7 @@ def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     # The card now EXPLAINS the error it was already showing (the recorded detail wins as the
     # status_reason — store.py), and the operator was paged exactly once.
     assert context.store.get(ENV).status_reason == error.detail
-    assert len(_errors(emitter)) == 1
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1
 
 
 def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
@@ -468,9 +474,9 @@ def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     # recorded, re-confirmed on EVERY hook entry forever. The latch is the efficiency property the
     # recorder delivers, so it is asserted rather than deleted.
     core = CountingCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
     corpse = _corpse(core, context)
@@ -489,7 +495,7 @@ def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     # The list, not just its newest entry: the store APPENDS, so `latest_error == recorded` alone
     # would pass on a second identical write. One incident leaves exactly ONE entry.
     assert metadata_store.read(ENV).issues == [recorded]
-    assert len(_errors(emitter)) == 1  # ONE page for the incident
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1  # ONE page for the incident
     assert core.pod_reads == latched_reads  # …and not one further confirming read
 
 
@@ -720,20 +726,20 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
     # suppresses exactly nothing. `set_op(start)` cleared the marker, and a failed pod is never
     # evidence (pod_alive.py), so the corpse cannot re-stamp it.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
         config,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         executor=executor,
     )
     _running(core, context, on_change, metadata_store)
     _corpse(core, context)
     on_change(ENV)  # the eviction itself: recorded, and the operator paged — once
-    assert len(_errors(emitter)) == 1
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1
 
     context.env_service.start(ENV)  # the Retry, queued behind the deferred executor
 
@@ -742,15 +748,17 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
     assert metadata_store.read(ENV).issues == []  # /start cleared the error too
     # /start re-renders the card itself: clearing the stored issues takes the eviction
     # explanation off the card while the corpse — still there, still Failed — keeps the status at
-    # `error`, so the reconciler emits the detail re-render, typed `environment.updated` (D166 —
-    # no lifecycle moment happened, so the recorder's `error` type is not borrowed). That is the
-    # operator's own action redrawing their own card (the explanation is already gone, and the
-    # bot EDITS a tracked card, which never notifies) — not this recorder firing. Anything MORE
-    # would be.
-    assert emitter.events[-1].type is EventType.updated
-    assert emitter.events[-1].data.status_reason is None
-    assert len(_errors(emitter)) == 1  # the eviction's one page stands alone
-    rendered = len(emitter.events)
+    # `error`, so the reconciler publishes the cleared projection and the client re-renders under
+    # the status it is already holding — no arrival, so no lifecycle word. That is the operator's
+    # own action redrawing their own card (the explanation is already gone, and the bot EDITS a
+    # tracked card, which never notifies) — not this recorder firing. Anything MORE would be.
+    assert fleet.published[-1].status_reason is None
+    assert fleet.transitions(ENV) == [EnvStatus.running, EnvStatus.error]  # no second arrival
+    published = len(fleet.published)
+    # Everything this recorder owns, as of the frame the operator's own /start produced. The
+    # corpse's live "pod failed" issue is derived from the pod, not written by the recorder, and it
+    # is already standing here.
+    quiet = _verdict(fleet.published[-1])
 
     # The Retry's slow half, with the corpse STILL present: the create_service replace fires a
     # service MODIFIED into this hook, and the ≤300 s replay walks the env for good measure.
@@ -760,7 +768,11 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
 
     assert metadata_store.read(ENV).issues == []  # not one word about the corpse
     assert metadata_store.read(ENV).pod_alive_at is None  # the corpse never re-stamped the marker
-    assert len(emitter.events) == rendered  # and not one further event of any type
+    # The slow half does publish — the create_service replace assigns the load-balancer IP, a fact
+    # that moved. What those frames carry from THIS recorder is nothing: same status, same reason,
+    # same issues, and no second arrival at `error` for a client to page on.
+    assert all(_verdict(e) == quiet for e in fleet.published[published:])
+    assert fleet.transitions(ENV) == [EnvStatus.running, EnvStatus.error]
 
     # …and now let the queued bring-up run: create_pod replaces the corpse (slice 082's fifth pod
     # delete) and the env converges out of `error`.
@@ -837,9 +849,9 @@ def test_the_reap_of_a_recorded_corpse_records_no_second_error(
     # false. The no-recorded-error gate is what declines it — the same gate that makes the recorder
     # idempotent.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
     corpse = _corpse(core, context)
@@ -853,7 +865,7 @@ def test_the_reap_of_a_recorded_corpse_records_no_second_error(
 
     assert metadata_store.read(ENV).issues == [recorded]  # intact — no departure text appended
     assert context.store.get(ENV).status_reason == recorded.detail
-    assert len(_errors(emitter)) == 1  # and no second page
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1  # and no second page
 
 
 def test_a_stale_failed_snapshot_after_the_corpse_was_replaced_records_nothing(
@@ -890,9 +902,9 @@ def test_a_corpse_with_no_marker_records_nothing_and_is_still_loud_exactly_once(
     # environment.error — no worse than before the slice, just unexplained. The forbidden "fix" is
     # to let a failed pod stamp the marker: that re-opens CT-31's quiet Retry.
     core = CountingCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     write_env(metadata_store, ENV, REPO, op=EnvOp.start, manifest=MANIFEST)  # never seen alive
     _corpse(core, context)
@@ -905,7 +917,7 @@ def test_a_corpse_with_no_marker_records_nothing_and_is_still_loud_exactly_once(
     assert meta.issues == []  # …so the card carries no explanation: the gap, stated
     assert core.pod_reads == 0  # an unmarked env does not even reach the apiserver
     assert context.store.get(ENV).status is EnvStatus.error  # but the env IS loud…
-    assert len(_errors(emitter)) == 1  # …exactly once, as it already was
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1  # …exactly once, as it already was
     assert context.store.get(ENV).status_reason is None
 
 
@@ -1001,9 +1013,9 @@ def test_exactly_one_error_event_per_departure(
     # CT-19: the notification IS `environment.error` (the only loud Telegram event, D107). One
     # departure must page the operator ONCE, however many events the eviction produces.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
 
@@ -1015,7 +1027,7 @@ def test_exactly_one_error_event_per_departure(
     for _ in range(3):
         on_change(ENV)
 
-    assert len(_errors(emitter)) == 1
+    assert fleet.transitions(ENV).count(EnvStatus.error) == 1
 
 
 def test_the_detector_creates_no_pod_and_a_start_clears_the_error_and_re_drives(
@@ -1059,14 +1071,14 @@ def test_a_commanded_removal_records_nothing_with_no_job_slot_held(
     # special case. Driven on the DEFERRED executor so no job slot is held while the pod's events
     # are fed: what suppresses these is the marker, not the slot.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
         config,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         executor=executor,
     )
     _running(core, context, on_change, metadata_store)
@@ -1082,7 +1094,7 @@ def test_a_commanded_removal_records_nothing_with_no_job_slot_held(
     context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
 
     assert metadata_store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 def test_the_compensating_delete_after_a_supersede_records_nothing(
@@ -1092,9 +1104,9 @@ def test_the_compensating_delete_after_a_supersede_records_nothing(
     # created (the I1 compensating delete). It is quiet for the same reason as the other three —
     # the superseding stop wrote its op first, so the marker was already gone.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     write_env(metadata_store, ENV, REPO, op=EnvOp.stop, manifest=MANIFEST)
 
@@ -1113,7 +1125,7 @@ def test_the_compensating_delete_after_a_supersede_records_nothing(
     on_change(ENV)
 
     assert metadata_store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 # --- CT-22: THE false positive — /stop → /start with the bring-up merely QUEUED ----------
@@ -1128,14 +1140,14 @@ def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
     # None (the slot is taken on the worker thread), so nothing but the marker suppresses this.
     # `set_op(start)` cleared the marker, and a terminating pod cannot re-stamp it (pod_alive.py).
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
         config,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         executor=executor,
     )
     _running(core, context, on_change, metadata_store)
@@ -1153,7 +1165,7 @@ def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
     context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
 
     assert metadata_store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
     # …and now let the queued bring-up actually run: the new pod comes up and the env converges.
     _evict(core, context)  # the old pod finishes terminating
@@ -1175,14 +1187,14 @@ def test_a_queued_create_with_no_pod_records_nothing(
     # no pod, no slot held, and no marker — so there is nothing to have departed. This env is hit on
     # EVERY hook entry (it is in no cache), and it must stay silent on all of them.
     core = CountingCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
         config,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         executor=executor,
     )
     env = context.env_service.create(REPO).env_id
@@ -1194,7 +1206,7 @@ def test_a_queued_create_with_no_pod_records_nothing(
         context.watch._on_change(env)
 
     assert metadata_store.read(env).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
     assert core.pod_reads == 0  # no marker → not one confirming read (CT-16)
 
 
@@ -1204,14 +1216,14 @@ def test_a_queued_start_on_a_stopped_env_records_nothing(
     # CT-23, the other half: a Start on a cleanly stopped env — pod-less, marker-less (the stop
     # cleared it) — with the bring-up queued.
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
         config,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         executor=executor,
     )
     write_env(metadata_store, ENV, REPO, op=EnvOp.stop, manifest=MANIFEST)
@@ -1224,7 +1236,7 @@ def test_a_queued_start_on_a_stopped_env_records_nothing(
         on_change(ENV)
 
     assert metadata_store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 # --- CT-24: blast radius — the hook is not a pod-delete hook -----------------------------
@@ -1274,9 +1286,9 @@ def test_a_healthy_env_stays_quiet_from_every_entry_point(
     # MODIFIED on the other thread). A healthy env must be silent on all of them — and free: gate 1
     # stops on the cached live pod, with no read and no disk touched.
     core = CountingCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, emitter=emitter
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, metadata_store)
     core.services = [_service_obj()]
@@ -1288,7 +1300,7 @@ def test_a_healthy_env_stays_quiet_from_every_entry_point(
         context.watch._resync_and_replay("services")
 
     assert metadata_store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
     assert context.store.get(ENV).status is EnvStatus.running
     assert core.pod_reads == reads_after_stamp  # the healthy env costs nothing, on every event
 
@@ -1325,9 +1337,9 @@ def test_a_commanded_removal_racing_the_record_read_records_nothing(
     # teardown deferred the pod is still up, and with it inline the folder is gone. CT-21 covers it.
     store = SlowReadStore(tmp_path / "zfs")
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(store.root)
     context, on_change = _hook(
-        config, settings, store, core_v1=core, emitter=emitter, executor=DeferredExecutor()
+        config, settings, store, core_v1=core, fleet_hub=fleet, executor=DeferredExecutor()
     )
     _running(core, context, on_change, store)
     context.cache.set_pod(ENV, None)  # a lossy-cache blip — enough to let gate 1 through
@@ -1342,7 +1354,7 @@ def test_a_commanded_removal_racing_the_record_read_records_nothing(
     assert final.op is EnvOp.stop  # both stop and kill converge the env to `stopped`
     assert final.pod_alive_at is None  # the commanded op cleared the marker…
     assert final.issues == []  # …so the departure verdict was declined, not written
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 def test_a_retry_landing_during_the_confirming_read_records_nothing(
@@ -1361,9 +1373,9 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     # the next.
     store = MetadataStore(tmp_path / "zfs")
     core = BlockingReadCore()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(store.root)
     context, on_change = _hook(
-        config, settings, store, core_v1=core, emitter=emitter
+        config, settings, store, core_v1=core, fleet_hub=fleet
     )
     _running(core, context, on_change, store)
     observed_under = store.read(ENV).op_instance
@@ -1387,7 +1399,7 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     final = store.read(ENV)
     assert final.issues == []  # the stale verdict was declined
     assert context.store.get(ENV).status is EnvStatus.running  # the env is healthy, and stays so
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 def test_a_bringup_already_holding_the_slot_declines_the_verdict(
@@ -1405,10 +1417,10 @@ def test_a_bringup_already_holding_the_slot_declines_the_verdict(
     # is the half `in_flight` owns.
     store = MetadataStore(tmp_path / "zfs")
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
-        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+        config, settings, store, core_v1=core, fleet_hub=fleet, executor=executor
     )
     _running(core, context, on_change, store)
     store.append_issue(
@@ -1435,7 +1447,7 @@ def test_a_bringup_already_holding_the_slot_declines_the_verdict(
     context.departure.check(ENV)  # …so the detector must not judge this env's pod at all
 
     assert store.read(ENV).issues == []
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
     release.set()
     worker.join(timeout=5)
@@ -1462,10 +1474,10 @@ def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
     # create_pod's [delete → recreate] will make routine.
     store = MetadataStore(tmp_path / "zfs")
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
-        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+        config, settings, store, core_v1=core, fleet_hub=fleet, executor=executor
     )
     _running(core, context, on_change, store)
     # An `error` env whose pod is still UP (the bring-up failed after create_pod) — the one state in
@@ -1510,7 +1522,7 @@ def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
     assert real_in_flight(ENV) is JobKind.bringup  # the slot was PROVABLY held at write time
     assert store.read(ENV).op_instance == marked_under  # and no record gate moved at all
     assert store.read(ENV).issues == []  # …so only the epoch could decline it — and did
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
     release.set()  # let the Retry finish: the pod comes back and the env is healthy
     worker.join(timeout=5)
@@ -1543,10 +1555,10 @@ def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
     # the read stale.
     store = MetadataStore(tmp_path / "zfs")
     core = BlockingReadCore()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(store.root)
     executor = DeferredExecutor()
     context, on_change = _hook(
-        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+        config, settings, store, core_v1=core, fleet_hub=fleet, executor=executor
     )
     _running(core, context, on_change, store)
     # The env fails AFTER create_pod (reconcile_front_services / the reconcile) — an `error` env
@@ -1580,7 +1592,7 @@ def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
 
     final = store.read(ENV)
     assert final.issues == []  # declined — the pod it was about is being recreated
-    assert not _errors(emitter)
+    assert not _errored(fleet)
 
 
 # --- the error text is ONE definition (task 04 reuses it) --------------------------------

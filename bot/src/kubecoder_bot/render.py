@@ -1177,7 +1177,7 @@ def rename_not_applied(env_id: str) -> RenderedMessage:
 
 def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
     """The terminal 'deleted' line. The ``label`` (the display name when set, else the env_id) is
-    the scoping word; ``repo`` is shown when known (surface ② event); no buttons, so editing a
+    the scoping word; ``repo`` is shown when known; no buttons, so editing a
     tracked message clears its keyboard. ``env_id`` is kept as the tracking/callback key."""
     text = f"🗑️ <b>Deleted</b> {esc(label)}"
     if repo:

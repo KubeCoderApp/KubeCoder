@@ -33,7 +33,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity, ProblemType
+from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity, ProblemType
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
@@ -56,10 +56,10 @@ from kubecoder_controller.upgrade_roll import (
 from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
-    CaptureEmitter,
     DeferredExecutor,
     FakeCoreV1,
     InlineExecutor,
+    RecordingFleetHub,
     _api_exception,
     make_context,
     parked_watch,
@@ -129,10 +129,6 @@ def _stamp(core: FakeCoreV1, env_id: str) -> str | None:
     if obj is None:
         return None
     return (obj["metadata"].get("annotations") or {}).get(DEPLOYMENT_ID_ANNOTATION)
-
-
-def _types(emitter: CaptureEmitter) -> list[EventType]:
-    return [event.type for event in emitter.events]
 
 
 def _capped_config(limit: int) -> ControllerConfig:
@@ -272,7 +268,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     # asserts the delete passes on a broken recreate. An env already on the current id is untouched
     # (CT-12: a second boot on the same deployment rolls nothing).
     core = ProbeCore(metadata_store)
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     stale = ("env-stale1", "env-stale2", "env-unstamped")
     for env_id in stale:
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
@@ -281,7 +277,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
     seed_pod(core, "env-stale2", deployment_id=OLD)
     seed_pod(core, "env-unstamped")  # a pre-slice pod: no stamp at all → stale
     seed_pod(core, "env-current", deployment_id=SAMPLE_DEPLOYMENT_ID)
-    context = make_context(ROOMY, settings, metadata_store, core_v1=core, emitter=emitter)
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core, fleet_hub=fleet)
 
     # Entering the lifespan: watch.start() warms the cache → the stuck-env kick → the roll, which is
     # spawned as a BACKGROUND pass behind the socket bind. Leaving the lifespan joins that pass, so
@@ -301,10 +297,10 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
         snapshot = core.record_at_delete[env_id]
         assert snapshot.op is EnvOp.stop
         assert snapshot.pod_alive_at is None
-    # No uncommanded-departure error anywhere, and no new event type: the roll rides the ordinary
-    # stop/start lifecycle events (CT-15).
-    assert EventType.error not in _types(emitter)
-    assert EventType.agent_notification not in _types(emitter)
+    # No uncommanded-departure error anywhere, and nothing on the notification channel: the roll
+    # rides the ordinary stop/start state frames (CT-15).
+    assert fleet.errored() == set()
+    assert fleet.notifications == []
 
 
 def test_a_rolled_pod_reads_as_commanded_never_as_an_eviction(
@@ -315,10 +311,10 @@ def test_a_rolled_pod_reads_as_commanded_never_as_an_eviction(
     # clears it. The DEFERRED executor holds the bring-up back, which is the production shape: the
     # window in which the env has no pod is exactly the window 082 forbids leaving marked.
     core = ProbeCore(metadata_store)
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     executor = DeferredExecutor()
     context = make_context(
-        config, settings, metadata_store, core_v1=core, emitter=emitter, executor=executor
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet, executor=executor
     )
     write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start)
     _seed_running(core, context.cache, "env-rolled", deployment_id=OLD)
@@ -336,7 +332,7 @@ def test_a_rolled_pod_reads_as_commanded_never_as_an_eviction(
     context.departure.check("env-rolled")
 
     assert metadata_store.read("env-rolled").issues == []
-    assert EventType.error not in _types(emitter)
+    assert fleet.errored() == set()
     executor.run_pending()  # the queued bring-up lands: a new pod, composed by THIS deployment
     assert _stamp(core, "env-rolled") == SAMPLE_DEPLOYMENT_ID
 
@@ -562,8 +558,8 @@ def test_an_undeletable_pod_ends_in_error_and_the_pass_moves_on(
     # and the message must point at the one action that recovers it (Kill + Start; a bare Retry
     # cannot replace a live same-named pod). And the pass carries on to the next env (CT-14).
     core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
-    emitter = CaptureEmitter()
-    context = make_context(config, settings, metadata_store, core_v1=core, emitter=emitter)
+    fleet = RecordingFleetHub(metadata_store.root)
+    context = make_context(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     for env_id in ("env-ok", "env-wedged"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
@@ -579,7 +575,7 @@ def test_an_undeletable_pod_ends_in_error_and_the_pass_moves_on(
     assert "KubeCoder upgrade" in detail  # names the upgrade roll…
     assert "Kill" in detail and "Start" in detail  # …and the escape hatch
     assert env.status_reason == detail  # it is what the operator's error card says
-    assert _types(emitter).count(EventType.error) == 1  # exactly one loud notification
+    assert fleet.errored() == {"env-wedged"}  # the one env the operator hears about
     # …and the pass moved on: the next env rolled normally.
     assert _stamp(core, "env-ok") == SAMPLE_DEPLOYMENT_ID
     assert metadata_store.read("env-ok").issues == []
@@ -593,8 +589,8 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     # silent `stopped` — indistinguishable from an operator /stop, with no notification at all.
     capped = _capped_config(1)  # one slot, two running envs
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
-    context = make_context(capped, settings, metadata_store, core_v1=core, emitter=emitter)
+    fleet = RecordingFleetHub(metadata_store.root)
+    context = make_context(capped, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
@@ -617,7 +613,7 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert context.store.get("env-b").status is EnvStatus.error
     assert "limit" in metadata_store.read("env-b").latest_error.detail
     assert _cluster_pod(core, "env-b") is None
-    assert _types(emitter).count(EventType.error) == 2  # one per env — the operator hears both
+    assert fleet.errored() == {"env-a", "env-b"}  # one per env — the operator hears both
 
 
 def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
@@ -633,8 +629,8 @@ def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
     # in the roll's own words — but it is the pass-wide shape, so it is pinned rather than implied.
     capped = _capped_config(2)  # two slots, three running envs → env-a's start is the first refused
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
-    context = make_context(capped, settings, metadata_store, core_v1=core, emitter=emitter)
+    fleet = RecordingFleetHub(metadata_store.root)
+    context = make_context(capped, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     envs = ("env-a", "env-b", "env-c")
     for env_id in envs:
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
@@ -648,7 +644,7 @@ def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
         assert "limit" in metadata_store.read(env_id).latest_error.detail, env_id
         assert metadata_store.read(env_id).op is EnvOp.start, env_id  # or the error is invisible
         assert _cluster_pod(core, env_id) is None, env_id  # torn down, and not re-podded
-    assert _types(emitter).count(EventType.error) == 3  # every one of them reaches the operator
+    assert fleet.errored() == set(envs)  # every one of them reaches the operator
 
 
 def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
@@ -664,8 +660,8 @@ def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
     # never a silent `stopped`. No bypass lets the roll bank on a slot the node does not have.
     capped = _capped_config(1)  # one slot, and the corpse is sitting in it
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
-    context = make_context(capped, settings, metadata_store, core_v1=core, emitter=emitter)
+    fleet = RecordingFleetHub(metadata_store.root)
+    context = make_context(capped, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start)
     _seed_running(core, context.cache, "env-corpse", phase="Failed", ready=False, deployment_id=OLD)
     write_env(metadata_store, "env-live", REPO, op=EnvOp.start)
@@ -681,7 +677,7 @@ def test_a_corpse_the_roll_skips_can_now_refuse_the_start_of_an_env_it_rolls(
     assert meta.op is EnvOp.start  # the bring-up op — or the recorded error would be invisible
     assert "limit" in meta.latest_error.detail  # the admission refusal is what it names…
     assert "newly deployed KubeCoder version" in meta.latest_error.detail  # …the roll's prose
-    assert _types(emitter).count(EventType.error) == 1  # the operator hears about it
+    assert fleet.errored() == {"env-live"}  # the operator hears about it, and only about it
     assert _cluster_pod(core, "env-live") is None  # down, and loud about it
     assert _cluster_pod(core, "env-corpse") is not None  # the corpse is untouched — gate 1 skipped
 
@@ -1035,13 +1031,13 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_stuck_env_n
     # the REAL stuck-env pass.
     past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
     core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     context = make_context(
         ROOMY,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         stuck_env_clock=lambda: past_grace,
     )
     write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
@@ -1085,7 +1081,7 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_stuck_env_n
 
     assert metadata_store.read("env-wedged").latest_error.title == "the environment has no pod"
     assert context.store.get("env-wedged").status is EnvStatus.error
-    assert EventType.error in _types(emitter)
+    assert fleet.errored() == {"env-wedged"}
 
 
 def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
@@ -1146,14 +1142,14 @@ def test_the_stuck_env_pass_is_the_backstop_for_an_env_the_roll_could_not_record
     # words rather than the roll's.
     capped = _capped_config(1)  # env-a's start is refused, its pod already gone
     core = FakeCoreV1()
-    emitter = CaptureEmitter()
+    fleet = RecordingFleetHub(metadata_store.root)
     past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
     context = make_context(
         capped,
         settings,
         metadata_store,
         core_v1=core,
-        emitter=emitter,
+        fleet_hub=fleet,
         stuck_env_clock=lambda: past_grace,
     )
     for env_id in ("env-a", "env-b"):
@@ -1181,7 +1177,7 @@ def test_the_stuck_env_pass_is_the_backstop_for_an_env_the_roll_could_not_record
     assert error is not None
     assert error.title == "the environment has no pod"  # the pass's generic text, not the roll's
     assert context.store.get("env-a").status is EnvStatus.error  # loud at last…
-    assert EventType.error in _types(emitter)  # …and the operator is finally told
+    assert "env-a" in fleet.errored()  # …and the operator is finally told
 
 
 def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_log_says_so(
@@ -1420,7 +1416,7 @@ def test_the_lifespan_joins_an_in_flight_roll_before_tearing_down_what_it_uses(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The pass now outlives the startup, so a shutdown can meet it mid-flight — and the teardown
-    # closes the very executor its start() ops submit to (and the emitter/clients beside it). So it
+    # closes the very executor its start() ops submit to (and the clients beside it). So it
     # joins the pass FIRST. Driven through __enter__/__exit__ rather than a with-block, because the
     # assertion is about what the teardown does WHILE it runs.
     executor = RecordingExecutor()

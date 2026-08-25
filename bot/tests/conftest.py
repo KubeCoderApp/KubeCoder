@@ -774,7 +774,7 @@ class FakeController:
             raise self.raise_on["restart_environment"]
         # The real restart answers `start`'s pre-bring-up snapshot, and it reads `running`: the old
         # pod is only being deleted (pinned in the controller's test_api). The transition reaches
-        # the card as surface-② events, not in this body.
+        # the card as stream frames, not in this body.
         return make_env(env_id, status=EnvStatus.running)
 
     async def cleanup_repo(self, env_id: str) -> Environment:

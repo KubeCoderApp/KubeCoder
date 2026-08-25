@@ -1033,7 +1033,7 @@ def test_transient_detail_offers_kill_delete_back(status: EnvStatus) -> None:  #
     # Escape hatch: a stuck provisioning/starting env exposes Kill + Delete + back so the operator
     # can recover from the bot (Kill force-removes the pod, which the controller accepts from these
     # states). Stop is NOT offered here — it is replaced by Kill. No manual-refresh callback — the
-    # message updates off the surface-② event path.
+    # message updates off the stream path.
     env = make_env("e-1", status=status)
     data = _flat_data(env_detail := render.env_detail(env))
     assert cb(render.CB_KILL, "e-1") in data  # Kill control present

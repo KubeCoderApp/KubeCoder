@@ -205,13 +205,13 @@ async def _consume(
     into ``rendered``, which must be **button-less** (D173). Every control left on such a message
     is either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:``
     routes to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale
-    message — latest-wins per chat — so one tap would send every later surface-② edit to the wrong
-    message). A missing ``message_id`` (a lost stash after a restart mid-capture) degrades to doing
-    nothing: there is no message to retire.
+    message — latest-wins per chat — so one tap would send every later stream-driven edit to the
+    wrong message). A missing ``message_id`` (a lost stash after a restart mid-capture) degrades
+    to doing nothing: there is no message to retire.
 
     **Call this only after the tracking has moved off ``message_id``.** This edit is a full
-    Telegram round-trip, and a surface-② event landing inside it renders to whatever
-    ``messages_for`` returns — so while this message is still the tracked one, the event would edit
+    Telegram round-trip, and a frame landing inside it renders to whatever
+    ``messages_for`` returns — so while this message is still the tracked one, the frame would edit
     it back into a live env card *after* the consume, resurrecting exactly the stale-live-card the
     consume exists to remove. Moving the tracking first makes this edit the guaranteed last write
     to the message. The sibling :func:`_retire_prompt` is for a message nothing superseded."""
@@ -293,7 +293,7 @@ async def create_entry(
             await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
         # The Create control sits on the env list, so this tap turns that message into the repo
-        # picker. Release the chat's list claim BEFORE the edit lands, or a surface-② event
+        # picker. Release the chat's list claim BEFORE the edit lands, or a state frame
         # arriving after it would re-render the picker back into the list.
         _state(context).untrack_list_message(chat_id, message_id)
     context.chat_data.pop(_RENAME_ENV, None)
@@ -638,8 +638,8 @@ async def _do_rename(
         return ConversationHandler.END
     if typed:
         # Send → track → consume, in that order: the consume is a
-        # Telegram round-trip, and while the prompt is still the tracked message a surface-②
-        # event landing inside it would edit the prompt back into a live env card on top of the
+        # Telegram round-trip, and while the prompt is still the tracked message a state
+        # frame landing inside it would edit the prompt back into a live env card on top of the
         # consumed line — leaving two live cards, the stale one carrying the « Back that
         # re-captures the tracking. Tracking the fresh-sent card first makes the consume the
         # last write to the prompt.
@@ -649,8 +649,8 @@ async def _do_rename(
     else:
         # The tapped prompt becomes the env card in place. Track only a real message id — a lost
         # stash (a bot restart mid-capture) leaves prompt_id None, in which case send_or_edit
-        # degrades to a fresh send; tracking None would wrongly route the next surface-② event to
-        # the fresh-broadcast path (M-1). The fresh send is then left untracked; the next event
+        # degrades to a fresh send; tracking None would wrongly route the next state frame to
+        # the fresh-broadcast path (M-1). The fresh send is then left untracked; the next frame
         # broadcasts fresh, the existing harmless behaviour for an untracked env.
         if prompt_id is not None:
             _state(context).track_message(env_id, chat_id, prompt_id)
@@ -751,9 +751,9 @@ async def _menu(
 async def _show_env_list(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
 ) -> None:
-    """Render the fleet-wide env list and track the message it lands on, so every later surface-②
-    event re-renders it in place. Resolve and write are held under the state's list lock — the
-    same lock the event refresh takes — so a render that resolved an older fleet can never land
+    """Render the fleet-wide env list and track the message it lands on, so every later frame
+    re-renders it in place. Resolve and write are held under the state's list lock — the
+    same lock the stream's refresh takes — so a render that resolved an older fleet can never land
     on top of one that resolved a newer one."""
     state = _state(context)
     async with state.list_lock:
@@ -807,8 +807,8 @@ async def _delete(
     if env is None:  # already gone — the controller treats 404-on-delete as success
         _state(context).untrack_env(env_id)
         # The env is gone, so there is no name to resolve — the label is the env_id (via the
-        # single fallback). The display name only ever appears on the deleted line via a
-        # surface-② event payload (events.py), which carries the name.
+        # single fallback). The display name only ever appears on the deleted line when the
+        # departure is rendered from the stream (events.py), off the fleet the bot holds.
         deleted = render.deleted(env_id, render.display_label_or(None, env_id))
         rendered = render.RenderedMessage(
             deleted.text,

@@ -20,8 +20,11 @@ from typing import Any
 
 import pytest
 
+from kubecoder_contracts import Environment, EnvStatus
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore
+from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.testing import (
     CATALOG_SECRET_NAME,
     PLACEMENT_NODE_LABELS,
@@ -66,7 +69,6 @@ __all__ = [
     "SAMPLE_DEPLOYMENT_ID",
     "SAMPLE_MANIFEST",
     "SLOW",
-    "CaptureEmitter",
     "ControllerApp",
     "CountingCoreV1",
     "DeferredExecutor",
@@ -75,6 +77,7 @@ __all__ = [
     "FakeRepoFetcher",
     "InlineExecutor",
     "MovingStore",
+    "RecordingFleetHub",
     "RecordingGit",
     "RecordingReclaimClient",
     "SlowReadStore",
@@ -178,31 +181,52 @@ class MovingStore(MetadataStore):
         return meta
 
 
-class CaptureEmitter:
-    """An ``EventEmitter``-shaped stub that records every emitted envelope. ONE copy, shared by
-    every test that asserts on surface-② emissions (the stuck-env pass, the departure detector).
-    Pass it to ``make_context(emitter=…)`` to capture what the *composed* hook emits — the
-    context's real ``EventEmitter`` is disabled in tests (no callback URLs) and drops
-    everything."""
+class RecordingFleetHub(FleetStreamHub):
+    """The real fleet hub, plus a log of everything the reconciler pushed onto it. ONE copy, shared
+    by every test that asserts on what reached the stream's subscribers (the stuck-env pass, the
+    departure detector, the upgrade roll). Pass it to ``make_context(fleet_hub=…)`` to record what
+    the *composed* hook publishes.
 
-    def __init__(self) -> None:
-        self.events: list[Any] = []
+    A subclass rather than a stand-in, so the two logs can be told apart: ``handed`` is every
+    projection the reconciler passed in, ``published`` the subset the real change gate let through —
+    that is, the frames a subscriber receives."""
 
-    @property
-    def enabled(self) -> bool:
-        return True
+    def __init__(self, root: Path) -> None:
+        super().__init__(NotificationCursorStore(root))
+        self.handed: list[Environment] = []
+        self.published: list[Environment] = []
+        self.forgotten: list[str] = []
+        self.notifications: list[tuple[str, str]] = []
 
-    def emit(self, envelope: Any) -> None:
-        self.events.append(envelope)
+    def publish(self, env_id: str, env: Environment) -> None:
+        self.handed.append(env)
+        super().publish(env_id, env)
+        # The gate stores exactly what it let through, so this identity is "a frame went out".
+        if self._last.get(env_id) is env:
+            self.published.append(env)
 
-    # The lifespan starts/stops the emitter (app.py), so the stub carries the real
-    # ``EventEmitter``'s daemon-thread surface as no-ops — that is what lets a
-    # TestClient(create_app(context)) test capture what the WIRED startup emits (083's boot roll).
-    def start(self) -> None:
-        return
+    def forget(self, env_id: str) -> None:
+        self.forgotten.append(env_id)
+        super().forget(env_id)
 
-    def stop(self) -> None:
-        return
+    def publish_notification(self, env_id: str, message: str) -> None:
+        self.notifications.append((env_id, message))
+        super().publish_notification(env_id, message)
+
+    def errored(self) -> set[str]:
+        """The envs whose published projection reached ``error`` — the successor of "which envs did
+        the controller announce an ``environment.error`` for"."""
+        return {env.env_id for env in self.published if env.status is EnvStatus.error}
+
+    def transitions(self, env_id: str) -> list[EnvStatus]:
+        """The statuses this env's published projections passed through, consecutive repeats
+        collapsed. The controller ships no typed events any more, so a status a client would render
+        as a lifecycle moment is one it watched the env ARRIVE at — which is what this list is."""
+        seen: list[EnvStatus] = []
+        for env in self.published:
+            if env.env_id == env_id and (not seen or seen[-1] is not env.status):
+                seen.append(env.status)
+        return seen
 
 
 class CountingCoreV1(FakeCoreV1):

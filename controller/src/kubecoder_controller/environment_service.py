@@ -3,7 +3,7 @@
 The mutating half of surface ①. Each operation validates **synchronously** (so the caller
 gets an immediate 4xx for a bad request) and then executes the slow work **asynchronously**
 on a worker thread, returning a ``202`` with the env in its pending state; the k8s watch
-drives convergence to ``running`` and the event reconciler emits the terminal event.
+drives convergence to ``running`` and the reconciler publishes the terminal projection.
 
 - **create** — validate (namespace whitelist → admission gate), write ``metadata.json``
   (op=create), schedule bring-up. Bring-up clones the repos (D045), drops in a default
@@ -290,7 +290,7 @@ class EnvironmentService:
         ``stop()`` → ``start()``. Running envs only (``409`` otherwise). Answers ``start``'s
         pre-bring-up snapshot, which still reads ``running``: the old pod is only *being* deleted,
         and a terminating pod is a present one to ``derive_status``. The transition is reported by
-        the surface-② ``stopping``/``starting``/``ready`` events, not by this body.
+        the reconciler's own state frames, not by this body.
 
         The step order *is* the contract, and every refusal lands **before any mutation** so the old
         pod, its repos, its Services and its issue list survive one: the dev's whole recovery loop
@@ -490,9 +490,7 @@ class EnvironmentService:
         self._meta.set_op(env_id, EnvOp.delete)
         self._events.reconcile(env_id)
         deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
-        # Capture the display name now: teardown rm -rf's metadata.json before emit_deleted runs,
-        # so the name must be threaded through (alongside repo), not re-read later (slice 052).
-        self._executor.submit(self._teardown, env_id, meta.repo, meta.name)
+        self._executor.submit(self._teardown, env_id)
         return deleting
 
     # --- async execution ---------------------------------------------------------------
@@ -874,26 +872,23 @@ class EnvironmentService:
         """Re-submit a teardown for an env found ``op=delete`` on disk (startup delete-resume,
         R-004 — wired into ``run_pass``). Idempotent: a no-op when the env is gone / not
         ``op=delete``, or when any job is already in flight for it (the job slot serialises any
-        slip-through; a rare double ``environment.deleted`` is at-least-once-tolerated, D025)."""
+        slip-through, and a second departure for one teardown finds nothing left to forget)."""
         meta = self._meta.read(env_id)
         if meta is None or meta.op != EnvOp.delete:
             return
         if self._gate.in_flight(env_id) is not None:
             return  # a teardown is already running — nothing to resume
         logger.info("env %s delete-resume: re-submitting teardown", env_id)
-        self._executor.submit(self._teardown, env_id, meta.repo, meta.name)
+        self._executor.submit(self._teardown, env_id)
 
-    def _teardown(self, env_id: str, repo: str, name: str | None) -> None:
-        """Delete every per-env object + the ZFS folder, then emit ``environment.deleted``.
+    def _teardown(self, env_id: str) -> None:
+        """Delete every per-env object + the ZFS folder, then forget the env on both streams.
 
         Runs holding the env's job slot (``gate.job``) for its whole run, so no bring-up can be
         re-applying the objects underneath it (I2). Waits for the pod to actually be gone before
         removing the folder (R-003), and ``remove_env`` removes ``metadata.json`` last, so a
         failure before the folder is gone is a recorded error with the env still resumable. On the
         success path the gate entry is pruned (``discard``).
-
-        ``name`` is the display name captured at delete-request time and carried through here
-        (the env folder — and its metadata.json — is gone by ``emit_deleted`` time; slice 052).
 
         Like a bring-up, a teardown **owns the stored issue list for its run**: it clears the list
         as its first act (clear rule 2) and appends its own failure. That is what bounds the list on
@@ -912,14 +907,14 @@ class EnvironmentService:
                     # predecessor got that far finds no record. There is nothing to clear; the
                     # object deletes below are idempotent and still worth running.
                     pass
-                self._teardown_locked(env_id, repo, name)
+                self._teardown_locked(env_id)
                 self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
             except Exception:  # noqa: BLE001 — a teardown failure is recorded, not raised
                 logger.exception("env %s teardown failed", env_id)
                 # A curated detail, as the bring-up arm: the raw text stays in the log (#268).
                 self._record_error(env_id, "environment teardown failed", _TEARDOWN_FAILED_DETAIL)
 
-    def _teardown_locked(self, env_id: str, repo: str, name: str | None) -> None:
+    def _teardown_locked(self, env_id: str) -> None:
         """The ordered teardown body, run under the job slot (see :meth:`_teardown`)."""
         pod_name = naming.pod_name(env_id)
         self._k8s.delete_pod(pod_name)
@@ -938,7 +933,7 @@ class EnvironmentService:
         # remove_env removes metadata.json LAST (D131), so a crash before it is gone leaves the env
         # resumable; the shared home is untouched (D061).
         self._storage.remove_env(env_id)
-        self._events.emit_deleted(env_id, repo, name)
+        self._events.forget(env_id)
         logger.info("env %s deleted", env_id)
 
     # --- helpers -----------------------------------------------------------------------

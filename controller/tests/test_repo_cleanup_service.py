@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, EnvMode, EventType
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, EnvMode
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.metadata import MetadataStore
 
-from .conftest import CaptureEmitter, make_context, write_env
+from .conftest import RecordingFleetHub, make_context, write_env
 
 _URL = "https://github.com/netide/Thing.git"  # repo_slug -> netide-thing
 _SHARED = {"url": _URL, "path": "libs/thing", "shared": True}
@@ -350,21 +350,19 @@ def test_cleanup_of_an_unknown_env_publishes_nothing(
     assert hub._last == {}
 
 
-def test_cleanup_fires_exactly_one_updated_envelope(
+def test_cleanup_publishes_one_state_frame_clearing_the_pending_flag(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The surface-② half of the same reconcile: ``issues`` and ``cleanup_pending`` ARE D166
-    # tracked-tuple members, so the cleanup also edits the env's standing detail card at the bot —
-    # which is what clears the dead-weight warning THERE (V16). One envelope, not two: a second one
-    # carrying a different type would overwrite the first's header word at the bot.
-    emitter = CaptureEmitter()
-    ctx = make_context(config, settings, metadata_store, emitter=emitter)
+    # The fleet-stream half of the same reconcile: ``issues`` and ``cleanup_pending`` move on the
+    # projection, so the cleanup also re-renders the env's standing detail card at the bot — which
+    # is what clears the dead-weight warning THERE (V16). One frame, not two.
+    fleet = RecordingFleetHub(metadata_store.root)
+    ctx = make_context(config, settings, metadata_store, fleet_hub=fleet)
     _seed_shadowed(metadata_store)
     ctx.watch._on_change("proj-a1b2c3")  # first sight: the pending warning is the baseline
-    emitter.events.clear()
+    fleet.published.clear()
 
     ctx.repo_cleanup_service.cleanup("proj-a1b2c3")
 
-    assert [e.type for e in emitter.events] == [EventType.updated]
-    assert emitter.events[0].env_id == "proj-a1b2c3"
-    assert emitter.events[0].data.cleanup_pending is False
+    assert [e.env_id for e in fleet.published] == ["proj-a1b2c3"]
+    assert fleet.published[0].cleanup_pending is False

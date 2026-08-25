@@ -21,7 +21,7 @@ so the operator's error card explained nothing. Now it does.
 **The policy: error + notify at once, never auto-re-drive.** The env reaches ``error`` within
 seconds and the operator re-drives with the Retry they already have. The notification is the
 existing ``environment.error`` event — already the only *loud* Telegram event (D107), so there is
-no new EventType, no contract change, no bot change. An API eviction and a manual ``kubectl delete
+no contract change and no bot change. An API eviction and a manual ``kubectl delete
 pod`` are indistinguishable at the watch, so no policy branches on which one it was. **This module
 creates no pod and submits no bring-up. Ever.**
 

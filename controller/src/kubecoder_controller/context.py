@@ -17,7 +17,7 @@ from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
 from .env_state_stream import EnvStateHub
 from .environment_service import EnvironmentService
-from .events import EventEmitter, EventReconciler
+from .events import EventReconciler
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
 from .k8s import K8sClient
@@ -95,7 +95,6 @@ class ControllerContext:
     project_service: ProjectService | None = None
     project_worker_http_client: httpx.AsyncClient | None = None
     rename_service: RenameService | None = None
-    emitter: EventEmitter | None = None
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
     worker_http_client: httpx.AsyncClient | None = None
@@ -146,8 +145,6 @@ def build_context(
     )
     capacity = CapacityService(config, settings, store, k8s)
 
-    # 3c — events: the reconciler turns watch/lifecycle status transitions into emissions.
-    emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
     # 164 — surface ①'s pushed env state, fed from the reconciler (the one change-detection point)
     # and reading the same projection for its connect snapshot.
     env_state_hub = EnvStateHub(store.get)
@@ -156,12 +153,12 @@ def build_context(
     # reconcile). The same subscription carries the notification channel, whose per-client position
     # is durable — hence the share, beside the repo MRU rather than in a ConfigMap (D046/D061).
     fleet_stream_hub = FleetStreamHub(NotificationCursorStore(metadata_store.root))
-    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub, fleet_stream_hub)
-    # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what emits: the
-    # startup baseline that most often meets one is emit-free, so nothing else ever would. Wired
-    # after the reconciler exists (the store is composed above it); the testing.py composition
-    # root must stay identical.
-    metadata_store.on_quarantine = reconciler.emit_error
+    reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
+    # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what pushes the
+    # repaired projection: the reads that most often meet one reconcile nothing afterwards, so
+    # nothing else would. Wired after the reconciler exists (the store is composed above it); the
+    # testing.py composition root must stay identical.
+    metadata_store.on_quarantine = reconciler.publish_repaired
 
     # 3b — the live create/lifecycle flow.
     executor: Executor = ThreadPoolExecutor(
@@ -250,7 +247,7 @@ def build_context(
         k8s,
         notifications_http_client,
         worker_client,
-        emit=reconciler.emit_agent_notification,
+        emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
     )
@@ -271,7 +268,7 @@ def build_context(
     departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
     # The watch exposes a single on_change hook; compose it so the two observations, the
-    # departure check, the reconciler (emits on a status transition) and the subscription manager
+    # departure check, the reconciler (publishes the env's projection) and the subscription manager
     # (start/stop the per-env SSE task) are all poked. Observation and detection run FIRST — ahead
     # of ``reconciler.reconcile`` — so the reconcile that follows derives the env's status from the
     # state this event carries, not the previous one: that is what makes an uncommanded departure
@@ -361,7 +358,6 @@ def build_context(
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
         rename_service=rename_service,
-        emitter=emitter,
         executor=executor,
         http_client=http_client,
         worker_http_client=worker_http_client,
