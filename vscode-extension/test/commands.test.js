@@ -27,7 +27,9 @@ const {
   WORK_ROOT_ENV_VAR,
 } = require('../lib/commands');
 
-const manifest = require('../package.json');
+// The manifest is read from the SOURCE tree: the suite runs from the compiled mirror
+// under out/, so it sits two levels up rather than one (tsconfig.json).
+const manifest = require('../../package.json');
 
 // The argv is asserted VERBATIM, not by membership: the flag set is the whole behaviour
 // of the entry — `--ui` (the picker), `--attach` (the panel becomes the session rather

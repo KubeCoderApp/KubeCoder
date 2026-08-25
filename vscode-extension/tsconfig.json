@@ -1,0 +1,33 @@
+{
+  // The subproject's own compile. The whole of it — entry point, lib/ and test/ — emits into
+  // out/, a tree that MIRRORS the source layout from this directory down.
+  //
+  // The mirror is load-bearing, not tidiness: test/support/harness.js intercepts the entry
+  // point's requires by comparing resolved absolute filenames
+  // (`require.resolve('../../extension.js')`, harness.js:30 against Module._load's `parent`,
+  // :224). The compiled entry point must therefore sit at the same relative offset from the
+  // compiled harness as the sources do; a flattened or re-rooted output makes the comparison
+  // fail silently — the override never fires and the suite exercises the real host module.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node10",
+    "rootDir": ".",
+    "outDir": "out",
+    "strict": true,
+    // Off deliberately. `import * as m from 'x'` must emit a bare `require('x')` assignment:
+    // the harness hands the entry point plain objects whose `terminals`, `workspaceFolders`
+    // and `workspaceFile` members are accessor properties (test/support/fake-vscode.js), and
+    // __importStar would copy them into a fresh object — losing both object identity and
+    // accessor semantics.
+    "esModuleInterop": false,
+    "forceConsistentCasingInFileNames": true,
+    // The extension resolves `vscode` from the host and `node:*` from the runtime; nothing
+    // else is on either side. Naming both keeps an unrelated transitive @types package out.
+    "types": ["node", "vscode"],
+    // allowJs admits the sources that are still JavaScript. checkJs is off: they are compiled
+    // through, not typechecked.
+    "allowJs": true
+  },
+  "include": ["*.ts", "*.js", "lib/**/*", "test/**/*"]
+}

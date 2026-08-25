@@ -17,7 +17,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { withHarness, environmentBody, waitFor, sleep, TOKEN } = require('./support/harness');
 const { TaskScope, TaskPanelKind, TaskRevealKind } = require('./support/fake-vscode');
-const manifest = require('../package.json');
+// The manifest is read from the SOURCE tree: the suite runs from the compiled mirror
+// under out/, so it sits two levels up rather than one (tsconfig.json).
+const manifest = require('../../package.json');
 
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 const STOP_COMMAND = 'kubecoder.stopEnvironment';

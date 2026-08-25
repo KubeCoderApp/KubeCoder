@@ -11,7 +11,7 @@
     "directory": "vscode-extension"
   },
   "engines": {
-    "vscode": "^1.93.0"
+    "vscode": "^1.125.0"
   },
   "extensionKind": [
     "workspace"
@@ -27,7 +27,7 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "main": "./extension.js",
+  "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
@@ -73,12 +73,16 @@
     ]
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "compile": "tsc -p .",
+    "pretest": "npm run compile",
+    "test": "node --test out/test/*.test.js",
     "typecheck": "tsc --noEmit -p contracts/tsconfig.json",
+    "vscode:prepublish": "npm run compile",
     "package": "vsce package"
   },
   "devDependencies": {
-    "@types/vscode": "~1.93",
+    "@types/node": "~24.13",
+    "@types/vscode": "~1.125",
     "@vscode/vsce": "^3.0.0",
     "typescript": "~5.9.3"
   }
