@@ -1,8 +1,6 @@
-'use strict';
-
-// The permanent wiring harness over extension.js (slice 131, R4). It stands up real
+// The permanent wiring harness over extension.ts (slice 131, R4). It stands up real
 // localhost servers for both surfaces the extension dials, loads a FRESH copy of
-// extension.js against the fake host (test/support/fake-vscode.js), and drives the
+// extension.ts against the fake host (test/support/fake-vscode.ts), and drives the
 // real activate().
 //
 // Two things it deliberately does not do:
@@ -14,24 +12,53 @@
 //     dev pod, so no test can bind it) and the env-name DIRECTORY the title's seed is
 //     read from (`/run/kubecoder`, which exists — with this pod's own name in it —
 //     whenever the suite runs inside a KubeCoder environment). Both seams record what
-//     extension.js passed before rewriting it, and the suite asserts those recordings,
+//     extension.ts passed before rewriting it, and the suite asserts those recordings,
 //     so the production host, port, path, timeout and seed directory are pinned rather
 //     than bypassed.
-//   - **It does not reach host behaviour.** See fake-vscode.js.
+//   - **It does not reach host behaviour.** See fake-vscode.ts.
 //
-// extension.js holds module-level state (the window id, the in-flight guards, the
+// extension.ts holds module-level state (the window id, the in-flight guards, the
 // warning item), so every harness loads its own copy of the module and drops it again
 // on close.
 
-const http = require('node:http');
-const Module = require('node:module');
-const { createFakeVscode, createContext } = require('./fake-vscode');
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createContext, createFakeVscode } from './fake-vscode';
+import type { FakeContextOptions, FakeExtensionContext, FakeHost, FakeWorkspaceFolder } from './fake-vscode';
+import type { Environment, EnvIssue, EnvMode } from '../../contracts/contracts';
+import type * as entryPoint from '../../extension';
+import type { OpenSessionConsumerOptions, OpenSessionSignal } from '../../lib/events';
+import type { SessionFetchOptions } from '../../lib/sessions';
+import type { ViewerReport, ViewerReporterOptions } from '../../lib/viewers';
+import * as realSessions from '../../lib/sessions';
+import * as realEvents from '../../lib/events';
+import * as realViewers from '../../lib/viewers';
+import * as realEnvname from '../../lib/envname';
+
+// Node's module loader, plus the internal the interception below swaps out. @types/node
+// declares neither `_load` nor its signature, so the shape is declared here — the whole
+// seam rests on it, and a cast would leave the one call it makes unchecked.
+interface ModuleLoader {
+  _load(
+    this: ModuleLoader,
+    request: string,
+    parent: NodeJS.Module | undefined,
+    isMain: boolean
+  ): unknown;
+}
+
+const Module: ModuleLoader = require('node:module');
+
+// The entry point as this harness drives it. `activate` takes the FAKE context: the
+// recorder is a small subset of the real ExtensionContext and can never be assignable to
+// it, so the parameter is the fixture's own type while everything else stays bound to
+// the real module — a renamed export fails the compile rather than the run.
+interface LoadedExtension {
+  activate(context: FakeExtensionContext): ReturnType<typeof entryPoint.activate>;
+  deactivate: typeof entryPoint.deactivate;
+}
 
 const EXTENSION_PATH = require.resolve('../../extension.js');
-const realSessions = require('../../lib/sessions');
-const realEvents = require('../../lib/events');
-const realViewers = require('../../lib/viewers');
-const realEnvname = require('../../lib/envname');
 
 // The default env-name directory: a path that does not exist, so the seeded display name
 // is '' — the unset-name state — unless a test writes a file into a directory of its own.
@@ -40,20 +67,111 @@ const NO_ENV_NAME_DIR = '/nonexistent/kubecoder-harness/run';
 // The controller values a pod is handed. The token is a sentinel: the suite asserts no
 // report ever carries it.
 const ENV_ID = 'kubecodertestrepo-a1b2c3';
-const TOKEN = 'fixture-self-action-token';
+export const TOKEN = 'fixture-self-action-token';
+
+// An Environment as this fixture sends it: the fields the extension reads, projected off
+// the generated declaration so a contract rename breaks the compile rather than the
+// fixtures. `issues` is required here — every frame the harness pushes carries one.
+export type EnvironmentFixture = Pick<
+  Environment,
+  'envId' | 'name' | 'status' | 'mode' | 'setupRunning'
+> &
+  Required<Pick<Environment, 'issues'>>;
+
+// One scripted answer off either localhost surface. `body` is whatever the test wants on
+// the wire, including the shapes a reader must refuse: it is serialized, never validated.
+export interface ScriptedResponse {
+  status: number;
+  body: unknown;
+}
+
+export interface StartedServer {
+  port: number;
+  close(): Promise<void>;
+}
+
+// The worker's localhost surface as one test owns it.
+export interface WorkerState {
+  sessions: ScriptedResponse;
+  sessionDelayMs: number;
+  sessionReads: number;
+  eventRequests: string[];
+  streams: http.ServerResponse[];
+  viewerReports: ViewerReport[];
+}
+
+// The controller's surface ① as one test owns it.
+export interface ControllerState {
+  environment: EnvironmentFixture;
+  stateStatus: number;
+  stateRequests: string[];
+  stateStreams: http.ServerResponse[];
+  pushOnRestart: EnvironmentFixture | null;
+  restartResponses: ScriptedResponse[];
+  stopResponses: ScriptedResponse[];
+  restartDelayMs: number;
+  restartRequests: RecordedRequest[];
+  stopRequests: RecordedRequest[];
+  otherRequests: Array<{ method: string | undefined; url: string }>;
+  authorizations: Array<string | undefined>;
+}
+
+export interface RecordedRequest {
+  url: string;
+  body: string;
+}
+
+export interface HarnessOptions extends FakeContextOptions {
+  sessions?: ScriptedResponse;
+  sessionDelayMs?: number;
+  environment?: EnvironmentFixture;
+  stateStatus?: number;
+  pushOnRestart?: EnvironmentFixture | null;
+  restartResponses?: ScriptedResponse[];
+  stopResponses?: ScriptedResponse[];
+  restartDelayMs?: number;
+  env?: NodeJS.ProcessEnv;
+  envNameDir?: string;
+  workspaceFolders?: readonly FakeWorkspaceFolder[];
+}
+
+export interface Harness {
+  host: FakeHost;
+  worker: WorkerState;
+  controller: ControllerState;
+  warnings: string[];
+  sessionOptions: Array<SessionFetchOptions | undefined>;
+  consumerOptions: OpenSessionConsumerOptions[];
+  viewerOptions: ViewerReporterOptions[];
+  envNameDirs: string[];
+  activate(): ReturnType<typeof entryPoint.activate>;
+  readonly windowEnvironment: Array<{ name: string; value: string }>;
+  readonly windowId: string;
+  settle(): Promise<void>;
+  settleState(): Promise<void>;
+  pushSignal(signal: OpenSessionSignal): void;
+  pushEnvState(env: EnvironmentFixture): void;
+  pushEnvFrame(payload: string): void;
+  endStreams(): void;
+  endStateStreams(): void;
+  disposeExtension(): void;
+  close(): Promise<void>;
+}
 
 // Start an http server on an ephemeral port (listen(0)), the fixture pattern the rest
 // of the suite uses. closeAllConnections() is what the SSE stream adds: an idle
 // keep-alive or an open event-stream socket would otherwise hold close() indefinitely.
-function startServer(handler) {
-  return new Promise((resolve) => {
+function startServer(handler: http.RequestListener): Promise<StartedServer> {
+  return new Promise<StartedServer>((resolve) => {
     const server = http.createServer(handler);
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
+      // A listening TCP server's address() is an AddressInfo; the union in the platform
+      // types is the Unix-socket half of the same call.
+      const { port } = server.address() as AddressInfo;
       resolve({
         port,
         close: () =>
-          new Promise((done) => {
+          new Promise<void>((done) => {
             server.closeAllConnections();
             server.close(() => done());
           }),
@@ -62,11 +180,18 @@ function startServer(handler) {
   });
 }
 
+// The request line as the server sees it. `IncomingMessage.url` is optional on the type
+// because the interface is shared with the client half of an exchange; a request that
+// reached a server handler always carries one.
+function requestUrl(req: http.IncomingMessage): string {
+  return req.url as string;
+}
+
 // Wait until predicate() holds or the deadline elapses; rejects on timeout so a missed
 // event fails loudly rather than as a silent negative assertion.
-function waitFor(predicate, timeoutMs) {
+export function waitFor(predicate: () => boolean, timeoutMs?: number): Promise<void> {
   const deadline = Date.now() + (timeoutMs || 2000);
-  return new Promise((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const tick = () => {
       if (predicate()) {
         resolve();
@@ -80,24 +205,24 @@ function waitFor(predicate, timeoutMs) {
   });
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
 // Consume one scripted response. The last entry repeats, so a test scripts only the
 // answers it cares about telling apart.
-function nextScripted(queue, fallback) {
+function nextScripted<T>(queue: T[], fallback: T): T {
   if (queue.length === 0) {
     return fallback;
   }
-  return queue.length === 1 ? queue[0] : queue.shift();
+  return queue.length === 1 ? queue[0] : queue.splice(0, 1)[0];
 }
 
 // Answer one scripted response, optionally holding it open for delayMs. A held
 // response is the only way a test can be inside a call the extension serializes on:
 // the request has landed, the flow has not returned, and a second entry point can be
 // driven against the guard.
-function respond(res, scripted, delayMs) {
+function respond(res: http.ServerResponse, scripted: ScriptedResponse, delayMs?: number): void {
   const send = () => {
     const ok = scripted.status >= 200 && scripted.status < 300;
     res.writeHead(scripted.status, {
@@ -115,29 +240,31 @@ function respond(res, scripted, delayMs) {
 // The worker's unauthenticated localhost surface: the one-shot session list and the
 // open-session SSE channel. Event-stream responses are kept so a test can push frames
 // down them.
-function startWorkerServer(state) {
+function startWorkerServer(state: WorkerState): Promise<StartedServer> {
   return startServer((req, res) => {
-    if (req.method === 'POST' && req.url === '/local/viewers') {
+    const url = requestUrl(req);
+    if (req.method === 'POST' && url === '/local/viewers') {
       let raw = '';
       req.setEncoding('utf8');
       req.on('data', (chunk) => {
         raw += chunk;
       });
       req.on('end', () => {
-        state.viewerReports.push(JSON.parse(raw));
+        const report: ViewerReport = JSON.parse(raw);
+        state.viewerReports.push(report);
         res.writeHead(204);
         res.end();
       });
       return;
     }
-    if (req.url.startsWith('/local/sessions/events')) {
-      state.eventRequests.push(req.url);
+    if (url.startsWith('/local/sessions/events')) {
+      state.eventRequests.push(url);
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.flushHeaders();
       state.streams.push(res);
       return;
     }
-    if (req.url === '/local/sessions') {
+    if (url === '/local/sessions') {
       state.sessionReads += 1;
       respond(res, state.sessions, state.sessionDelayMs);
       return;
@@ -150,7 +277,7 @@ function startWorkerServer(state) {
 // Write one pushed-state frame to every live stream and make it the state a LATER
 // connection opens on — the controller's snapshot-on-connect, so a reconnect finds the
 // truth rather than replaying a log.
-function pushState(state, env) {
+function pushState(state: ControllerState, env: EnvironmentFixture): void {
   state.environment = env;
   for (const stream of state.stateStreams) {
     stream.write('data: ' + JSON.stringify(env) + '\n\n');
@@ -164,11 +291,12 @@ function pushState(state, env) {
 // Anything else lands in `otherRequests` and is answered 404: this extension has no
 // second state path, so a one-shot read creeping back in is a reddened assertion rather
 // than a silently-served request.
-function startControllerServer(state) {
+function startControllerServer(state: ControllerState): Promise<StartedServer> {
   return startServer((req, res) => {
-    if (req.method === 'GET' && req.url === '/environments/' + ENV_ID + '/state') {
+    const url = requestUrl(req);
+    if (req.method === 'GET' && url === '/environments/' + ENV_ID + '/state') {
       state.authorizations.push(req.headers.authorization);
-      state.stateRequests.push(req.url);
+      state.stateRequests.push(url);
       if (state.stateStatus !== 200) {
         res.writeHead(state.stateStatus, { 'content-type': 'application/problem+json' });
         res.end(JSON.stringify({ type: 'not-found', title: 'Unknown environment' }));
@@ -188,8 +316,8 @@ function startControllerServer(state) {
     });
     req.on('end', () => {
       state.authorizations.push(req.headers.authorization);
-      if (req.method === 'POST' && req.url.endsWith('/restart')) {
-        state.restartRequests.push({ url: req.url, body: raw });
+      if (req.method === 'POST' && url.endsWith('/restart')) {
+        state.restartRequests.push({ url, body: raw });
         // What a restart does to the environment reaches the window the way it does in
         // production — as a pushed frame, not as an answer to this call.
         if (state.pushOnRestart) {
@@ -202,12 +330,12 @@ function startControllerServer(state) {
         );
         return;
       }
-      if (req.method === 'POST' && req.url.endsWith('/stop')) {
-        state.stopRequests.push({ url: req.url, body: raw });
+      if (req.method === 'POST' && url.endsWith('/stop')) {
+        state.stopRequests.push({ url, body: raw });
         respond(res, nextScripted(state.stopResponses, { status: 202, body: environmentBody([]) }));
         return;
       }
-      state.otherRequests.push({ method: req.method, url: req.url });
+      state.otherRequests.push({ method: req.method, url });
       res.writeHead(404, { 'content-type': 'application/problem+json' });
       res.end(JSON.stringify({ type: 'not-found', title: 'No such route' }));
     });
@@ -217,14 +345,14 @@ function startControllerServer(state) {
 // Load a fresh extension.js with `vscode` and the three port-bound loopback clients
 // supplied by the harness. The interception is scoped to extension.js's own requires: a
 // `lib/` module requiring one of these names gets the real one.
-function loadExtension(overrides) {
+function loadExtension(overrides: Record<string, unknown>): LoadedExtension {
   delete require.cache[EXTENSION_PATH];
   const load = Module._load;
-  Module._load = function (request, parent) {
+  Module._load = function (request, parent, isMain) {
     if (parent && parent.filename === EXTENSION_PATH && Object.hasOwn(overrides, request)) {
       return overrides[request];
     }
-    return load.apply(this, arguments);
+    return load.call(this, request, parent, isMain);
   };
   try {
     return require(EXTENSION_PATH);
@@ -233,10 +361,10 @@ function loadExtension(overrides) {
   }
 }
 
-async function startHarness(options) {
+async function startHarness(options?: HarnessOptions): Promise<Harness> {
   const opts = options || {};
 
-  const worker = {
+  const worker: WorkerState = {
     // The no-sessions default is the body the loopback surface actually sends: a
     // bare `{}`, since `omitempty` drops the empty slice.
     sessions: opts.sessions || { status: 200, body: {} },
@@ -246,7 +374,7 @@ async function startHarness(options) {
     streams: [],
     viewerReports: [],
   };
-  const controller = {
+  const controller: ControllerState = {
     // The environment every state stream opens on, and the state `pushEnvState` moves.
     environment: opts.environment || environmentBody([]),
     stateStatus: opts.stateStatus || 200,
@@ -269,27 +397,27 @@ async function startHarness(options) {
   const context = createContext(opts);
   host.workspaceFolders = opts.workspaceFolders;
 
-  const sessionOptions = [];
-  const consumerOptions = [];
-  const viewerOptions = [];
-  const envNameDirs = [];
+  const sessionOptions: Array<SessionFetchOptions | undefined> = [];
+  const consumerOptions: OpenSessionConsumerOptions[] = [];
+  const viewerOptions: ViewerReporterOptions[] = [];
+  const envNameDirs: string[] = [];
 
   // The servers are already listening, and a listening server holds the event loop
-  // open while `node --test` applies no default timeout: an extension.js that throws
+  // open while `node --test` applies no default timeout: an extension.ts that throws
   // at load would hang the whole run instead of reddening it — which is the regression
   // this harness exists to catch.
-  let extension;
+  let extension: LoadedExtension;
   try {
     extension = loadExtension({
       vscode,
       './lib/sessions': {
-        fetchSessions(callOptions) {
+        fetchSessions(callOptions?: SessionFetchOptions) {
           sessionOptions.push(callOptions);
           return realSessions.fetchSessions({ ...callOptions, port: workerServer.port });
         },
       },
       './lib/events': {
-        startOpenSessionConsumer(callOptions) {
+        startOpenSessionConsumer(callOptions: OpenSessionConsumerOptions) {
           consumerOptions.push(callOptions);
           return realEvents.startOpenSessionConsumer({
             ...callOptions,
@@ -297,13 +425,13 @@ async function startHarness(options) {
           });
         },
         // Passed through untouched: this stream's endpoint is not an option
-        // extension.js hands over but the origin, token and env id it reads from the
+        // extension.ts hands over but the origin, token and env id it reads from the
         // pod's environment, which the harness sets to the fake controller's — so what
         // it dialled is asserted on the wire rather than off a recorded call.
         startEnvStateConsumer: realEvents.startEnvStateConsumer,
       },
       './lib/viewers': {
-        startViewerReporter(callOptions) {
+        startViewerReporter(callOptions: ViewerReporterOptions) {
           viewerOptions.push(callOptions);
           return realViewers.startViewerReporter({
             ...callOptions,
@@ -313,10 +441,10 @@ async function startHarness(options) {
       },
       // The activation seed, redirected at the directory: the real read runs, against a
       // path the test owns rather than the pod's own /run/kubecoder. The directory
-      // extension.js passed is recorded first, the way the worker-port seams above
+      // extension.ts passed is recorded first, the way the worker-port seams above
       // record their options, so the production path is pinned rather than bypassed.
       './lib/envname': {
-        readEnvName: (dir) => {
+        readEnvName: (dir: string) => {
           envNameDirs.push(dir);
           return realEnvname.readEnvName(opts.envNameDir || NO_ENV_NAME_DIR);
         },
@@ -329,7 +457,7 @@ async function startHarness(options) {
     throw err;
   }
 
-  const envPatch = Object.assign(
+  const envPatch: NodeJS.ProcessEnv = Object.assign(
     {
       KUBECODER_ENVIRONMENT_ID: ENV_ID,
       KUBECODER_CONTROLLER_URL: 'http://127.0.0.1:' + controllerServer.port,
@@ -340,7 +468,9 @@ async function startHarness(options) {
     },
     opts.env
   );
-  const savedEnv = new Map();
+  // The map's `undefined` is a value, not a gap: an entry the process never carried
+  // restores by deletion, the same way a patch of `undefined` unsets one.
+  const savedEnv = new Map<string, string | undefined>();
   for (const [name, value] of Object.entries(envPatch)) {
     savedEnv.set(name, process.env[name]);
     if (value === undefined) {
@@ -352,15 +482,15 @@ async function startHarness(options) {
 
   // The quiet-failure layers report their causes through console.warn; capturing keeps
   // the suite's output clean and makes "did it name the cause" assertable.
-  const warnings = [];
+  const warnings: string[] = [];
   const realWarn = console.warn;
-  console.warn = (message) => {
+  console.warn = (message: unknown) => {
     warnings.push(String(message));
   };
 
   let torndown = false;
 
-  const harness = {
+  const harness: Harness = {
     host,
     worker,
     controller,
@@ -473,7 +603,10 @@ async function startHarness(options) {
 }
 
 // Run body() against a harness and close it whatever happens.
-async function withHarness(options, body) {
+export async function withHarness(
+  options: HarnessOptions,
+  body: (harness: Harness) => Promise<unknown>
+): Promise<void> {
   const harness = await startHarness(options);
   try {
     await body(harness);
@@ -486,8 +619,10 @@ async function withHarness(options, body) {
 // reads; the client returns the body verbatim. `mode` and `setupRunning` are both
 // required on the wire, so every fixture carries them: a recovery env is this call with
 // its second argument, an env mid-setup with its third.
-function environmentBody(issues, mode = 'normal', setupRunning = false) {
+export function environmentBody(
+  issues: EnvIssue[],
+  mode: EnvMode = 'normal',
+  setupRunning = false
+): EnvironmentFixture {
   return { envId: ENV_ID, name: 'Test Repo', status: 'running', mode, setupRunning, issues };
 }
-
-module.exports = { withHarness, environmentBody, waitFor, sleep, TOKEN };
