@@ -25,7 +25,8 @@ still crosses this boundary instead of mutating cluster state from inside the po
 
 Authorization is a **principal** resolved from the presented bearer, not a per-route token list:
 
-- the **operator** principal (the bot, the MCP adapter) holds the global token and is unrestricted;
+- a **named client** principal (the bot, the MCP adapter) holds a credential of its own and is
+  unrestricted;
 - an **env-scoped** principal holds one environment's self-action token and is authorized only on
   that environment's whitelisted self-actions, default-deny everywhere else;
 - an **anonymous** caller reaches only the routes that declare no guard at all.

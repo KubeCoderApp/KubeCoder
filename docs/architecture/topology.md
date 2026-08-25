@@ -95,9 +95,9 @@ cross-component read goes through the worker's own endpoints.
 Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surfaces ① and ② are its
 whole world (D040) and operator authentication is a Telegram user-id allowlist
 ([controller-client.md](../../bot/docs/runtime/controller-client.md)). The **mcp-server** keeps the
-same discipline over ① alone (D151), holding the same unrestricted operator token the bot does — so
-the bearer it enforces on its own inbound `/mcp` requests is the entire boundary in front of that
-credential ([authorization.md](../../mcp-server/docs/authorization.md)).
+same discipline over ① alone (D151), holding a credential of its own that is as unrestricted as the
+bot's — so the bearer it enforces on its own inbound `/mcp` requests is the entire boundary in front
+of that credential ([authorization.md](../../mcp-server/docs/authorization.md)).
 
 The controller is correspondingly the only component that talks to the cluster and to a worker, which
 makes it the leading subproject: a wire-contract change ripples outward from it

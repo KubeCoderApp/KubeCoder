@@ -6,18 +6,19 @@ southbound, and it **checks** a much narrower one northbound.
 
 ## South — adapter → controller
 
-The adapter authenticates to the controller with the **operator token**, the same unrestricted
-credential the Telegram bot holds. There is no scoped or per-client token: ① recognises the operator
-principal, and the adapter is an operator-level client of it.
+The adapter authenticates to the controller with a credential of its **own**, which ① resolves to the
+named `mcp` client. Naming the clients buys identity, not scoping: the adapter's credential is as
+unrestricted as the bot's, and what it gains over a shared one is that it can be revoked on its own
+([controller auth.md](../../controller/docs/architecture/auth.md)).
 
-Behind that token the adapter can create and delete **any** environment, and through sessions it can
-run arbitrary commands in an env pod — including pushing to origin, which rolls a deploy. That is a
-wide blast radius for an unattended consumer, and it is a deliberate homelab trade-off rather than an
-oversight: the alternative is a second principal model in the controller, which is a much larger
-change than the adapter itself.
+Behind that credential the adapter can create and delete **any** environment, and through sessions it
+can run arbitrary commands in an env pod — including pushing to origin, which rolls a deploy. That is
+a wide blast radius for an unattended consumer, and it is a deliberate homelab trade-off rather than
+an oversight: the alternative is per-client scoping in the controller, which is a much larger change
+than the adapter itself.
 
 Because the south credential is not narrowed, **the north leg is the whole boundary.** Anything that
-can reach the adapter's `/mcp` path with the right bearer wields the operator token.
+can reach the adapter's `/mcp` path with the right bearer wields it.
 
 ## North — MCP client → adapter
 
@@ -34,9 +35,9 @@ the job instead. The chart is in `/work/HelmCharts/charts/kubecoder/`; the gener
 
 The code still tolerates the token being **unset**, in which case the gate is simply not installed.
 That path exists for running the adapter locally against a throwaway controller. It is not a
-deployment posture: unset in a cluster means the operator token is reachable by anything that can
-resolve the Service.
+deployment posture: unset in a cluster means the adapter's south credential is reachable by anything
+that can resolve the Service.
 
-The token is a single static string with no rotation, no per-client identity and no audit trail. Do
-not grow one inside the adapter — a real principal model belongs behind ①, in the controller, where
-the credential's authority is actually defined.
+The north token is a single static string with no rotation, no per-client identity and no audit
+trail. Do not grow one inside the adapter — a principal model belongs behind ①, in the controller,
+where the credential's authority is actually defined.

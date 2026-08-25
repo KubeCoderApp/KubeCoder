@@ -27,7 +27,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, including the
   headless-drive and project-command proxies, `kill`, `restart`, `rename` and `repos/cleanup`.
-- [architecture/auth.md](architecture/auth.md) — the principal model (D102): how a bearer resolves,
+- [architecture/auth.md](architecture/auth.md) — the principal model (D102): the named-client
+  registry and its opaque per-client credentials (D224), how a bearer resolves and reaches a handler,
   the default-deny self-action guard, why the open surface is wider than the routes this API
   declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus the
   per-hop outbound tokens (D004).

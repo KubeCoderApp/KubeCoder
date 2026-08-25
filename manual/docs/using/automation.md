@@ -60,9 +60,10 @@ among others):
 }
 ```
 
-Treat the token with respect: behind it, the adapter wields the same unrestricted operator
-credential the Telegram bot holds. A client of the adapter can create and delete **any**
-environment and, through sessions, push code — the inbound bearer is what bounds who gets to.
+Treat the token with respect: behind it, the adapter holds a controller credential of its own that
+is every bit as unrestricted as the Telegram bot's. A client of the adapter can create and delete
+**any** environment and, through sessions, push code — the inbound bearer is what bounds who gets
+to.
 
 ### The tools
 

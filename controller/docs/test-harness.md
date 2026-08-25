@@ -41,8 +41,11 @@ to `make_context`.
 - **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
   same aligned config, for a projection test that needs no app; **`storage_aligned_config`** is that
   alignment on its own.
-- **`sample_settings(root)`** is a `Settings` rooted under `root`; its surface-① bearer is
-  `test-token`, so a driver authenticates with `Authorization: Bearer test-token`.
+- **`sample_settings(root)`** is a `Settings` rooted under `root`, carrying the two named surface-①
+  clients in `SAMPLE_CLIENT_TOKENS` — `bot` holding `test-token` and `mcp` holding
+  `mcp-test-token` — so a driver authenticates as the `bot` client with
+  `Authorization: Bearer test-token`, and a second credential is on hand for asserting that two
+  clients resolve to different names.
 
 The sample corpus is `SAMPLE_CONFIG` (a `claude-dev` profile, a `postgres`/`minio` service catalog,
 a toolchain, a whitelist, placement, a node cap), `SAMPLE_MANIFEST`, `SAMPLE_CATALOG_KEYS`,

@@ -11,12 +11,15 @@ column in [route-inventory.md](route-inventory.md).
 
 `auth.py` reads the `Authorization: Bearer <token>` header and resolves it, in order:
 
-**The operator principal.** The bearer equals the global operator token (`settings.api_token`, the
-ESO-materialised `KUBECODER_API_TOKEN` the bot presents). The compare is **constant-time**
-(`secrets.compare_digest`), and a controller with **no** token configured rejects everything — there
-is no "open when unset" fallback, because a config-delivery failure would otherwise silently publish
-the whole orchestration surface. The operator principal is **unrestricted**: it authorizes every
-guarded route.
+**The client principal.** The bearer is the credential of one of the **named clients** — the bot and
+the MCP adapter, each holding its own (D224). `ClientRegistry` holds one record per client the
+deployment declares ([settings.md](../config/settings.md)): that client's **name** beside the
+credential's SHA-256 digest, never the credential itself. Resolution digests the presented bearer
+once and `secrets.compare_digest`s it against **every** stored digest — a scan with no early break,
+so the time taken does not narrow down which client matched. A controller with **no** client
+registered rejects every client bearer — there is no "open when unset" fallback, because a
+config-delivery failure would otherwise silently publish the whole orchestration surface. A client principal is **unrestricted**: it authorizes every guarded
+route.
 
 **The env-scoped principal.** A per-env **self-action token** `"<env-id>.<secret>"` is minted on
 first create, **reused** across later bring-ups rather than rotated (D128), and stored under the
@@ -33,8 +36,40 @@ syntactically invalid prefix that reached `read_namespaced_secret` could surface
 `500`. It is matched with `fullmatch`, not a `$` anchor, because `$` matches before a trailing
 newline and a `"envabc\n"` prefix would otherwise slip through the primary guard.
 
-A token with no `.` in it never parses as an env principal, which is what keeps the operator token
-and the per-env control token — both `.`-free — from ever resolving to one.
+Client resolution runs first, so a client credential never reaches this parse whatever it happens to
+contain. A token with no `.` in it never parses as an env principal either, which is what keeps the
+per-env control token — `.`-free by construction — from ever resolving to one.
+
+## Why each client holds its own credential (D224)
+
+A credential is **fully opaque**: a bare random string with no structure, and nothing parses one. The
+client's identity is not in it — the name lives in the registry record beside the digest — so
+replacing a credential swaps the secret and leaves the name, and durable per-client state keyed by
+that name survives the replacement. A parseable credential would invite logic built on its shape;
+a name in the record costs nothing and avoids that.
+
+The stored form is a **hash, not a ciphertext**: one-way, so there is no key to manage and nothing to
+rotate, at the cost that a credential is readable only at the moment it is created.
+
+Naming the clients buys **identity, not scoping**. Every named client authorizes every guarded
+route; per-client least privilege is a separate change with its own driver.
+
+The client set is a fact about the deployed chart rather than a list here: one ESO leaf per client,
+each declared in that stage's values ([secrets.md](../../../docs/conventions/secrets.md)). No route
+mints, rotates or revokes one. **Revoking a client is deleting its entry from the stage values and
+redeploying** — the leaf, the Secret it owns and the controller's variable go together, so the
+redeployed controller no longer holds the credential. It is not surgical: that redeploy rolls the
+controller, so every other client is cut off for the length of the roll.
+
+## Both principals reach the handler
+
+The guard is a route-level dependency and also a source of information: it puts the principal it
+resolved on `request.state.principal`, and `current_principal(request)` reads it back — bare from a
+handler that takes a `Request`, or as `Annotated[Principal, Depends(current_principal)]`. FastAPI
+solves route-level dependencies before an endpoint's own parameter dependencies, so the attribute is
+set by the time a handler looks. `Principal` is `ClientPrincipal(name) | EnvPrincipal(env_id)`; a
+handler that wants only the former narrows with `isinstance`. This is what lets per-caller state be
+keyed by the client that made the call.
 
 ## The self-action guard is default-deny
 

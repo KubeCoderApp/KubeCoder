@@ -39,7 +39,7 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 
 - `test_env_tools.py`, `test_project_tools.py`, `test_session_tools.py` — each family driven through
   the protocol: the endpoint and method each tool hits, the body it builds, the `env` threaded into
-  the ① path, the operator bearer, the structured result, and the refusals that become `isError`.
+  the ① path, the south-leg bearer, the structured result, and the refusals that become `isError`.
 - `test_controller_client.py` — the ① client's request shaping and error mapping directly against
   `MockTransport`: problem+json → `ControllerError`, a non-problem body → a synthesised `internal`,
   a transport failure → the synthesised `503`, 404-on-delete → `None`.

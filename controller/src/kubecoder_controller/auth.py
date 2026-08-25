@@ -176,8 +176,9 @@ def make_self_action_token(env_id: str, secret: str) -> str:
 
 def parse_self_action_env_id(token: str) -> str | None:
     """The env-id prefix of a self-action token — the substring before the first ``.`` — or
-    ``None`` when the token has no ``.`` (so an operator/control token, which is ``.``-free, never
-    parses to an env principal)."""
+    ``None`` when the token has no ``.`` (so the per-env control token, which is ``.``-free, never
+    parses to an env principal). A client credential never reaches this: the guard resolves the
+    registry first."""
     prefix, sep, _ = token.partition(".")
     return prefix if sep else None
 

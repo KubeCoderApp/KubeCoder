@@ -16,12 +16,13 @@ call on any surface — see [topology.md](topology.md) for that rule and its con
 
 ## The credential on each hop
 
-Every hop carries its own bearer, and no token is reused across hops (D004). What each principal
-means, and how it is compared, belongs to the scope that enforces it.
+Every hop carries its own bearer, and no token is reused across hops (D004) — nor, on ①, across the
+named clients, each of which holds a credential of its own (D224). What each principal means, and how
+it is compared, belongs to the scope that enforces it.
 
 | Hop | Credential |
 | --- | --- |
-| bot, mcp-server → controller (①) | the global **operator token** — unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
+| bot, mcp-server → controller (①) | that client's **own** opaque credential, resolved to a named client principal — unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
 | in-pod client → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
 | controller → bot sink (②) | the callback secret, an ESO leaf shared controller↔bot |
 | controller → worker daemon (③) | the **per-env control token**, read back from the env Secret per call ([worker auth.md](../../worker/docs/api/auth.md)) |

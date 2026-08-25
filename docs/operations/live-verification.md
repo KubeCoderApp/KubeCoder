@@ -58,14 +58,16 @@ clusters.
   KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080
   ```
 
-- **Operator bearer token** — Secret `kubecoder-api-token`, key `token`, base64:
+- **A surface-① bearer** — the bot's client credential, Secret `kubecoder-client-token-bot`, key
+  `token`, base64:
 
   ```bash
-  cexec iac kubectl -n <namespace> get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d
+  cexec iac kubectl -n <namespace> get secret kubecoder-client-token-bot -o jsonpath='{.data.token}' | base64 -d
   ```
 
-  It authorizes surface ①; every `/environments…` route needs
-  `Authorization: Bearer <token>`. `GET /healthz` and `GET /readyz` are open.
+  It authorizes surface ① like any named client's credential; every `/environments…` route needs
+  `Authorization: Bearer <token>`. `GET /healthz` and `GET /readyz` are open. Hand-verification and
+  the bot share this one credential, so revoking the bot takes these commands with it.
 - **Env pods are named after the env-id** and labelled `homelab.local/env-id=<env-id>`. An env-id is
   `<repo-slug>-<6 hex>`, minted per create. The main container is named `dev` (the deployed
   profile's `mainContainer.name`); catalog services and toolchains are further sidecars in the same
@@ -79,7 +81,7 @@ Almost every live check drives surface ① and reads the cluster back:
 
 ```bash
 KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080 &
-TOKEN=$(KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d)
+TOKEN=$(KUBECONFIG=~/.kube/config-prd-write cexec iac kubectl -n kubecoder-prd get secret kubecoder-client-token-bot -o jsonpath='{.data.token}' | base64 -d)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/environments
 ```
 

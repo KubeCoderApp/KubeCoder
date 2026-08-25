@@ -6,9 +6,9 @@ operation shape carries the code it does; the guard that enforces the auth colum
 [auth.md](auth.md); the three open redirects have their own doc,
 [redirect-routes.md](redirect-routes.md).
 
-The **auth** column names the principal class a route admits (D102). *operator* is the global token
-only. *operator · env `<action>`* additionally admits **that** environment's own self-action token.
-*open* declares no guard at all and answers without a bearer.
+The **auth** column names the principal class a route admits (D102). *operator* is any named
+client's credential only. *operator · env `<action>`* additionally admits **that** environment's own
+self-action token. *open* declares no guard at all and answers without a bearer.
 
 The contracts package ships a route inventory of its own
 ([route-inventory.md](../../../packages/kubecoder-contracts/docs/route-inventory.md)). That one

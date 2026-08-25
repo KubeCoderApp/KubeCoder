@@ -22,8 +22,8 @@ to mint one.
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
 
-Namespace-local Secret *names* are identical in both (`kubecoder-api-token`, `kubecoder-bot-token`,
-…) — isolation comes from the namespace, not from naming. The base URL appears twice per stage and
+Namespace-local Secret *names* are identical in both (`kubecoder-bot-token`,
+`kubecoder-client-token-bot`, …) — isolation comes from the namespace, not from naming. The base URL appears twice per stage and
 the two must agree: `service.controller.serverName` (which drives nginx routing and DNS
 registration off the Service annotation) and `controllerConfig.externalBaseUrl` (which the
 controller mints the tunnel, SSH and logs links under). prd's `serverName` carries both

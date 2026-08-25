@@ -28,14 +28,29 @@ Two shapes of entry:
   no per-property `data:` list, into the Secret `kubecoder-secret-catalog`. This is the bounded
   key-set the controller admits and projects into env pods.
 - **The control plane's own secrets** — one leaf, one named property, one Secret each:
-  `bot-token`, `api-token`, `mcp-auth-token`, `callback-secret`, `github-token` (the controller's
-  clone token, projected onto the controller Deployment as `KUBECODER_GITHUB_TOKEN`),
+  `bot-token`, `client-token-bot`, `client-token-mcp`, `mcp-auth-token`, `callback-secret`,
+  `github-token` (the controller's clone token, projected onto the controller Deployment as
+  `KUBECODER_GITHUB_TOKEN`),
   `step-ca-provisioner-password` (the password of `kubecoder-jwk`, KubeCoder's own provisioner on
   the homelab step-ca, projected onto the same Deployment as
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users`. That last one is deliberately
   **not** stage-pathed: it reads the shared `shared/samba/users#pvginkel` credential, which has no
   dev twin. The step-ca one is stage-pathed but not stage-*split* — one provisioner serves both
   stages, so the two leaves carry a single value ([stages.md](../operations/stages.md)).
+
+A control-plane entry that also carries **`clientName: <name>`** is a surface-① client credential.
+The controller Deployment ranges over the same values map and renders a
+`KUBECODER_CLIENT_TOKEN_<NAME>` for each one, taking the Secret and the key from that entry — so a
+single declaration both creates the leaf and registers the client with the controller
+([auth.md](../../controller/docs/architecture/auth.md)). That is what makes revoking a client one
+deletion in one stage's values file, reaching the leaf, its Secret and the controller's variable
+together and structurally unable to touch another client's. It is also why each client takes a leaf
+of its own rather than sharing one carrying two properties.
+
+The controller's references to those Secrets are the chart's only **`optional:`** ones. A declared
+entry whose OpenBao path is unseeded materialises no Secret, and the controller has to boot with that
+client simply unregistered rather than fall into `CreateContainerConfigError`. The client's own
+Deployment keeps a hard reference: a client without its credential is meant not to start.
 
 Because the catalog is extracted wholesale, **an OpenBao property name becomes the Secret key
 verbatim**. It must therefore be a valid Secret key — `[-._a-zA-Z0-9]+`, per the Kubernetes API. A

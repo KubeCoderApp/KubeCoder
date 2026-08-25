@@ -7,7 +7,7 @@ business configuration of any kind — the adapter has no behaviour to tune, onl
 | Env var | Meaning | Default |
 | --- | --- | --- |
 | `KUBECODER_CONTROLLER_URL` | Controller REST base URL (surface ①) | `http://kubecoder-controller:8080` |
-| `KUBECODER_API_TOKEN` | The south-leg operator bearer. **Required** — startup fails without it | — |
+| `KUBECODER_API_TOKEN` | The adapter's own south-leg credential, which the controller resolves to the named `mcp` client. **Required** — startup fails without it | — |
 | `KUBECODER_MCP_HOST` | Streamable-HTTP bind host | `0.0.0.0` |
 | `KUBECODER_MCP_PORT` | Streamable-HTTP bind port | `8080` |
 | `KUBECODER_MCP_AUTH_TOKEN` | The north-leg inbound bearer. Unset ⇒ the gate is not installed | — |

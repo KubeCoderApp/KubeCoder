@@ -31,7 +31,7 @@ doc — read the entry for the area you are changing.
 
 - [transport.md](transport.md) — the Streamable-HTTP surface at `/mcp`: why stateless plus JSON
   responses, why DNS-rebinding protection is off, and the inbound bearer gate's mechanics.
-- [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted operator token
+- [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted client credential
   the adapter holds southbound, the inbound bearer it checks northbound, and why the north leg is
   the whole boundary.
 - [configuration.md](configuration.md) — the five environment variables, their defaults, and the
