@@ -1,22 +1,30 @@
-'use strict';
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { fetchSessions } from '../lib/sessions';
 
-const { test } = require('node:test');
-const assert = require('node:assert');
-const http = require('node:http');
-const { fetchSessions } = require('../lib/sessions');
+// A server one test owns: the ephemeral port it bound, and the shutdown that lets the
+// process exit.
+interface StartedServer {
+  port: number;
+  close(): Promise<void>;
+}
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
 // Returns { port, close } — close() shuts the server down so the process exits
 // cleanly.
-function startServer(handler) {
-  return new Promise((resolve) => {
+function startServer(handler: http.RequestListener): Promise<StartedServer> {
+  return new Promise<StartedServer>((resolve) => {
     const server = http.createServer(handler);
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
+      // A listening TCP server's address() is an AddressInfo; the union in the platform
+      // types is the Unix-socket half of the same call.
+      const { port } = server.address() as AddressInfo;
       resolve({
         port,
         close: () =>
-          new Promise((res) => {
+          new Promise<void>((res) => {
             server.close(() => res());
           }),
       });
@@ -27,10 +35,12 @@ function startServer(handler) {
 // Capture console.warn across an async read, so both halves of quiet failure are
 // assertable: that a real failure names its cause, and that the empty case says
 // nothing at all.
-async function captureWarn(fn) {
-  const lines = [];
+async function captureWarn(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
   const original = console.warn;
-  console.warn = (line) => lines.push(String(line));
+  console.warn = (line: unknown): void => {
+    lines.push(String(line));
+  };
   try {
     await fn();
   } finally {
@@ -172,7 +182,7 @@ test('returns [] when the connection is refused, no throw', async () => {
 // no-op (resolves exactly once).
 test('returns [] on timeout and resolves exactly once, no throw', async () => {
   let resolveCount = 0;
-  let timer = null;
+  let timer: NodeJS.Timeout | null = null;
   const srv = await startServer((req, res) => {
     // Hold the response open well past the client timeout.
     timer = setTimeout(() => {
@@ -193,7 +203,7 @@ test('returns [] on timeout and resolves exactly once, no throw', async () => {
     assert.deepStrictEqual(result, []);
     // Give any late event from the timeout-driven destroy a chance to fire; the
     // single-settle guard must keep the resolution count at exactly one.
-    await new Promise((res) => setTimeout(res, 50));
+    await new Promise<void>((res) => setTimeout(res, 50));
     assert.strictEqual(resolveCount, 1);
   } finally {
     if (timer) {

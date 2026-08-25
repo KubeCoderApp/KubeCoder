@@ -15,7 +15,7 @@ const {
 } = require('../lib/viewers');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler. Mirrors
-// test/sessions.test.js's startServer.
+// test/sessions.test.ts's startServer.
 function startServer(handler) {
   return new Promise((resolve) => {
     const server = http.createServer(handler);

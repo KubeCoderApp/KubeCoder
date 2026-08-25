@@ -8,7 +8,7 @@ const { declaredEventsPath } = require('../lib/window');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
 // Returns { port, close } — close() shuts the server down so the process exits
-// cleanly. Mirrors test/sessions.test.js's startServer.
+// cleanly. Mirrors test/sessions.test.ts's startServer.
 function startServer(handler) {
   return new Promise((resolve) => {
     const server = http.createServer(handler);
