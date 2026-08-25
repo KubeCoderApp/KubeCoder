@@ -1,8 +1,7 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { TaskPanelKind, TaskRevealKind, Terminal } from 'vscode';
+import {
   startSessionCommand,
   buildStopDialog,
   stopConfirmed,
@@ -25,11 +24,34 @@ const {
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
-} = require('../lib/commands');
+} from '../lib/commands';
+
+// What the palette-entry assertions read off the manifest. A contributed entry is the
+// other side of a two-sided contract with the ids and titles above, and this names the
+// two members those assertions compare.
+interface ContributedCommand {
+  command: string;
+  title: string;
+}
+
+interface ExtensionManifest {
+  contributes: { commands: ContributedCommand[] };
+}
 
 // The manifest is read from the SOURCE tree: the suite runs from the compiled mirror
-// under out/, so it sits two levels up rather than one (tsconfig.json).
-const manifest = require('../../package.json');
+// under out/, so it sits two levels up rather than one (tsconfig.json). It is required
+// rather than imported because that path is resolved from the emitted file, not from
+// this one.
+const manifest: ExtensionManifest = require('../../package.json');
+
+// The one place a stand-in meets the declared parameter type. `launchIdOfTerminal` takes
+// the host's Terminal, and the read-back pins below hand it a partial one, one that is
+// not a terminal at all and one whose injected value is not a string — which is exactly
+// what they assert: everything that is not one of this command's panels answers ''.
+// Widening the module's own signature would drop what they prove.
+function asTerminal(stub: unknown): Terminal {
+  return stub as Terminal;
+}
 
 // The argv is asserted VERBATIM, not by membership: the flag set is the whole behaviour
 // of the entry — `--ui` (the picker), `--attach` (the panel becomes the session rather
@@ -54,15 +76,15 @@ test('runs the ruled session argv, verbatim', () => {
 // for the attach. An absolute path here would hard-code the worker mount root.
 test('launches kc by bare name, not by absolute path', () => {
   assert.strictEqual(KC_EXECUTABLE, 'kc');
-  assert.strictEqual(startSessionCommand({}).shellPath.includes('/'), false);
+  assert.strictEqual(startSessionCommand({}, 'launch-1').shellPath.includes('/'), false);
 });
 
 // The shared constant is frozen, so a caller mutating what it was handed cannot rewrite
 // the flag set for every later invocation.
 test('hands out a private copy of the session argv', () => {
-  const first = startSessionCommand({});
+  const first = startSessionCommand({}, 'launch-1');
   first.shellArgs.push('--rogue');
-  assert.deepStrictEqual(startSessionCommand({}).shellArgs, [...START_SESSION_ARGS]);
+  assert.deepStrictEqual(startSessionCommand({}, 'launch-1').shellArgs, [...START_SESSION_ARGS]);
   assert.strictEqual(START_SESSION_ARGS.includes('--rogue'), false);
 });
 
@@ -75,7 +97,7 @@ test('carries no --cwd flag', () => {
 
 test('runs in the work root the pod-spec env var names', () => {
   assert.strictEqual(
-    startSessionCommand({ [WORK_ROOT_ENV_VAR]: '/elsewhere' }).cwd,
+    startSessionCommand({ [WORK_ROOT_ENV_VAR]: '/elsewhere' }, 'launch-1').cwd,
     '/elsewhere'
   );
 });
@@ -85,9 +107,13 @@ test('runs in the work root the pod-spec env var names', () => {
 test('falls back to /work when the env var is unset, empty or not a string', () => {
   assert.strictEqual(resolveWorkRoot({}), '/work');
   assert.strictEqual(resolveWorkRoot({ [WORK_ROOT_ENV_VAR]: '' }), '/work');
-  assert.strictEqual(resolveWorkRoot({ [WORK_ROOT_ENV_VAR]: 42 }), '/work');
+  // The not-a-string clause of this test's own name. `NodeJS.ProcessEnv` declares string
+  // values, so the pin is admitted here: what it proves is that a variable a host set to
+  // something else degrades to the default rather than being coerced into a work root.
+  const notAString = { [WORK_ROOT_ENV_VAR]: 42 } as unknown as NodeJS.ProcessEnv;
+  assert.strictEqual(resolveWorkRoot(notAString), '/work');
   assert.strictEqual(resolveWorkRoot(undefined), '/work');
-  assert.strictEqual(startSessionCommand(undefined).cwd, '/work');
+  assert.strictEqual(startSessionCommand(undefined, 'launch-1').cwd, '/work');
 });
 
 // Exact shape, like buildTerminalOptions. `shellPath`/`shellArgs` are what make the
@@ -120,6 +146,7 @@ test('injects the launch id and nothing else into the panel environment', () => 
     { cwd: '/work', shellPath: 'kc', shellArgs: [], launchId: 'launch-1' },
     { id: 'sparkle' }
   );
+  assert.ok(options.env, 'the launched options carry no environment block');
   assert.deepStrictEqual(Object.keys(options.env), [LAUNCH_ID_ENV_VAR]);
   // Its own env block, not the window-wide EnvironmentVariableCollection: a frame
   // carrying this id is trusted as THIS panel's, so no other process may inherit it.
@@ -134,20 +161,22 @@ test('reads the launch id back off a panel this command opened', () => {
     { cwd: '/work', shellPath: 'kc', shellArgs: [], launchId: 'launch-1' },
     { id: 'sparkle' }
   );
-  assert.strictEqual(launchIdOfTerminal({ creationOptions: options }), 'launch-1');
+  assert.strictEqual(launchIdOfTerminal(asTerminal({ creationOptions: options })), 'launch-1');
 
-  assert.strictEqual(launchIdOfTerminal({ creationOptions: { env: {} } }), '');
-  assert.strictEqual(launchIdOfTerminal({ creationOptions: {} }), '');
-  assert.strictEqual(launchIdOfTerminal({}), '');
+  assert.strictEqual(launchIdOfTerminal(asTerminal({ creationOptions: { env: {} } })), '');
+  assert.strictEqual(launchIdOfTerminal(asTerminal({ creationOptions: {} })), '');
+  assert.strictEqual(launchIdOfTerminal(asTerminal({})), '');
   assert.strictEqual(launchIdOfTerminal(undefined), '');
   // A restore panel carries the session identity instead, and is not a launched one.
   assert.strictEqual(
-    launchIdOfTerminal({ creationOptions: { env: { KUBECODER_VSCODE_SESSION_NAME: 'claude' } } }),
+    launchIdOfTerminal(
+      asTerminal({ creationOptions: { env: { KUBECODER_VSCODE_SESSION_NAME: 'claude' } } })
+    ),
     ''
   );
   // A non-string value degrades to absent rather than being coerced into an id.
   assert.strictEqual(
-    launchIdOfTerminal({ creationOptions: { env: { [LAUNCH_ID_ENV_VAR]: 42 } } }),
+    launchIdOfTerminal(asTerminal({ creationOptions: { env: { [LAUNCH_ID_ENV_VAR]: 42 } } })),
     ''
   );
 });
@@ -156,8 +185,12 @@ test('reads the launch id back off a panel this command opened', () => {
 // own and reused by it (`dedicated`), always revealed, focused because the operator asked
 // for the verb, and unbannered so nothing sits over a finished build's output.
 test('produces exactly the ruled task presentation shape', () => {
-  const panelKind = { id: 'dedicated' };
-  const revealKind = { id: 'always' };
+  // Both kinds are `vscode` enum members — numbers the host defines — and this seam
+  // passes them through by reference, reading nothing off either. An opaque sentinel is
+  // what makes that assertable, so it is admitted here rather than replaced by a number
+  // the identity assertions below could not tell from any other.
+  const panelKind = { id: 'dedicated' } as unknown as TaskPanelKind;
+  const revealKind = { id: 'always' } as unknown as TaskRevealKind;
   assert.deepStrictEqual(buildProjectTaskPresentation(panelKind, revealKind), {
     panel: panelKind,
     reveal: revealKind,
@@ -175,7 +208,7 @@ test('produces exactly the ruled task presentation shape', () => {
 // entry launches (leaving it must close the tab), every project verb is a task descriptor
 // (its output must survive the command). Drifting either way is a behaviour change.
 test('the session entry launches; every project verb is a task', () => {
-  const session = startSessionCommand({});
+  const session = startSessionCommand({}, 'launch-1');
   assert.strictEqual(typeof session.shellPath, 'string');
   assert.ok(Array.isArray(session.shellArgs));
   assert.strictEqual('command' in session, false);
@@ -198,7 +231,7 @@ test('labels every verb distinctly', () => {
 // Display only — it never reaches a shell, which is why it may be a plain join.
 test('describes a launched command as its executable and argv', () => {
   assert.strictEqual(
-    describeCommand(startSessionCommand({})),
+    describeCommand(startSessionCommand({}, 'launch-1')),
     'kc session --ui --attach --omit-current-folder'
   );
 });
@@ -259,10 +292,9 @@ test('contributes every project command id and title to the palette', () => {
     assert.strictEqual(entry.title, spec.title);
   }
   // The operator's own example wording for the surface.
-  assert.strictEqual(
-    PROJECT_COMMANDS.find((spec) => spec.verb === 'build').title,
-    'KubeCoder: Build Project'
-  );
+  const build = PROJECT_COMMANDS.find((spec) => spec.verb === 'build');
+  assert.ok(build, 'the table has no build verb');
+  assert.strictEqual(build.title, 'KubeCoder: Build Project');
 });
 
 // Every contributed entry is a palette entry under the one prefix the operator types

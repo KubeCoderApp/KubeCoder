@@ -1,11 +1,9 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const {
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
   resolveEnvJsonPath,
   resolveRepoDir,
   resolvePrimaryRepoDir,
@@ -20,17 +18,19 @@ const {
   ENV_JSON_ENV_VAR,
   DEFAULT_ENV_JSON,
   EXAMPLE_MANIFEST,
-} = require('../lib/project');
+} from '../lib/project';
 // The routing reads `guarded` off the shipped table rather than a fixture, so a verb that
 // changed sides there is a failure here.
-const { PROJECT_COMMANDS } = require('../lib/commands');
+import { PROJECT_COMMANDS } from '../lib/commands';
 
-function tempDir() {
+function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-project-'));
 }
 
-// Writes an env.json into a fresh temp dir and returns the environ that points at it.
-function envPointingAt(body) {
+// Writes an env.json into a fresh temp dir and returns the environ that points at it. The
+// body is `unknown` because several fixtures below are deliberately not legal env.json —
+// a repoDirs that is a string, a body that is not JSON at all.
+function envPointingAt(body: unknown): NodeJS.ProcessEnv {
   const dir = tempDir();
   const file = path.join(dir, 'env.json');
   fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
@@ -54,7 +54,7 @@ test('resolves a repo dir with the worker\'s single cwd rule', () => {
 });
 
 // A work root holding one repo directory, and the environ naming it first.
-function workRootWithRepo(name) {
+function workRootWithRepo(name: string): string {
   const workRoot = tempDir();
   fs.mkdirSync(path.join(workRoot, name));
   return workRoot;
@@ -69,7 +69,9 @@ test('resolves the primary repo as repoDirs[0] joined onto the work root', () =>
   });
 
   const elsewhere = workRootWithRepo('KubeCoder');
-  assert.strictEqual(resolvePrimaryRepoDir(env, elsewhere).dir, path.join(elsewhere, 'KubeCoder'));
+  const read = resolvePrimaryRepoDir(env, elsewhere);
+  assert.strictEqual(read.outcome, 'ok');
+  assert.strictEqual(read.dir, path.join(elsewhere, 'KubeCoder'));
 });
 
 // The repo has to be on disk to be resolved. Everything downstream writes or runs inside
@@ -261,6 +263,7 @@ test('reports a repo path that is a regular file instead of writing into it', as
   const report = missingManifestReport(repo, 'build');
 
   const written = await followManifestOffer(Promise.resolve(report.button), report, repo);
+  assert.ok(written, 'the accepted offer reported nothing');
   assert.strictEqual(written.outcome, 'failed');
   assert.match(written.reason, /is not a directory/);
   assert.strictEqual(fs.readFileSync(repo, 'utf8'), 'not a repository');
@@ -299,6 +302,7 @@ test('writes the starter manifest when the offer is accepted', async () => {
   const repo = tempDir();
   const report = missingManifestReport(repo, 'build');
   const written = await followManifestOffer(Promise.resolve(report.button), report, repo);
+  assert.ok(written, 'the accepted offer reported nothing');
   assert.strictEqual(written.outcome, 'created');
   assert.strictEqual(fs.readFileSync(written.path, 'utf8'), EXAMPLE_MANIFEST);
 });

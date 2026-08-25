@@ -1,8 +1,9 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { EnvIssue } from '../contracts/contracts';
+import type { ControllerRefusal } from '../lib/controller';
+import type { ItemPresentation, PresentedEnvironment } from '../lib/warnings';
+import {
   itemPresentation,
   restartingPresentation,
   buildNotification,
@@ -10,28 +11,28 @@ const {
   buildRestartDialog,
   restartConfirmed,
   failureCause,
-} = require('../lib/warnings');
+} from '../lib/warnings';
 
 // Real producer prose, on purpose: the casing is NOT uniform across producers — the
 // lifecycle producers write lowercase-initial titles, the read-time producers sentence
 // case — and the rendering must quote both verbatim rather than splice or re-case.
-const ERROR_FULL = {
+const ERROR_FULL: EnvIssue = {
   severity: 'error',
   title: "The environment's pod failed",
   detail: 'exit code 137',
   time: '2026-07-01T12:30:00Z',
 };
-const WARNING_DETAIL_ONLY = {
+const WARNING_DETAIL_ONLY: EnvIssue = {
   severity: 'warning',
   title: 'Leftover repository copies',
   detail: 'run Cleanup to remove them',
 };
-const WARNING_TIME_ONLY = {
+const WARNING_TIME_ONLY: EnvIssue = {
   severity: 'warning',
   title: "the environment's pod went away",
   time: '2026-06-30T08:05:00+00:00',
 };
-const WARNING_BARE = { severity: 'warning', title: 'Pod restarted' };
+const WARNING_BARE: EnvIssue = { severity: 'warning', title: 'Pod restarted' };
 
 const FOUR_ISSUES = [ERROR_FULL, WARNING_DETAIL_ONLY, WARNING_TIME_ONLY, WARNING_BARE];
 
@@ -39,7 +40,7 @@ const FOUR_ISSUES = [ERROR_FULL, WARNING_DETAIL_ONLY, WARNING_TIME_ONLY, WARNING
 // the declared setup-running flag, as the wire spells them. Every call site names its
 // mode rather than leaning on a default, because the mode is what the surface's own
 // words come from.
-function normalEnv(issues) {
+function normalEnv(issues: EnvIssue[]): PresentedEnvironment {
   return {
     envId: 'kubecodertestrepo-a1b2c3',
     name: 'backend',
@@ -50,15 +51,24 @@ function normalEnv(issues) {
   };
 }
 
-function recoveryEnv(issues) {
+function recoveryEnv(issues: EnvIssue[]): PresentedEnvironment {
   return { ...normalEnv(issues), mode: 'recovery' };
 }
 
-function settingUpEnv(issues) {
+function settingUpEnv(issues: EnvIssue[]): PresentedEnvironment {
   return { ...normalEnv(issues), setupRunning: true };
 }
 
 const NORMAL_ENV = normalEnv(FOUR_ISSUES);
+
+// The item builder answers null for an environment that presents none, which the tests
+// below assert as itself. Where a standing presentation's own text is what is read, that
+// null is asserted away once, here.
+function presented(env: PresentedEnvironment): ItemPresentation {
+  const presentation = itemPresentation(env);
+  assert.ok(presentation, 'the environment presented no item');
+  return presentation;
+}
 
 const ERROR_FULL_LINE = "Error: The environment's pod failed — exit code 137 (2026-07-01 12:30 UTC)";
 const WARNING_DETAIL_ONLY_LINE = 'Warning: Leftover repository copies — run Cleanup to remove them';
@@ -180,7 +190,9 @@ test('three issues notify with the operator\'s own "(+2 more)" form', () => {
 });
 
 test('four issues count (+3 more)', () => {
-  assert.strictEqual(buildNotification(FOUR_ISSUES).message, ERROR_FULL_LINE + ' (+3 more)');
+  const notification = buildNotification(FOUR_ISSUES);
+  assert.ok(notification, 'four issues fired no notification');
+  assert.strictEqual(notification.message, ERROR_FULL_LINE + ' (+3 more)');
 });
 
 test('an empty list fires no notification', () => {
@@ -196,16 +208,35 @@ test('an empty list fires no notification', () => {
 
 const NOTIFICATION = { message: WARNING_BARE_LINE, button: 'Restart' };
 
-function resolvingThenable(choice) {
-  return { then: (onChoice) => onChoice(choice) };
+// The host's message thenable, as these fixtures stand in for it: a `then` taking the two
+// handlers and calling one of them straight away. It answers whatever the handler answered
+// rather than another thenable, so it is not a Thenable and is not typed as one — which is
+// what the flow is being held to, that it assumes `then` and nothing more. Both handlers
+// are declared because Promise.resolve, which is what the flow does with the value, passes
+// both.
+interface StubThenable {
+  then(
+    onChoice: (choice: string | undefined) => unknown,
+    onError: (reason: unknown) => unknown
+  ): unknown;
 }
 
-function rejectingThenable(err) {
-  return { then: (onChoice, onError) => onError(err) };
+// The one place a stand-in meets the declared parameter: followNotification takes the
+// host's own Thenable.
+function asThenable(stub: StubThenable): Thenable<string | undefined> {
+  return stub as unknown as Thenable<string | undefined>;
+}
+
+function resolvingThenable(choice: string | undefined): Thenable<string | undefined> {
+  return asThenable({ then: (onChoice) => onChoice(choice) });
+}
+
+function rejectingThenable(err: unknown): Thenable<string | undefined> {
+  return asThenable({ then: (onChoice, onError) => onError(err) });
 }
 
 test('the notification Restart press runs the flow', async () => {
-  const calls = [];
+  const calls: unknown[] = [];
   await followNotification(
     resolvingThenable('Restart'),
     NOTIFICATION,
@@ -219,12 +250,14 @@ test('the notification Restart press runs the flow', async () => {
 });
 
 test('a dismissed notification runs nothing', async () => {
-  const calls = [];
+  const calls: unknown[] = [];
   for (const choice of [undefined, 'Not the button']) {
     await followNotification(
       resolvingThenable(choice),
       NOTIFICATION,
-      () => calls.push('flow'),
+      () => {
+        calls.push('flow');
+      },
       (err) => calls.push(err)
     );
   }
@@ -235,7 +268,7 @@ test('a dismissed notification runs nothing', async () => {
 // the unhandled one a detached chain produces in the extension host.
 test('a rejecting notification thenable is reported, never left unhandled', async () => {
   const err = new Error('the message host went away');
-  const failures = [];
+  const failures: unknown[] = [];
   let ran = false;
   await followNotification(
     rejectingThenable(err),
@@ -323,48 +356,51 @@ test('only the Restart button restarts; a dismissal fires nothing', () => {
   assert.strictEqual(restartConfirmed('Sync & Restart'), false);
 });
 
-const VALIDATION_REFUSAL = {
+const VALIDATION_REFUSAL: ControllerRefusal = {
   outcome: 'problem',
   status: 422,
   type: 'validation-error',
   problem: {
     type: 'validation-error',
+    status: 422,
     title: '.kubecoder/config.yaml is invalid',
     detail: "manifest failed validation: tools.0.name: 'dev' is reserved",
   },
 };
-const NOT_RUNNING_409 = {
+const NOT_RUNNING_409: ControllerRefusal = {
   outcome: 'problem',
   status: 409,
   type: 'conflict',
-  problem: { type: 'conflict', title: 'environment is not running' },
+  problem: { type: 'conflict', status: 409, title: 'environment is not running' },
 };
-const ADMISSION_409 = {
+const ADMISSION_409: ControllerRefusal = {
   outcome: 'problem',
   status: 409,
   type: 'admission-blocked',
   problem: {
     type: 'admission-blocked',
+    status: 409,
     title: 'No node can admit the environment',
     detail: 'the node has no room for this environment',
   },
 };
-const CATALOG_503 = {
+const CATALOG_503: ControllerRefusal = {
   outcome: 'problem',
   status: 503,
   type: 'secret-catalog-unavailable',
   problem: {
     type: 'secret-catalog-unavailable',
+    status: 503,
     title: 'secret catalog unavailable',
     detail: 'the catalog Secret is unreadable',
   },
 };
-const TRANSPORT_FAILURE = { outcome: 'failed', reason: 'timeout after 10000ms' };
+const TRANSPORT_FAILURE: ControllerRefusal = { outcome: 'failed', reason: 'timeout after 10000ms' };
 
 // The refusal classes the restart route answers with, each named with the controller's
 // own words — the 422 is the composition error the dev acts on.
 test('every refusal names its operator-facing cause', () => {
-  const expected = [
+  const expected: Array<[ControllerRefusal, string]> = [
     [VALIDATION_REFUSAL, ".kubecoder/config.yaml is invalid — manifest failed validation: tools.0.name: 'dev' is reserved"],
     [NOT_RUNNING_409, 'environment is not running'],
     [ADMISSION_409, 'No node can admit the environment — the node has no room for this environment'],
@@ -392,10 +428,16 @@ test('a problem with a title only names the title', () => {
 });
 
 test('a problem decoded without a title falls back to its slug', () => {
-  assert.strictEqual(
-    failureCause({ outcome: 'problem', status: 409, type: 'conflict', problem: { type: 'conflict' } }),
-    'conflict'
-  );
+  // The document as it ARRIVED, not as the contract promises it: `Problem` declares a
+  // title, and this pin is what proves the renderer re-reads that field rather than
+  // trusting the declaration — a body that reached the client without one names the slug.
+  const untitled = {
+    outcome: 'problem',
+    status: 409,
+    type: 'conflict',
+    problem: { type: 'conflict' },
+  } as unknown as ControllerRefusal;
+  assert.strictEqual(failureCause(untitled), 'conflict');
 });
 
 test('a transport failure names its reason verbatim', () => {
@@ -409,7 +451,7 @@ test('a transport failure names its reason verbatim', () => {
 // ---------------------------------------------------------------------------
 
 const REFUSAL = "manifest failed validation: tools.0.name: 'dev' is reserved";
-const RECOVERY_ISSUE = {
+const RECOVERY_ISSUE: EnvIssue = {
   severity: 'error',
   title: 'The environment is in recovery mode',
   detail:
@@ -436,11 +478,11 @@ test('a recovery env says recovery mode where a normal one counts its severities
 // starts matching issue prose fails here rather than in front of an operator.
 test('the recovery word comes off the mode field, never off the issue text', () => {
   assert.strictEqual(
-    itemPresentation(recoveryEnv([ERROR_FULL])).text,
+    presented(recoveryEnv([ERROR_FULL])).text,
     '$(error) KubeCoder: Recovery mode'
   );
   assert.strictEqual(
-    itemPresentation(normalEnv([RECOVERY_ISSUE])).text,
+    presented(normalEnv([RECOVERY_ISSUE])).text,
     '$(error) KubeCoder: 1 error'
   );
 });
@@ -449,7 +491,7 @@ test('the recovery word comes off the mode field, never off the issue text', () 
 // dev needs standing in front of them either way.
 test('a recovery environment with setup running still says Recovery mode', () => {
   assert.strictEqual(
-    itemPresentation({ ...recoveryEnv([RECOVERY_ISSUE]), setupRunning: true }).text,
+    presented({ ...recoveryEnv([RECOVERY_ISSUE]), setupRunning: true }).text,
     '$(error) KubeCoder: Recovery mode'
   );
 });
@@ -474,12 +516,13 @@ test('a normal env is never told it is in recovery', () => {
 // A second bad edit: the controller refuses the restart with a 422 before tearing
 // anything down, so the dev keeps the floor pod and gets the new refusal in full.
 test("a re-refused fix is reported with the controller's own title and detail", () => {
-  const refused = {
+  const refused: ControllerRefusal = {
     outcome: 'problem',
     status: 422,
     type: 'validation-error',
     problem: {
       type: 'validation-error',
+      status: 422,
       title: '.kubecoder/config.yaml is invalid',
       detail: 'manifest failed validation: ports.0.port: input should be a valid integer',
     },
