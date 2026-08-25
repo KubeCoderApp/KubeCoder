@@ -843,6 +843,7 @@ def make_context(
     from kubecoder_controller.env_state_stream import EnvStateHub
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
+    from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
@@ -893,7 +894,8 @@ def make_context(
     emitter = emitter or EventEmitter(settings.callback_urls, settings.callback_secret)
     # 164 — the pushed-state hub, wired exactly as the production root (context.py).
     env_state_hub = EnvStateHub(store.get)
-    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub)
+    fleet_stream_hub = FleetStreamHub()
+    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub, fleet_stream_hub)
     # 063 — the poison-record repair's own emit, IDENTICAL to the production root (context.py).
     metadata_store.on_quarantine = reconciler.emit_error
     # Forward the optional test seams to WatchLoop; None falls through to its production
@@ -1054,6 +1056,7 @@ def make_context(
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,
+        fleet_stream_hub=fleet_stream_hub,
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,

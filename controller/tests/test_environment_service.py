@@ -35,6 +35,7 @@ from kubecoder_controller.environment_service import (
 )
 from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
 from kubecoder_controller.events import EventReconciler
+from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
@@ -175,7 +176,7 @@ class Harness:
         )
         self.emitter = FakeEmitter()
         self.reconciler = EventReconciler(
-            self.store, self.meta, self.emitter, EnvStateHub(self.store.get)
+            self.store, self.meta, self.emitter, EnvStateHub(self.store.get), FleetStreamHub()
         )
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).

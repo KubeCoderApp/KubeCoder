@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -32,6 +33,7 @@ from kubecoder_controller.events import (
     EventReconciler,
     _detail_for,
 )
+from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore
@@ -69,7 +71,8 @@ def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStor
     store = make_store(config, settings, meta, cache, worker_status_cache)
     emitter = CaptureEmitter()
     hub = EnvStateHub(store.get)
-    return EventReconciler(store, meta, emitter, hub), cache, worker_status_cache, emitter
+    rec = EventReconciler(store, meta, emitter, hub, FleetStreamHub())
+    return rec, cache, worker_status_cache, emitter
 
 
 def _ready_pod() -> LivePod:
@@ -1267,13 +1270,31 @@ class RecordingHub(EnvStateHub):
         super().forget(env_id)
 
 
+class RecordingFleetHub(FleetStreamHub):
+    """The real fleet hub, plus the call log — the feed is what these tests assert on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.published: list[tuple[str, EnvStatus, str | None]] = []
+        self.forgotten: list[str] = []
+
+    def publish(self, env_id: str, env: Environment) -> None:
+        self.published.append((env_id, env.status, env.name))
+        super().publish(env_id, env)
+
+    def forget(self, env_id: str) -> None:
+        self.forgotten.append(env_id)
+        super().forget(env_id)
+
+
 def _reconciler_with_hub(
     config: ControllerConfig, settings: Settings, meta: MetadataStore
-) -> tuple[EventReconciler, LiveCache, RecordingHub]:
+) -> tuple[EventReconciler, LiveCache, RecordingHub, RecordingFleetHub]:
     cache = LiveCache()
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
     hub = RecordingHub(store)
-    return EventReconciler(store, meta, CaptureEmitter(), hub), cache, hub
+    fleet = RecordingFleetHub()
+    return EventReconciler(store, meta, CaptureEmitter(), hub, fleet), cache, hub, fleet
 
 
 def test_every_projection_the_reconciler_derives_reaches_the_state_hub(
@@ -1282,7 +1303,7 @@ def test_every_projection_the_reconciler_derives_reaches_the_state_hub(
     # The stream is fed from the ONE change-detection point, and unconditionally: the hub sees the
     # projection on every reconcile, including the passes the D166 detail gate keeps quiet, so it
     # never needs a second observation of the cluster to decide what to push.
-    rec, cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+    rec, cache, hub, _fleet = _reconciler_with_hub(config, settings, metadata_store)
     write_env(metadata_store, "e-1", "pvginkel/DA", op=EnvOp.create)
 
     rec.reconcile("e-1")
@@ -1302,7 +1323,7 @@ def test_the_baseline_gives_the_hub_a_snapshot_for_every_env(
 ) -> None:
     # baseline() is emit-free for surface ② but NOT for the pushed state: a window attached before
     # the watch's first sync gets its snapshot from this pass.
-    rec, cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+    rec, cache, hub, _fleet = _reconciler_with_hub(config, settings, metadata_store)
     write_env(metadata_store, "b-1", "pvginkel/DA", op=EnvOp.create)
     write_env(metadata_store, "b-2", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("b-1", _ready_pod())
@@ -1316,13 +1337,70 @@ def test_an_env_that_is_gone_is_forgotten_by_the_hub(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Both routes out: a reconcile that can no longer project the env, and the delete emit.
-    rec, _cache, hub = _reconciler_with_hub(config, settings, metadata_store)
+    rec, _cache, hub, _fleet = _reconciler_with_hub(config, settings, metadata_store)
 
     rec.reconcile("gone-1")
     rec.emit_deleted("gone-2", "pvginkel/DA", None)
 
     assert hub.forgotten == ["gone-1", "gone-2"]
     assert hub.published == []
+
+
+# --- the fleet stream's feed (slice 182) ------------------------------------------------
+
+
+def test_every_projection_reaches_the_fleet_stream_as_well(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One chokepoint, two streams: the fleet hub is handed every projection this reconciler
+    # derives, for every env, so the fleet-wide stream needs no observation of its own either.
+    rec, cache, _hub, fleet = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "f-1", "pvginkel/DA", op=EnvOp.create)
+    write_env(metadata_store, "f-2", "pvginkel/DA", op=EnvOp.create)
+
+    rec.reconcile("f-1")
+    cache.set_pod("f-1", _ready_pod())
+    rec.reconcile("f-1")
+    rec.reconcile("f-2")
+
+    assert fleet.published == [
+        ("f-1", EnvStatus.provisioning, None),
+        ("f-1", EnvStatus.running, None),
+        ("f-2", EnvStatus.provisioning, None),
+    ]
+
+
+def test_the_baseline_seeds_the_fleet_streams_change_gate(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The fleet stream carries no connect snapshot, so what the baseline buys it is its gate: every
+    # env is seeded before the socket opens (the lifespan warms the watch ahead of it), which is
+    # what keeps the first post-startup reconcile of an unmoved env off the wire.
+    rec, _cache, _hub, fleet = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "g-1", "pvginkel/DA", op=EnvOp.create)
+    write_env(metadata_store, "g-2", "pvginkel/DA", op=EnvOp.create)
+
+    rec.baseline()
+
+    assert sorted(e for e, _s, _n in fleet.published) == ["g-1", "g-2"]
+
+
+def test_both_vanish_paths_reach_the_fleet_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The two ways an env leaves: a reconcile whose projection is gone, and the delete emit. Each
+    # must forget the env in the fleet hub, which is what turns into the departure frame.
+    rec, _cache, _hub, fleet = _reconciler_with_hub(config, settings, metadata_store)
+    write_env(metadata_store, "v-1", "pvginkel/DA", op=EnvOp.create)
+    write_env(metadata_store, "v-2", "pvginkel/DA", op=EnvOp.create)
+    rec.reconcile("v-1")
+    rec.reconcile("v-2")
+
+    shutil.rmtree(metadata_store.env_dir("v-1"))
+    rec.reconcile("v-1")
+    rec.emit_deleted("v-2", "pvginkel/DA", None)
+
+    assert fleet.forgotten == ["v-1", "v-2"]
 
 
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------
@@ -1805,7 +1883,13 @@ def test_a_stale_snapshot_can_never_emit_after_a_newer_one(
 
     emitter = CaptureEmitter()
     store = ParkingStore(provisioning, running)
-    rec = EventReconciler(store, metadata_store, emitter, EnvStateHub(store.get))  # type: ignore[arg-type]
+    rec = EventReconciler(
+        store,  # type: ignore[arg-type]
+        metadata_store,
+        emitter,
+        EnvStateHub(store.get),
+        FleetStreamHub(),
+    )
     fresh_done = threading.Event()
 
     def _fresh_reconcile() -> None:

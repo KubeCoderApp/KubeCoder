@@ -18,6 +18,7 @@ from .departure import DepartureDetector
 from .env_state_stream import EnvStateHub
 from .environment_service import EnvironmentService
 from .events import EventEmitter, EventReconciler
+from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
@@ -69,6 +70,7 @@ class ControllerContext:
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
     env_state_hub: EnvStateHub
+    fleet_stream_hub: FleetStreamHub
     repo_service: RepoService
     capacity: CapacityService
     watch: WatchLoop
@@ -148,7 +150,11 @@ def build_context(
     # 164 — surface ①'s pushed env state, fed from the reconciler (the one change-detection point)
     # and reading the same projection for its connect snapshot.
     env_state_hub = EnvStateHub(store.get)
-    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub)
+    # 182 — surface ①'s fleet-wide client stream, fed from the same reconciler: one subscription
+    # carrying every env's projection, and no snapshot on connect (the client's own list is its
+    # reconcile).
+    fleet_stream_hub = FleetStreamHub()
+    reconciler = EventReconciler(store, metadata_store, emitter, env_state_hub, fleet_stream_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what emits: the
     # startup baseline that most often meets one is emit-free, so nothing else ever would. Wired
     # after the reconciler exists (the store is composed above it); the testing.py composition
@@ -331,6 +337,7 @@ def build_context(
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,
+        fleet_stream_hub=fleet_stream_hub,
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,

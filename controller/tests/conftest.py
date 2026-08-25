@@ -466,10 +466,15 @@ async def drive_sse(
     headers: dict[str, str] | None = None,
     want: int = 1,
     on_frame: Callable[[int], None] | None = None,
+    on_open: Callable[[], None] | None = None,
 ) -> tuple[int, dict[str, str], list[bytes]]:
     """Drive ``app``'s ``GET path`` and return ``(status, headers, frames)``. ``on_frame`` is called
     with each frame's 1-based index as it arrives (publish the next change from it). A non-streaming
-    answer — a problem+json refusal — comes back through the same call, one frame long."""
+    answer — a problem+json refusal — comes back through the same call, one frame long.
+
+    ``on_open`` is called once the response has started, which is after the route attached its
+    subscriber: it is how a stream that opens with NO frame of its own (the fleet stream) is given
+    its first change to carry."""
     disconnected = asyncio.Event()
     status: list[int] = []
     out_headers: dict[str, str] = {}
@@ -483,6 +488,8 @@ async def drive_sse(
         if message["type"] == "http.response.start":
             status.append(message["status"])
             out_headers.update({k.decode(): v.decode() for k, v in message["headers"]})
+            if on_open is not None:
+                on_open()
         elif message["type"] == "http.response.body":
             body = message.get("body", b"")
             if not body:

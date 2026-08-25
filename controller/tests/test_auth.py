@@ -688,6 +688,36 @@ def test_state_stream_absent_or_garbage_bearer_401(
     assert garbage.status_code == 401
 
 
+def test_client_opens_the_fleet_stream_and_an_env_principal_cannot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 182: the fleet stream is a fleet-wide read, so it is the client principal's — an
+    # env-scoped principal has no business reading every env and is refused before a byte is
+    # written. Not a whitelist entry: `read` covers an env's own state, not the fleet's.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    app = create_app(context)
+    client = TestClient(app)
+    refused = client.get("/stream", headers=_bearer(_env_token(ENV_ID)))
+    assert refused.status_code == 403 and refused.json()["type"] == "forbidden"
+    assert client.get("/stream").status_code == 401
+    assert client.get("/stream", headers=_bearer("no-dot-here")).status_code == 401
+
+    def depart() -> None:
+        context.fleet_stream_hub.forget(ENV_ID)
+
+    context.fleet_stream_hub.publish(ENV_ID, context.store.get(ENV_ID))
+    status, headers, frames = asyncio.run(
+        drive_sse(app, "/stream", headers=BOT, on_open=depart)
+    )
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    assert frames[0] == b'event: gone\ndata: {"envId":"%s"}\n\n' % ENV_ID.encode()
+
+
 # --- slice 182b: named client principals (registry, identity, empty-registry deny) -------
 
 

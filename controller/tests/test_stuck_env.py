@@ -35,6 +35,7 @@ from kubecoder_controller.departure import departure_error
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.events import EventReconciler
+from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -113,7 +114,9 @@ def _build(
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
-    reconciler = EventReconciler(store, metadata_store, emitter, EnvStateHub(store.get))
+    reconciler = EventReconciler(
+        store, metadata_store, emitter, EnvStateHub(store.get), FleetStreamHub()
+    )
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()

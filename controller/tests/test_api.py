@@ -874,6 +874,51 @@ def test_state_stream_unknown_env_404(
     assert built.context.env_state_hub._subs == {}
 
 
+def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level (slice 182): one subscription, no snapshot on connect, a state
+    # frame per env whose projection moved and a `gone` frame when one departs.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    write_env(metadata_store, "netide-thing-def", "netide/Thing", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+
+    def publish_both(_index: int | None = None) -> None:
+        for env_id in ("pvginkel-da-abc", "netide-thing-def"):
+            env = built.context.store.get(env_id)
+            assert env is not None
+            built.context.fleet_stream_hub.publish(env_id, env)
+
+    def delete_the_second(index: int) -> None:
+        if index == 2:
+            built.context.fleet_stream_hub.forget("netide-thing-def")
+
+    status, headers, frames = asyncio.run(
+        drive_sse(
+            built.app,
+            "/stream",
+            headers=AUTH,
+            want=3,
+            on_open=publish_both,
+            on_frame=delete_the_second,
+        )
+    )
+
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    first, second, gone = frames
+    assert first.startswith(b"event: state\ndata: ")
+    assert json.loads(first.removeprefix(b"event: state\ndata: "))["envId"] == "pvginkel-da-abc"
+    assert json.loads(second.removeprefix(b"event: state\ndata: "))["envId"] == "netide-thing-def"
+    assert gone == b'event: gone\ndata: {"envId":"netide-thing-def"}\n\n'
+    # The client departed (http.disconnect), so the hub holds nothing for it.
+    assert built.context.fleet_stream_hub._subs == set()
+
+
 def test_a_rename_reaches_the_state_stream_as_it_lands(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

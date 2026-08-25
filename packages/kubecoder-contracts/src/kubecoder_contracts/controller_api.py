@@ -22,6 +22,16 @@ class CreateEnvironmentRequest(CamelModel):
     repo: str  # "owner/Name" — the ONLY field (D027)
 
 
+class EnvironmentGone(CamelModel):
+    """The fleet stream's departure frame (`event: gone`): the env behind `envId` no longer exists.
+
+    The whole payload — no name, no repo, no last state. A client of that stream holds the env's
+    last-known state, so it already has everything a departure would otherwise have to restate.
+    """
+
+    env_id: str
+
+
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
 

@@ -47,6 +47,7 @@ from kubecoder_contracts import (
 )
 
 from .env_state_stream import EnvStateHub
+from .fleet_stream import FleetStreamHub
 from .live import LivePod
 from .metadata import EnvOp, MetadataStore
 from .store import EnvironmentStore
@@ -383,7 +384,9 @@ def _detail_for(env: Environment) -> _EnvDetail:
 
 class EventReconciler:
     """Turns env status transitions into events; the single emit chokepoint — and, for the same
-    reason, the single feed of surface ①'s pushed env state (:class:`EnvStateHub`)."""
+    reason, the single feed of both surface ① state streams: the per-env :class:`EnvStateHub` and
+    the fleet-wide :class:`FleetStreamHub`. Every projection this class derives is handed to both,
+    and every env it finds gone is forgotten by both."""
 
     def __init__(
         self,
@@ -391,11 +394,13 @@ class EventReconciler:
         metadata_store: MetadataStore,
         emitter: EventEmitter,
         state_hub: EnvStateHub,
+        fleet_hub: FleetStreamHub,
     ) -> None:
         self._store = store
         self._meta = metadata_store
         self._emitter = emitter
         self._state_hub = state_hub
+        self._fleet_hub = fleet_hub
         self._last: dict[str, EnvStatus] = {}
         # Per-env fingerprint of the last *emitted-or-baselined* involuntary restart (slice
         # 007, #14). Advanced ONLY on an emit (plus the baseline/first-sight seed) so a
@@ -423,6 +428,9 @@ class EventReconciler:
                 # Emit-free for surface ②, but NOT for the pushed state (slice 164): this is the
                 # pass that gives a subscriber attached before the watch's first sync its snapshot.
                 self._state_hub.publish(env.env_id, env)
+                # It also seeds the fleet stream's change gate, so the first post-startup reconcile
+                # of an env that has not moved pushes nothing to a client attached since.
+                self._fleet_hub.publish(env.env_id, env)
 
     def reconcile(self, env_id: str) -> None:
         """Derive, compare and enqueue as ONE unit under ``_lock``.
@@ -462,13 +470,17 @@ class EventReconciler:
                 self._last_restart.pop(env_id, None)
                 self._last_detail.pop(env_id, None)
                 self._state_hub.forget(env_id)
+                self._fleet_hub.forget(env_id)
                 return
 
             # Surface ①'s pushed state (slice 164) rides THIS chokepoint: the hub is handed every
             # projection this method derives and runs its own whole-Environment comparison, so the
             # stream needs no second answer to "did this env change?" and carries fields outside
-            # the tracked tuple below. Non-blocking by contract — ``_lock`` is held here.
+            # the tracked tuple below. Non-blocking by contract — ``_lock`` is held here. The
+            # fleet stream (slice 182) rides the same chokepoint for the same reason, one env's
+            # projection at a time.
             self._state_hub.publish(env_id, env)
+            self._fleet_hub.publish(env_id, env)
 
             # --- involuntary-restart trigger (runs every call, independent of the
             # status-equality early return below, because the firing case is running→running).
@@ -540,6 +552,7 @@ class EventReconciler:
             self._last_restart.pop(env_id, None)
             self._last_detail.pop(env_id, None)
             self._state_hub.forget(env_id)
+            self._fleet_hub.forget(env_id)
         self._emitter.emit(
             EventEnvelope(
                 id=str(uuid4()),
