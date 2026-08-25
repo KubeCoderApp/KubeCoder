@@ -1,23 +1,50 @@
-'use strict';
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type {
+  ClientRequest,
+  IncomingMessage,
+  OutgoingHttpHeaders,
+  RequestListener,
+  RequestOptions,
+  ServerResponse,
+} from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import type { EnvIssue, Environment } from '../contracts/contracts';
+import type { EnvironmentFrame, OpenSessionSignal, SseConsumer } from '../lib/events';
+import { startOpenSessionConsumer, startEnvStateConsumer } from '../lib/events';
+import { declaredEventsPath } from '../lib/window';
 
-const { test } = require('node:test');
-const assert = require('node:assert');
-const http = require('node:http');
-const { startOpenSessionConsumer, startEnvStateConsumer } = require('../lib/events');
-const { declaredEventsPath } = require('../lib/window');
+// The transport is bound through `require` rather than `import * as`: the spy below
+// REPLACES `request` for the length of a test, and TypeScript holds the members of an ES
+// module namespace import read-only. It is the route test/controller.test.ts and
+// test/support/harness.ts both take for the same reason.
+const http: typeof import('node:http') = require('node:http');
+
+// A server one test owns: the ephemeral port it bound, and the shutdown that lets the
+// process exit. The two are separable — the late-binding server in TS-04-06 is handed
+// back only its close.
+interface ClosableServer {
+  close(): Promise<void>;
+}
+
+interface StartedServer extends ClosableServer {
+  port: number;
+}
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
 // Returns { port, close } — close() shuts the server down so the process exits
 // cleanly. Mirrors test/sessions.test.ts's startServer.
-function startServer(handler) {
-  return new Promise((resolve) => {
+function startServer(handler: RequestListener): Promise<StartedServer> {
+  return new Promise<StartedServer>((resolve) => {
     const server = http.createServer(handler);
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
+      // A listening TCP server's address() is an AddressInfo; the union in the platform
+      // types is the Unix-socket half of the same call.
+      const { port } = server.address() as AddressInfo;
       resolve({
         port,
         close: () =>
-          new Promise((res) => {
+          new Promise<void>((res) => {
             server.close(() => res());
           }),
       });
@@ -25,10 +52,35 @@ function startServer(handler) {
   });
 }
 
+// The request line as the server sees it. `IncomingMessage.url` is optional on the type
+// because the interface is shared with the client half of an exchange; a request that
+// reached a server handler always carries one.
+function requestUrl(req: IncomingMessage): string {
+  return req.url as string;
+}
+
+// The socket under a served response. `ServerResponse.socket` is `Socket | null` on the
+// type because a response exists before it is bound to one and after the connection
+// closes; a handler running inside the exchange is in neither window.
+function servedSocket(res: ServerResponse): Socket {
+  const socket = res.socket;
+  assert.ok(socket, 'a served response is bound to its socket');
+  return socket;
+}
+
+// The stream a handler opened, read back after the await that let the handler run. The
+// assignment happens inside the handler, and a binding assigned in a callback is invisible
+// to the compiler's flow analysis across the suspension — so the narrowing is stated as an
+// assertion here, where what already proved the handler ran is the awaited event above it.
+function openedStream(stream: ServerResponse | null): ServerResponse {
+  assert.ok(stream, 'the server must have opened its stream');
+  return stream;
+}
+
 // Write the SSE 200 + text/event-stream headers and flush (the worker flushes
 // before any data on connect). Returns the live response so the handler can push
 // frames or end it.
-function openStream(res) {
+function openStream(res: ServerResponse): ServerResponse {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   // Force the headers out immediately, before any data.
   res.flushHeaders();
@@ -37,9 +89,9 @@ function openStream(res) {
 
 // Wait until predicate() is true or the deadline elapses; poll on a short timer so
 // the suite stays fast. Rejects on timeout so a missed event fails loudly.
-function waitFor(predicate, timeoutMs) {
+function waitFor(predicate: () => boolean, timeoutMs?: number): Promise<void> {
   const deadline = Date.now() + (timeoutMs || 1000);
-  return new Promise((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const tick = () => {
       if (predicate()) {
         resolve();
@@ -59,7 +111,7 @@ test('delivers a {name,cwd} signal on a happy data frame', async () => {
     openStream(res);
     res.write('data: {"name":"claude","cwd":"/work/proj"}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -85,7 +137,7 @@ test('ignores a : keepalive comment and keeps consuming', async () => {
       res.write('data: {"name":"after-keepalive","cwd":"/work/k"}\n\n');
     }, 20);
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -115,7 +167,7 @@ test('reassembles a data frame split across two chunks', async () => {
       res.write(',"cwd":"/work/split"}\n\n');
     }, 20);
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -132,8 +184,8 @@ test('reassembles a data frame split across two chunks', async () => {
 
 // Let timers settle for ms milliseconds — used to prove a counter has STOPPED
 // moving (no second reconnect, no reconnect after stop), which waitFor cannot do.
-function settle(ms) {
-  return new Promise((res) => setTimeout(res, ms));
+function settle(ms: number): Promise<void> {
+  return new Promise<void>((res) => setTimeout(res, ms));
 }
 
 // TS-04-04 — a malformed / non-JSON data frame is dropped without throwing and the
@@ -148,7 +200,7 @@ test('drops malformed frames without throwing and keeps consuming', async () => 
       res.write('data: {"name":"good","cwd":"/work/good"}\n\n');
     }, 20);
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -181,7 +233,7 @@ test('reconnects after the stream ends and delivers on the new connection', asyn
       res.write('data: {"name":"reconnected","cwd":"/work/rc"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -209,7 +261,7 @@ test('tolerates connection-refused at start and delivers once serving', async ()
   const port = probe.port;
   await probe.close();
 
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port,
@@ -218,21 +270,22 @@ test('tolerates connection-refused at start and delivers once serving', async ()
     onSignal: (s) => signals.push(s),
   });
 
-  // Bring a server up on the same port after the first (refused) attempt.
-  let srv = null;
-  await new Promise((resolve) => {
+  // Bring a server up on the same port after the first (refused) attempt. The listen
+  // callback RESOLVES the server rather than assigning it to an outer binding: an
+  // assignment inside a callback is invisible to the compiler's flow analysis, so the
+  // read after the await would have to be asserted back into existence.
+  const srv = await new Promise<ClosableServer>((resolve) => {
     const server = http.createServer((req, res) => {
       openStream(res);
       res.write('data: {"name":"late","cwd":"/work/late"}\n\n');
     });
     server.listen(port, '127.0.0.1', () => {
-      srv = {
+      resolve({
         close: () =>
-          new Promise((res) => {
+          new Promise<void>((res) => {
             server.close(() => res());
           }),
-      };
-      resolve();
+      });
     });
   });
 
@@ -271,7 +324,7 @@ test('stop() halts reconnect and tears down cleanly', async () => {
     // stop() is idempotent — a second call is a harmless no-op.
     consumer.stop();
     // Wait well past the backoff; no further connection must be attempted.
-    await new Promise((res) => setTimeout(res, 80));
+    await new Promise<void>((res) => setTimeout(res, 80));
     assert.strictEqual(connections, atStop, 'no reconnect after stop()');
   } finally {
     await srv.close();
@@ -288,7 +341,7 @@ test('accumulates multiple data: lines for one event', async () => {
     // {"name":"multi","cwd":"/work/multi"} (the join inserts the newline back in).
     res.write('data: {"name":"multi",\ndata: "cwd":"/work/multi"}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -321,7 +374,7 @@ test('reconnects after a non-200 status and delivers on the next connection', as
       res.write('data: {"name":"after-503","cwd":"/work/ok"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -339,8 +392,40 @@ test('reconnects after a non-200 status and delivers on the next connection', as
   }
 });
 
+// The call the consumer dials, recovered from what the platform's wider signature
+// admits. lib/events.ts builds ONE options object and passes no callback — the
+// (url, options) form test/controller.test.ts narrows to is a different dial, and it
+// fails by name here rather than being forwarded unchecked.
+function dialledOptions(
+  target: string | URL | RequestOptions,
+  options?: RequestOptions | ((res: IncomingMessage) => void)
+): RequestOptions {
+  assert.ok(
+    typeof target !== 'string' && !(target instanceof URL),
+    'the consumer dials an options object'
+  );
+  assert.strictEqual(options, undefined, 'the consumer dials with no second argument');
+  return target;
+}
+
+// A replacement for `http.request`. The platform declares it twice over —
+// (origin-or-options, callback) and (url, options, callback) — so a replacement has to
+// accept what either form passes; dialledOptions() narrows that back.
+type RequestReplacement = (
+  target: string | URL | RequestOptions,
+  options?: RequestOptions | ((res: IncomingMessage) => void)
+) => ClientRequest;
+
+// What the spy below hands the test: the real requests the consumer opened, the
+// responses they received, and the restore that puts the module back.
+interface RequestSpy {
+  requests: ClientRequest[];
+  responses: IncomingMessage[];
+  restore(): void;
+}
+
 // Spy on http.request so a test can reach the real ClientRequest/IncomingMessage
-// the consumer created and inspect its listeners after teardown. lib/events.js
+// the consumer created and inspect its listeners after teardown. lib/events.ts
 // calls http.request at call time on the same module object this file requires,
 // so patching the property is enough. restore() must run in a finally.
 //
@@ -350,18 +435,24 @@ test('reconnects after a non-200 status and delivers on the next connection', as
 // Node would deliver, and it is what makes the assertion deterministic: an
 // EventEmitter with no 'error' listener THROWS on emit, so the detached-listener
 // bug fails these tests rather than passing by luck.
-function spyOnRequests() {
-  const requests = [];
-  const responses = [];
+function spyOnRequests(): RequestSpy {
+  const requests: ClientRequest[] = [];
+  const responses: IncomingMessage[] = [];
   const real = http.request;
-  http.request = function (...args) {
-    const req = real.apply(http, args);
+  // The same transport, bound to the one form the consumer dials. `Function.call` on an
+  // overloaded target resolves the LAST declaration — the (url, options) form lib/events.ts
+  // never builds — so the form the forward takes is named here; `real` keeps the module's
+  // own type for the restore.
+  const realDial: (options: RequestOptions) => ClientRequest = real;
+  const spyRequest: RequestReplacement = (target, options) => {
+    const req = realDial.call(http, dialledOptions(target, options));
     requests.push(req);
     // Our own 'response' listener, separate from the consumer's — teardown removes
     // the consumer's by reference, so this one keeps capturing.
     req.on('response', (res) => responses.push(res));
     return req;
   };
+  http.request = spyRequest;
   return {
     requests,
     responses,
@@ -437,7 +528,7 @@ test('the response error listener survives teardown and its late error is absorb
       res.write('data: {"name":"after-teardown","cwd":"/work/t"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -491,14 +582,14 @@ test('an abrupt mid-stream drop reconnects exactly once', async () => {
       // Deliver a frame, then kill the socket WITHOUT ending the response — the
       // client sees a transport error mid-stream, not a clean end.
       res.write('data: {"name":"before-drop","cwd":"/work/d"}\n\n');
-      setTimeout(() => res.socket.destroy(), 20);
+      setTimeout(() => servedSocket(res).destroy(), 20);
     } else {
       // Hold the second connection open so any further reconnect would show up as
       // a third connection rather than being masked by another drop.
       res.write('data: {"name":"after-drop","cwd":"/work/d"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -535,7 +626,7 @@ test('a clean stream end reconnects exactly once', async () => {
       res.write('data: {"name":"after-end","cwd":"/work/e"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -569,7 +660,7 @@ test('a non-200 status reconnects exactly once', async () => {
       res.write('data: {"name":"after-non200","cwd":"/work/n"}\n\n');
     }
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -599,11 +690,13 @@ test('stop() during a teardown-in-flight leaves no reconnect or late callback', 
     res.write('data: {"name":"pre-stop","cwd":"/work/s"}\n\n');
     // Kill the socket just after the frame, so the transport error is in flight
     // around the moment stop() runs.
-    setTimeout(() => res.socket.destroy(), 10);
+    setTimeout(() => servedSocket(res).destroy(), 10);
   });
-  const signals = [];
-  let consumer = null;
-  consumer = startOpenSessionConsumer({
+  const signals: OpenSessionSignal[] = [];
+  // The consumer disposes itself from its own callback, so the binding is read inside
+  // the object it is initialised from. An annotated const is what carries that: the
+  // callback runs long after the assignment, and nothing can null it in between.
+  const consumer: SseConsumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
     backoffFloorMs: 10,
@@ -637,7 +730,7 @@ test('carries a frame windowId through to the callback', async () => {
     openStream(res);
     res.write('data: {"name":"routed","cwd":"/work/r","windowId":"win-a"}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -665,7 +758,7 @@ test('a frame without windowId yields the unchanged {name,cwd} signal', async ()
     openStream(res);
     res.write('data: {"name":"no-window","cwd":"/work/n"}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -693,7 +786,7 @@ test('a malformed windowId is dropped rather than coerced', async () => {
     res.write('data: {"name":"objected","cwd":"/work/x","windowId":{"a":1}}\n\n');
     res.write('data: {"name":"blank","cwd":"/work/x","windowId":""}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -726,7 +819,7 @@ test('carries a frame launchId through to the callback', async () => {
       'data: {"name":"picked","cwd":"/work/r","windowId":"win-a","launchId":"launch-1"}\n\n'
     );
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -757,7 +850,7 @@ test('an absent or malformed launchId is dropped rather than coerced', async () 
     res.write('data: {"name":"nulled","cwd":"/work/x","launchId":null}\n\n');
     res.write('data: {"name":"blank","cwd":"/work/x","launchId":""}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -784,10 +877,10 @@ test('an absent or malformed launchId is dropped rather than coerced', async () 
 // (CT-28). Asserting the SECOND url is the point: a declaration computed once
 // outside the connect loop would pass the first assertion and fail this one.
 test('declares the window id on the subscribe URL, on every connect', async () => {
-  const urls = [];
+  const urls: string[] = [];
   let connections = 0;
   const srv = await startServer((req, res) => {
-    urls.push(req.url);
+    urls.push(requestUrl(req));
     connections += 1;
     openStream(res);
     if (connections === 1) {
@@ -824,13 +917,13 @@ test('declares the window id on the subscribe URL, on every connect', async () =
 // which accepts every signal — the fail-open half that must match this window's own
 // open-everything filter.
 test('declares nothing when the window has no minted id', async () => {
-  const urls = [];
+  const urls: string[] = [];
   const srv = await startServer((req, res) => {
-    urls.push(req.url);
+    urls.push(requestUrl(req));
     openStream(res);
     res.write('data: {"name":"undeclared","cwd":"/work/u"}\n\n');
   });
-  const signals = [];
+  const signals: OpenSessionSignal[] = [];
   const consumer = startOpenSessionConsumer({
     host: '127.0.0.1',
     port: srv.port,
@@ -851,10 +944,14 @@ test('declares nothing when the window has no minted id', async () => {
 // The controller's pushed environment state (slice 164)
 // ---------------------------------------------------------------------------
 
-// The dial is the caller's, so these build it the way lib/controller.js does — an
+// The dial is the caller's, so these build it the way lib/controller.ts does — an
 // authenticated GET on an origin from the pod's environment. Everything below asserts
 // that the reader treats it exactly like the loopback channel once it is open.
-function envStateOpener(port, seen, headers) {
+function envStateOpener(
+  port: number,
+  seen?: string[],
+  headers?: OutgoingHttpHeaders
+): () => ClientRequest {
   return () => {
     const req = http.request({
       host: '127.0.0.1',
@@ -870,16 +967,23 @@ function envStateOpener(port, seen, headers) {
   };
 }
 
-function environmentFrame(issues, extra) {
-  return JSON.stringify({
+// An environment as the controller pushes it: camelCase, `issues` always present. Only
+// a slice of the twenty fields — the reader hands the frame on verbatim, so what it does
+// not read is carried through untouched. The slice is projected off the generated
+// declaration, so a contract rename breaks the compile rather than the fixture.
+type EnvironmentBody = Pick<Environment, 'envId' | 'name' | 'status' | 'mode' | 'setupRunning'> &
+  Required<Pick<Environment, 'issues'>>;
+
+function environmentFrame(issues: EnvIssue[], extra?: Partial<Environment>): string {
+  const body: EnvironmentBody = {
     envId: 'env-a1b2c3',
     name: 'Test Repo',
     status: 'running',
     mode: 'normal',
     setupRunning: false,
     issues,
-    ...extra,
-  });
+  };
+  return JSON.stringify({ ...body, ...extra });
 }
 
 // The snapshot the stream opens with IS the window's state: a window that attaches long
@@ -889,7 +993,7 @@ test('delivers the whole environment the stream opens with', async () => {
     openStream(res);
     res.write('data: ' + environmentFrame([{ severity: 'warning', title: 'setup failed' }]) + '\n\n');
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     onEnvironment: (env) => {
@@ -910,12 +1014,12 @@ test('delivers the whole environment the stream opens with', async () => {
 // The change arm: every later frame carries the whole state again, so the caller never
 // merges and never asks for the rest.
 test('delivers every later frame whole, in order', async () => {
-  let stream = null;
+  let stream: ServerResponse | null = null;
   const srv = await startServer((req, res) => {
     stream = openStream(res);
     res.write('data: ' + environmentFrame([]) + '\n\n');
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     onEnvironment: (env) => {
@@ -924,9 +1028,12 @@ test('delivers every later frame whole, in order', async () => {
   });
   try {
     await waitFor(() => pushed.length === 1);
-    stream.write('data: ' + environmentFrame([{ severity: 'error', title: 'pod failed' }]) + '\n\n');
-    stream.write(': keepalive\n\n');
-    stream.write('data: ' + environmentFrame([], { statusReason: 'one service is missing' }) + '\n\n');
+    // The handler assigned it while the await was suspended, which the compiler's flow
+    // analysis cannot see; the delivered frame above is what proves it ran.
+    const open = openedStream(stream);
+    open.write('data: ' + environmentFrame([{ severity: 'error', title: 'pod failed' }]) + '\n\n');
+    open.write(': keepalive\n\n');
+    open.write('data: ' + environmentFrame([], { statusReason: 'one service is missing' }) + '\n\n');
     await waitFor(() => pushed.length === 3);
     assert.deepStrictEqual(pushed.map((env) => env.issues.length), [0, 1, 0]);
     assert.strictEqual(pushed[2].statusReason, 'one service is missing');
@@ -940,11 +1047,11 @@ test('delivers every later frame whole, in order', async () => {
 // without it is a garbled stream, not an environment with nothing to report — a caller
 // that presented it would read the absence as "no issues".
 test('drops a frame that is not an environment and keeps consuming', async () => {
-  let stream = null;
+  let stream: ServerResponse | null = null;
   const srv = await startServer((req, res) => {
     stream = openStream(res);
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     onEnvironment: (env) => {
@@ -953,11 +1060,12 @@ test('drops a frame that is not an environment and keeps consuming', async () =>
   });
   try {
     await waitFor(() => stream !== null);
-    stream.write('data: {"envId":"env-a1b2c3","status":"running"}\n\n');
-    stream.write('data: []\n\n');
-    stream.write('data: null\n\n');
-    stream.write('data: "running"\n\n');
-    stream.write('data: ' + environmentFrame([]) + '\n\n');
+    const open = openedStream(stream);
+    open.write('data: {"envId":"env-a1b2c3","status":"running"}\n\n');
+    open.write('data: []\n\n');
+    open.write('data: null\n\n');
+    open.write('data: "running"\n\n');
+    open.write('data: ' + environmentFrame([]) + '\n\n');
     await waitFor(() => pushed.length === 1);
     await settle(50);
     assert.strictEqual(pushed.length, 1, 'only the environment frame was delivered');
@@ -970,14 +1078,14 @@ test('drops a frame that is not an environment and keeps consuming', async () =>
 // A dropped stream delivers NOTHING: the window keeps what it last knew and the reader
 // re-dials, which is what makes the snapshot on connect the whole recovery path.
 test('a dropped stream delivers nothing and re-dials for a fresh snapshot', async () => {
-  const dials = [];
-  let stream = null;
+  const dials: string[] = [];
+  let stream: ServerResponse | null = null;
   const srv = await startServer((req, res) => {
-    dials.push(req.url);
+    dials.push(requestUrl(req));
     stream = openStream(res);
     res.write('data: ' + environmentFrame(dials.length === 1 ? [] : [{ severity: 'error', title: 'pod failed' }]) + '\n\n');
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     backoffFloorMs: 10,
@@ -988,7 +1096,7 @@ test('a dropped stream delivers nothing and re-dials for a fresh snapshot', asyn
   });
   try {
     await waitFor(() => pushed.length === 1);
-    stream.end();
+    openedStream(stream).end();
     await waitFor(() => pushed.length === 2);
     assert.strictEqual(dials.length, 2);
     assert.deepStrictEqual(pushed[1].issues, [{ severity: 'error', title: 'pod failed' }]);
@@ -1003,8 +1111,8 @@ test('a dropped stream delivers nothing and re-dials for a fresh snapshot', asyn
 // window with no state path at all.
 test('a throwing opener is absorbed, named and retried', async () => {
   const realWarn = console.warn;
-  const warnings = [];
-  console.warn = (message) => {
+  const warnings: string[] = [];
+  console.warn = (message: unknown): void => {
     warnings.push(String(message));
   };
   let attempts = 0;
@@ -1029,17 +1137,26 @@ test('a throwing opener is absorbed, named and retried', async () => {
   }
 });
 
+// What the env-state server records off each connect. The two headers are optional
+// because their ABSENCE is what a reader that rebuilt the request would produce, and
+// these are the assertions that would catch it.
+interface SeenConnect {
+  url: string;
+  authorization?: string;
+  accept?: string;
+}
+
 // The request the opener built is used verbatim, headers included: the reader adds
 // nothing and rewrites nothing, which is what keeps the bearer out of it.
 test('dials with the request the opener built, on every connect', async () => {
-  const seen = [];
+  const seen: SeenConnect[] = [];
   const srv = await startServer((req, res) => {
-    seen.push({ url: req.url, authorization: req.headers.authorization, accept: req.headers.accept });
+    seen.push({ url: requestUrl(req), authorization: req.headers.authorization, accept: req.headers.accept });
     openStream(res);
     res.write('data: ' + environmentFrame([]) + '\n\n');
     res.end();
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     backoffFloorMs: 10,
@@ -1063,11 +1180,11 @@ test('dials with the request the opener built, on every connect', async () => {
 
 // A stopped consumer delivers nothing late (C3), the property every disposable here has.
 test('a stopped env-state consumer never delivers', async () => {
-  let stream = null;
+  let stream: ServerResponse | null = null;
   const srv = await startServer((req, res) => {
     stream = openStream(res);
   });
-  const pushed = [];
+  const pushed: EnvironmentFrame[] = [];
   const consumer = startEnvStateConsumer({
     openRequest: envStateOpener(srv.port),
     onEnvironment: (env) => {
@@ -1077,7 +1194,7 @@ test('a stopped env-state consumer never delivers', async () => {
   try {
     await waitFor(() => stream !== null);
     consumer.stop();
-    stream.write('data: ' + environmentFrame([]) + '\n\n');
+    openedStream(stream).write('data: ' + environmentFrame([]) + '\n\n');
     await settle(80);
     assert.strictEqual(pushed.length, 0);
   } finally {
