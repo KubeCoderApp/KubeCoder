@@ -8,11 +8,14 @@ shipped behavior in view.
 
 ## 1. Inputs
 
-- **The slice's diff** — the dispatch names the range(s) (`git diff <slice-base>..HEAD`, per
-  repo). The diff is the work list: docs are written from what actually shipped, never from the
-  plan's intent.
+- **The slice's diff** — the dispatch names it on disk, one file per repo
+  (`<slice>/doc_phase/<repo>.diff`: `git diff --stat` on top, then the diff over
+  `<slice-base>..<base branch>`); read hunks by path from the file rather than re-running
+  `git diff`. The diff is the work list: docs are written from what actually shipped, never
+  from the plan's intent.
 - **The plan doc** — its done-records say what settled beyond the plan's text; its
-  requirements/rulings section carries the operator's decisions worth lodging. **That is all
+  requirements/rulings section carries the operator's decisions worth lodging. Both ride the
+  dispatch as a digest; open the plan itself only where a record points. **That is all
   the doc steering there is, by design**: the plan carries no doc-deliverable content
   (plan-template.md holds the rule), and you derive what to write from the diff and the
   rulings — your own reading of the shipped code, never a pre-written spec.
