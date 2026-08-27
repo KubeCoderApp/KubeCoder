@@ -202,7 +202,7 @@ test('an empty list fires no notification', () => {
 // ---------------------------------------------------------------------------
 // The notification's follow-up. The fixtures are shaped like what the host actually
 // hands back — a Thenable with a two-argument `then`, not a native promise — and the
-// rejection arm is asserted here because extension.js does not await the chain, so
+// rejection arm is asserted here because extension.ts does not await the chain, so
 // nothing downstream would catch it.
 // ---------------------------------------------------------------------------
 

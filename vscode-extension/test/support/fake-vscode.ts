@@ -11,9 +11,13 @@
 //
 // The recorder is a small subset of the real host module and is NOT assignable to it,
 // so its surface is declared here rather than borrowed from `vscode`: the interfaces
-// below are what the suite asserts against. Only the shapes the extension hands the
+// below are what the suite asserts against. The shapes the extension hands the
 // recorder — terminal options, a task definition, a task's presentation — are the real
-// API's, by type-only import, so a mistyped seam member is caught where it is built.
+// API's, by type-only import, so a mistyped seam member is caught where it is built. The
+// one exception is the modal surface's options argument: `ModalOptions` below is a local
+// two-member narrowing of `MessageOptions`, wide enough for everything the extension
+// writes and what tells the two showWarningMessage surfaces apart in one rest
+// parameter.
 
 import type * as vscode from 'vscode';
 

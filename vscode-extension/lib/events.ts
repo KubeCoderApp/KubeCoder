@@ -67,7 +67,8 @@ export interface OpenSessionSignal {
 // safe, with one check at the boundary instead of a cast at every use.
 export type EnvironmentFrame = Environment & Required<Pick<Environment, 'issues'>>;
 
-// A consumer is a disposable: the caller pushes it into context.subscriptions (C3).
+// A consumer is stopped, not disposed: it carries `stop()` alone, and the caller pushes
+// a `{ dispose }` wrapper that calls it into context.subscriptions (C3).
 export interface SseConsumer {
   stop(): void;
 }

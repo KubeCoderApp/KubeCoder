@@ -101,8 +101,8 @@ function pidPanel(pid: number): ViewerPanel {
 }
 
 // A thenable that never settles and counts the reactions attached to it. `then` takes no
-// handler and answers nothing, which is what "never settles" means here — the reactions
-// it is handed are simply kept. The leak this counter pins is the count growing with the
+// handler and answers nothing, which is what "never settles" means here — a reaction it
+// is handed is counted and dropped, never run and never retained. The leak this counter pins is the count growing with the
 // window's uptime rather than with its panels.
 interface CountingThenable {
   reactions: number;

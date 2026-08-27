@@ -72,7 +72,7 @@ test('runs the ruled session argv, verbatim', () => {
   assert.strictEqual(START_SESSION_ARGS.some((arg) => arg.includes('launch')), false);
 });
 
-// The executable is a bare name, so PATH resolves it — the same choice lib/plan.js makes
+// The executable is a bare name, so PATH resolves it — the same choice lib/plan.ts makes
 // for the attach. An absolute path here would hard-code the worker mount root.
 test('launches kc by bare name, not by absolute path', () => {
   assert.strictEqual(KC_EXECUTABLE, 'kc');
@@ -134,7 +134,7 @@ test('produces exactly the expected launched-command options shape', () => {
     isTransient: true,
     env: { KUBECODER_VSCODE_LAUNCH_ID: 'launch-1' },
   });
-  // The icon crosses the seam by reference: it is constructed in extension.js, the
+  // The icon crosses the seam by reference: it is constructed in extension.ts, the
   // only module allowed to import `vscode`.
   assert.strictEqual(options.iconPath, icon);
 });
@@ -198,7 +198,7 @@ test('produces exactly the ruled task presentation shape', () => {
     showReuseMessage: false,
   });
   // Both kinds cross the seam by reference: they are `vscode` enum members, constructed
-  // in extension.js, the only module allowed to import `vscode`.
+  // in extension.ts, the only module allowed to import `vscode`.
   const built = buildProjectTaskPresentation(panelKind, revealKind);
   assert.strictEqual(built.panel, panelKind);
   assert.strictEqual(built.reveal, revealKind);

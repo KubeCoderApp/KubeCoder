@@ -131,7 +131,7 @@ the newest match across all of them:
 
 ## The window title
 
-`lib/title.js` pins every rendered string and `lib/envname.js` pins the seed read, but
+`lib/title.ts` pins every rendered string and `lib/envname.ts` pins the seed read, but
 three things sit entirely inside the host:
 
 - that the workbench **accepts** `registerWindowTitleVariable` at all — an undocumented command with
@@ -175,7 +175,7 @@ channel so it can be read back during the check.
 
 ## The warning surface
 
-`lib/warnings.js` pins every rendered string and every flow decision, but the surfaces themselves
+`lib/warnings.ts` pins every rendered string and every flow decision, but the surfaces themselves
 belong to the host:
 
 - that the **status-bar item renders in an attached window** — the severity background, the `$(error)` /

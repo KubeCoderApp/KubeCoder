@@ -19,11 +19,13 @@
 // exception: the registerWindowTitleVariable calls at the end of activate are
 // unguarded — see establishWindowTitle.
 //
-// Every import below emits a bare `require` of the literal specifier it names
+// Every VALUE import below emits a bare `require` of the literal specifier it names
 // (esModuleInterop is off, tsconfig.json), which is what the test harness intercepts:
 // it keys on this file's resolved filename and on five of these strings verbatim
-// (test/support/harness.js:224, :284-324). Renaming one of the five, or wrapping its
-// require, disables that seam silently.
+// (test/support/harness.ts:352, :411-453). The `import type` lines emit nothing at all,
+// so each of the five seam specifiers has to keep at least one value binding. Renaming
+// one of the five, dropping its last value import, or wrapping its require disables that
+// seam silently.
 
 import * as vscode from 'vscode';
 import { fetchSessions } from './lib/sessions';
