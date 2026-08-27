@@ -48,7 +48,7 @@ tools:
   - use: python
   # The worker: a standalone Go module outside the uv workspace.
   - use: go
-  # The VS Code session-restore extension: `node --test` and `vsce package`.
+  # The VS Code session-restore extension: `tsc`, `node --test` and `vsce package`.
   - use: frontend
   # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
   # image does not ship. docs/operations/live-verification.md and the HelmCharts

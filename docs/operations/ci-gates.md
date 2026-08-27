@@ -45,11 +45,11 @@ go vet ./internal/contracts/... && go test ./internal/contracts/...
 transitive — the generator reads the freshly emitted schema, so a Python model change whose
 `contracts_gen.go` was never regenerated fails here.
 
-**The `tsc` step compiles the just-emitted declarations**, not the committed copy, because the
-re-emit ran first in the same container — so regeneration and compile-proof go red together, before
-any image is built. That container (`modern-app-dev`) carries Node and npm, and this stage installs
-the extension's devDependencies itself; the packaging stage below keeps its own install-free test
-ordering and installs only when it packages.
+**This gate's `tsc` step compiles the just-emitted declarations**, not the committed copy, because
+the re-emit ran first in the same container — so regeneration and compile-proof go red together,
+before any image is built. That container (`modern-app-dev`) carries Node and npm, and this stage
+runs the extension's `npm ci` itself. That install is also what puts `tsc` in the pod workspace for
+the stage below, which every container in the pod shares — so this stage has to keep running first.
 
 **Only what the two closures reach trips this gate, not every contract change.** The Go projection is
 scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE root
@@ -72,10 +72,15 @@ never reaches a field name — a changed type, an `omitempty` tag, an enum value
 and bounces here instead. **After a contracts change inside either closure, regenerate and commit
 before pushing**: reproduce the commands above locally first.
 
-## Package the VS Code extension
+## Test and package the VS Code extension
 
-`worker/scripts/package-extension.sh 0.0.${BUILD_NUMBER}` followed by
-`test -s worker/build/extension.vsix`. It runs **before** the `kubecoder-vsix` image build, because
+`npm --prefix vscode-extension test`, then `worker/scripts/package-extension.sh 0.0.${BUILD_NUMBER}`
+followed by `test -s worker/build/extension.vsix`. The suite step compiles the subproject and runs
+the compiled tests ([compile.md](../../vscode-extension/docs/compile.md)) using the `tsc` the gate
+above installed, so a compile error or a red test fails the build without first paying for the
+packaging script's own `npm ci`. The packaging step compiles too — `vsce` fires the manifest's
+`vscode:prepublish` hook — so the artifact is built here rather than copied off the working tree.
+The stage runs **before** the `kubecoder-vsix` image build, because
 `vscode-extension/Dockerfile` `COPY`s the staged vsix to that image's root — the worker locates it at
 runtime relative to its own executable rather than embedding it, and the worker image carries no
 vsix at all. CI stamps the version from the

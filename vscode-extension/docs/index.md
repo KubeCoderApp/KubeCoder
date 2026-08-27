@@ -10,7 +10,7 @@ one line per doc — read the entry for the area you are changing.
   background), what the pod's token reaches, the four features under it, why this is a companion to
   D073 rather than a breach, and why the workspace extension kind is load-bearing.
 - [module-split.md](module-split.md) — the rule that decides where every function lives: only
-  `extension.js` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
+  `extension.ts` may import `vscode`, and the three flavours of `vscode`-free under `lib/`.
 
 ## Opening panels
 
@@ -63,17 +63,24 @@ one line per doc — read the entry for the area you are changing.
 
 ## Build and verification
 
+- [compile.md](compile.md) — `tsc` as the whole build: the output tree that mirrors the sources and
+  why the mirror is load-bearing, the emit shape the test harness depends on (CommonJS, no bundler,
+  `esModuleInterop` off), and the three npm scripts that drive the compile.
+- [typing.md](typing.md) — where types come from: the generated contract declarations as the only
+  definition of a wire shape, the two hand-written exceptions and why they are the only ones,
+  derive-don't-restate, why a declared type never replaces a parse check, and the two sites where an
+  assertion is admitted.
 - [packaging.md](packaging.md) — building the `.vsix`, why it is never committed, the version field
-  CI overrides, the zero-runtime-dep rule and what each of the three devDependencies buys, where the
-  `engines.vscode` floor binds and why raising it is free (D189), and the four hops that carry the
-  artifact into an env pod.
-- [code-style.md](code-style.md) — the JS/Node baseline: CommonJS and strictness, quiet-failure
-  logging, which of the two dialled surfaces carries a credential and why its value never leaves the
-  header, the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
-- [testing.md](testing.md) — the `node --test` layout and the two-step project gate (the suite, then
-  the generated wire contracts' typecheck), the three fixture patterns (pure-module, localhost-http,
-  real-directory) with what each suite actually pins, and the fake-host wiring harness over
-  `extension.js` and where its boundary is.
+  CI overrides, the zero-runtime-dep rule and what each of the four devDependencies buys, where the
+  `engines.vscode` floor binds, why raising it is free and what decides where it sits (D189), and
+  the four hops that carry the artifact into an env pod.
+- [code-style.md](code-style.md) — the baseline for new code: module syntax, quiet-failure logging,
+  which of the two dialled surfaces carries a credential and why its value never leaves the header,
+  the `KUBECODER_VSCODE_` env prefix, one-shot request teardown, and verbatim compares.
+- [testing.md](testing.md) — the compiled-suite layout and the two-step project gate (the suite,
+  then the generated wire contracts' typecheck), the three fixture patterns (pure-module,
+  localhost-http, real-directory) with what each suite actually pins, and the fake-host wiring
+  harness over `extension.ts` and where its boundary is.
 - [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
   identity and launch, the `kc project` entries, the window title, window-id routing, the warning
   surface, the viewer-presence round trip), each with the operator check that settles it.

@@ -10,6 +10,10 @@
 # `go build` / `go test` needs no vsix (the resolver simply reports it absent and the tunnel omits
 # --install-extension).
 #
+# The extension is TypeScript, so packaging COMPILES it: vsce fires the manifest's
+# vscode:prepublish hook (npm run compile -> tsc -p .), and the npm ci below is what puts tsc in
+# place. Nothing here has to name the compiler.
+#
 #   - No arg  → packages the committed package.json version (0.0.1), leaving package.json clean.
 #   - <version> (e.g. CI's 0.0.${BUILD_NUMBER}) → packages at that version WITHOUT bumping or
 #     git-tagging (the --no-update-package-json / --no-git-tag-version flags are only valid WHEN a
@@ -31,7 +35,7 @@ fi
 
 version="${1:-}"
 
-echo "package-extension.sh: installing extension dependencies (${ext_dir})" >&2
+echo "package-extension.sh: installing extension dependencies, compiler included (${ext_dir})" >&2
 npm --prefix "${ext_dir}" ci
 
 mkdir -p "$(dirname "${out_path}")"

@@ -1,7 +1,7 @@
 # How a panel opens, and how it is identified (D169)
 
 Both the [boot restore](restore-flow.md) and the [live SSE path](open-session-events.md) open a
-**session panel** through a single helper, `openPanel(panel)` in `extension.js`. There is one create
+**session panel** through a single helper, `openPanel(panel)` in `extension.ts`. There is one create
 path for that kind of panel, and it does three things: the identity-keyed dedup re-read, the
 transient `createTerminal`, and the reveal.
 

@@ -13,7 +13,7 @@ cannot assert**; it is the premise the whole mechanism rests on, and it is check
 ## The four steps
 
 1. **The extension mints and injects.** On each activation it mints an opaque token
-   (`lib/window.js` `mintWindowId`, a `randomUUID`) and sets it on
+   (`lib/window.ts` `mintWindowId`, a `randomUUID`) and sets it on
    `context.environmentVariableCollection` as **`KUBECODER_VSCODE_WINDOW_ID`** (the `KUBECODER_`
    prefix rule, D106), so terminals this window creates inherit it. The collection is marked
    **`persistent = false`**: VS Code otherwise caches it per-extension-per-*workspace* and replays
@@ -26,7 +26,7 @@ cannot assert**; it is the premise the whole mechanism rests on, and it is check
    no originating window is byte-identical to an unrouted frame. The frame's other optional id, the
    [launch id](launch-id-channel.md), rides the same terms and is **not** part of any of this: it is
    never compared for routing, on either side.
-3. **Each window decides.** `lib/plan.js` `acceptsSignal` is the single statement of the *routing*
+3. **Each window decides.** `lib/plan.ts` `acceptsSignal` is the single statement of the *routing*
    rule on this side, applied by `planOpen` alongside the well-formed and dedup checks:
 
    > This window **accepts** a signal iff it carries no window id, **or** this window has no minted
@@ -40,7 +40,7 @@ cannot assert**; it is the premise the whole mechanism rests on, and it is check
    A signal this window declines is logged in the output channel, since a panel that deliberately
    does not appear is otherwise undiagnosable.
 4. **The window declares its id when it subscribes**, as a `?windowId=` query parameter on the SSE
-   dial (`lib/window.js` `declaredEventsPath`, percent-encoded). This is what keeps the worker's
+   dial (`lib/window.ts` `declaredEventsPath`, percent-encoded). This is what keeps the worker's
    *emit-time deliverability* read honest: it counts only subscribers that would accept the signal,
    under the same predicate (`opensession.Accepts`). Without the declaration, `kc` would print its
    "Opening session … in VS Code…" confirmation for a signal every window declined, leaving a

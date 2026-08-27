@@ -1,7 +1,7 @@
 # Reporting this window's session viewers
 
 The worker cannot tell a live session panel from a `tmux attach` whose window went away — so this
-window says so, continuously. `lib/viewers.js` POSTs the tmux client pids of the session panels open
+window says so, continuously. `lib/viewers.ts` POSTs the tmux client pids of the session panels open
 in this window to the worker's localhost surface (`POST http://127.0.0.1:44556/local/viewers`, D071,
 no credential), and **the silence when it stops is the signal**: the reaper on the other side detaches
 a client that was claimed and then went unclaimed past its grace window
@@ -11,15 +11,15 @@ extension host the same way — and a failed report is not worth retrying: the n
 interval away and the grace window is six of them.
 
 `startViewerReporter({host, port, path, timeoutMs, collect})` returns `{report, stop}`.
-`extension.js` starts it beside the SSE consumer, fires `report()` from `onDidOpenTerminal` and
+`extension.ts` starts it beside the SSE consumer, fires `report()` from `onDidOpenTerminal` and
 `onDidCloseTerminal`, and stops it from both the subscription disposable and `deactivate`, the
 consumer's belt-and-braces shape. The **5 s heartbeat has one home**, `DEFAULT_INTERVAL_MS` in
-`lib/viewers.js`; `extension.js` passes no interval. The first report goes out immediately rather
+`lib/viewers.ts`; `extension.ts` passes no interval. The first report goes out immediately rather
 than one interval late.
 
 ## What is claimed
 
-`collectViewerPanels` in `extension.js` takes `vscode.window.terminals` and keeps the ones carrying
+`collectViewerPanels` in `extension.ts` takes `vscode.window.terminals` and keeps the ones carrying
 **either injected identity** — the session name or the launch id
 ([panel-lifecycle.md](panel-lifecycle.md), [launch-id-channel.md](launch-id-channel.md)). Both kinds
 of panel this extension opens become tmux clients, and a client no window ever claims is one the
@@ -55,7 +55,7 @@ detaches, which is the worse of the two faults.
 ## Each panel is read once
 
 `collect()` yields one entry per open panel — a **key** identifying that panel across reports (the
-`Terminal` object itself) and a `read()` handing over its pid thenable. `lib/viewers.js` holds one
+`Terminal` object itself) and a `read()` handing over its pid thenable. `lib/viewers.ts` holds one
 memoized record per key, rebuilt from every `collect()`, so a panel that closed drops out of it with
 its read. `read()` runs on the first report that names the panel and never again; later reports take
 the answer off the record, and a record that has settled hands it back with no promise at all.

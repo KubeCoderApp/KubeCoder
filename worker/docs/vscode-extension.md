@@ -82,6 +82,9 @@ a dependency on the installed extension that packaging alone does not describe.
 `scripts/package-extension.sh`, run from `worker/`, packages the extension to the gitignored
 `build/extension.vsix`. With no argument it packages the committed version and leaves `package.json`
 clean; CI passes a build-numbered version, and the version-only flags apply on that branch alone.
+The artifact is **built**, not collected: the subproject is TypeScript, and `vsce` compiles it
+through the manifest's `vscode:prepublish` hook, so the script's own `npm ci` is what puts the
+compiler in place ([vscode-extension/docs/compile.md](../../vscode-extension/docs/compile.md)).
 
 The script is the single source CI invokes and **must** run before the **vsix** image build — that
 image, not the worker's, `COPY`s the staged file in, and a build with no prior packaging run

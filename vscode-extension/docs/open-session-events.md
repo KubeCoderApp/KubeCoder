@@ -8,7 +8,7 @@ loopback bind excludes off-pod callers, not co-pod ones, exactly like the `GET /
 
 ## Reading the stream
 
-`lib/events.js` holds **one** reconnecting stream reader, `startSseConsumer`, and both of the
+`lib/events.ts` holds **one** reconnecting stream reader, `startSseConsumer`, and both of the
 extension's long-lived streams are a thin projection over it — this one and the controller's
 [pushed environment state](environment-warnings.md#one-stream-and-no-read-beside-it). The reader owns
 the transport and the framing and knows nothing about what a frame means: it hands each well-formed
@@ -44,7 +44,7 @@ A frame carrying a `launchId` this window minted is answered first and never rea
 is a panel this window already opened reporting which session it landed on, so the name is recorded
 against that panel and nothing is opened ([launch-id-channel.md](launch-id-channel.md)).
 
-For every other signal, `extension.js` reads the session names the live panels are attached to
+For every other signal, `extension.ts` reads the session names the live panels are attached to
 and calls the pure `planOpen`, then `openPanel` on its result. `planOpen` reuses the restore flow's
 well-formed check, identity-keyed dedup, and descriptor shape, but deliberately differs on two
 points:
@@ -79,7 +79,7 @@ ready yet and the stream ending:
   the life of the window. A successful 200 counts as connected (the worker flushes headers before
   any data) and **resets the backoff to the floor**.
 - It is **cancellable.** A consumer is a disposable whose `stop()` halts the reconnect timer and
-  aborts/destroys the in-flight request and socket. `extension.js` registers each in
+  aborts/destroys the in-flight request and socket. `extension.ts` registers each in
   `context.subscriptions` **and** stops it in `deactivate`, so it is torn down cleanly even if
   the host skips one of the two — nothing leaks and no late callback fires after stop.
 

@@ -18,26 +18,28 @@ tells a live panel from a phantom tmux client
 
 - This subproject lives under `vscode-extension/` in the `/work/KubeCoder` monorepo. The root
   `CLAUDE.md` and root `docs/` apply here.
-- It is **not** part of the uv workspace and has no Python. Plain CommonJS JavaScript on Node 24 /
-  npm 11, against the host-provided `vscode` module — no transpile, no bundle, and no typecheck
-  over its own sources: the one `tsc` run here is the contracts drift gate's, over the generated
-  declarations under `contracts/` (below).
+- It is **not** part of the uv workspace and has no Python. TypeScript on Node 24 / npm 11, against
+  the host-provided `vscode` module, compiled by `tsc` under `strict` into `out/` — a tree that
+  mirrors the sources, and no bundler ([`docs/compile.md`](docs/compile.md)). Wire boundaries are
+  typed from the generated declarations under `contracts/`, never from a hand-written copy
+  ([`docs/typing.md`](docs/typing.md)).
 - Work scoped to `vscode-extension/`, commit to the single shared repository.
 
 ## The one structural rule
 
-**Only `extension.js` may import `vscode`; everything under `lib/` is `vscode`-free.** That is what
+**Only `extension.ts` may import `vscode`; everything under `lib/` is `vscode`-free.** That is what
 keeps the decision logic testable with no live VS Code host, and it decides where new code goes: if
 you reach for `vscode` inside `lib/`, move the host call up and pass plain data down. The module
 inventory and the seam pattern for `vscode` *values* are in
 [`docs/module-split.md`](docs/module-split.md).
 
 **Zero runtime dependencies.** Only `vscode` is available at runtime; `devDependencies` are exactly
-`@vscode/vsce`, `@types/vscode` and `typescript`. `@types/vscode` is pinned to the `engines.vscode`
-floor (`~1.93`), not a floating `^`; when the floor moves, the pin moves with it. `typescript` earns
-its place for one check and no more: `npm run typecheck` runs `tsc --noEmit` over the generated wire
-contracts in `contracts/` (`contracts/tsconfig.json` names that one file and nothing else), which is
-the local half of the repo's contracts drift gate. The extension's own sources are not its input.
+`@vscode/vsce`, `typescript`, `@types/vscode` and `@types/node`. `@types/vscode` is pinned to the
+`engines.vscode` floor (`~1.125`), not a floating `^`; when the floor moves, the pin moves with it,
+and what bounds where the floor may sit is in [`docs/packaging.md`](docs/packaging.md).
+`npm run typecheck` is a **second**, separate `tsc` run: `--noEmit` over the generated wire contracts
+in `contracts/` (`contracts/tsconfig.json` names that one file and nothing else), the local half of
+the repo's contracts drift gate. The extension's own sources are not its input.
 
 ## Docs
 
@@ -56,15 +58,17 @@ install, and the `kc session attach` subcommand itself. Link to
 
 ## Testing
 
-Every `lib/` module carries full unit coverage, and `extension.js`'s wiring is driven under the
+Every `lib/` module carries full unit coverage, and `extension.ts`'s wiring is driven under the
 fake-host harness in `test/support/`; a change without a test is incomplete.
 
 ```bash
-npm test                    # node --test over test/*.test.js
+npm ci                      # tsc, and the rest of the devDependencies
+npm test                    # compile, then node --test over out/test/*.test.js
 python3 tools/run_tests.py  # the same, as a pass/fail gate
 ```
 
-Neither needs an install step — the tested modules are dependency-free. Host-bound behaviour (real
+Both need the install — `tsc` comes out of `node_modules`, which is what this component's
+`setup: cexec frontend npm ci` is for. Host-bound behaviour (real
 terminal creation, focus over the tunnel, the workbench accepting the title-variable command,
 per-window env isolation) **cannot** be validated here: see
 [`docs/live-verification.md`](docs/live-verification.md) and do not claim it as sandbox-verified.

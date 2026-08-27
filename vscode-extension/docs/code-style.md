@@ -1,15 +1,21 @@
 # Code style
 
-A small, dependency-light VS Code extension in plain CommonJS JavaScript. There is no transpile or
-bundle step beyond `vsce package`, and no lint/format stack — keep it small and self-contained. The
-rules below describe what the existing code does, so new code matches it.
+A small, dependency-light VS Code extension in TypeScript. There is no lint or format stack — keep
+it small and self-contained. The rules below describe what the existing code does, so new code
+matches it.
 
-Which module may import what is a separate rule: [module-split.md](module-split.md).
+Two neighbouring rules live in their own docs: which module may import what
+([module-split.md](module-split.md)), and how the wire and host boundaries are typed
+([typing.md](typing.md)).
 
-## CommonJS + strictness
+## Modules
 
-- CommonJS modules (`require` / `module.exports`), `'use strict'` at the top of every file.
-- Node built-ins are imported with the `node:` prefix (`require('node:http')`).
+- ES module syntax (`import` / `export`), compiled to CommonJS ([compile.md](compile.md)). No
+  `'use strict'` pragma at the top of a file: a TypeScript module is strict already, and the emit
+  carries the directive.
+- Node built-ins are imported with the `node:` prefix (`import * as http from 'node:http'`).
+- A type-only edge is written `import type`, so it erases rather than adding a `require` to the
+  emit — which several rules elsewhere depend on.
 - No runtime dependency may be added — see [packaging.md](packaging.md) for why the rule is
   load-bearing rather than taste.
 
@@ -17,8 +23,8 @@ Which module may import what is a separate rule: [module-split.md](module-split.
 
 The read layers fail quietly by design, and each failure path is named so it is diagnosable:
 
-- `lib/sessions.js` logs a single `console.warn` naming the cause on each failure path (refused,
-  timeout, non-200, parse, shape) and resolves `[]`. `lib/events.js` and `lib/envname.js` follow the
+- `lib/sessions.ts` logs a single `console.warn` naming the cause on each failure path (refused,
+  timeout, non-200, parse, shape) and resolves `[]`. `lib/events.ts` and `lib/envname.ts` follow the
   same shape.
 - **Two deliberate silences**, each for a state an environment is permanently in rather than a
   failure. `readEnvName`'s absent file is not logged — that is every unnamed environment, and a
@@ -35,7 +41,7 @@ The read layers fail quietly by design, and each failure path is named so it is 
 The extension dials two surfaces, and only one of them carries a credential. The worker's loopback
 surface on `127.0.0.1:44556` sends **no token** — the `127.0.0.1` bind is the boundary. The
 controller's surface ① sends this pod's per-env self-action token as an `Authorization: Bearer`
-header, built in `lib/controller.js` from `KUBECODER_ENV_TOKEN`.
+header, built in `lib/controller.ts` from `KUBECODER_ENV_TOKEN`.
 
 The token's **value** never leaves that header: not in a log line, a message, an error string or a
 failure report. A missing or blank variable is reported by **name** —
@@ -55,8 +61,8 @@ at launch and expanded into Claude's MCP session-name header.
 
 - **Activation must never throw**, with the single documented exception in
   [restore-flow.md](restore-flow.md).
-- Each one-shot HTTP request — `lib/sessions.js`'s read, `lib/viewers.js`'s report and both of
-  `lib/controller.js`'s POSTs (its pushed-state stream is not one: it is opened, handed off and
+- Each one-shot HTTP request — `lib/sessions.ts`'s read, `lib/viewers.ts`'s report and both of
+  `lib/controller.ts`'s POSTs (its pushed-state stream is not one: it is opened, handed off and
   read elsewhere, and carries no timeout at all, because an idle stream is a healthy one) —
   settles its promise exactly once (a single-settle guard), and on every terminal path removes the
   `'response'` and `'timeout'` listeners and destroys the socket, so `node --test` exits cleanly.
@@ -65,7 +71,7 @@ at launch and expanded into Claude's MCP session-name header.
   exception. The settle guard is what makes that late error a harmless no-op.
 - Do not swallow errors elsewhere. The quiet-failure paths above are deliberate; everywhere else a
   failure should surface.
-- `lib/controller.js` is **not** one of those quiet layers. It never rejects — activation must not
+- `lib/controller.ts` is **not** one of those quiet layers. It never rejects — activation must not
   throw — but it logs nothing either: every outcome is returned to the caller, a decoded body or a
   controller problem carrying its `type` slug or a named failure cause, and surfacing the failure is
   the caller's job.

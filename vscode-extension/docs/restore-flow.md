@@ -1,7 +1,7 @@
 # The boot restore
 
 How the extension goes from "VS Code started" to one freshly-attached panel per live session. The
-decision is the pure `planRestore` (`lib/plan.js`); the create is the shared `openPanel`
+decision is the pure `planRestore` (`lib/plan.ts`); the create is the shared `openPanel`
 ([panel-lifecycle.md](panel-lifecycle.md)); sessions created *after* startup arrive on a different
 path ([open-session-events.md](open-session-events.md)).
 

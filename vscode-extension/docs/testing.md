@@ -1,39 +1,48 @@
 # Testing
 
 A feature without a test is incomplete. Every `lib/` module carries full unit coverage, and
-`extension.js`'s wiring is driven under a permanent fake-host harness. What no suite here reaches is
+`extension.ts`'s wiring is driven under a permanent fake-host harness. What no suite here reaches is
 host **behaviour** — that is [live-verification only](live-verification.md).
 
 ## Running
 
 ```bash
-npm test                    # node --test over test/*.test.js
+npm ci                      # the devDependencies, tsc among them
+npm test                    # pretest -> tsc -p ., then node --test over out/test/*.test.js
 npm run typecheck           # tsc --noEmit over the generated contracts/ declarations
 python3 tools/run_tests.py  # npm test as a pass/fail gate
 ```
 
-`tools/run_tests.py` is a deterministic pass/fail wrapper for humans; it shells to `npm test` and
-prints `GATE GREEN` / `GATE RED`. **Neither it nor `npm test` needs an install step** — the tested
-modules are dependency-free, which is the practical payoff of the zero-runtime-dependency rule.
+`npm test` compiles before it runs and runs the compiled suite, so **what the tests exercise is the
+tree the vsix carries** ([compile.md](compile.md)). Both it and `tools/run_tests.py` — the
+deterministic pass/fail wrapper for humans, which shells to `npm test` and prints `GATE GREEN` /
+`GATE RED` — need the install, because `tsc` comes out of `node_modules`. That is what this
+component's `setup: cexec frontend npm ci` is for; `kc project test` does not run `setup:` itself, so
+a clean checkout runs `kc project setup --project vscode-extension` first.
 
 The pipeline gates on `kc project test --project vscode-extension`, which runs **both** steps: the
 suite, then the typecheck. That second step proves nothing about this subproject's own code — its
 input is the generated wire-contract declarations under `contracts/` and nothing else, and it is the
 local half of the repo's contracts drift gate
-([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). It needs
-`tsc`, which is why this component declares `setup: cexec frontend npm ci`; `kc project test` does
-not run `setup:` itself, so a clean checkout runs `kc project setup --project vscode-extension`
-first.
+([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)).
 
-Tests live under `test/` as `*.test.js`, on Node's built-in runner with `node:test` and `node:assert`
-— no test-framework dependency. There is one file per `lib/` module, plus `test/extension.test.js`
-over the `vscode`-importing half. `npm test` names `test/*.test.js` rather than the bare directory,
-because the shared fixtures under `test/support/` are not test files and a bare `node --test` would
-run them as two empty ones.
+Tests live under `test/` as `*.test.ts`, on Node's built-in runner with `node:test` and `node:assert`
+— no test-framework dependency. There is one file per `lib/` module, plus `test/extension.test.ts`
+over the `vscode`-importing half. `npm test` names `out/test/*.test.js` rather than the bare
+directory, because the compiled fixtures under `out/test/support/` are not test files and a bare
+`node --test` would run them as two empty ones.
+
+The suite compiles under the same `strict` settings as the sources, and two rules come with that.
+**Fixtures project off the generated declarations** — `Pick` / `Required` off `Environment`, never a
+written-out literal type — so a contract rename reddens the tests too ([typing.md](typing.md)).
+**A pin that deliberately passes a wrong-typed value is admitted at its call site**, through a named
+local or a one-line helper, and never by widening the signature of the module under test: what those
+pins prove is that a module degrades rather than coerces, and a widened signature would delete the
+thing being proved.
 
 ## Pure modules — object literals in, values out
 
-`lib/plan.js`, `lib/terminal.js`, `lib/title.js` and `lib/warnings.js` take plain data and return
+`lib/plan.ts`, `lib/terminal.ts`, `lib/title.ts` and `lib/warnings.ts` take plain data and return
 plain data, so tests feed literals and assert on the result: no `vscode`, no `http`, no I/O — the
 one function taking more than data is `followNotification`, driven against a stub `then`. Each
 branch documented in the behaviour docs has a case here, success path and skip path both. What is
@@ -66,7 +75,7 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
   exact-string assertion is updated.
 - **`followNotification` is driven with a *rejecting* thenable, not only a resolving one**, and
   what the case asserts is that awaiting it **resolves**: with no rejection handler that await
-  rejects instead, which is the unhandled rejection the un-awaited chain in `extension.js` would
+  rejects instead, which is the unhandled rejection the un-awaited chain in `extension.ts` would
   produce. A resolving-thenable case alone cannot fail on it.
 - **The "same issues after an accepted restart" case is not a duplicate-input test.** The bring-up a
   restart schedules rebuilds the issue list, so an unfixed condition comes back and the frames that
@@ -76,11 +85,11 @@ worth knowing beyond that is where an assertion is deliberately stricter than it
 
 ## The localhost-http fixture pattern
 
-`lib/sessions.js`, `lib/events.js`, `lib/viewers.js` and `lib/controller.js` are driven against an
+`lib/sessions.ts`, `lib/events.ts`, `lib/viewers.ts` and `lib/controller.ts` are driven against an
 `http.createServer()` on an ephemeral port (`listen(0)`) per test, with a per-test handler scripting
 the response and the server closed in a `finally` so the process exits cleanly. Every failure mode is
 covered and every one resolves without throwing — to its empty value in the two quiet layers, to a
-named failure outcome in `lib/controller.js`.
+named failure outcome in `lib/controller.ts`.
 
 Eight assertions carry more than they appear to:
 
@@ -133,7 +142,7 @@ keep the timings small.
 
 ## The real-directory fixture pattern
 
-`test/envname.test.js` drives `lib/envname.js` against a real `fs.mkdtempSync` directory per test,
+`test/envname.test.ts` drives `lib/envname.ts` against a real `fs.mkdtempSync` directory per test,
 removed in a `finally`. The helper writes the name **the way the worker does** — write
 `env-name.tmp`, then rename over `env-name` — so the read is exercised against the file the writer
 actually leaves behind rather than one the test shaped to suit it.
@@ -143,15 +152,15 @@ makes "did it log the cause" assertable — including the inverse for this modul
 silence, an absent file. The non-`ENOENT` degradation is provoked with an `EISDIR`, which needs no
 permission games.
 
-## The `extension.js` wiring harness
+## The `extension.ts` wiring harness
 
-`extension.js` is the half where the guarantees are wiring-shaped: that activation never throws
+`extension.ts` is the half where the guarantees are wiring-shaped: that activation never throws
 whatever the stream delivers, that the restarting spinner is never left standing, that the
 notification fires with the issue list it announces and never twice, that a palette entry reaches the
-host call it is meant to and a frame the branch it is meant to. `test/support/harness.js` makes those
+host call it is meant to and a frame the branch it is meant to. `test/support/harness.ts` makes those
 assertions rather than claims. `withHarness` starts two real `http.createServer()` servers — the
-worker's localhost surface and the controller's — loads a fresh copy of `extension.js` and runs the
-real `activate()` against the fake host in `test/support/fake-vscode.js`.
+worker's localhost surface and the controller's — loads a fresh copy of `extension.ts` and runs the
+real `activate()` against the fake host in `test/support/fake-vscode.ts`.
 
 The fake controller serves the state route the way the real one does: a snapshot frame on connect,
 then whatever a test pushes — and a pushed frame becomes the state a *later* connection opens on, so
@@ -181,7 +190,7 @@ Four properties of it are deliberate:
   dev pod, so no test can bind it) and the **directory the title's seed is read from**
   (`/run/kubecoder` holds the running pod's own name whenever the suite runs inside a KubeCoder
   environment, and no test may read or write it). Both are stood in for the same way: the stand-in
-  **records what `extension.js` passed and then rewrites it**, and the suite asserts the recording,
+  **records what `extension.ts` passed and then rewrites it**, and the suite asserts the recording,
   so the production location is pinned rather than bypassed. For the port that recording is the
   options each `lib/` call was handed — host, port, both paths and the timeout. For the seed it is
   the directory: one test asserts the activation seed reached `readEnvName` with `/run/kubecoder`,
@@ -190,15 +199,16 @@ Four properties of it are deliberate:
   name is the unset state unless a test supplies a directory of its own; `lib/envname`'s own unit
   test pins that literal beside the file name it composes with. The controller needs no stand-in;
   its origin already comes from the environment.
-- **The substitution is scoped to `extension.js`'s own requires.** A `Module._load` hook keyed on the
-  requiring file supplies `vscode` and those two modules to `extension.js` alone, so a `lib/` module
-  requiring the same name still gets the real one — and the suite keeps needing no install step and no
-  dependency.
-- **Each harness owns its copy of the module.** `extension.js` holds activation state at module
+- **The substitution is scoped to `extension.ts`'s own requires.** A `Module._load` hook keyed on the
+  requiring file supplies `vscode` and those two modules to `extension.ts` alone, so a `lib/` module
+  requiring the same name still gets the real one — and no test framework or runtime dependency is
+  needed to do it. What the hook compares are resolved absolute filenames, which is why the compiled
+  tree has to mirror the sources ([compile.md](compile.md)).
+- **Each harness owns its copy of the module.** `extension.ts` holds activation state at module
   scope, so the copy is dropped from `require.cache` on close; close also disposes the subscriptions,
   restores `process.env` and `console.warn`, and closes both servers. A **failed** start closes them
   too: two listening servers under a runner with no default timeout would otherwise hang the run on a
-  broken `extension.js` rather than reddening it.
+  broken `extension.ts` rather than reddening it.
 
 The two module-level in-flight guards are pinned by **racing** them — the harness can delay the
 worker's session read and the controller's restart answer, which is what puts a second invocation inside a

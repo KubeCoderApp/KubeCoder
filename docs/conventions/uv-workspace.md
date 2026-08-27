@@ -32,8 +32,9 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 - **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.26). It
   consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
   CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
-- **`vscode-extension/`** — its own Node project. Like the worker it takes the contracts as a
-  generated, drift-gated projection rather than an import: TypeScript declarations committed under
+- **`vscode-extension/`** — its own Node project, TypeScript compiled by `tsc`
+  ([compile.md](../../vscode-extension/docs/compile.md)). Like the worker it takes the contracts as
+  a generated, drift-gated projection rather than an import: TypeScript declarations committed under
   `vscode-extension/contracts/`
   ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md), D223).
 - **`manual/`** — not a Python package at all. Its MkDocs toolchain is the `manual` **dependency
@@ -97,7 +98,9 @@ here: it, the env-pod dev image and the toolchain images are built in `/work/Doc
 
 The **vscode-extension**'s image is packaged in two steps by two subprojects: CI runs
 `worker/scripts/package-extension.sh` (versioned from the build number) to stage a VSIX under
-`worker/build/`, and `vscode-extension/Dockerfile` then `COPY`s that staged file to the image root.
+`worker/build/` — the compile runs inside that step, because `vsce` fires the manifest's
+`vscode:prepublish` hook — and `vscode-extension/Dockerfile` then `COPY`s that staged file to the
+image root.
 The two live in different subprojects — the packaging script under `worker/`, the Dockerfile beside
 the extension source — so a build with no prior packaging run hard-fails at the `COPY`.
 

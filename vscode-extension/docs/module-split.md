@@ -3,63 +3,72 @@
 The central constraint on this subproject: decision logic must be unit-testable with **no live VS
 Code host**, under plain `node --test`. That single rule decides where every function lives.
 
-**Only `extension.js` may import `vscode`. Everything under `lib/` is `vscode`-free.** If you reach
-for `vscode` inside `lib/`, the split is being broken — move the host call up to `extension.js` and
+**Only `extension.ts` may import `vscode`. Everything under `lib/` is `vscode`-free.** If you reach
+for `vscode` inside `lib/`, the split is being broken — move the host call up to `extension.ts` and
 pass plain data down.
 
 ## What is in `lib/`
 
 Three flavours of `vscode`-free, by what they are allowed to touch:
 
-- **Pure — imports nothing, performs no I/O.** `lib/plan.js` (`planRestore`, the boot-restore
+- **Pure — pulls in no module, performs no I/O.** `lib/plan.ts` (`planRestore`, the boot-restore
   scoping/ordering/dedupe pipeline; `planOpen`, the live open-on-event decision; `acceptsSignal`,
   the window-id routing predicate `planOpen` composes; `isOwnLaunch`, the launch-id read that
-  answers a frame before `planOpen` sees it), `lib/terminal.js` (`buildTerminalOptions`,
+  answers a frame before `planOpen` sees it), `lib/terminal.ts` (`buildTerminalOptions`,
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel
-  identity those options inject), `lib/title.js` (`composeWindowTitle` and
+  identity those options inject), `lib/title.ts` (`composeWindowTitle` and
   `composeEnvironmentName`, the rendered value of each contributed title variable) and
-  `lib/warnings.js` (the warning surface's rendering and flow decisions:
+  `lib/warnings.ts` (the warning surface's rendering and flow decisions:
   `itemPresentation`, the one decider for what the status-bar item shows and whether one stands at
   all, and `restartingPresentation`, the in-place state a restart puts on it; `buildNotification` and
   `followNotification`, the notification's copy and its follow-up; `buildRestartDialog` and
   `restartConfirmed`, the dialog's copy and its one button; and
   `failureCause`, the named cause a non-ok controller outcome is reported with) and
-  `lib/commands.js` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
+  `lib/commands.ts` (the palette surface's shape: the `PROJECT_COMMANDS` table, each entry's argv or
   task fields, the work-root resolution behind their working directories, the two lifecycle entries'
   modal copy and button→act mappings — `buildStopDialog`/`stopConfirmed` and
   `buildRestartCommandDialog`/`restartCommandConfirmed` — the launched panel's `createTerminal`
   builder `buildLaunchedCommandOptions` together with `launchIdOfTerminal`, the read-back of the id
   it injects, and `projectTask` + `buildProjectTaskPresentation`, the `kc project` task's inputs).
   Fully unit-assertable against object literals, `followNotification` against a stub thenable.
-- **Node I/O only.** `lib/sessions.js` (`fetchSessions`, the quiet-failure one-shot HTTP read over
-  `node:http`, never assuming a global `fetch`), `lib/events.js` (`startSseConsumer` and the two
+- **Node I/O only.** `lib/sessions.ts` (`fetchSessions`, the quiet-failure one-shot HTTP read over
+  `node:http`, never assuming a global `fetch`), `lib/events.ts` (`startSseConsumer` and the two
   channel consumers over it, `startOpenSessionConsumer` on the worker's loopback surface and
   `startEnvStateConsumer` on the controller's pushed env state — never throws, reconnects with capped
-  backoff, cancellable; the dial itself is the caller's, handed in), `lib/viewers.js`
+  backoff, cancellable; the dial itself is the caller's, handed in), `lib/viewers.ts`
   (`startViewerReporter`, the heartbeat POSTing this
   window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one keyed and
-  deferred read per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.js`
+  deferred read per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.ts`
   (`readControllerConfig`, `requestRestart`, `requestStop` and `openEnvStateRequest` — the client of
   the controller's surface ①, over `node:http` or `node:https` by the origin's scheme, resolving a
   decoded body, a controller problem carrying its `type` slug, or a named failure. Both writes are
   request-less POSTs and neither reads a body: any 2xx is acceptance. `openEnvStateRequest` is the
-  odd one out — it *builds* the stream's request and hands it to `lib/events.js` rather than sending
+  odd one out — it *builds* the stream's request and hands it to `lib/events.ts` rather than sending
   it, which is what keeps the bearer out of the SSE reader).
-- **One Node built-in each.** `lib/window.js` (`node:crypto`: `mintWindowId`, this window's opaque
+- **One Node built-in each.** `lib/window.ts` (`node:crypto`: `mintWindowId`, this window's opaque
   per-activation token, `mintLaunchId`, the per-press token naming one launched panel, and
   `declaredEventsPath`, the subscribe path that declares the window id),
-  `lib/envname.js` (`node:fs`: `readEnvName`, the one-shot read that seeds the window title's
-  display name) and `lib/project.js` (`node:fs`: the `kc project` commands' filesystem
+  `lib/envname.ts` (`node:fs`: `readEnvName`, the one-shot read that seeds the window title's
+  display name) and `lib/project.ts` (`node:fs`: the `kc project` commands' filesystem
   half — the env-manifest read behind `resolvePrimaryRepoDir`, the repo-directory stat both it and
   the write ask, the manifest stat, `planProjectCommand` routing one invocation to
   run/offer/unresolved, and the starter manifest's text and write).
 
-The two `lib/` modules behind the palette commands do **not** import each other: `extension.js`
-resolves the work root out of `lib/commands.js` and passes it into `lib/project.js`. A `lib/` module
-importing another would make the pure half testable only through the filesystem half.
+**No `lib/` module imports another at runtime.** The two behind the palette commands are the case
+that matters: `extension.ts` resolves the work root out of `lib/commands.ts` and passes it into
+`lib/project.ts`, because a value import between them would make the pure half testable only through
+the filesystem half.
 
-## What is in `extension.js`
+A **type-only** edge is a different thing and is allowed, because `import type` erases — nothing
+reaches the emit and the flavours above stay literally true of the compiled modules
+(`out/lib/{plan,terminal,title,warnings,commands}.js` require nothing at all). `lib/project.ts`
+names `ProjectCommandSpec` from `lib/commands.ts` that way, and `lib/warnings.ts` names the outcome
+union and the environment frame from `lib/controller.ts` and `lib/events.ts`. `vscode`'s own types
+cross the same way ([typing.md](typing.md)): naming `Terminal` as a parameter type is not importing
+the host module.
+
+## What is in `extension.ts`
 
 Only the host glue that cannot run without a `vscode` host: `activate` / `deactivate`, the command
 registration, the output channel, the shared `openPanel` create path, the window-id injection onto
@@ -81,20 +90,20 @@ the decisions themselves out of here, and it is not weakened by the harness exis
 
 ## The seam for `vscode` *values*
 
-Some `lib/` logic needs a value only `vscode` can construct. The value is built in `extension.js`
+Some `lib/` logic needs a value only `vscode` can construct. The value is built in `extension.ts`
 and passed **in** as plain data, rather than the module importing `vscode` to build it itself.
 
-The worked example is the sparkle icon: `extension.js` constructs the `ThemeIcon` and hands it to
+The worked example is the sparkle icon: `extension.ts` constructs the `ThemeIcon` and hands it to
 `buildTerminalOptions` as `iconPath`, so the whole terminal-options shape — the persistence opt-out
 included — stays assertable with no host. The `kc project` task's presentation is built the same way:
-`extension.js` passes the two enum members in and `buildProjectTaskPresentation` returns the object,
+`extension.ts` passes the two enum members in and `buildProjectTaskPresentation` returns the object,
 so the ruled presentation is assertable down to which enum member each field got. The window shape is
 reduced the same way before it crosses into `composeWindowTitle`: `folderName` as a string and
 `workspaceFile` as a plain `{scheme, path}` object, never the `Uri`.
 
-The startup notification's `Thenable` crosses the seam as itself: `extension.js` calls
+The startup notification's `Thenable` crosses the seam as itself: `extension.ts` calls
 `showWarningMessage` and hands what comes back to `followNotification`, which owns both of its arms
-— the Restart press and a host that rejects rather than resolving to a dismissal. `extension.js` does
+— the Restart press and a host that rejects rather than resolving to a dismissal. `extension.ts` does
 not await that chain, so nothing downstream catches it; keeping both arms in `lib/` is what puts
 the rejection one under `node --test`.
 

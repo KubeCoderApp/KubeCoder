@@ -9,16 +9,18 @@ artifact once it is packaged — staging, distribution into the pod, resolution,
 ## Building
 
 ```bash
-npm ci            # install the three devDependencies from the committed lockfile
+npm ci            # install the four devDependencies from the committed lockfile
 npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
 ```
 
 `npm run package` is the local, hand-run form. **CI does not call it** — it runs the worker's
 `scripts/package-extension.sh`, which does the `npm ci` and drives `vsce` itself so there is a single
-producer. That script is the only thing the image build reads from. CI installs these
-devDependencies twice, deliberately: the contracts drift-gate stage does its own `npm ci` for the
-typecheck, and the packaging stage installs only when it packages, keeping its suite install-free
-([ci-gates.md](../../docs/operations/ci-gates.md)).
+producer. That script is the only thing the image build reads from, and the compile happens inside
+it: `vsce` fires the manifest's `vscode:prepublish` hook ([compile.md](compile.md)), so the script
+needs to know nothing about `tsc`. CI installs these devDependencies twice, deliberately: the
+contracts drift-gate stage does its own `npm ci`, which is also what puts `tsc` in the pod workspace
+for the stage that compiles and tests the subproject, and `package-extension.sh` installs again in
+the container it packages from ([ci-gates.md](../../docs/operations/ci-gates.md)).
 
 **A built `.vsix` is never committed.** `.gitignore` lists `*.vsix`, and the artifact is a build
 output with no source value: the source is this subproject.
@@ -39,26 +41,19 @@ same version is a no-op. The Remote-SSH path cannot lean on that, because it ins
 ## Packaging rules
 
 - **Zero runtime dependencies.** Only the host-provided `vscode` module is available at runtime; do
-  not add one. This is also what lets `npm test` run with no install step
-  ([testing.md](testing.md)).
-- **`devDependencies` are exactly** `@vscode/vsce` (packaging), `@types/vscode` (editor types) and
-  `typescript` (the contracts typecheck). `@types/vscode` is pinned to the `engines.vscode` floor as
-  `~1.93` — **not** a floating `^` that would resolve up to the deployed server version. No gate
-  reads it: the extension's own JavaScript is typechecked by nothing (no `jsconfig.json`, no
-  `// @ts-check`), and the one `tsc` run here sets `types: []` so it cannot load `@types` at all. The
-  pin's whole effect is on what an **editor's** language service resolves — it shows the author the
-  API surface the extension actually declares support for. **When the floor moves, the pin moves
-  with it.**
-- **`typescript` is pinned `~5.9.3`**, so a major move is a decision rather than a resolution. It
-  earns its place for one check and no more: `npm run typecheck` is `tsc --noEmit` over the generated
-  wire-contract declarations in `contracts/`, the local half of the repo's contracts drift gate
-  ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)).
-- The floor is `^1.93.0` because of the `registerWindowTitleVariable` workbench command, which first
-  shipped in VS Code 1.93.0 ([window-title.md](window-title.md)).
+  not add one. The compiled tree is the whole of what ships.
+- **`devDependencies` are exactly** `@vscode/vsce` (packaging), `typescript` (the compiler) and the
+  two type packages the compile names, `@types/vscode` and `@types/node`. `typescript` is pinned
+  `~5.9.3`, so a major move is a decision rather than a resolution.
+- **`@types/vscode` is pinned to the `engines.vscode` floor** as `~1.125` — **not** a floating `^`
+  that would resolve up to the deployed server version. The pin binds the compiler: the API surface
+  the sources may reach for is the one the declared floor guarantees, so an editor and a build both
+  refuse a member that arrived later. **When the floor moves, the pin moves with it.**
 - `package.json` and `package-lock.json` are committed so CI can `npm ci`.
-- `.vscodeignore` keeps the artifact to just the shipped code: it excludes `test/`, `docs/`,
-  `contracts/` (generated declarations, imported by nothing at runtime), `CLAUDE.md`, both ignore
-  files, `package-lock.json`, the `Dockerfile` that builds the ship image, and any stray `*.vsix`.
+- `.vscodeignore` keeps the artifact to the compiled tree: it excludes the `.ts` sources and `lib/`,
+  `test/` and its compiled half `out/test/`, `tsconfig.json`, `docs/`, `contracts/` (generated
+  declarations, imported by nothing at runtime), `CLAUDE.md`, both ignore files,
+  `package-lock.json`, the `Dockerfile` that builds the ship image, and any stray `*.vsix`.
 
 ## Where the engine floor binds, and why it is free to raise (D189)
 
@@ -70,11 +65,21 @@ That server is not something the operator picks — with one caveat that arrived
 where the *client* downloads the server and so its version follows the operator's local VS Code
 rather than the env image. On the tunnel path the env image fetches the `latest` stable VS Code
 CLI at build time and the CLI downloads the server matching its own commit, so a rebuilt image
-tracks current stable — an env on the 2026-07 image reports `Visual Studio Code Tunnel v1.129.1`,
-some 36 minor versions above the floor. **KubeCoder therefore assumes the server is latest or
-latest-1 and does not defend the floor**: no runtime version check, no operator-facing warning, and
-nothing in the manual. Raising the floor to reach a newer VS Code API is a free move, bounded only
-by that assumption.
+tracks current stable — the CLI on a 2026-08 image reports `code 1.134.0`, nine minors above the
+floor. **KubeCoder therefore assumes the server is latest or latest-1 and does not defend the
+floor**: no runtime version check, no operator-facing warning, and nothing in the manual. Raising
+the floor to reach a newer VS Code API is a free move, bounded only by that assumption.
+
+**Why the floor sits at `^1.125.0`.** Not because of an API: the floor's API-driven lower limit is
+the `registerWindowTitleVariable` workbench command at 1.93 ([window-title.md](window-title.md)),
+far below where the floor actually sits. Two other bounds decide that. From above, the
+latest-or-latest-1 assumption — a floor at current stable
+consumes the whole of it, since latest-1 then sits below the floor. From below, the pin coupling:
+`@types/vscode` moves with the floor and DefinitelyTyped publishes it sparsely, 123 versions across
+some 1.134 minors, of which exactly three sit above 1.120 (`1.120.0`, `1.125.0`, `1.134.0`), so a
+floor with no publishable pin behind it would decouple the pair. `1.125` is the highest floor that
+satisfies both. Under a compiler the lower floor is also the safe direction — it forbids reaching
+for an API the declared floor does not guarantee.
 
 What a below-floor server would do to the install — reject the vsix, or install it and never
 activate it — is deliberately unmeasured. Reaching that state needs an image old enough that the

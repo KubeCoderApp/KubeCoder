@@ -14,7 +14,7 @@ that panel is on.
 
 ## The chain
 
-1. **Mint, per press.** `mintLaunchId` (`lib/window.js`, a `randomUUID`) is called inside the command
+1. **Mint, per press.** `mintLaunchId` (`lib/window.ts`, a `randomUUID`) is called inside the command
    handler, so two presses in one window mint two ids. It is the other opaque token this window
    injects, and it is not the [window id](window-routing.md): a window id names a *window* and is
    compared for routing; a launch id names **one panel** and is never routed on.
@@ -30,10 +30,10 @@ that panel is on.
    carries **no routing meaning**: `opensession.Accepts` ignores it, so a signal is delivered and
    counted exactly as it would be without one
    ([worker/docs/api/localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)).
-5. **The window recognises its own.** `lib/events.js` projects `launchId` on `windowId`'s terms — a
-   non-string or empty value degrades to absent — and `isOwnLaunch` (`lib/plan.js`) reports whether a
+5. **The window recognises its own.** `lib/events.ts` projects `launchId` on `windowId`'s terms — a
+   non-string or empty value degrades to absent — and `isOwnLaunch` (`lib/plan.ts`) reports whether a
    well-formed frame carries a launch id this window minted *and still has a panel open for*. When it
-   does, `extension.js` records the frame's session name against that launch id and opens **nothing**:
+   does, `extension.ts` records the frame's session name against that launch id and opens **nothing**:
    the session already has its panel.
 6. **The guard reads both.** `openSessionNames` walks the live terminals and takes each one's injected
    session name, or the name recorded against its launch id — one list, fed to `planRestore`,

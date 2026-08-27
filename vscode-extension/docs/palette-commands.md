@@ -23,7 +23,7 @@ into a repository's `.vscode/` to make it reachable (D073,
 project` entries do run their verb as a `vscode.Task`, but that task is built in code at invocation
 and handed straight to `vscode.tasks.executeTask`: it is executed, never *provided*, so it lives for
 the length of one run and appears in no task list. Each id is stated twice, in `package.json` and in
-`lib/commands.js`, and a mismatch would resolve the palette entry to nothing rather than failing
+`lib/commands.ts`, and a mismatch would resolve the palette entry to nothing rather than failing
 loudly, so the test suite asserts the shipped manifest against the registered constants — and
 asserts the absence of the contributed task surface with it.
 
@@ -37,7 +37,7 @@ report rather than something the never-throw activation posture should swallow.
 ## The two lifecycle entries ask first
 
 **Stop Environment** and **Restart** run no `kc` and take neither model below: each is a controller
-call over `lib/controller.js` — `POST /environments/{envId}/stop`, `POST
+call over `lib/controller.ts` — `POST /environments/{envId}/stop`, `POST
 /environments/{envId}/restart` — with a **modal confirmation** in front of it. Stop's confirmation is
 the one #553 asked for and it lives here rather than in `kc env stop`, which fires immediately like
 every other `kc env` verb: a dialog belongs where there is a window to show it in, and Restart is
@@ -59,8 +59,8 @@ status-bar state. After a restart the new pod's extension host activates on `onS
 the session panels come back through the boot restore ([restore-flow.md](restore-flow.md)); the
 dialog copy is the whole of what the operator is told about it beforehand.
 
-The copy, the button and the id live in `lib/commands.js` so the whole decision is assertable with no
-host; `extension.js` owns the `showWarningMessage` call and the POST. The precondition —
+The copy, the button and the id live in `lib/commands.ts` so the whole decision is assertable with no
+host; `extension.ts` owns the `showWarningMessage` call and the POST. The precondition —
 `readControllerConfig(process.env)` — is read at **invocation**, like the `kc project` verbs', so
 neither entry depends on the warning surface having been built, or on the environment reporting
 anything at all.

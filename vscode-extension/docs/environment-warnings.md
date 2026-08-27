@@ -15,10 +15,10 @@ read, no timer, no poll and no re-read loop — so an entry landing on the issue
 is attached reaches it without a reattach, and a `kc env restart` run from a terminal moves what is on
 screen just as an operator's press does.
 
-Its two halves sit in the two modules that already own them. `lib/controller.js`'s
+Its two halves sit in the two modules that already own them. `lib/controller.ts`'s
 `openEnvStateRequest` builds the request — the origin from `KUBECODER_CONTROLLER_URL`, the transport
 picked off its scheme, the bearer, and no timeout, because an idle stream is a healthy one — and
-`lib/events.js`'s `startEnvStateConsumer` owns the response, the reconnect and the teardown over the
+`lib/events.ts`'s `startEnvStateConsumer` owns the response, the reconnect and the teardown over the
 shared reader ([open-session-events.md](open-session-events.md)). The reader never learns the token
 and the client never logs it.
 
@@ -39,7 +39,7 @@ silently presented.
 
 ## One presentation path
 
-Every frame lands in `presentSurface`, and `itemPresentation` (`lib/warnings.js`) is the single
+Every frame lands in `presentSurface`, and `itemPresentation` (`lib/warnings.ts`) is the single
 decider for what the one status-bar item shows and whether one stands at all. A frame that yields no
 presentation retires a standing item; one that yields a presentation rebuilds the item in place when
 it stands and builds it from nothing when it does not.

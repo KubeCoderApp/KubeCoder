@@ -80,7 +80,9 @@ and moves in the same commit.
 
 ## Where the artifact lives
 
-`vscode-extension/contracts/`, outside the extension's own sources, so the layout its TypeScript
-conversion lands is free to change without moving the artifact. `.vscodeignore` excludes
-`contracts/**`: neither the declarations nor the tsconfig reach the packaged vsix
+`vscode-extension/contracts/`, outside the extension's own sources, so the subproject's layout is
+free to change without moving the artifact. The extension imports the declarations by `import type`
+at its wire boundaries ([vscode-extension/docs/typing.md](../../../vscode-extension/docs/typing.md)),
+which erases, and `.vscodeignore` excludes `contracts/**`: neither the declarations nor the tsconfig
+reach the packaged vsix
 ([vscode-extension/docs/packaging.md](../../../vscode-extension/docs/packaging.md)).

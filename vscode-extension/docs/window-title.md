@@ -34,7 +34,7 @@ So the label is the environment's display name when one is set, otherwise the wo
 label; the `" (Workspace)"` indicator appears **only on that fallback path**; and
 `` ` [KubeCoder: <env-id>]` `` is always appended.
 
-Edge behaviour, all in `lib/title.js`:
+Edge behaviour, all in `lib/title.ts`:
 
 - **Empty window** (no folder, no workspace): the suffix stands alone, with no leading space.
 - **Whitespace-only display name**: treated as unset, so the label falls back rather than vanishing.
@@ -122,7 +122,7 @@ The obvious shortcut is wrong. `vscode.workspace.name` is
 `labelService.getWorkspaceLabel(workspace)` called with **no options**, i.e. default verbosity — so
 it already carries both the `" (Workspace)"` indicator and the remote `[suffix]` that
 `${kubecoderRootName}` exists to *replace*. Building on it would double the indicator and strand the
-remote suffix in the title. `lib/title.js` rebuilds the short, suffix-free label instead, using the
+remote suffix in the title. `lib/title.ts` rebuilds the short, suffix-free label instead, using the
 same basename rules VS Code's own short-verbosity branch uses: for a workspace, the basename minus the
 `.code-workspace` extension; for a folder, the folder's basename, which is what
 `WorkspaceFolder.name` already defaults to.
@@ -134,8 +134,9 @@ same basename rules VS Code's own short-verbosity branch uses: for a workspace, 
 PR #225408 and first shipped in **VS Code 1.93.0**. It is reachable from a remote/tunnel extension
 host with no opt-in, but it carries **no stability contract**. Two things follow:
 
-- **`engines.vscode` is `^1.93.0`** because of it, and `@types/vscode` is pinned to that floor
-  ([packaging.md](packaging.md)).
+- **It is what puts a lower limit on `engines.vscode` at all** — 1.93.0 is the earliest server that
+  carries the command. The declared floor sits well above it, for reasons that have nothing to do
+  with this command ([packaging.md](packaging.md)).
 - **The calls are deliberately unguarded** (operator ruling). If a future VS Code drops or renames
   the command, activation fails loudly rather than silently degrading to a default title. This is
   the one deliberate exception to the extension's never-throw-on-activation posture, which is why
