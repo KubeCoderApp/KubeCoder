@@ -34,8 +34,9 @@ second of either.
 - A controller non-2xx or transport failure becomes a `ControllerError` carrying a parsed `Problem`;
   handlers catch it and render the refusal inline through `_refuse` rather than letting it escape.
 - A blanket `except Exception` is used **only** at the edges where one failure must not sink the whole
-  operation: the per-chat broadcast loops in `events.py`, the cosmetic startup chrome calls, the
-  best-effort callback-query ack, the typing chat action, and the last-resort
+  operation: the per-chat broadcast loops in `events.py`, the fleet subscriber's per-connect catch
+  (a failed seed or a bad frame must not end the subscription), the cosmetic startup chrome calls,
+  the best-effort callback-query ack, the typing chat action, and the last-resort
   error handler's own send. Each such site carries a `# noqa: BLE001` with a one-line reason. Do not
   add one anywhere else.
 - `send_or_edit` swallows Telegram's benign "message is not modified" `BadRequest` and re-raises
@@ -49,11 +50,13 @@ second of either.
   not let a token-bearing URL reach the pod log.
 - Startup logging reports the token as `"set"` or `"MISSING"`, never the value.
 - Use a module-level `logger = logging.getLogger(__name__)`. Log operational facts — polling started,
-  a dropped stale event, a per-chat post failure — not secrets or payloads.
+  the fleet subscription connecting or reconnecting, a per-chat post failure — not secrets or
+  payloads.
 
 ## Comments
 
 Module docstrings explain *why* a module is shaped the way it is and cite the governing decision or
 requirement; match that style. Inline comments are for non-obvious intent — the `per_message=False`
-warning suppression, the ack-fast ordering in the sink, the explicit `0 <= i < len` bounds checks.
+warning suppression, the subscribe-then-seed ordering in `stream.py`, the explicit `0 <= i < len`
+bounds checks.
 Delete replaced code rather than commenting it out.

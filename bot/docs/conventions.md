@@ -3,26 +3,32 @@
 What the bot is allowed to be, and how the pieces are assembled at startup. Everything else in this
 scope is a consequence of the two rules on this page.
 
-## The bot is a pure adapter (D017)
+## The bot is a pure adapter over surface ① (D017)
 
-It is a Telegram menu adapter built on **python-telegram-bot** (PTB, D062). It calls the controller
-REST API outbound (surface ①) and receives controller events inbound on `POST /callbacks`
-(surface ②). It **never** talks to the worker.
+It is a Telegram menu adapter built on **python-telegram-bot** (PTB, D062). Everything it does with
+the controller runs over surface ① and is **dialled by the bot**: the REST calls it makes, and the
+fleet-wide state stream it subscribes to ([runtime/fleet-subscription.md](runtime/fleet-subscription.md)).
+Nothing dials the bot — its own inbound HTTP is its health probes. It **never** talks to the worker.
 
 It therefore holds:
 
 - **No business config.** Every setting below is operational or a secret; nothing about
   environments, profiles or manifests is configured here.
-- **No env state.** Every view is rendered from what a controller call just returned, or from the
-  `Environment` snapshot an event carried. There is no cache to invalidate and no store to rebuild.
+- **No durable state.** What it knows of an environment is the controller's own projection, held in
+  memory and re-read whole from `GET /environments` on every connect
+  ([runtime/fleet-view.md](runtime/fleet-view.md)). There is nothing on disk and nothing to rebuild;
+  the controller stays the sole source of truth.
 - **No second source of truth for presentation.** `render.py` is pure — data in, a
   `RenderedMessage` out — so the whole presentation layer is testable without a transport.
 
-The only in-process state is ephemeral and disposable (`state.py`, `BotState`): which Telegram
-message renders which env per chat, which renders the fleet-wide env list per chat (plus the one lock
-every writer of that message holds — [runtime/event-rendering.md](runtime/event-rendering.md)), and a
-bounded set of seen event ids for de-duplication. Losing it all on restart costs the operator nothing
-they cannot recover by tapping **Envs** — see
+What the adapter rule does **not** forbid is deciding what the operator is told. The controller pushes
+state and no display decision (D225), so the header word, the loudness and the standalone messages are
+worked out here, against the fleet the bot holds.
+
+The rest of the in-process state is ephemeral and disposable (`state.py`, `BotState`): which Telegram
+message renders which env per chat, and which renders the fleet-wide env list per chat (plus the one
+lock every writer of that message holds — [runtime/event-rendering.md](runtime/event-rendering.md)).
+Losing it on restart costs the operator nothing they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
 per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
 `context.chat_data`, not in `BotState`.
@@ -34,10 +40,12 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 | `main.py`              | The entrypoint: load settings, wire the runtime, serve on `:8080`.       |
 | `config.py`            | `Settings` and `load_settings` — the pod environment, nothing else.      |
 | `context.py`           | `BotContext`, `build_application`, `build_context`.                      |
-| `app.py`               | The FastAPI app: lifespan, health probes, the surface-② sink.            |
+| `app.py`               | The FastAPI app: lifespan and health probes ([runtime/http-service.md](runtime/http-service.md)). |
 | `handlers.py`          | The PTB handler layer ([runtime/handler-topology.md](runtime/handler-topology.md)). |
 | `controller_client.py` | Surface ① ([runtime/controller-client.md](runtime/controller-client.md)). |
-| `events.py`            | Surface-② rendering ([runtime/event-rendering.md](runtime/event-rendering.md)). |
+| `stream.py`            | The fleet subscription ([runtime/fleet-subscription.md](runtime/fleet-subscription.md)). |
+| `fleet.py`             | The held fleet and what a change means ([runtime/fleet-view.md](runtime/fleet-view.md)). |
+| `events.py`            | Rendering pushed state ([runtime/event-rendering.md](runtime/event-rendering.md)). |
 | `messaging.py`         | The single send/edit path ([runtime/message-path.md](runtime/message-path.md)). |
 | `render.py`            | Pure rendering — the whole `ux/` tree describes what it emits.           |
 | `state.py`             | `BotState`.                                                             |
@@ -47,12 +55,13 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 
 `build_context(settings)` (`context.py`) assembles the runtime: the `Settings`, one shared
 `httpx.AsyncClient` wrapped in a `ControllerClient`, a `BotState`, the PTB `Application`, and the
-`EventRenderer`. `main.py` hands the result to `create_app` and runs uvicorn on `:8080`.
+`FleetSubscriber` — which owns the `EventRenderer` it feeds, so nothing else holds one. `main.py`
+hands the result to `create_app` and runs uvicorn on `:8080`.
 
-**The `Application` and the `EventRenderer` are built only when `bot_token` is set.** A token-less
-boot leaves both `None` and `enable_polling` `False`, so the service still starts — health probes
-and the `/callbacks` sink answer, nothing contacts Telegram. Tests and a no-token deploy rely on
-this, so any new code reaching for `context.application` or `context.events` must guard for `None`.
+**The `Application` and the subscription are built only when `bot_token` is set.** A token-less boot
+leaves both `None` and `enable_polling` `False`, so the service still starts — the health probes
+answer and nothing contacts Telegram or the controller. Tests and a no-token deploy rely on this, so
+any new code reaching for `context.application` or `context.stream` must guard for `None`.
 
 `build_application` stashes the three shared services on `application.bot_data` under `"controller"`,
 `"state"` and `"settings"`; handlers reach them through the `_controller(context)` / `_state(context)`
@@ -63,7 +72,7 @@ configured API base. A `request=` argument replaces the transport for tests
 
 ## Settings — all of it from the pod environment
 
-`load_settings` (`config.py`) reads six variables and nothing else. The secret-backed ones are
+`load_settings` (`config.py`) reads five variables and nothing else. The secret-backed ones are
 ESO-materialised env vars; they never appear in code or a config file.
 
 | Variable                       | Purpose                                                        |
@@ -71,7 +80,6 @@ ESO-materialised env vars; they never appear in code or a config file.
 | `KUBECODER_BOT_TOKEN`          | The Telegram bot token. Unset ⇒ the offline boot above.        |
 | `KUBECODER_CONTROLLER_URL`     | Surface ① base URL; defaults to `http://kubecoder-controller:8080`. |
 | `KUBECODER_API_TOKEN`          | The bot's own surface ① credential, which the controller resolves to the named `bot` client. |
-| `KUBECODER_CALLBACK_SECRET`    | The shared secret validated on inbound `POST /callbacks`.      |
 | `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of authorised Telegram chat ids.                           |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
 
@@ -83,7 +91,7 @@ ESO-materialised env vars; they never appear in code or a config file.
 kept (Telegram group ids are negative, though only private chats pass the gate). The resulting
 `frozenset` is used in exactly two places — the auth gate that admits an inbound update
 ([runtime/handler-topology.md](runtime/handler-topology.md)) and the broadcast target list for
-surface-② events ([runtime/event-rendering.md](runtime/event-rendering.md)).
+everything the stream renders ([runtime/event-rendering.md](runtime/event-rendering.md)).
 
 **Empty ⇒ the bot answers nobody and broadcasts to nobody.** That is the intended safe default for a
 misconfigured deploy, not an edge case.

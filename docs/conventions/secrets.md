@@ -28,7 +28,7 @@ Two shapes of entry:
   no per-property `data:` list, into the Secret `kubecoder-secret-catalog`. This is the bounded
   key-set the controller admits and projects into env pods.
 - **The control plane's own secrets** — one leaf, one named property, one Secret each:
-  `bot-token`, `client-token-bot`, `client-token-mcp`, `mcp-auth-token`, `callback-secret`,
+  `bot-token`, `client-token-bot`, `client-token-mcp`, `mcp-auth-token`,
   `github-token` (the controller's clone token, projected onto the controller Deployment as
   `KUBECODER_GITHUB_TOKEN`),
   `step-ca-provisioner-password` (the password of `kubecoder-jwk`, KubeCoder's own provisioner on

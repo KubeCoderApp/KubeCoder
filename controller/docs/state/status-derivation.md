@@ -87,13 +87,13 @@ a loop.
   restarts and then comes ready is never called an error, on either half.
 - **`waiting_reason` is deliberately not a term.** A looping container sits in `CrashLoopBackOff` only
   *between* attempts, so conjoining it would flap the env `error`↔`starting` once per back-off cycle,
-  each flap firing an `environment.error` ([events.md](../surfaces/events.md)). Both counts read the
-  same through every window of a cycle.
+  each flap riding a frame to every subscribed client ([events.md](../surfaces/events.md)). Both
+  counts read the same through every window of a cycle.
 - **`crash_loop_restarts` is its own extracted field, not a redefinition of `restart_count`.** It is
   the highest count any **one** container reports — a max, so N containers restarting once each never
   read as one container looping N times — and it scans `init_container_statuses` too, so a native
-  service sidecar's loop is visible where `restart_count` (main containers only, `pod.restartCount` on
-  the wire and one third of the `environment.restarted` fingerprint) sees nothing. A container
+  service sidecar's loop is visible where `restart_count` (main containers only, and `pod.restartCount`
+  on the wire) sees nothing. A container
   currently terminated *cleanly* is skipped, which keeps a finished regular init container's frozen
   count out of the number.
 - **Only a pod that has never been Ready carries a non-zero one.** Kubernetes counts restarts over the pod's
@@ -118,8 +118,8 @@ a loop.
   and reads exactly as it did before the watermark existed. That is the whole of the fallback: there
   is no second signal, because Kubernetes keeps only a container's last run.
 - **A pod that serves between crashes is still not looping.** It goes Ready, which re-stamps the
-  watermark and takes the delta back to zero, and its restarts reach the operator as
-  `environment.restarted` ([events.md](../surfaces/events.md)) rather than as a diagnosis.
+  watermark and takes the delta back to zero, and its restarts reach the operator as the pod facts on
+  the projection rather than as a diagnosis.
 - **One detection drives both surfaces**, as for the wedge: the projection branches on this same
   answer to file the explaining entry, and *which member* fired picks the curated prose
   ([issues-channel.md](issues-channel.md)). The verdict itself is pure and instantaneous over the
@@ -151,9 +151,9 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
   Kubernetes token is never surfaced, and a pull reason with no image falls back to the generic
   phrase rather than emit `Downloading None`.
 
-The curated phrase advances **live** during a long image pull, because `status_reason` sits in the
-tracked detail tuple, so a change to it alone fires a re-render — the watch drives it as the pod's
-waiting condition changes (see [events.md](../surfaces/events.md)).
+The curated phrase advances **live** during a long image pull, because `status_reason` is part of the
+projection the change gate compares, so a change to it alone rides a frame — the watch drives it as
+the pod's waiting condition changes (see [events.md](../surfaces/events.md)).
 
 ### A Failed-phase pod is explained through the recorded-error branch (D154)
 
@@ -189,5 +189,5 @@ state that the sequence is over, and it is the only thing that does.
 cannot show a stale "Setup succeeded" line because the data is not there — `WorkerStatusCache.pop`
 evicts the entry on every exit from running-and-reachable. Absence is a property of the source, not a
 status-keyed filter over it; adding such a filter would put two places in charge of what the operator
-sees, which is how one of them ends up wrong. A setup-status change also drives a re-render event —
+sees, which is how one of them ends up wrong. A setup-status change also rides a frame —
 [events.md](../surfaces/events.md), [notifications.md](../surfaces/notifications.md).

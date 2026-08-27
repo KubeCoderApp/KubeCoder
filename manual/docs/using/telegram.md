@@ -98,7 +98,7 @@ The card is the environment's home screen:
 - a status header — normally the environment's own status (**Provisioning**, **Running**,
   **Stopped**, **Error**, …), with **Recovery mode** beside it when it is in one, and the reason when
   there is one. A lifecycle moment puts a more specific word in place of the status — **Creating…**,
-  **Ready**, **Resumed**, **Restarted**, **Failed** — but only until the card next refreshes itself,
+  **Ready**, **Stopped**, **Failed**, **Restarted** — but only until the card next refreshes itself,
   after which it reads the plain status again;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
@@ -126,7 +126,7 @@ way. Nothing is lost — the full picture is inside the environment — but do n
 exhaustive listing.
 
 The card is **live**: the bot edits it in place rather than flooding the chat — both as the
-environment moves through its lifecycle (ready, stopped, resumed, failed) and whenever one of the
+environment moves through its lifecycle (ready, stopped, failed) and whenever one of the
 moving parts it watches changes underneath it: the tunnel coming up, the SSH server becoming
 reachable or going away, setup progress, the Claude
 session opening or ending, a warning appearing or clearing. When something happens to an environment the chat has no
@@ -332,7 +332,7 @@ Four kinds of message arrive without you asking:
 - **Agent notifications** — an agent working inside an environment can ping you; its message is
   delivered to the chat as it sent it, under the environment's name, with a single **Open** button
   that jumps to that environment's card.
-- **An environment's problems** — when an environment starts with leftover repository copies on
+- **An environment's problems** — when an environment comes up with leftover repository copies on
   disk (checkouts nothing uses any more), the bot posts a notification listing what that
   environment is reporting, with a single **Clean up** button under it. One tap removes **every**
   leftover copy the environment reports — there is no per-copy choice, and no confirm step — and
@@ -340,23 +340,25 @@ Four kinds of message arrive without you asking:
   nothing is. That button lives on this message alone: the environment's card lists the copies
   among its warnings, but acting on them happens here.
 - **An environment that restarted on its own** — when an environment's pod restarts without being
-  asked to and comes back up, the bot posts a message naming the reason Kubernetes gave for it —
-  *Restarted: OOMKilled (exit 137)* — with a single **Open** button that jumps to that
+  asked to and comes back up **with a reason Kubernetes recorded**, the bot posts a message naming
+  it — *Restarted: OOMKilled (exit 137)* — with a single **Open** button that jumps to that
   environment's card. It arrives once, when it happens; the card itself says only that the
-  environment restarted, and stops saying even that at its next refresh.
+  environment restarted, and stops saying even that at its next refresh. A restart that reports no
+  reason passes without a message.
 
-**A message the bot was not there to receive is not lost.** While the bot is restarting, or is
-otherwise unreachable for a stretch, KubeCoder holds what it has to say and keeps trying, so the
-messages arrive once the bot is back rather than not at all. The hold is not unlimited: a message
-more than half an hour old is given up on, as is the oldest of a very long backlog. Nothing given up
-on is invisible — the environment's own state still says it, so tapping **Envs** shows an
-environment as it is now.
+**What you are told is what the bot watched happen.** The bot reads each environment's state as the
+controller pushes it, and announces the changes it *sees*. While it is restarting, or unreachable for
+a stretch, nothing queues up for it: when it comes back it re-reads every environment and adopts them
+silently, so a change that landed in the gap is never announced. Nothing is hidden by that — the
+environment's own state still says it, so tapping **Envs** shows an environment as it is now. An
+**agent notification** is the one exception: while the bot alone is away, one is held for it and
+delivered when it comes back.
 
-**What buzzes your phone.** Lifecycle messages are sent *silently* — provisioned, ready, started,
-stopped, restarted all arrive without a notification — with one exception: an environment going to
-**error** is sent loud. Card *edits* never notify at all. The other three kinds each arrive **loud**,
-because each is something to look at when it happens: an agent pinging you, an environment starting
-with problems, an environment restarting on its own. So a phone that stays quiet is not a phone that
+**What buzzes your phone.** Lifecycle messages are sent *silently* — an environment coming up,
+going down, or restarting all arrive without a notification — with one exception: an environment the
+bot watches go to **error** is sent loud. Card *edits* never notify at all. The other three kinds
+each arrive **loud**, because each is something to look at when it happens: an agent pinging you, an
+environment coming up with problems, an environment restarting on its own. So a phone that stays quiet is not a phone that
 missed something — it is one that has seen nothing but environments moving through their normal
 states.
 

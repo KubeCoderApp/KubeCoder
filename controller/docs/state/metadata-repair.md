@@ -83,24 +83,23 @@ other `error` env is — its status counts zero, and a pod it still has (the rol
 that one alone) holds its slot regardless ([admission.md](../lifecycle/admission.md)) — and shown in
 the capacity view, with no special case of its own anywhere downstream.
 
-## The repair is what makes the fault loud
+## The repair pushes for itself
 
 `MetadataStore.on_quarantine` is a settable attribute, defaulting to a no-op, that both composition
-roots wire to `EventReconciler.emit_error` (`context.py` and `kubecoder_controller.testing` — a
-parity test pins that they agree, since a root that forgot it would degrade silently).
+roots wire to `EventReconciler.publish_repaired` (`context.py` and `kubecoder_controller.testing` —
+a parity test pins that they agree, since a root that forgot it would degrade silently).
 
-The **repair** has to emit, and the status transition cannot be relied on for it: the path that most
-often meets a corrupt record is `baseline()`, which is emit-free by design and seeds the last-emitted
-state for every env it walks, so a repair performed inside it would leave the transition gate false
-forever after and the operator's card merely stale
-([events.md](../surfaces/events.md)). `emit_error` is the narrow, declared exception to the rule that
-the reconciler alone decides when an event fires, and it holds **no** reconciler lock — the repair
-can fire from a read the reconciler itself takes while holding it.
+The **repair** has to push, because nothing else will: the reads that most often meet a corrupt
+record are the lifecycle services' own, which reconcile nothing afterwards, so the quarantined env
+would sit on both state streams at its pre-corruption status until something unrelated moved it
+([events.md](../surfaces/events.md)). `publish_repaired` is the narrow, declared exception to the
+rule that the reconciler alone decides when a projection goes out, and it holds **no** reconciler
+lock — the repair can fire from a read the reconciler itself takes while holding it.
 
-A *mid-life* corruption therefore produces **two** `environment.error` envelopes: the repair's own,
-plus the transition into `error` that the causing reconcile then genuinely observes. Both carry the
-same `Environment` and land on one card. The once-per-corruption guarantee is on the repair, not on
-the envelope count.
+A *mid-life* corruption attempts **two** publishes for the one fault — the repair's own, and the
+reconcile that derived the same projection around it. They carry the same `Environment`, so each
+hub's change gate collapses them to one frame, and the record is valid afterwards, so the next
+reconcile is quiet.
 
 ## Nothing re-drives the env off the stand-in
 

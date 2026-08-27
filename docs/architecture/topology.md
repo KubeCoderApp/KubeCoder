@@ -9,9 +9,9 @@ graph legible. The surfaces those calls ride are [wire-surfaces.md](wire-surface
 | --- | --- |
 | **controller** | The FastAPI control plane — "the brain." Owns all orchestration and every Kubernetes call; reconciles env state from cluster objects labelled `homelab.local/env-id` ([no-database.md](../conventions/no-database.md)). |
 | **worker** | The in-pod agent, one per env pod, serving the control API ③ (D001) — one static **Go** binary that is six programs selected by its own argv[0] basename: the **env daemon** (`worker`) serving surface ③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the **build daemon** (`kanikod`) the image-builder sidecar runs as its own, the operator/agent **`kc`** CLI, and the `cexec` and `kaniko` clients that reach those two socket daemons ([binary-modes.md](../../worker/docs/binary-modes.md)). |
-| **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; renders a click-first menu and reconciles env state from the controller. |
+| **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; renders a click-first menu over the fleet it holds in memory, seeded from the controller and advanced by the state stream it subscribes to. |
 | **mcp-server** | The north-facing **MCP adapter** (D151) — a Python sibling of the bot that turns an autonomous MCP client's tool calls into the same surface-① calls the bot makes ([adapter-shape.md](../../mcp-server/docs/adapter-shape.md)). Its own chart Deployment. Not the in-pod loopback MCP server (D074), which faces south. |
-| **kubecoder-contracts** | The shared Pydantic wire models — the executable counterpart of the three `api/*.md` contracts. Imported directly by the controller, bot and adapter; projected into Go for the worker ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and into TypeScript for the extension ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). |
+| **kubecoder-contracts** | The shared Pydantic wire models — the executable counterpart of the `api/*.md` contracts. Imported directly by the controller, bot and adapter; projected into Go for the worker ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and into TypeScript for the extension ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). |
 | **vscode-extension** | A KubeCoder-owned VS Code **workspace** extension. It carries the env pod's state into the window attached to it — the pod's sessions off the worker's localhost surface, this env's warnings off surface ①, which it also calls to restart or stop the environment when the operator asks (D101). |
 
 ## The call graph
@@ -21,7 +21,7 @@ operator (Telegram)                             autonomous MCP client
       │ taps menu buttons                            │ MCP tool calls
       ▼                                              ▼
     bot ──────① REST──────▶ controller ◀─────① REST───── mcp-server
-        ◀─────② events─────   │  ▲
+        ──────① SSE───────▶   │  ▲
                               │  └──── ① REST, own env only ──────┐
              ③ REST + ③ SSE   │                                   │
                  + k8s watch  ▼                                   │
@@ -32,10 +32,10 @@ operator (Telegram)                             autonomous MCP client
         └───────────────────────────────────────────────────┘
 ```
 
-The bot both calls ① and receives controller events on its `POST /callbacks` sink ②; the mcp-server is
-a second north client of ① with **no** ② sink, its caller polling for outcomes instead. Inside the
-pod, `kc` and the VS Code extension reach the daemon over its unauthenticated loopback listeners —
-and both also call ① for the environment they run in.
+The bot reaches the controller over ① alone — the calls it makes, plus the fleet-wide state stream it
+dials and holds. The mcp-server is a second north client of ① that opens no stream, its caller
+polling for outcomes instead. Inside the pod, `kc` and the VS Code extension reach the daemon over
+its unauthenticated loopback listeners — and both also call ① for the environment they run in.
 
 ## The daemon originates nothing; the controller pulls (D002)
 
@@ -53,6 +53,28 @@ dials the controller and never needs to know where its controller is. The contro
 The one **server→client** channel — the worker's `GET /notifications` SSE stream (D074/D097) — is
 still a stream the *controller* dials, and its payload-less poke means "re-read `/status`" rather than
 carrying data ([notifications.md](../../controller/docs/surfaces/notifications.md)).
+
+## Nothing is pushed north; the client subscribes and decides (D225)
+
+The controller opens no connection to a north client. State reaches one down a stream that client
+dialled — the fleet-wide `GET /stream` the bot holds
+([fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md)), the per-env
+`GET /environments/{envId}/state` an in-pod client holds
+([env-state-stream.md](../../controller/docs/surfaces/env-state-stream.md)) — and what rides it is
+the projected `Environment`, never a display word, a severity, or a judgement that a human should be
+told. Working that out is the **client's**, against the state it holds: the bot seeds a baseline with
+`GET /environments` on every connect and announces the changes it then observes, while the extension
+folds the same change into the status-bar surface of the window attached to that env
+([environment-warnings.md](../../vscode-extension/docs/environment-warnings.md)).
+
+Deciding it at the client is what makes alert-worthiness **per seat** — one observed failure is one
+Telegram message and a marker in each window attached to that env, rather than one broadcast whose
+audience the controller would have to guess. It also leaves a client reachable without being
+addressable: no Service, no inbound route, no credential the controller holds.
+
+The accepted cost is that a change no client observed is never announced by that client. One that was
+restarting, or whose stream coalesced a flip and its reversal into a single frame, adopts the result
+silently.
 
 ## An in-pod client calls surface ① for its own env (D101)
 
@@ -92,8 +114,8 @@ cross-component read goes through the worker's own endpoints.
 
 ## The north adapters reach everything through ① alone
 
-Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surfaces ① and ② are its
-whole world (D040) and operator authentication is a Telegram user-id allowlist
+Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surface ① is its whole
+world (D040) and operator authentication is a Telegram user-id allowlist
 ([controller-client.md](../../bot/docs/runtime/controller-client.md)). The **mcp-server** keeps the
 same discipline over ① alone (D151), holding a credential of its own that is as unrestricted as the
 bot's — so the bearer it enforces on its own inbound `/mcp` requests is the entire boundary in front

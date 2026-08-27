@@ -45,9 +45,8 @@ non-Go-zero-default guard rejects (see [go-codegen.md](go-codegen.md)).
 ## Optionals serialize as present `null` keys (D083)
 
 The package never uses `exclude_none`. An unset optional appears on the wire as an explicit `null`,
-never dropped, so a surface-② event payload and a surface-① read of the same model carry the
-**identical shape**. That is what lets the bot reconcile from a live event or from a
-`GET /environments` snapshot through one code path.
+never dropped, so a pushed `state` frame and a read of the same model carry the **identical shape**.
+That is what lets a client apply a frame or a `GET /environments` snapshot through one code path.
 
 Two consequences:
 
@@ -64,9 +63,8 @@ Two consequences:
 String enums subclass `enum.StrEnum`, so they serialize as their string form with no encoder. The
 rule is that the **member name is a clean Python identifier and `.value` is the verbatim wire slug**,
 which may hold characters an identifier cannot: `PortType.tcp_udp = "tcp/udp"`,
-`SessionRegistryStatus.was_running = "was-running"`, `ProblemType.not_found = "not-found"`,
-`EventType.ready = "environment.ready"`. The slug is the contract — never rename one to match its
-member.
+`SessionRegistryStatus.was_running = "was-running"`, `ProblemType.not_found = "not-found"`. The slug
+is the contract — never rename one to match its member.
 
 Behaviour hangs off an enum when it belongs to the type rather than to a caller:
 `EnvStatus.counts_against_admission` answers "does this status count against the admission gate"
@@ -108,8 +106,8 @@ their last producer.
 
 **The rule binds advisories.** Pod **facts** may sit on `PodInfo` beside `restart_count`:
 `restart_reason` and `restart_exit_code` say what Kubernetes observed about the pod, not what the
-operator should do about it, and their consumer is a transient event (`environment.restarted`) that
-reports the fact and is gone — not a card entry that would have to be cleared. What must not grow is
+operator should do about it, and their consumer renders a transient message that reports the fact and
+is gone — not a card entry that would have to be cleared. What must not grow is
 a per-detection-mechanism *advisory* field beside `issues`; the nested `PodRestart` advisory that
 retirement removed stays removed.
 

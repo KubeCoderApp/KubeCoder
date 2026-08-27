@@ -1,7 +1,7 @@
 # Repository layout
 
 One repository holds every KubeCoder component plus the shared contracts package (D008). They are one
-product across three wire contracts, so co-locating them versions the contract models together with
+product across two wire contracts, so co-locating them versions the contract models together with
 the code on both sides of every hop. The directory shape is **one directory per deployable**,
 mirroring the operator's `/work/DockerImages` convention (D037). What each component *is* —
 [topology.md](../architecture/topology.md).

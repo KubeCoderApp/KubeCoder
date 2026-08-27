@@ -117,11 +117,11 @@ blank id would equal every *other* blank id, i.e. roll nothing, forever. An abse
 guarantee to "roll every env on every controller start": wasteful, but never stale. The coupling can
 degrade into **over-rolling; it cannot silently degrade into a missed roll.**
 
-## Visibility: logging, plus the events the ops already emit
+## Visibility: logging, plus the state the ops already publish
 
-There is **no new notification surface** — no Telegram push, no new `EventType`, no contract change.
-The roll rides the normal `stop` / `start` ops, which already emit their per-env lifecycle events,
-and the failure path rides the existing `environment.error`; both go through the reconciler
+There is **no new notification surface** — no contract change and nothing a client has to learn. The
+roll rides the normal `stop` / `start` ops, whose per-env state changes already reach every
+subscriber, and the failure path rides the same `error` status; both go through the reconciler
 chokepoint ([events.md](../surfaces/events.md)). The log carries the rest: a line per rolled env
 (the env-id, the old stamp or `unstamped`, and the new one), one per failed env, a warning per env
 left stale, and one **summary** naming the deployment id and the counts by reason class — emitted

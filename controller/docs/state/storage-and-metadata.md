@@ -26,6 +26,7 @@ folders and env-**shared** `repos/<repo-slug>/` clones.
 <zfs>/<slug>/repos/<repo-slug>/...         # one shared clone per shared-repo URL (D122)
 <zfs>/system/home                          # the one shared home, mounted on every env pod
 <zfs>/system/recents.json                  # the repo MRU
+<zfs>/system/notification-cursors.json     # each named client's fleet-stream notification position
 ```
 
 `<slug>, <hash>` is exactly `naming.split_env_id(env_id)`. **The env-id does not nest** — it stays

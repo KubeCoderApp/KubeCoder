@@ -12,10 +12,11 @@ working in.
 ## Architecture (`architecture/`)
 
 - [architecture/topology.md](architecture/topology.md) — the six components, the call graph, and the
-  four directional rules: the worker daemon originates nothing (D002), an in-pod client calls surface
-  ① for its own env (D101), the daemon's on-disk state is private (D099), the north adapters reach
-  everything through ① alone.
-- [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③)
+  five directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
+  the client decides what a human is told (D225), an in-pod client calls surface ① for its own env
+  (D101), the daemon's on-disk state is private (D099), the north adapters reach everything through
+  ① alone.
+- [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
   channels that are additions to the worker surface rather than new ones.
 
@@ -140,7 +141,8 @@ Code and product conventions:
   (the ZFS tree, the controller's own read paths) and what each actually proves.
 - [operations/live-event-channels.md](operations/live-event-channels.md) — driving the
   worker→controller→bot chain from outside: the worker's notifications stream, the controller's
-  pushed environment state, and speaking MCP to it directly.
+  pushed environment state per env and fleet-wide (and whose notification cursor a borrowed
+  credential moves), and speaking MCP to it directly.
 - [operations/live-image-checks.md](operations/live-image-checks.md) — proving a worker-binary or
   env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
 

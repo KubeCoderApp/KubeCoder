@@ -11,8 +11,8 @@ The route is **request-less**: there is nothing to choose. It always answers `20
 `Environment`, because it always schedules a bring-up and so never has `stop`'s already-at-target
 `200` to give. The whole body is blocking (disk, git, k8s), so the route runs it off the event loop.
 The snapshot it answers with still reads `running` — the old pod is only *being* deleted, and a
-terminating pod is a present one to `derive_status` — so the transition is reported by the surface-②
-`environment.stopping` / `starting` / `ready` events, never by the answer. The manifest errors it
+terminating pod is a present one to `derive_status` — so the transition is reported by the state
+frames the pod's own changes publish, never by the answer. The manifest errors it
 maps are [manifest-guards.md](manifest-guards.md).
 
 ## The step order is the contract

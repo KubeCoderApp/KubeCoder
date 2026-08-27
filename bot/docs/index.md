@@ -5,9 +5,10 @@ the entry for the area you are changing.
 
 ## Start here
 
-- [conventions.md](conventions.md) — the two rules everything else follows: the bot holds no business
-  config and no env state (D017/D062), plus the module map, the `BotContext` wiring, the token-less
-  offline boot, and the six environment variables including the chat-id allow-list.
+- [conventions.md](conventions.md) — the two rules everything else follows: the bot is a pure adapter
+  over surface ①, holding no business config and nothing durable (D017/D062), and it — not the
+  controller — decides what the operator is told; plus the module map, the `BotContext` wiring, the
+  token-less offline boot, and the five environment variables including the chat-id allow-list.
 
 ## The runtime (`runtime/`)
 
@@ -23,17 +24,23 @@ controller.
 - [runtime/message-path.md](runtime/message-path.md) — `send_or_edit`, the single outbound path: edit
   vs. fresh send, the one-`reply_markup` rule, and why a bar-carrying message can never be edited.
 - [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models, the
-  three sources of a `ControllerError` including a synthesised `controller-unreachable`, and the two
-  deliberate status special cases.
-- [runtime/http-service.md](runtime/http-service.md) — the FastAPI app: the startup sequence and why
-  it pulls no state, what a restart actually costs, the in-cluster-only
-  Service the surface fits, the health probes, and the four-step `/callbacks` sink.
-- [runtime/event-rendering.md](runtime/event-rendering.md) — surface ② rendering: edit-tracked vs.
-  broadcast-fresh, the per-env lock and stale-by-time high-water mark (D142), notification loudness
-  (D107) splitting by path rather than by type, the three untracked standalone broadcasts, the
-  fleet-wide env-list refresh and the one lock that orders every writer of it, and the
-  event-driven header word — including what `environment.updated`'s absence from the map costs the
-  card.
+  three sources of a `ControllerError` including a synthesised `controller-unreachable`, the two
+  deliberate status special cases, and the one method that raises past all of it — the fleet stream,
+  on its own long-read timeout.
+- [runtime/http-service.md](runtime/http-service.md) — the FastAPI app: the startup sequence, what the
+  connect-time fleet fetch is and is not, what a restart actually costs, and the health probes that
+  are the bot's whole inbound surface.
+- [runtime/fleet-subscription.md](runtime/fleet-subscription.md) — the one long-lived connection to
+  `GET /stream`: subscribe-then-fetch, every failure a reconnect at a bounded backoff, frames
+  dispatched in arrival order on one task (D142) instead of ids and locks, and why the bot keeps no
+  cursor.
+- [runtime/fleet-view.md](runtime/fleet-view.md) — the fleet the bot holds and what it decides a
+  change means: the replacing silent seed, the four arrival words, why `Restarted` comes from the
+  pod's own facts and beats the arrival word, and the two standalone messages an observation fires.
+- [runtime/event-rendering.md](runtime/event-rendering.md) — rendering pushed state: edit-tracked vs.
+  broadcast-fresh, why ordering is the subscription's and not this module's (D142), notification
+  loudness (D107) splitting by path, the three untracked standalone broadcasts, and the fleet-wide
+  env-list refresh off the held fleet with the one lock that orders every writer of it.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.
@@ -55,7 +62,7 @@ How messages and buttons read to the operator.
   the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, the warning triangle that displaces a running env's ✅ on its card and its list row alike,
-  event-driven word overrides, the display-label fallback and where it is resolved, and the value
+  the bot-derived word overrides, the display-label fallback and where it is resolved, and the value
   formatters (the session title and its
   no-fallback rule, relative age, `/work`-relative cwd D087, capacity `Gi`, the capacity view's
   admission pair and its uncapped case, and the render-side capacity percentage with the cases that
@@ -84,7 +91,7 @@ How messages and buttons read to the operator.
 
 - [code-style.md](code-style.md) — ruff config, typing, the single-path async rule, where a blanket
   `except` is allowed, and the never-log-the-token rule.
-- [testing.md](testing.md) — the nine suites, which one a change belongs in, the three different
+- [testing.md](testing.md) — the eleven suites, which one a change belongs in, the three different
   controller boundaries (fake, mocked transport, real app in process), and the second cross-app
   suite that measures the controller's issue prose against the render budgets.
 - [test-harness.md](test-harness.md) — `conftest.py`: the recording transport, the `Driver`, the canned

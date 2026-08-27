@@ -1,8 +1,9 @@
-# The pushed environment state (surface ①)
+# The per-env pushed environment state (surface ①)
 
 `GET /environments/{envId}/state` hands a client inside an env's pod that env's whole `Environment`:
 one SSE frame the moment the stream opens, and the whole state again on every change. `EnvStateHub`
-(`env_state_stream.py`) is the fan-out behind it. The route carries no state of its own — it opens a
+(`env_state_stream.py`) is the fan-out behind it. The fleet-wide shape of the same idea, for a named
+client rather than an env pod, is [fleet-stream.md](fleet-stream.md). The route carries no state of its own — it opens a
 subscriber and streams what the hub hands it, or raises `404` problem+json before the first byte for
 an env the controller cannot project.
 
@@ -15,21 +16,18 @@ machinery that satisfies them.
 
 ## The state is pushed from the one change chokepoint, never observed (D216)
 
-The hub observes nothing. It is fed by the [event reconciler](events.md), which is already the
+The hub observes nothing. It is fed by the [change chokepoint](events.md), which is already the
 controller's single answer to "did this env change?", and is handed **every** projection that
-reconciler derives — including the ones surface ② suppresses or never emits on. `baseline()`
-publishes too, though it is deliberately emit-free for surface ②: that pass is what gives a
-subscriber attached before the watch's first sync its snapshot. Both branches that find an env gone
-— `reconcile`'s vanished projection and `emit_deleted` — make the hub forget it, so nothing can
-serve a departed env's last state to a later connect.
+reconciler derives. `baseline()` publishes too: that pass is what gives a subscriber attached before
+the watch's first sync its snapshot. Both branches that find an env gone — `reconcile`'s vanished
+projection and the delete path's `forget` — make the hub forget it, so nothing can serve a departed
+env's last state to a later connect.
 
 A poller, a timer or a diff of the hub's own over the store would be a **second** answer to that
 question, which is the thing the chokepoint exists to prevent. What the hub does keep is its own
 **change gate**: it compares the whole `Environment` it was handed against the last one it published
-for that env and suppresses an unchanged one. That gate is wider than the reconciler's tracked detail
-tuple (D166, [events.md](events.md)) — when a reconcile derives a projection whose only movement is
-outside that tuple, a display name or a port or a service, the hub publishes it while surface ②
-stays quiet — and it costs no new observation, because it runs over a projection already derived.
+for that env and suppresses an unchanged one (D166, [events.md](events.md)). It costs no new
+observation, because it runs over a projection already derived.
 
 What being fed from the chokepoint does **not** widen is *when* the hub looks: it sees a projection
 only when something drives a reconcile.
@@ -44,8 +42,8 @@ are in that position, because neither writes a Kubernetes object nor moves a wor
 deletes copies on the share ([shared-repos.md](../state/shared-repos.md)). Each calls `reconcile`
 itself, so its change rides a frame as it lands — a rename reaches an attached client's display
 name, and a cleanup clears the dead-weight warning a VS Code window renders off this stream. The
-cleanup's `issues` and `cleanupPending` are tracked-tuple members, so it re-renders the bot's card
-through surface ② as well; a rename's `name` is not, so it moves this stream and nothing else.
+Both also ride the [fleet stream](fleet-stream.md), since the change gate behind each is the whole
+projection.
 
 Neither call is gated on its route's happy path. The rename's runs inside the persist phase, ahead
 of the best-effort worker push whose every failure is swallowed — precisely the case where the pod's
@@ -62,8 +60,9 @@ next reconcile from any cause, at the latest on the watch's periodic relist-and-
 
 ## Publishing must not block, because the reconciler's lock is held across it
 
-`publish` runs inside `reconcile`'s single global lock, where a stall would hold up every env's card
-rendering ([events.md](events.md)). So a publish is O(subscribers) reference writes plus one
+`publish` runs inside `reconcile`'s single global lock — held across this hub's publish and the fleet
+hub's alike, where a stall would hold up every env's rendering ([events.md](events.md)). So a publish
+is O(subscribers) reference writes plus one
 `loop.call_soon_threadsafe` per subscriber, and nothing about its cost depends on whether any
 subscriber is draining.
 
@@ -83,7 +82,8 @@ into the reconciler.
 
 There is no event store and no replay (D024), so the snapshot a stream opens with is the only way a
 client recovers what it missed — which is what makes a reconnect self-healing, and what lets the
-consumer hold no state read beside the stream.
+consumer hold no state read beside the stream. It is the one thing this route does that the
+fleet-wide one does not: there, the client's own `GET /environments` is the reconcile.
 
 That makes registration and the choice of snapshot **one critical section** under the hub's lock: a
 projection published after the snapshot reaches the new subscriber, and none published before it can
@@ -109,10 +109,11 @@ stream with no keepalive of its own would be dropped there; 20s is the interval 
 channels use, which is what the in-pod reader already treats as a healthy idle stream rather than a
 drop.
 
-## Server-originated, unlike the other streaming route
+## Server-originated, unlike the passthrough route
 
-This is the controller's only stream whose frames it **composes**. The session-response route is a
-byte passthrough of a worker stream ([worker-client.md](worker-client.md)), so it needs no fan-out,
-no snapshot and no change gate — nothing there is the controller's to decide. Reach for this
-module's shape when a surface-① route must push controller-owned state; reach for the passthrough's
-when the bytes are already someone else's.
+This hub and the [fleet stream](fleet-stream.md) are the streams whose frames the controller
+**composes**. The session-response route is a byte passthrough of a worker stream
+([worker-client.md](worker-client.md)), so it needs no fan-out, no snapshot and no change gate —
+nothing there is the controller's to decide. Reach for a composing hub when a surface-① route must
+push controller-owned state; reach for the passthrough's shape when the bytes are already someone
+else's.

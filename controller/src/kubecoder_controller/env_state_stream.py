@@ -4,9 +4,9 @@
 subscribed to one env's stream: a snapshot on connect, then the whole state again on every change.
 It is fed from :class:`~kubecoder_controller.events.EventReconciler` — the controller's single
 "this env changed" chokepoint — and observes nothing itself, so there is no second answer to
-"did it change?". Its own gate is a comparison over the WHOLE ``Environment`` it was handed, which
-is what lets the stream carry more than the reconciler's tracked detail tuple (D166) without a
-second detection path.
+"did it change?". Its own gate is a comparison over the WHOLE ``Environment`` it was handed (D166),
+so every projected field moves a frame without a second detection path — and the fleet-wide hub runs
+the identical gate.
 
 Each subscriber holds a **coalescing slot**, not a queue: a publish overwrites whatever that
 subscriber has not sent yet. Every frame carries the full state, so latest-wins drops no

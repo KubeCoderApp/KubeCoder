@@ -25,8 +25,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   orchestrates an environment (D043): the three classes of caller (D102), why routes stay thin
   (validate synchronously → 202 + `Location` → async), and the status-code contract.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
-  every route with its auth class and whether it answers synchronously or 202s, including the
-  headless-drive and project-command proxies, `kill`, `restart`, `rename` and `repos/cleanup`.
+  every route with its auth class and whether it answers synchronously or 202s, including the two
+  state streams, the headless-drive and project-command proxies, `kill`, `restart`, `rename` and
+  `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the named-client
   registry and its opaque per-client credentials (D224), how a bearer resolves and reaches a handler,
   the default-deny self-action guard, why the open surface is wider than the routes this API
@@ -44,7 +45,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   only place collaborators are constructed, the request → service → infrastructure layering with the
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
-  startup sequence and why each step sits where it does (emitter, watch, tunnel reaper, stuck-env,
+  startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env,
   notifications, the SSH host-identity loop, then the upgrade roll spawned behind the socket bind),
   the three kinds of concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown
   order.
@@ -166,8 +167,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   per-env serialization of mutations (D129).
 - [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
   quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
-  failure, what the reseed salvages and what it refuses to invent, why the repair emits its own
-  `environment.error`, and the `quarantinedAt` marker that keeps the boot roll off it.
+  failure, what the reseed salvages and what it refuses to invent, why the repair publishes for
+  itself, and the `quarantinedAt` marker that keeps the boot roll off it.
 - [state/pod-alive-marker.md](state/pod-alive-marker.md) — `podAliveAt`: what counts as alive, who
   stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
   and nothing else does, and its binding to the op instance — the invariant the stuck-env pass and
@@ -231,18 +232,21 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 ## Surfaces (`surfaces/`)
 
-- [surfaces/events.md](surfaces/events.md) — surface ② controller events: the reconciler as the single
-  emit chokepoint (D024), derive-compare-enqueue as one unit under the single global lock and the
-  one-way lock-ordering invariant it rests on (D130), the **three** triggers (status transition,
-  involuntary restart, and the one detail-re-render comparison over the projected env-detail fields,
-  D166), the `environment.updated` snapshot type, the within-pass suppression rule, baselining and
-  disappearance, the three directly-emitted envelopes, and the at-least-once unordered fan-out
-  (D025) — retried until it lands, bounded by queue depth and envelope age rather than an attempt
-  count (D221), with its no-retry drop for a non-retryable `4xx`.
-- [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s pushed environment
-  state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed from the
-  reconciler's chokepoint and its own whole-`Environment` change gate, the rename and repo-cleanup
-  routes driving the reconcile nothing else would (D222), the coalescing slot that
+- [surfaces/events.md](surfaces/events.md) — the change chokepoint: `EventReconciler` as the single
+  answer to "did this env change?" and the seven producers that call it, why the controller publishes
+  state and no display decision (D225), the one whole-`Environment` change gate each hub holds
+  instead of per-field triggers (D166), derive-and-publish as one unit under the single global lock
+  and the one-way lock-ordering invariant it rests on (D130), and the departure plus the two
+  publishes reached from outside the transition machinery.
+- [surfaces/fleet-stream.md](surfaces/fleet-stream.md) — surface ①'s fleet-wide client stream,
+  `GET /stream`: how it differs from the per-env one, nothing on connect and the client's own fetch
+  as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once (D025),
+  the bounded in-memory notification log, and the controller-held per-client cursor on the share with
+  the three cases it degrades through rather than refusing a connect.
+- [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
+  environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
+  from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and
+  repo-cleanup routes driving the reconcile nothing else would (D222), the coalescing slot that
   keeps a publish non-blocking under the reconciler's lock, and the connect snapshot as the whole
   recovery path.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control

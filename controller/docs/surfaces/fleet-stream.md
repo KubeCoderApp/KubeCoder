@@ -1,0 +1,109 @@
+# The fleet-wide client stream (surface ①)
+
+`GET /stream` — one subscription carrying the controller's projection of **every** environment, so a
+fleet-wide client holds one connection however many envs exist and re-reads nothing. `FleetStreamHub`
+(`fleet_stream.py`) is the fan-out; its frames come from the reconciler's chokepoint
+([events.md](events.md)), so this surface observes nothing itself. The routes, payloads and status
+codes are the contract's (`../KubeCoderSpecs/api/controller-api.md`, §`GET /stream`); this doc is the
+mechanism behind them.
+
+It sits **beside** the per-env [pushed environment state](env-state-stream.md) rather than replacing
+it, and every dimension differs: this one is fleet-wide, opens with nothing, and is authorized as a
+named client principal (`operator_only`, so an env-scoped self-action principal is refused before the
+first byte); that one is per env, opens with a snapshot, and carries the `read` self-action. Merging
+them would have bent the per-env stream to a shape only a fleet client needs.
+
+Frames of both kinds ride one `event:`-tagged SSE stream, and the `: keepalive` interval is
+`KEEPALIVE_SECONDS` **imported** from `env_state_stream` — one definition, because the two streams
+sit behind one ingress and a drift between them would be a drift against one read timeout.
+
+## Two channels, opposite policies
+
+`state` and `gone` are the **state channel**: coalescing, unidentified, never replayed.
+`notification` is the **notification channel**: ordered, identified, replayed. They ride one
+subscription because a client wants one connection, not because they behave alike — the policy split
+is the point, and it is what keeps a snapshot a later fetch could recover from being paid for like a
+fact no fetch can.
+
+## The state channel: nothing on connect, and no event store (D024)
+
+A subscriber that has just attached is sent **nothing**. The client's own `GET /environments` is its
+reconcile, and there is no server-side event store, no `Last-Event-ID` and no resume: a client that
+missed frames recovers from the last state it holds plus that fetch.
+
+The connect sequence a client must run is therefore **subscribe, then fetch**. A change landing
+between the two is not lost, because a state frame carries the whole `Environment` and is idempotent,
+so a state frame and the fetch converge in either order.
+
+**A departure does not have that symmetry.** A `gone` frame carries no state to re-apply, so a client
+that lets a later-returning fetch land over it re-adds an env that no longer exists and holds that
+tombstone until it reconnects. The order a client must hold is therefore: apply the fetch first, then
+the frames that arrived while it was in flight. The bot's subscriber does exactly that — it reads no
+frame until its seed has returned, so the frames queue on the open socket meanwhile
+([fleet-subscription.md](../../../bot/docs/runtime/fleet-subscription.md)).
+
+## Coalescing per env, latest-wins (D025)
+
+A subscriber holds one pending value per env — `dict[env_id, Environment | None]`, `None` meaning
+departed — not a queue. A client that stops draining is **caught up rather than backed up**, which
+costs nothing because every frame is complete; an env that changed and then departed before a drain
+is one `gone` frame. That is also what keeps `publish` cheap enough to run under the reconciler's
+lock: one reference written per subscriber and a thread-safe wake, both O(1) and independent of
+whether anyone is reading.
+
+Coalescing is what makes the *client's* missed-change window real rather than an artifact: a status
+that flips and reverses between two of a client's drains is one frame carrying the reverted value.
+That is the accepted cost of deciding display at the client (D225,
+[topology.md](../../../docs/architecture/topology.md)).
+
+## The hub keeps its own change gate, and departures ride once
+
+`_last` holds the projection last published per env. A projection the reconciler re-derives unchanged
+rides no frame — the same whole-`Environment` comparison the per-env hub runs, seeded for every env
+by `baseline()` before the socket opens.
+
+`forget` drops that entry **and** publishes the departure, so the second of the two vanish paths to
+run for one teardown — the reconcile whose projection is gone, and the delete path — finds nothing
+left to forget and the departure rides the wire once. A departure for an env this hub never carried
+is a silent no-op.
+
+## The notification channel: a bounded in-memory log
+
+An agent's message to a human is the one fact no later fetch of the state recovers, so it is the one
+thing this surface replays. `publish_notification` appends to a `deque(maxlen=NOTIFICATION_LOG_LIMIT)`
+— 256 entries — and hands out monotonic ids from 1, **restarting with the process**. Subscribers get
+no queue of their own: each holds a `cursor` and reads the shared log from it, so live delivery and
+replay are one code path.
+
+The log is in memory, and that is the accepted durability boundary: a **controller** restart loses
+entries no client had been sent yet.
+
+## The cursor is the controller's, keyed by the client principal
+
+`NotificationCursorStore` (`notification_cursors.py`) persists one small file on the share —
+`<zfs>/system/notification-cursors.json`, `{"cursors": {"<client>": <last-delivered id>}}` — beside
+the repo MRU, the share's idiom for durable state too small for a database (D046/D061). A request
+carries nothing that claims a position: `Last-Event-ID` is ignored and the key is
+`ClientPrincipal.name`, which lives in the registry record rather than in the credential, so
+re-issuing a client's credential leaves its position untouched.
+
+**A connect is never refused over the cursor.** One expression covers all three degrade cases:
+
+```python
+cursor = last_id if persisted is None else min(persisted, last_id)
+```
+
+No usable position (absent file, garbage, a non-integer entry) and a position ahead of the log — the
+normal state after a controller restart, since the log resets and the share does not — both land on
+the head, where nothing already logged is owed. A cursor that has fallen off the bounded log's back
+stays where it is, so the drain hands over whatever the bound left.
+
+**The position advances before the frames go out.** A client that dies mid-flight loses that entry
+rather than being handed it twice on reconnect, which is what *delivered exactly once* means here.
+Both the read and the write are off-loop (`asyncio.to_thread`), and one lock covers the store's
+read-modify-write, because the file holds every client's position and two clients advancing at once
+would otherwise lose one of the two updates.
+
+One consequence to know before pointing a second client at an existing credential: two live
+subscriptions under **one** client name share that persisted position, so whichever writes last is
+where the next connect resumes.

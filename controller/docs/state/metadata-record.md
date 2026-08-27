@@ -87,10 +87,10 @@ indivisible unit against that record:
   a blind create-path write has to serialise against a concurrent mutator too.
 - Held across **the store's own file IO and nothing else** — never a k8s call and never a reconcile
   (the lock-ordering rule in [gate.md](../lifecycle/gate.md)). The one thing that may be *read*
-  under it is a leaf in-memory query that takes no further lock and does no IO. The one *emit* that
-  runs under it is the [repair's announcement](metadata-repair.md): every mutator takes its read
-  inside its own hold, so a repair reached from there announces with the env lock still held, which
-  is safe only because that listener reconciles nothing and takes no reconciler lock.
+  under it is a leaf in-memory query that takes no further lock and does no IO. The one *publish*
+  that runs under it is the [repair's](metadata-repair.md): every mutator takes its read inside its
+  own hold, so a repair reached from there publishes with the env lock still held, which is safe only
+  because that listener reconciles nothing and takes no reconciler lock.
 - The seam a new in-lock mutation composes through: a check that must happen *inside* the
   serialisation writes `with store.locked(env_id): …`, as the pod-alive stamp does.
 

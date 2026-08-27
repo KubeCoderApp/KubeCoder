@@ -1,24 +1,20 @@
 # Module → surface map
 
-One module per contract. The three HTTP surfaces are specified in
+One module per contract. The two HTTP surfaces are specified in
 `../../KubeCoderSpecs/api/*.md`; this page says which module realizes which, and names the several
 non-HTTP contracts the package also owns. A model that spans more than one surface gets its own
 module rather than being filed under whichever surface came first.
 
 ## Surface ① — controller REST
 
-- **`environment.py`** — the central `Environment` resource, used for reads *and* as the surface-②
-  event payload, plus the capability, port, endpoint and issue shapes hanging off it. One schema for
-  both surfaces, so it mirrors **two** markdown contracts.
+- **`environment.py`** — the central `Environment` resource, used for reads *and* as the payload of
+  the `state` frames the surface's two SSE routes push, plus the capability, port, endpoint and issue
+  shapes hanging off it. One schema for both, so a fetch and a frame are byte-identical.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
   requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
-  capacity, the `/catalog` view, and the generic `ListResponse[T]` envelope.
-
-## Surface ② — controller events
-
-- **`events.py`** — `EventEnvelope` plus the two payloads that are *not* a full snapshot.
-  `EventEnvelope.data` is a plain **untagged** union of `Environment | EnvironmentDeletedData |
-  AgentNotificationData`; pydantic selects the member by shape, with no discriminator field.
+  capacity, the `/catalog` view, the generic `ListResponse[T]` envelope, and the fleet stream's two
+  non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`) and `AgentNotification`
+  (`{envId, message}`), each carrying the fact and nothing a client already holds.
 
 ## Surface ③ — worker REST
 
@@ -57,5 +53,5 @@ module rather than being filed under whichever surface came first.
 ## Everywhere
 
 - **`problem.py`** — the RFC 9457 problem+json body and the closed `ProblemType` slug set, the error
-  shape for every non-2xx on all three surfaces.
+  shape for every non-2xx on both surfaces.
 - **`_base.py`** — `CamelModel`, and nothing else; see [base-classes.md](base-classes.md).

@@ -31,11 +31,11 @@ to `make_context`.
 - **`make_context(config, settings, metadata_store, …)`** wires a complete `ControllerContext` out
   of fakes, composed **identically to the production root** — including the single `on_change` hook
   in its real order (pod-alive observation, last-Ready watermark observation, departure detection,
-  event reconcile, notification subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
+  reconcile, notification subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
-  `emitter`, `reclaim_client` — falls through to the production default when omitted, so a test
+  `fleet_hub`, `reclaim_client` — falls through to the production default when omitted, so a test
   overrides one
   seam without opting out of the real composition.
 - **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
@@ -136,9 +136,17 @@ suite uses, however many of its files share it: the three pytest fixtures (`conf
 watch-teardown contextmanager) and the autouse watch-thread guard beside it
 (`no_watch_thread_outlives_the_test`, over `watch_thread_leak_guard` / `live_watch_threads` /
 `assert_no_watch_thread_leaked` — [testing.md](testing.md)), `MovingStore`, `CountingCoreV1`,
-`CaptureEmitter`, `UnreadableSecretCoreV1`, `drive_sse` (the ASGI driver an endless SSE route needs
-— [testing.md](testing.md)), and the opt-in samba and toolchain config blocks held out
-of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit` and `FakeEmitter`
-are local to `test_environment_service.py`. The line matters
+`RecordingFleetHub`, `UnreadableSecretCoreV1`, `drive_sse` (the ASGI driver an endless SSE route
+needs — [testing.md](testing.md)), and the opt-in samba and toolchain config blocks held out
+of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit` is local to
+`test_environment_service.py`.
+
+`RecordingFleetHub` is how a test asserts what reached a subscriber. It subclasses the real hub
+rather than standing in for it, so the real change gate still runs: `handed` is every projection the
+reconciler passed in, `published` the subset that rode a frame, plus `forgotten`, `notifications`,
+`errored()` — the envs whose published projection reached `error` — and `transitions(env_id)`, the
+statuses that env's frames passed through with consecutive repeats collapsed, which is the list a
+client would read lifecycle moments off. Pass it as `make_context(fleet_hub=…)` to record what the
+*composed* hook publishes. The line matters
 in one direction: pulling a single suite's helper into the shipped module hands it a public contract
 and an external consumer it never needed.

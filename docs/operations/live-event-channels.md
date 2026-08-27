@@ -1,9 +1,9 @@
 # Watching KubeCoder's event channels live
 
-Three ways to observe and drive the worker→controller→bot chain from outside, with no Telegram client
+Four ways to observe and drive the worker→controller→bot chain from outside, with no Telegram client
 and no signed-in Claude in the pod: subscribe to the worker's notifications stream, watch the
-controller's pushed environment state, and speak MCP to the worker directly. All three are read/write
-against a live env pod — see
+controller's pushed environment state per env or fleet-wide, and speak MCP to the worker directly.
+All four are read/write against a live env pod — see
 [live-verification.md](live-verification.md) for the access spine and the throwaway-env discipline.
 
 ## Subscribing to the worker's notifications stream
@@ -30,10 +30,10 @@ Delivery is best-effort with no replay, so subscribe *before* driving the action
 The stream's semantics are [notifications.md](../../worker/docs/api/notifications.md).
 
 Drive actions through the controller API — a session create, an in-pod `tmux kill-session` — and
-watch the frames arrive. The same events feed the controller's `WorkerStatusCache`, which is what it
-re-emits to the bot as surface-② callbacks, so frames on this stream prove the worker→controller
-half of the chain end to end. The final bot→Telegram render is
-the operator's eyeball ([live-verification.md](live-verification.md)).
+watch the frames arrive. The same events feed the controller's `WorkerStatusCache`, whose refreshed
+projection then rides the controller's own streams, so frames here prove the worker→controller half
+of the chain end to end. The final bot→Telegram render is the operator's eyeball
+([live-verification.md](live-verification.md)).
 
 ## Watching the controller's pushed environment state
 
@@ -58,6 +58,29 @@ it reads `true` while the controller is holding a worker status the sequence has
 final, and flips to `false` on the pull that carries the last one. Adding a package name that does
 not exist to a throwaway env's `.kubecoder/config.yaml` `packages:` list and restarting makes that
 sequence fail its advisory step, so `issues` gains the setup-failure warning on the way past.
+
+## Subscribing to the controller's fleet stream
+
+`GET /stream` is the bot's own channel — the whole fleet on one connection. It is a named client's
+route, so it needs the controller port-forward and a client credential, both from
+[live-verification.md](live-verification.md):
+
+```bash
+curl -sN -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/stream
+```
+
+The property to check first is that **nothing arrives on connect**: the stream opens silent, and the
+`: keepalive` comment every 20s is the only traffic until something changes. Drive a lifecycle action
+from another shell and watch `event: state` frames carry the whole `Environment` per change, and an
+`event: gone` carry `{"envId": …}` on a delete. Semantics:
+[fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md).
+
+**Borrowing the bot's credential moves the bot's cursor.** The controller keys each client's
+notification position by the client its credential resolves to, and advances it as frames go out — so
+a hand-run subscription under `client-token-bot` writes the position the *bot* resumes from on its
+next connect. Live delivery to a connected bot is unaffected; what can shift is what it is handed
+after a reconnect. Use a credential of your own where the deployment has one, and prefer a short
+subscription where it does not.
 
 ## Driving the worker's MCP tool directly
 

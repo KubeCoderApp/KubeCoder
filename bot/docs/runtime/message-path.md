@@ -1,7 +1,7 @@
 # The single send/edit path
 
 `messaging.send_or_edit(bot, chat_id, rendered, message_id=None, *, disable_notification=False)` is
-the **only** way anything leaves the bot for Telegram — handlers and the surface-② renderer alike.
+the **only** way anything leaves the bot for Telegram — handlers and the stream's renderer alike.
 Do not add a second send path.
 
 It takes a `RenderedMessage` (text, inline button rows, and an optional `ReplyKeyboardMarkup`), posts
@@ -11,7 +11,7 @@ disabled, on both branches.
 ## Edit in place, or send fresh
 
 With a `message_id` it edits; without one it sends. Editing keeps the chat tidy: button navigation
-and surface-② events rewrite the card the operator is already looking at rather than stacking new
+and pushed state changes rewrite the card the operator is already looking at rather than stacking new
 messages. A fresh send is for the cases with nothing to edit — a typed command, a broadcast, a
 refusal, a placeholder.
 
@@ -20,7 +20,7 @@ is what clears stale controls off a message (the terminal `deleted` line relies 
 Telegram's benign `BadRequest: message is not modified` — re-rendering identical content is a no-op,
 not an error — and re-raises everything else.
 
-The returned id is what lets a flow track a **fresh-sent** result card so later surface-② events edit
+The returned id is what lets a flow track a **fresh-sent** result card so later state frames edit
 it: the typed rename's env card does this.
 
 ## Exactly one `reply_markup`, and only on a fresh send

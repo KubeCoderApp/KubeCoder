@@ -91,7 +91,8 @@ the forward alive; the `curl` runs in the dev container against the pod-scoped `
 The lifecycle routes are `POST /environments {"repo":"owner/Name"}` (create),
 `GET /environments`, `GET /environments/{id}`,
 `POST /environments/{id}/{stop,start,kill,reset,restart}`, `DELETE /environments/{id}`, plus the
-`…/tunnel` and `…/sessions` sub-surfaces. The full inventory —
+`…/tunnel` and `…/sessions` sub-surfaces and the two SSE streams
+([live-event-channels.md](live-event-channels.md)). The full inventory —
 including `/projects`, `/repos`, `/profiles`, `/capacity`, `/catalog` and `/logs/{envId}` —
 is [route-inventory.md](../../controller/docs/architecture/route-inventory.md).
 
@@ -138,9 +139,12 @@ juggling several.
 
 ## Wire proof is not UX proof
 
-A signal firing on the wire does not prove the user-facing feature rendered. Counting the bot's
-inbound callback POSTs (`cexec iac kubectl logs deploy/kubecoder-bot | grep -c "POST /callbacks"`
-before and after a lifecycle action) tells you how many surface-② events fired — it proves the
-**wire**, not that the Telegram card updated the way the change intended. Treat callback counts, SSE frames and
-REST responses as wire evidence, and hand the pixel-level render to the operator's eyeball as the
-last leg the orchestrator cannot observe.
+A signal firing on the wire does not prove the user-facing feature rendered. Subscribing to the
+controller's fleet stream and counting the frames a lifecycle action produces
+([live-event-channels.md](live-event-channels.md)) tells you what the controller pushed — it proves
+the **wire**, not that the Telegram card updated the way the change intended. The bot's own leg is
+provable the same way and no further: its log says it connected (`fleet subscription established`)
+and the controller's access log shows the one long-lived `GET /stream` from the bot's pod IP, which
+is a channel that is open, not a message that was rendered. Treat frame counts and REST responses as
+wire evidence, and hand the pixel-level render to the operator's eyeball as the last leg the
+orchestrator cannot observe.

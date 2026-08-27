@@ -76,7 +76,7 @@ which is why the rules below are obligations rather than things the tooling will
   `WorkerUnreachable`, `GithubUnavailable`) into a `ProblemException` or a recorded error.
 - A broad `except Exception:` is allowed only where the alternative is losing a whole subsystem to
   one item's failure: a daemon-loop pass or a per-env iteration inside it, a watch-hook observer, a
-  background thread (the event emitter, a notification subscriber), the async bring-up/teardown, a
+  long-lived subscriber task, the async bring-up/teardown, a
   best-effort push whose failure is not the caller's problem, the fail-closed auth read-back, and
   `/readyz` reachability. Everywhere else, catch the specific exception — `ApiException` plus a
   `.status` check, `httpx.HTTPStatusError`/`RequestError`, `yaml.YAMLError`, `json.JSONDecodeError`.

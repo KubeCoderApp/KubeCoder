@@ -32,8 +32,9 @@ applicationComponents:
     label: KubeCoder Bot
     summary: >-
       Telegram menu adapter (python-telegram-bot). A pure north client of the
-      controller API holding no business logic; renders a click-first menu and
-      reconciles env state from the controller.
+      controller API holding no business logic; renders a click-first menu over
+      the fleet it holds in memory, seeded from the controller and advanced by
+      the state stream it subscribes to. Nothing dials it.
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct
@@ -72,15 +73,8 @@ applicationServices:
     summary: >-
       Surface ① — the controller's inbound HTTP control plane (port 8080, bare
       unversioned paths). The single orchestration boundary (D043); all env
-      lifecycle goes through it.
-    introduced: 2026-06-17
-    lifecycle: active
-
-  - id: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
-    label: Bot callback sink
-    summary: >-
-      Surface ② — the bot's inbound event sink (POST /callbacks, port 8080). The
-      controller dials it to push env events; the bot never polls.
+      lifecycle goes through it, including the two SSE routes a client dials to
+      be pushed environment state.
     introduced: 2026-06-17
     lifecycle: active
 
@@ -107,8 +101,10 @@ applicationInterfaces:
   - id: if:kubecoder-controller-operator,135b0e93-1613-42fc-a2d7-0c261eb58476
     label: Controller API — operator
     summary: >-
-      Operator-token consumer surface of the controller API: the unrestricted
-      operator bearer used by the bot and the MCP adapter (D040/D151).
+      Named-client consumer surface of the controller API: the unrestricted
+      per-client credential each of the bot and the MCP adapter holds
+      (D040/D151/D224), carrying both their REST calls and the bot's fleet
+      stream subscription.
     introduced: 2026-06-17
     lifecycle: active
 
@@ -119,12 +115,6 @@ applicationInterfaces:
       worker's CLI, the VS Code extension) calling for their own env only, via a
       per-env self-action token and a controller-side guard (D101/D102,
       default-deny).
-    introduced: 2026-06-17
-    lifecycle: active
-
-  - id: if:kubecoder-bot-callbacks,4f000a25-31df-4724-9c18-5401b7f3941b
-    label: Bot callbacks endpoint
-    summary: POST /callbacks — the controller-facing event sink on the bot (callback-secret bearer).
     introduced: 2026-06-17
     lifecycle: active
 
@@ -148,10 +138,6 @@ relations:
     source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
     type: Realization
-  - id: rel:kubecoder-bot-realizes-callbacks
-    source: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
-    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
-    type: Realization
   - id: rel:kubecoder-worker-realizes-control
     source: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
     target: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
@@ -169,10 +155,6 @@ relations:
   - id: rel:kubecoder-controller-self-action-if
     source: if:kubecoder-controller-self-action,b94126e7-cdf6-410b-b3ad-981abb897b60
     target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
-    type: Assignment
-  - id: rel:kubecoder-bot-callbacks-if
-    source: if:kubecoder-bot-callbacks,4f000a25-31df-4724-9c18-5401b7f3941b
-    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
     type: Assignment
   - id: rel:kubecoder-worker-control-if
     source: if:kubecoder-worker-control,12e3758f-e4f6-4d38-9c5f-97289c7cb0ae
@@ -215,12 +197,6 @@ relations:
     target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
     type: Association
     boundBy: "env:KUBECODER_CONTROLLER_URL"
-  # controller -> bot callback sink (surface ②).
-  - id: rel:kubecoder-controller-consumes-bot-callbacks
-    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
-    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
-    type: Association
-    boundBy: "env:KUBECODER_CALLBACK_URLS"
   # controller -> each env-pod worker (surface ③). Located by the pod IP from
   # the k8s watch, not an env var, so no boundBy recipe.
   - id: rel:kubecoder-controller-consumes-worker

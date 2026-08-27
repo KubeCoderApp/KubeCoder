@@ -16,22 +16,28 @@ orderings this bot depends on.
   transport plus `AIORateLimiter`; the test path skips both, and *everything else* — routing, the auth
   gate, `ConversationHandler` state — runs for real.
 - **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
-  `BotState`, `Settings` and `EventRenderer` — the renderer built over that same `FakeController`, so
-  the env-list refresh an event provokes resolves the fleet the test canned. `message(text, …)` and
-  `tap(callback_data, …)` build a
+  `BotState`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
   real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
-  PTB's command filter fires) and feed it through `app.process_update`. `event(envelope)` calls
-  `EventRenderer.handle_event` directly — the surface-② renderer is not a PTB handler, so it is driven
-  on its own.
+  PTB's command filter fires) and feed it through `app.process_update`. `state_frame(env)`,
+  `gone_frame(env_id)` and `notification_frame(env_id, message)` call the renderer's three entry
+  points directly — it is not a PTB handler, so it is driven on its own.
+- **`Driver.seed(*envs)`** establishes the baseline the rest of the test is observed against, through
+  the production entry point (`EventRenderer.seed`). It makes the same envs the `FakeController`'s
+  answer to `list_environments`, so a handler rendering the list afterwards sees the fleet the bot
+  adopted. Seeding is silent, so a test that wants an *announcement* seeds the before-state and then
+  delivers a frame carrying the after-state.
 - **`bot_app(controller, …)`** is the async context manager that builds and initialises all of that;
   **`drive(controller, body, …)`** is the synchronous entry point that runs an `async def body(d)`
   inside `asyncio.run` against a fresh app. Almost every dispatcher test is a nested `async def body`
   plus a `drive(...)` call.
-- **`make_sink_context(...)`** builds a `BotContext` for the `/callbacks` and health tests, with
-  `enable_polling=False` so the lifespan initialises the bot (events can render) but never starts
-  long-polling. Driving it through FastAPI's `TestClient` runs the real auth, de-dup and ack path, and
-  the post-response background render completes before the client returns, so the outbound payload is
-  captured.
+- **`make_app_context(...)`** builds a `BotContext` for the lifespan and health tests, with
+  `enable_polling=False` so the lifespan initialises the bot (frames can render) but never starts
+  long-polling. It wires a real `FleetSubscriber` over a **`FakeStream`**: one positional entry per
+  connect attempt — the SSE text lines that connect hands over, or an exception to raise instead —
+  with the last entry repeating, so a one-entry stream always behaves the same way. `park=True` holds
+  a connect open the way a real stream does; without it the lines end in EOF, which is how a reconnect
+  is driven. Its `dialed` / `drained` `threading.Event`s are what a `TestClient` body — running on
+  another thread — waits on, `drained` being past the seed and past the last frame's render.
 
 Assertion helpers on the transport: `.sends` (every `sendMessage` + `editMessageText`, in order),
 `.of(endpoint)`, `.answers`, `.endpoints`, `.last_text()`, `.last_callback_data()`,
@@ -51,9 +57,12 @@ The `controller` pytest fixture supplies a fresh one per test.
 
 Builders for the wire models keep tests readable: `make_env`, `ready_env`, `restarted_env`,
 `failed_setup_env`, `env_issue`, `make_session`, `repo_item`,
-`scored`, `event`, `deleted_event`, `agent_notification_event`, and the prebuilt errors
+`scored`, and the prebuilt errors
 (`admission_error`, `controller_down_error`, `name_conflict_error`, `invalid_config_error`,
-`repo_cleanup_conflict_error`). Extend these rather than hand-building pydantic models inline.
+`repo_cleanup_conflict_error`). `sse_frame(kind, payload)` and its three shorthands —
+`state_frame_lines`, `gone_frame_lines`, `notification_frame_lines` — build the wire text a
+`FakeStream` attempt is made of, including the blank line that ends a frame. Extend these rather than
+hand-building pydantic models inline.
 
 ## Observing a flow *mid*-round-trip
 
@@ -62,10 +71,10 @@ returns, so they observe the world as it was *during* the call.
 
 - **`RecordingRequest.on_request`** — an async `(endpoint, payload) -> None` awaited after a Telegram
   call is recorded and before its canned answer. It models the one thing the harness otherwise hides:
-  another coroutine running while a Telegram round-trip is in flight, exactly as the `/callbacks`
-  sink's `background.add_task` lets a surface-② event interleave with any handler `await`.
-  `_interleave_event` in `test_dispatcher.py` wraps it to deliver an event from inside a chosen
-  request, which is how the send → track → consume ordering is pinned.
+  another coroutine running while a Telegram round-trip is in flight, exactly as the fleet
+  subscription's own task interleaves a render with any handler `await`. `_interleave_frame` in
+  `test_dispatcher.py` wraps it to deliver a frame from inside a chosen request, which is how the
+  send → track → consume ordering is pinned.
 - **`FakeController.on_call`** — a sync observer fired at the instant a controller call is made.
   Snapshotting the transport from inside it proves what had *already* gone to Telegram when the
   controller was called: the typed-input placeholder and the typing indicator both have to be up

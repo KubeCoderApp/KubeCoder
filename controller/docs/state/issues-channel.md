@@ -118,8 +118,8 @@ step is). The `detail` names those steps by their `command` — the operator's o
 `.kubecoder/config.yaml` text, `packages:` becoming the apt steps and `setup:` the rest — and adds
 the fix site, because on a consumer that shows nothing else the entry is the whole route to the fact.
 The output stays where it already is: the bot card's setup section and the pod log. That the prose
-varies with the failed set is what keeps it safe under the D166 detail comparison
-([../surfaces/events.md](../surfaces/events.md)) — it moves only when a step's outcome does, so it
+varies with the failed set is what keeps it safe under the whole-`Environment` change gate (D166,
+[../surfaces/events.md](../surfaces/events.md)) — it moves only when a step's outcome does, so it
 adds no re-render of its own.
 
 **The image-builder-gap entry takes no status gate either**, and for the plainest reason yet:
@@ -148,8 +148,8 @@ ride the worker-status entry and take no `running` gate — so none of their pro
 The two pod-start states carry a **2-minute grace anchored on the pod's `started_at`**, which every
 healthy env passes through on the way up. That is the one age condition on this channel, and it
 conditions whether an entry derives rather than appearing *inside* one — the prose still carries no
-per-read-varying value, so the D166 detail comparison
-([../surfaces/events.md](../surfaces/events.md)) stays quiet across repeat reads. A fault that
+per-read-varying value, so the change gate (D166,
+[../surfaces/events.md](../surfaces/events.md)) stays quiet across repeat reads. A fault that
 appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
 an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
 next roll composes it, and nothing about it is degraded.
@@ -159,8 +159,9 @@ a live one until its condition stops deriving, a stored one until a clear rule r
 is already over by the time it is read has no honest home on it. An **involuntary pod restart** is
 the case: the pod is back up and nothing is outstanding, yet the condition an entry would derive
 from lives as long as that pod object does, so only replacing the pod could clear it. The reason and
-exit code are pod **facts** on `PodInfo` (`restartReason` / `restartExitCode`), and the transient
-`environment.restarted` event is what reports them ([../surfaces/events.md](../surfaces/events.md)).
+exit code are pod **facts** on `PodInfo` (`restartReason` / `restartExitCode`), riding every
+projection beside `restartCount`, and a client that holds the env announces the restart off the three
+of them ([../../../bot/docs/runtime/fleet-view.md](../../../bot/docs/runtime/fleet-view.md)).
 The advisory/fact line that licenses a field there rather than an entry here is
 [the contracts' conventions](../../../packages/kubecoder-contracts/docs/conventions.md) (D165).
 

@@ -34,8 +34,8 @@ container's **own** restart count, the native service sidecars
 count, raw: no condition is consulted and no container is skipped, because the field answers *where
 does the counting stand* rather than *is this pod looping*.
 
-**Per container, not a sum.** A delta on `LivePod.restart_count` — main containers only,
-`pod.restartCount` on the wire and one third of the `environment.restarted` fingerprint — would read
+**Per container, not a sum.** A delta on `LivePod.restart_count` — main containers only, and
+`pod.restartCount` on the wire — would read
 three containers restarting once each as one container looping three times, and would not see a
 sidecar at all. It is the same shape, and for the same two reasons, as the never-Ready side's
 `crash_loop_restarts` ([status-derivation.md](status-derivation.md)).

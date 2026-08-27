@@ -76,7 +76,7 @@ map against the live nodes. A node that *is* in the map is unaffected.
 ## A refusal is a synchronous 409 (D023)
 
 The gate runs on the API thread, ahead of any metadata write and any scheduled work, so a refusal is
-a `409 admission-blocked` on the request itself and never an async `environment.error`. An **at-cap**
+a `409 admission-blocked` on the request itself and never an env left asynchronously in `error`. An **at-cap**
 refusal carries `node` / `runningEnvironments` / `maxEnvironments` extensions, which is what lets the
 bot's card and `kc`'s refusal line render a capacity refusal naming the numbers rather than a bare
 conflict. The slug catalog is [architecture/errors.md](../architecture/errors.md).

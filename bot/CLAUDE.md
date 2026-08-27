@@ -1,9 +1,10 @@
 # KubeCoder — Bot
 
 The Telegram menu adapter (**python-telegram-bot**, D062) that fronts the controller's REST API for
-the operator. It holds no business logic and no env state: it calls surface ① outbound, receives
-controller events on its `POST /callbacks` sink (surface ②), and renders a click-first menu UI. It
-never talks to the worker.
+the operator. It holds no business logic and nothing durable: everything it does with the controller
+is outbound on surface ① — the calls it makes, plus the fleet-wide state stream it subscribes to —
+and it renders a click-first menu UI over the fleet it holds in memory. Nothing dials the bot; its
+own inbound HTTP is its health probes. It never talks to the worker.
 
 ## Environment
 
@@ -14,7 +15,7 @@ never talks to the worker.
 
 ## Specs + docs
 
-Consumed contracts: `../KubeCoderSpecs/api/controller-api.md` (①) and `controller-events.md` (②).
+Consumed contract: `../KubeCoderSpecs/api/controller-api.md` (①).
 This subproject's design lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that
 alters a design or convention is not done until its doc (and, for a decision, the thin `DNNN` index)
 reflects it.
@@ -24,14 +25,14 @@ reflects it.
 - **Everything outbound goes through `messaging.send_or_edit`; everything to the controller goes
   through `ControllerClient`.** Do not add a second path of either.
 - **`render.py` is pure** — data in, a `RenderedMessage` out. No I/O and no state, ever.
-- **A token-less boot must still start.** `context.application` and `context.events` are `None` then;
+- **A token-less boot must still start.** `context.application` and `context.stream` are `None` then;
   guard for it.
 - **`callback_data` is capped at 64 bytes** and an over-limit value raises at construction. Address an
   env sub-item through the token-keyed stash, never by inlining the env id
   ([`docs/runtime/callback-data.md`](docs/runtime/callback-data.md)).
 - **Move message tracking before retiring a superseded message**
-  ([`docs/ux/typed-input.md`](docs/ux/typed-input.md)) — surface-② events interleave with every
-  `await`.
+  ([`docs/ux/typed-input.md`](docs/ux/typed-input.md)) — the fleet subscription's renders interleave
+  with every `await`.
 - **Never log a token-bearing URL** ([`docs/code-style.md`](docs/code-style.md)).
 
 ## Testing

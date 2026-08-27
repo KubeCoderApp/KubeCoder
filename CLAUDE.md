@@ -21,7 +21,7 @@ hoc unless the operator explicitly tells you to.
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_slug/`
 (per-change slices — new ones land in `slices/backlog/`, finished ones move under
 `slices/{completed,deferred,cancelled}/`, the MVP component docs under `slices/archive/`),
-`api/*.md` (the three wire contracts), `decisions.md` (the thin `DNNN` decision index — read
+`api/*.md` (the two wire contracts), `decisions.md` (the thin `DNNN` decision index — read
 before overruling anything). **Transient docs** (handovers, scratch plans) live in
 `../KubeCoderSpecs/handovers/`, never in this repo.
 

@@ -4,8 +4,8 @@ The mutating half of surface ①: `EnvironmentService` (`environment_service.py`
 lifecycle ops and `RenameService` (`rename_service.py`) for the display name. Every lifecycle op
 follows one shape — **validate synchronously**, so a bad request gets an immediate 4xx, then run the
 slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its pending state. The
-[watch](../state/watch.md) drives convergence and the [event reconciler](../surfaces/events.md) emits
-the terminal event. Bring-up and teardown internals are [provisioning.md](provisioning.md); the
+[watch](../state/watch.md) drives convergence and the [reconciler](../surfaces/events.md) publishes
+the terminal state. Bring-up and teardown internals are [provisioning.md](provisioning.md); the
 serialization between the two halves is [gate.md](gate.md).
 
 ## The seven lifecycle operations
@@ -81,8 +81,8 @@ name **falls back to `env_id`** everywhere it is shown; clearing reverts to `env
 
 `create`/`start`/`reset` share one `_bring_up` and `delete` runs `_teardown`; both catch
 **everything**. A failure in the async half has no pod to read a Failed phase from, so it is appended
-to the env's stored issue list at `error` severity (status `error`) and emitted as
-`environment.error`, never left as an uncaught worker-thread exception. Neither a manifest the
+to the env's stored issue list at `error` severity (status `error`) and published like any other
+change, never left as an uncaught worker-thread exception. Neither a manifest the
 controller refuses nor an unusable secret catalog reaches here at all: both take the bring-up into
 [recovery mode](recovery-mode.md), which delivers a pod rather than recording a failure
 ([manifest-guards.md](manifest-guards.md)). Anything else is recorded as the generic bring-up or

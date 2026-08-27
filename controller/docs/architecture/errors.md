@@ -131,6 +131,6 @@ The mutating operations validate **synchronously** in the request path so the ca
 immediate 4xx — `create` checks repo format, then the namespace whitelist, then admission, and only
 then schedules the async bring-up. A failure in the **async** half has no request to answer and no
 pod to read a Failed phase from, so it is not raised: it is *recorded* on the env's `metadata.json`
-with status `error` and surfaced as an `environment.error` event for the operator to inspect and
-retry ([operations.md](../lifecycle/operations.md),
+with status `error`, which reaches a subscribed client as a state frame for the operator to inspect
+and retry ([operations.md](../lifecycle/operations.md),
 [status-derivation.md](../state/status-derivation.md)).

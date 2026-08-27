@@ -1,7 +1,7 @@
 # KubeCoder — Kubecoder-Contracts
 
 The shared **Pydantic v2** wire-contract models — the in-code single source of truth for the
-request/response, event, manifest and worker-input shapes the apps exchange. It is a library, not a
+request/response, pushed-frame, manifest and worker-input shapes the apps exchange. It is a library, not a
 service. The human-readable companion contracts live in `../KubeCoderSpecs/api/*.md`; this package is
 their executable counterpart.
 
@@ -18,7 +18,7 @@ their executable counterpart.
 
 ## Specs + docs
 
-Slice artifacts and prior design live in `../KubeCoderSpecs` (the three wire contracts: `api/*.md`;
+Slice artifacts and prior design live in `../KubeCoderSpecs` (the two wire contracts: `api/*.md`;
 the cross-cutting REST conventions: `api/README.md`). This subproject's design lives in `docs/`,
 indexed by [`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done
 until its doc (and, for a decision, the thin `DNNN` index) reflects it.
@@ -32,7 +32,7 @@ tombstones. The number of files touched is not a cost; an incomplete migration i
 ## Testing
 
 Every model change ships with coverage in `tests/test_contracts.py`. A change touching serialization,
-aliasing, the event union, a manifest invariant or an enum closure without a corresponding test is
+aliasing, a model's field set, a manifest invariant or an enum closure without a corresponding test is
 incomplete. Patterns and what the suites assert: [`docs/testing.md`](docs/testing.md).
 
 ## Verification commands

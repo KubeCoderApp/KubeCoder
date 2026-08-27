@@ -85,8 +85,8 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 Two views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is
 consumed into ([typed-input.md](typed-input.md)), and the stale-tap recovery `view_expired()`, whose
 one control is labelled **Envs** rather than `« Back` because it resolves to no env to go back to.
-The `deleted` line is button-less when an event renders it, and the handler's own already-gone path
-wraps it with a `« Back` to the env list.
+The `deleted` line is button-less when a `gone` frame renders it, and the handler's own already-gone
+path wraps it with a `« Back` to the env list.
 
 The back control is always the **last** button in a keyboard; where it sits in the rows is governed by
 [button-rows.md](button-rows.md).

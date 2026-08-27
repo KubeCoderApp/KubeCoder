@@ -20,7 +20,7 @@ presence of the block is the deployment-wide switch.
 
 That switch is **surfaced on the wire** (D170) so a consumer need not assume: the controller projects
 it onto every env snapshot as `capabilities.samba.enabled`, block present ⇒ `true`, absent ⇒ `false`,
-through the one projection seam that serves both surface-① reads and surface-② event payloads. The
+through the one projection seam that serves both a surface-① read and the state its streams push. The
 member is **required with no default anywhere on the path** — a default would let a future
 `Capabilities` construction silently report "no samba" and vanish the feature with a green suite.
 

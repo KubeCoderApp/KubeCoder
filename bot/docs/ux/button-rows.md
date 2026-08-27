@@ -80,10 +80,9 @@ pinned by its own test.
 
 ## No Refresh on env-detail
 
-The detail view carries **no manual Refresh button**. It is push-updated in place from surface-②
-events ([../runtime/event-rendering.md](../runtime/event-rendering.md)) — including
-`environment.updated`, which fires on any projected detail change and so covers exactly what a
-Refresh would have been for — making a Refresh redundant chrome. The Sessions **list** *does* carry
+The detail view carries **no manual Refresh button**. It is push-updated in place from the fleet
+stream ([../runtime/event-rendering.md](../runtime/event-rendering.md)), whose frames fire on **any**
+projected change and so cover exactly what a Refresh would have been for, making it redundant chrome. The Sessions **list** *does* carry
 one, because it is not push-updated. The session **detail** carries none: it renders from the row the
 list stashed, so refreshing it would mean re-listing — which is what the list's own Refresh does, and
 what a confirmed Stop already does on its own.

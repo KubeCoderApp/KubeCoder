@@ -46,8 +46,8 @@ table.
 `action_hub` (which `action_hub_abandon` delegates to), and `on_callback`.
 
 **Deliberately not:** `show_intro`, `idle_text`, `workflow_cancel`, `auth_gate`, `on_error` — none of
-them reaches the controller, so there is nothing to wait for. Nor `events.py`: the surface-② renderer
-is driven by the sink, not by an operator action, so nobody is waiting on it.
+them reaches the controller, so there is nothing to wait for. Nor `events.py`: it is driven by the
+fleet subscription, not by an operator action, so nobody is waiting on it.
 
 ## Re-entrancy, and the flag you must not trust to be scoped
 
@@ -80,7 +80,7 @@ disabled, and it is cancelled **and reaped** in a `finally`, so it cannot outliv
 
 **`concurrent_updates` stays unset** and is not needed here: the long call is `await`ed inside the
 handler, so the loop is free and the ticker runs. Enabling it would change the ordering that the
-conversation state, the `chat_data` stashes and the per-env event serialization all rely on.
+conversation state and the `chat_data` stashes rely on.
 
 ## What the suite can and cannot prove
 

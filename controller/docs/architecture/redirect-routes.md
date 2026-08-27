@@ -103,7 +103,7 @@ controller mints one end only. The logs pair has both: `logs_redirect_url` is
 the **source** — `<externalBaseUrl>/logs/<envId>`, trailing-slash-safe exactly like its two
 siblings — and `headlamp_logs_link` is the **target** the 307 resolves to. The source rides
 the environment snapshot as the top-level `Environment.logsUrl`, set at the single projection seam,
-so a surface-① read and a surface-② event carry it identically; the target never leaves the process.
+so a read and a pushed state frame carry it identically; the target never leaves the process.
 That is what keeps the unbounded deep link out of a rendered message, and it is the same invariant
 the tunnel link holds.
 

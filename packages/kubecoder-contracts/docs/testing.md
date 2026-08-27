@@ -1,7 +1,8 @@
 # Testing
 
-What "covered" means for the contracts package. A change that touches serialization, aliasing, the
-event union, a manifest invariant, or an enum closure without a corresponding test is incomplete.
+What "covered" means for the contracts package. A change that touches serialization, aliasing, a
+model's field set, a manifest invariant, or an enum closure without a corresponding test is
+incomplete.
 
 ## The suites
 
@@ -30,8 +31,9 @@ the uv workspace, and runs under `go test` — see
   key *presence* deliberately — a `.get(...) is None` would pass on a dropped key and test nothing.
 - **`extra="forbid"` rejection** across the closed models, asserting pydantic's `extra_forbidden`
   error type rather than merely that something raised.
-- **The `EventEnvelope.data` union** is selected by shape — it is untagged — across all three members
-  and several event types, with an assertion that the selection is decisive rather than accidental.
+- **The frame payloads' field sets.** `EnvironmentGone` and `AgentNotification` are round-tripped
+  camelCase and pinned to *exactly* their fields, because each exists to carry the fact and nothing a
+  client already holds — a field added to either is a wire change, not a convenience.
 - **Enum closure and disjointness.** Exact wire-value pins for the slugs consumers match on; the
   **full** closed `ProblemType` value list, which fails if a slug is renamed or reordered rather than
   only added; `SessionRegistryStatus.was_running` never validating as a live `SessionState`; and the

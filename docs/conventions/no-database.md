@@ -31,11 +31,12 @@ store of truth.
   snapshots, and the worker's `GET /status` for in-pod detail. The gathering seam and what each
   source is allowed to decide are
   [reconcile-from-cluster.md](../../controller/docs/state/reconcile-from-cluster.md).
-- The **bot** never touches the cluster. It is a stateless adapter over the controller: it lists
-  environments **on demand** when the operator asks, and otherwise renders the `Environment` snapshot
-  each surface-② event carries. Its startup `GET /environments` is a reachability log line, not a
-  restore — the response is discarded and nothing is rebuilt
-  ([http-service.md](../../bot/docs/runtime/http-service.md)).
+- The **bot** never touches the cluster, and what it holds of an environment is a **cache, not a
+  record**: an in-memory fleet seeded by `GET /environments` on every connect to the controller's
+  state stream and advanced by the frames that stream pushes
+  ([fleet-view.md](../../bot/docs/runtime/fleet-view.md)). It is never read back as truth by anything
+  but the bot's own rendering, nothing of it is durable, and the next connect re-reads it whole. The
+  operator's `Envs` / `/ls` fetches for itself.
 - The **mcp-server** adapter has the same shape over surface ① alone (D151).
 
 The property to preserve: **no component is the sole memory of an environment.** Anything that must

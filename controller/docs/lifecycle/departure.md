@@ -12,9 +12,9 @@ is [stuck-env.md](stuck-env.md).
 ## Fast, honest, never re-driven
 
 **Error and notify at once; never auto-re-drive.** The env reaches `error` within seconds and the
-operator re-drives with the Retry/Start they already have. The notification is the existing
-`environment.error` event — the only *loud* Telegram event (D107) — so there is no new `EventType`,
-no wire-contract change and no bot change ([events.md](../surfaces/events.md)). Auto-re-drive is
+operator re-drives with the Retry/Start they already have. The notification is what a client already
+does with an env it watches arrive at `error` — the one *loud* Telegram card (D107) — so there is no
+wire-contract change and no bot change ([events.md](../surfaces/events.md)). Auto-re-drive is
 refused on the evidence: an API eviction and a manual `kubectl delete pod` are indistinguishable at
 the watch, so re-driving would fight a deliberate delete and thrash against a pressured node. For
 the same reason **no policy here branches on which one it was**, and the module creates no pod and
@@ -67,7 +67,7 @@ detection instead — and gate 2 plus the error latch bound its read cost.
 A node-pressure eviction does **not** remove the pod. It leaves the object in phase `Failed` with
 `status.reason=Evicted`, and — env pods being `restartPolicy: Always`, with nothing to recreate one —
 that pod is dead for good. Such an env is already **loud** and completely **mute**: status derivation
-reads the failed phase as `error` and emits `environment.error` while nothing records *why*. The
+reads the failed phase as `error` and the projection carries it while nothing records *why*. The
 corpse recorder is that explanation, and it is the `failed` row above — the **same** hook, gates,
 read and serialised write half as the departure branch, differing only in the words. A `failed`
 verdict is exactly as racy as an `absent` one (a Retry landing mid-read replaces the corpse), so a
@@ -79,7 +79,8 @@ of the bot's error card ([issues-channel.md](../state/issues-channel.md)), so it
 in words and the raw Kubernetes token goes only to the log. Two pod fields feed it: `restart_reason`
 is consulted for exactly one value, the pod-level `Evicted`, while `death_reason` carries the
 terminal cause of the instance that just died — keeping `Evicted` off the death field is what stops a
-death from advancing the `environment.restarted` fingerprint.
+death from reading as an involuntary restart to a client that watches those pod facts
+([../../../bot/docs/runtime/fleet-view.md](../../../bot/docs/runtime/fleet-view.md)).
 
 | what the corpse carries | what the detail says |
 | --- | --- |
@@ -148,6 +149,6 @@ the operator's own Retry; the error is honest, and the epoch guard confines the 
 before the Retry takes the job slot, so the Retry's own issue-list clear erases it. Separately, a pod
 that reaches a failed phase without ever having been observed alive under the current op holds **no
 marker**, so gate 2 declines and no explanatory error is recorded — that env still derives `error`
-from the phase and still fires exactly one loud `environment.error`, but its card carries no
+from the phase and still reaches the operator as one loud card, but that card carries no
 explanation. That is the marker's price, and it is **not** bought back by letting a terminating or
 failed pod stamp the marker, which would trade it for a false error on every restart and Retry.

@@ -1,10 +1,9 @@
 # KubeCoder — Controller
 
-The controller is the FastAPI **control plane** of KubeCoder — "the brain." It owns the
-inbound REST API (surface ①) and the outbound controller-event contract (surface ②), and it
-reconciles per-project dev environments as Kubernetes objects labelled `homelab.local/env-id`
-(no database). The bot and the worker consume its API and events, so contract changes here
-ripple outward.
+The controller is the FastAPI **control plane** of KubeCoder — "the brain." It owns the inbound REST
+API (surface ①), including the two SSE routes its clients subscribe to for pushed environment state,
+and it reconciles per-project dev environments as Kubernetes objects labelled `homelab.local/env-id`
+(no database). The bot and the worker consume its API, so contract changes here ripple outward.
 
 ## Environment
 
@@ -16,8 +15,8 @@ ripple outward.
 ## Specs + docs
 
 Slice artifacts and prior design live in `../KubeCoderSpecs` (requirements + acceptance:
-`slices/archive/controller.md`; the two wire contracts: `api/controller-api.md` and
-`api/controller-events.md`; cross-cutting conventions: `api/README.md`). This subproject's design
+`slices/archive/controller.md`; the wire contract it serves: `api/controller-api.md`, and the one it
+calls: `api/worker-api.md`; cross-cutting conventions: `api/README.md`). This subproject's design
 lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that alters a design or
 convention is not done until its doc (and, for a decision, the thin `DNNN` index) reflects it.
 

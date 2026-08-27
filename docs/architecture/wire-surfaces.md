@@ -1,14 +1,18 @@
-# The three wire surfaces
+# The two wire surfaces
 
-KubeCoder has exactly three wire contracts, separated by **direction × trust boundary** (D007). The
+KubeCoder has exactly two wire contracts, separated by **direction × trust boundary** (D007). The
 contracts in `../KubeCoderSpecs/api/` are the authoritative, complete description of each; this doc
 is the map that says what a surface is, who is on each end, and what credential it carries.
 
 | # | Surface | Direction | Producer → Consumer | Contract |
 | --- | --- | --- | --- | --- |
 | ① | Controller REST API | inbound (north) | bot, mcp-server, in-pod clients → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
-| ② | Controller events | outbound (north) | controller → the bot's `POST /callbacks` sink | [`api/controller-events.md`](../../../KubeCoderSpecs/api/controller-events.md) |
 | ③ | Worker REST API | inbound (south) | controller → worker daemon | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
+
+The numbers are stable anchors, so **② is a gap rather than a renumbering**: it named a
+controller→bot callback surface, and there is no outbound northward surface any more. Both of the
+controller's pushed-state streams are routes on ① that the client dials and holds
+([topology.md](topology.md), D225).
 
 Surface ① is called by the operator-level north clients and by in-pod clients acting for their own
 environment only (D101) — the `kc` CLI and the VS Code extension. The worker *daemon* originates no
@@ -24,7 +28,6 @@ it is compared, belongs to the scope that enforces it.
 | --- | --- |
 | bot, mcp-server → controller (①) | that client's **own** opaque credential, resolved to a named client principal — unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
 | in-pod client → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
-| controller → bot sink (②) | the callback secret, an ESO leaf shared controller↔bot |
 | controller → worker daemon (③) | the **per-env control token**, read back from the env Secret per call ([worker auth.md](../../worker/docs/api/auth.md)) |
 | MCP client → mcp-server | a static inbound bearer gating every HTTP request ([authorization.md](../../mcp-server/docs/authorization.md)) |
 | operator → bot | no token — a Telegram user-id allowlist (D040) |
@@ -41,9 +44,9 @@ only the principle.
 
 ## Why this seam
 
-Direction × trust is the natural split. It keeps the bot's two jobs legible — it *calls* ① and
-*receives* ② — and it makes the south, low-trust worker visibly distinct from the north clients. It
-is also what made the MCP adapter cheap to add: another north client of ① needed no new surface.
+Direction × trust is the natural split. It makes the south, low-trust worker visibly distinct from
+the north clients, which all speak one surface under one shape of credential. It is also what made
+the MCP adapter cheap to add: another north client of ① needed no new surface.
 
 A wire model is designed for **what its consumer needs to see**, never as a mirror of some internal
 producer's mechanics (D165); the rule and the worked example that produced it are
@@ -51,22 +54,21 @@ producer's mechanics (D165); the rule and the worked example that produced it ar
 
 ## Shared REST conventions
 
-All three surfaces share one set of conventions, specified once in
+Both surfaces share one set of conventions, specified once in
 [`api/README.md`](../../../KubeCoderSpecs/api/README.md): **no API versioning** anywhere — bare paths,
 a controller/worker skew fixed by restarting on the new image (D026, see
 [change-discipline.md](../conventions/change-discipline.md)); **RFC 9457 problem+json** on every
 non-2xx a surface *raises*, with a stable `type` slug (D011) — that contract also lists the known
 non-problem answers, which are not defects; **async 202-then-event** for provision and teardown, with
 the terminal outcome always observable by polling; and naturally **idempotent** `start`/`stop`/`delete`
-(a no-op against the target state is a `200`, not an error). Surface ② is at-least-once and unordered,
-so its sink dedupes on the envelope `id` and treats each event as a full-state snapshot.
+(a no-op against the target state is a `200`, not an error).
 
-Every service that serves one of the three REST surfaces also exposes unauthenticated `GET /healthz`
+Every service that serves one of the REST surfaces also exposes unauthenticated `GET /healthz`
 and `GET /readyz` for kubelet probes. The MCP adapter is the deliberate exception: it serves only
 `/mcp` and its inbound bearer gates every HTTP request, so it is probed on a TCP socket instead
 ([transport.md](../../mcp-server/docs/transport.md)).
 
-## Beyond the three surfaces
+## Beyond the two surfaces
 
 The controller also drives the worker **declaratively**, through a per-env ConfigMap plus pod-spec env
 (catalog secrets projected by `secretKeyRef`, see [secrets.md](../conventions/secrets.md)) and a

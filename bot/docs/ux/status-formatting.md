@@ -31,18 +31,17 @@ takes its icon from the same `_env_icon`, so the warning is visible from the lis
 once the operator opens the card, and the two never disagree about one env; the row's ` · {status}`
 word beside it still names the plain status, so the row says both. `_env_icon` has exactly those two
 callers, and the per-status map is reached through it and nowhere else. The **word** comes from
-the caller when one is passed, else from `_STATUS_WORD`. Two things pass one: a surface-② event
-supplies a more specific word than the status alone via `_EVENT_HEADER_WORD`
-([../runtime/event-rendering.md](../runtime/event-rendering.md)) — `provisioning` → `Creating…`,
-`ready` → `Ready`, `started` → `Resumed`, `stopped` → `Stopped`, `error` → `Failed`, `restarted` →
-`Restarted` — and the create handler passes `Creating…` for a fresh direct create. A caller-passed
-word never moves the icon, so a `restarted` event shows the running icon beside the word `Restarted`.
+the caller when one is passed, else from `_STATUS_WORD`. Two things pass one: the bot's own reading of
+a change it observed ([../runtime/fleet-view.md](../runtime/fleet-view.md)) — the arrival words
+`Creating…` / `Ready` / `Stopped` / `Failed`, and `Restarted` for an observed involuntary restart —
+and the create handler, which passes `Creating…` for a fresh direct create. A caller-passed word never
+moves the icon, so an announced restart shows the running icon beside the word `Restarted`.
 
-`environment.updated` — the controller's detail re-render — is deliberately **absent** from that map,
-so such an event heads the card with the env's own `_STATUS_WORD`. A caller-passed word is therefore
-transient: it stands from the pass that set it until that env's next detail re-render, which replaces
-it with the status word. The `Ready` / `Resumed` distinction (both are the `running` status) is
-carried by the word alone, so it lasts exactly that long — both re-head as `Running` — and the
+A change that carries no word at all — a detail moving under an unchanged status, an env already held
+at the status it arrives at — heads the card with the env's own `_STATUS_WORD`. A caller-passed word
+is therefore transient: it stands from the pass that set it until that env's next such re-render,
+which replaces it with the status word. `Ready` and `Restarted` are both the `running` status and are
+carried by the word alone, so each lasts exactly that long — both re-head as `Running` — and the
 create handler's `Creating…` gives way to `Provisioning`. Only the word moves: the icon rule above is
 unchanged, and so is the rest of the card.
 
@@ -56,8 +55,8 @@ separator either way:
    declared ([the controller's recovery-mode doc](../../../controller/docs/lifecycle/recovery-mode.md)).
    It is a plain branch on the wire field — never a match against the prose of the issue that
    explains it, which renders through the generic channel like any other entry
-   ([env-card.md](env-card.md)). Placing it **after** the caller's word is what stops an
-   `environment.ready` edit from heading a floor pod's card `✅ Ready` with nothing qualifying it: it
+   ([env-card.md](env-card.md)). Placing it **after** the caller's word is what stops an arrival at
+   `running` from heading a floor pod's card `✅ Ready` with nothing qualifying it: it
    reads `✅ Ready · Recovery mode` instead.
 2. **The curated `status_reason`**, joined by ` — ` and clamped to `_STATUS_REASON_BUDGET`.
 
@@ -87,14 +86,15 @@ Three sites hold no `Environment` and resolve the label another way:
   and no dialog.
 - **The capacity view** is passed an `env_id → label` map the handler builds from `list_environments`,
   because a `CapacityEnvironment` carries no name. An unmapped row falls back to its `env_id`.
-- **The `environment.deleted` and `agent.notification` payloads** carry the name themselves, so those
-  resolve the label straight from the event.
+- **The `gone` and `notification` frames** carry no name at all — just the env-id — so those resolve
+  the label from the env the bot holds ([../runtime/fleet-view.md](../runtime/fleet-view.md)), read
+  before a departure drops it. A frame for an env the bot never held falls back to the env-id.
 
 ## Escaping
 
 Everything goes out `parse_mode=HTML`, so every operator- or producer-supplied string is escaped
-through `esc()` before interpolation. There is exactly **one** deliberate exception: an
-`agent.notification` body is passed through verbatim so the agent's own Telegram markup renders —
+through `esc()` before interpolation. There is exactly **one** deliberate exception: an agent
+notification's body is passed through verbatim so the agent's own Telegram markup renders —
 malformed HTML from the agent is the agent's problem, and the degrade path
 ([../runtime/event-rendering.md](../runtime/event-rendering.md)) catches the fallout. The scoping label
 around it is still escaped.

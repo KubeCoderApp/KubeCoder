@@ -15,7 +15,23 @@ responses are unwrapped to the thing the caller wants (`list_environments` retur
 `list_sessions` and `list_session_cwds` unwrap their response models), and that is the extent of it.
 This is what keeps `render.py` a function of the contract rather than of a bot-local view type.
 
-## Every failure becomes a `ControllerError`
+## `open_stream` is the one method outside all of this
+
+`open_stream()` is an async context manager over `GET /stream` that yields the response's SSE text
+lines — `httpx` does not parse SSE, so the caller frames them itself
+([fleet-subscription.md](fleet-subscription.md)). Two things about it differ from every other method,
+and both are deliberate:
+
+- **Its own timeout.** `STREAM_TIMEOUT` gives it a 60 s read window instead of the shared 15 s, ~3×
+  the stream's own 20 s keepalive, so a healthy idle stream never trips while a stalled or half-open
+  socket does.
+- **It raises `httpx.HTTPStatusError`, not `ControllerError`.** A refused bearer has no operator
+  waiting on it; its only consumer reconnects on every failure alike, so translating the failure into
+  a renderable refusal would buy nothing.
+
+It sends no `Last-Event-ID`: the controller holds this client's position.
+
+## Every other failure becomes a `ControllerError`
 
 `ControllerError(status, problem)` carries the parsed `Problem`, which is what lets the handler layer
 render a refusal inline instead of raising. Three sources feed it:

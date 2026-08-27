@@ -47,7 +47,7 @@ with `op=stop` it answers `stopping`/`stopped` *before* the error is ever read
 be invisible and the env would read as a plain, silent `stopped`. The failure path therefore writes
 `op=start` — the honest marker, since the env's *desired* state is running — **and** the error, as
 one unit under the store's per-env lock, then reconciles, so the env derives `error` and the
-reconciler emits the existing loud `environment.error`.
+reconciler publishes it, which is what makes the operator's card loud.
 
 **And it does not reach for `start()` to get to a bring-up op.** `start()` clears the error,
 re-checks admission and submits a bring-up which, against a still-alive stale pod, hits
@@ -110,7 +110,7 @@ failed, store write failed — leaving an env reading `running` on the previous 
 The op is written first precisely so the common pod-gone leg stays rescuable at all.
 
 There is no posture that repairs a broken store, so what the roll owes here is **one loud line**, and
-it emits it — naming the env, that the failure is unrecorded (on no card, firing no notification),
+it emits it — naming the env, that the failure is unrecorded (on no card, reaching no operator),
 what the env is left in, and that Kill + Start is the recovery once the store is healthy.
 
 **That line reads the record back; it never reconstructs it.** `_unrecorded_state` fetches the env's

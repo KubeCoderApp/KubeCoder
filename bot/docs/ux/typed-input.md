@@ -49,7 +49,7 @@ only in the conversation's `AWAITING_NAME` state, so after `END` it falls throug
 callback handler, which has no `renclr` branch — it acks and does nothing. A surviving **`« Back`** is
 worse than dead: `e:<env_id>` falls to that same catch-all → `_show_env`, which calls
 `track_message`, and tracking is **latest-wins per chat** — so one tap re-points every subsequent
-surface-② edit at the stale message *above* the live card. A message with no buttons has neither
+pushed-state edit at the stale message *above* the live card. A message with no buttons has neither
 problem by construction.
 
 **When the view did not move, stripping the navigation would be a regression** (`_retire_prompt`,
@@ -67,29 +67,29 @@ from it, and that retry sends its own placeholder.
 
 ## Move the tracking before you consume
 
-The order is load-bearing, not stylistic. A consume is a full Telegram round-trip, and surface-②
-events interleave with it: the sink dispatches them with `background.add_task` onto the same loop, and
-`_render_event` edits whatever `messages_for()` returns. So **while the spent message is still the
-tracked one, an event edits it** — and landing *after* the consume, that turns it back into a full env
+The order is load-bearing, not stylistic. A consume is a full Telegram round-trip, and the fleet
+subscription's renders interleave with it: it runs as its own task on the same loop, and
+`_render_frame` edits whatever `messages_for()` returns. So **while the spent message is still the
+tracked one, a frame edits it** — and landing *after* the consume, that turns it back into a full env
 card, leaving two live cards with the stale upper one carrying the very `« Back` that re-captures the
 tracking, and overwriting the outcomes report entirely.
 
 `_do_rename` therefore **sends, tracks, then consumes**: the fresh env card is sent and tracked
 before the prompt is consumed. That makes the consume the guaranteed *last* write to the spent
-message, which is what makes the race self-correcting — an event absorbed while the card send is in
+message, which is what makes the race self-correcting — a frame absorbed while the card send is in
 flight is simply overwritten, and the transient is a status the operator was about to see anyway.
 
 The tapped lifecycle flows need none of this, restart included: each **edits the dialog in place**
 into the refreshed env card (`_lifecycle` → `send_or_edit` on the same `message_id`), so the live
-view never moves and there is no second message to consume — which is why a restart, whose
-surface-② events are *guaranteed* to be in flight, still needs no ordering rule of its own.
+view never moves and there is no second message to consume — which is why a restart, whose state
+frames are *guaranteed* to be in flight, still needs no ordering rule of its own.
 
 One degrade worth knowing: a rename whose stash was lost to a restart mid-capture has no prompt
 message id. The consume then does nothing (there is nothing to retire), and the tapped path's fresh
 send is left **untracked** rather than tracking `None` — an untracked env simply broadcasts fresh on
-its next event.
+its next state frame.
 
 That the action bar stays visible for the chat is Telegram *client* behaviour the in-process transport
 cannot prove. The suite pins the payloads — including Telegram's refusal to edit a bar-carrying
-message, and the ordering above via events delivered from inside an in-flight request
+message, and the ordering above via frames delivered from inside an in-flight request
 ([../test-harness.md](../test-harness.md)); visibility is a hand-verified live check on deploy.

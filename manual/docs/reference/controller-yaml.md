@@ -45,8 +45,8 @@ Two consequences:
   the controller from starting. Deploy them together.
 
 The secret-backed operational settings are deliberately *not* here: the tokens its API clients
-present, the controller's GitHub token and the event-callback settings arrive as environment
-variables on the controller pod, never through this file.
+present and the controller's own GitHub token arrive as environment variables on the controller pod,
+never through this file.
 
 ## How the file is parsed
 

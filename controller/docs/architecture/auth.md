@@ -45,8 +45,9 @@ per-env control token — `.`-free by construction — from ever resolving to on
 A credential is **fully opaque**: a bare random string with no structure, and nothing parses one. The
 client's identity is not in it — the name lives in the registry record beside the digest — so
 replacing a credential swaps the secret and leaves the name, and durable per-client state keyed by
-that name survives the replacement. A parseable credential would invite logic built on its shape;
-a name in the record costs nothing and avoids that.
+that name survives the replacement. The one such state today is the fleet stream's notification
+cursor ([fleet-stream.md](../surfaces/fleet-stream.md)). A parseable credential would invite logic
+built on its shape; a name in the record costs nothing and avoids that.
 
 The stored form is a **hash, not a ciphertext**: one-way, so there is no key to manage and nothing to
 rotate, at the cost that a credential is readable only at the moment it is created.
@@ -141,10 +142,11 @@ on the two properties that bound its `Location` header rather than on a principa
 has none of ([redirect-routes.md](redirect-routes.md)), and evaluate the framework's documentation
 routes separately, on what `/openapi.json` discloses.
 
-## Outbound — surfaces ② and ③
+## Outbound — surface ③
 
-- **Events (②)** — the emitter presents the callback secret as a bearer to each sink
-  ([events.md](../surfaces/events.md)).
+The controller opens no connection to a north client, so it presents a credential in one direction
+only.
+
 - **Worker (③)** — the controller presents the **per-env control token** (D004), read back from the
   env's Secret at call time: the controller mints it at bring-up and keeps no copy, because there is
   no database. The worker's control API listens on a private in-pod port, never the env's

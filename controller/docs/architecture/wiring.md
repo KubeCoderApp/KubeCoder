@@ -25,14 +25,14 @@ projection reads exactly what the SSE path wrote (D044).
 than memorising the roster:
 
 - **ambient inputs** — `settings`, `config`, and the `K8sClient`;
-- **state** — the metadata store, the live pod/Service cache, the worker-status cache, and the
-  `EnvironmentStore` projection over them;
+- **state** — the metadata store, the live pod/Service cache, the worker-status cache, the
+  `EnvironmentStore` projection over them, the two state-stream hubs and the notification cursor
+  store;
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
   the SSH host-identity service and its loop, the upgrade roll, the pod-alive observer, the
-  last-Ready watermark observer, the departure detector, the event emitter and the notification
-  manager;
+  last-Ready watermark observer, the departure detector and the notification manager;
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
 Everything from the environment service onward defaults to `None`, so a read-only context is
@@ -55,13 +55,15 @@ the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivati
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`;
 and the outbound
-`events.py` `EventReconciler` plus the `NotificationSubscriptionManager`
-(`notifications.py`) and the `EnvStateHub` the reconciler feeds (`env_state_stream.py`). `podcomposer.py` sits here too — it turns config plus manifest into the
+`events.py` `EventReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
+two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
+(`fleet_stream.py`), the latter over `NotificationCursorStore` (`notification_cursors.py`).
+`podcomposer.py` sits here too — it turns config plus manifest into the
 Kubernetes objects the environment service applies.
 
 **Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;
 `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
-`watch.py`, `manifest_reader.py`, and the `EventEmitter` in `events.py`. Beside them sit the pure
+`watch.py` and `manifest_reader.py`. Beside them sit the pure
 derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
 table), `layout.py` (the single on-disk env-layout derivation, D122),
 `naming.py` (env-id generation and every derived object name), `constants.py` (the labels stamped on
@@ -94,7 +96,5 @@ connection idle and returns one buffered JSON body, so this read timeout is the 
 command's duration. Both keep a short connect timeout, so an unreachable worker still fails fast to
 a `502` instead of hanging for the read window.
 
-One more client is not on this list: the event emitter posts with a module-level `httpx.post` and a
-10-second timeout of its own, because it runs on its own thread and owns no pool. The tunnel-reclaim
-sidecar actuator holds a **synchronous** client, which is why the lifespan closes it without
-awaiting.
+One more client is not on this list: the tunnel-reclaim sidecar actuator holds a **synchronous**
+client, which is why the lifespan closes it without awaiting.

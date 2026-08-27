@@ -56,10 +56,11 @@ and released while an environment is down is on
 
 ## No message reaches you while it happens
 
-The Telegram bot is on the node too, and it comes back a little after KubeCoder does. The messages
-KubeCoder sends in its first moments back therefore go to a bot that is not there yet, and are lost
-— including the [loud](../using/telegram.md#messages-the-bot-sends-on-its-own) `error` push for an
-environment that could not be brought back up. Nothing sends them again afterwards.
+The Telegram bot is on the node too, and it comes back a little after KubeCoder does. The bot
+announces the changes it *watches* happen, so everything that moved before it was up — including an
+environment that could not be brought back — is simply the state it finds when it connects, and it
+adopts that silently ([what you are told](../using/telegram.md#messages-the-bot-sends-on-its-own)).
+Nothing announces it afterwards.
 
 The cards are still right: whatever KubeCoder recorded is on them. After a reboot the card is the
 only place the news is, so go and look rather than waiting to be told.

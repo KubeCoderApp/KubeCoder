@@ -142,8 +142,8 @@ Every path above ends in a `helm upgrade`, and both the controller and the bot D
 runs `replicas: 1`, so every deploy costs a brief **no-pod window** on each of them. That is the
 deliberate trade — both are single writers, and two alive at once is worse than neither:
 
-- **The controller** reconciles the cluster. A second one would watch the same pods, emit its own
-  lifecycle callbacks and run its own stuck-env pass, so two writers would race the same delete
+- **The controller** reconciles the cluster. A second one would watch the same pods, publish its own
+  state frames and run its own stuck-env pass, so two writers would race the same delete
   and recreate. Nothing is given up for it either: the pod mounts the stage's RWO ZFS PVC, whose
   local-PV node affinity pins it to one node, so a surge replica could not schedule beside it.
 - **The bot** long-polls Telegram, which grants one `getUpdates` lock per token. An overlapping

@@ -89,7 +89,7 @@ not read at all:
   off the prose of the entry; the entry renders through the one generic issues channel like any
   other (D165).
 
-`mode` is also a member of the tracked-detail tuple the event reconciler compares
+`mode` is part of the projection the change gate compares
 ([../surfaces/events.md](../surfaces/events.md)), so a card whose mode moved is a card to re-render
 in its own right rather than by way of the issue it derives.
 

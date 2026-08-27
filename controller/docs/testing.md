@@ -39,7 +39,9 @@ An **endless** SSE route cannot be driven that way at all: both `TestClient` and
 `ASGITransport` buffer by awaiting the app to completion, so a stream that never ends never returns.
 `conftest.py`'s `drive_sse` drives the ASGI interface directly instead — it collects a requested
 number of frames, can publish a change from a per-frame callback, and then delivers `http.disconnect`,
-so the route's teardown is exercised on the real departure path. A refusal answered before the first
+so the route's teardown is exercised on the real departure path. Its `on_open` hook fires once the
+response has started, which is after the route attached its subscriber: that is how a stream opening
+with no frame of its own — the fleet stream — is given its first change to carry. A refusal answered before the first
 byte comes back through the same call, one frame long.
 
 Most of these tests route through the shipped app builder, so the helper the bot depends on is
@@ -98,8 +100,9 @@ A change is covered when each of its paths is asserted through the harness:
 - the **validation** path — a synchronous 4xx carrying the right problem slug;
 - the **success** path — the right Kubernetes objects created or deleted, and the right
   `Environment` projection;
-- the **failure** path — a recorded `error` status and the event that announces it;
-- any **status transition** it can cause, asserted on the captured envelopes.
+- the **failure** path — a recorded `error` status and the projection that carries it;
+- any **status transition** it can cause, asserted on what reached the stream
+  (`RecordingFleetHub.errored()` / `.transitions(env_id)`).
 
 Pure helpers — status derivation, naming, quantity parsing, manifest reading — get direct unit
 tests in their own `test_<module>.py` rather than being reached through an API call.

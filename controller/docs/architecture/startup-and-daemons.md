@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings six subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -10,34 +10,32 @@ one — so this doc is its single home; the docs for the individual subsystems d
 
 Each step below runs inside `create_app`'s `lifespan`, in this order.
 
-1. **The event emitter** starts first, before anything that could emit, so the watch's baseline and
-   the first transitions have somewhere to go ([events.md](../surfaces/events.md)).
-2. **The watch** starts and warms the env cache — a blocking initial list, so it runs off-thread.
+1. **The watch** starts first and warms the env cache — a blocking initial list, so it runs off-thread.
    Everything after this point may assume the cache reflects the cluster
    ([watch.md](../state/watch.md)).
-3. **The tunnel-reservation reaper** runs a one-shot pass, then its loop starts. It runs *before*
+2. **The tunnel-reservation reaper** runs a one-shot pass, then its loop starts. It runs *before*
    the stuck-env kick on purpose: that pass's orphan-folder sweep removes a metadata-less env
    remnant past its grace, and a reservation file inside such a remnant must be reclaimed before
    that removal deletes the only copy of its tunnel identity. The pass is disk-only, so it needs
    nothing warmed ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)).
-4. **The stuck-env kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
+3. **The stuck-env kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
    warms: a pre-warm pass reads every environment as pod-less and would mass-error healthy running
    ones ([stuck-env.md](../lifecycle/stuck-env.md)).
-5. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
+4. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
-6. **The SSH host-identity loop** starts after them, because its pass walks the worker-status cache
+5. **The SSH host-identity loop** starts after them, because its pass walks the worker-status cache
    and only the subscribers fill it — a pass before them would find nothing. Starting it is
    non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
    `/status` re-pull carries those
    ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+6. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
    cannot begin until the socket is open ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
 
-Two correctness predecessors are what keep the roll after steps 2 and 4 rather than at the top of
+Two correctness predecessors are what keep the roll after steps 1 and 3 rather than at the top of
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
 miss it exists to prevent. Run before the stuck-env kick, that pass would judge "stuck" against a
 post-roll world. An env the kick has itself started is never rolled on top of: while its bring-up
@@ -45,8 +43,8 @@ runs it is pod-less or holds the job slot, and the pod it ends with carries this
 stamp — three of the roll's five gates, in that order. Its position relative to the notification
 subscribers carries nothing: that set converges through `on_env_changed`.
 
-Steps 2–4 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
-slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
+Steps 1–3 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
+slow initial list never blocks the event loop the server is about to serve on; step 6 does the same
 from inside its task.
 
 `GET /readyz` reports the truth of this sequence rather than a flag: config loaded, the cluster
@@ -65,9 +63,9 @@ wrong one is how the event loop stalls:
   `anyio.to_thread.run_sync`. Every route touching the store, the cluster or disk does this, and the
   per-env worker proxies resolve their target off-thread and then `await` the async `httpx` call.
   Never call a blocking function directly from an `async def` route.
-- **The periodic subsystems run on plain daemon threads** — the event emitter, the watch (one thread
-  per watched kind plus a staleness watchdog), and the two periodic `*Loop` classes, stuck-env and
-  tunnel reservations. Both share one shape: a `threading.Event`, a `_stop.wait(tick)` loop, a
+- **The periodic subsystems run on plain daemon threads** — the watch (one thread per watched kind
+  plus a staleness watchdog) and the two periodic `*Loop` classes, stuck-env and tunnel
+  reservations. Both share one shape: a `threading.Event`, a `_stop.wait(tick)` loop, a
   `_tick_once` that swallows and logs any exception so a bad pass can never kill the loop, and a
   directly-callable pass for deterministic tests. Both tick every minute.
 - **The notification subscribers are `asyncio` tasks** on the lifespan's loop, one per running
@@ -94,16 +92,11 @@ does guarantee is dependency: nothing that could still issue a request outlives 
 issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
-ops submit to the bring-up executor and emit through the emitter, both of which the lines below shut
-down. The watch stops next, then the stuck-env and tunnel-reservation loops. The SSH host-identity
-loop is cancelled after them and **ahead of the notification subscribers**, because an in-flight
-pass holds the worker client the teardown goes on to close. The notification
-subscribers are then cancelled and joined under a bounded wait. The emitter stops next, after every
-producer, and its stop **interrupts**: delivery has no attempt limit, so a ladder mid-backoff is cut
-short and whatever is still queued is abandoned rather than waited out
-([events.md](../surfaces/events.md)). The join that follows covers the one thing it cannot
-interrupt, a `POST` already in flight, for up to that post timeout. The bring-up executor is then
-shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
+ops submit to the bring-up executor, which the lines below shut down. The watch stops next, then the
+stuck-env and tunnel-reservation loops. The SSH host-identity loop is cancelled after them and
+**ahead of the notification subscribers**, because an in-flight pass holds the worker client the
+teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
+wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
 blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
 tunnel-reclaim sidecar's synchronous client, which is closed rather than awaited
 ([wiring.md](wiring.md)).

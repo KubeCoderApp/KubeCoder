@@ -9,9 +9,9 @@ manager sits in the lifespan is
 
 ## Two forwards
 
-- **`notification`** → re-emit the message verbatim as the surface-② `agent.notification` event,
-  through the [event reconciler](events.md) chokepoint. A forward with no message is logged and
-  dropped.
+- **`notification`** → forward the message verbatim onto the fleet stream's
+  [notification channel](fleet-stream.md), through the [reconciler](events.md). A forward with no
+  message is logged and dropped.
 - **`status-changed`** → a payload-less poke that drives a **cache invalidation plus a `/status`
   re-pull** (D097): the controller re-pulls the worker's `GET /status` into the in-memory
   `WorkerStatusCache`, then reconciles so the env detail re-renders. The poke is never the data
@@ -29,9 +29,9 @@ The poke exists because nothing else would notice an in-pod status change: the
 [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
 worker pokes over the channel the controller already holds open. Every producer of the `/status`
 document fires it from its own state writer (D126 — the producer list is the worker's
-[notifications doc](../../../worker/docs/api/notifications.md) to own), and the reconciler's detail
-comparison turns any resulting projected change into a re-render ([events.md](events.md), D166), so
-the operator's card stays fresh during normal operation rather than just the setup line.
+[notifications doc](../../../worker/docs/api/notifications.md) to own), and the change gate turns any
+resulting projected change into a pushed frame ([events.md](events.md), D166), so the operator's card
+stays fresh during normal operation rather than just the setup line.
 
 ## This channel owns the worker-status cache entry
 
@@ -44,9 +44,9 @@ which walks the entry set precisely because it is the running-and-reachable set:
   so a setup that completed before the subscriber attached, or a short setup whose pokes were all
   missed, still projects fresh detail.
 - **Refreshed on every poke**, through the same pull-then-reconcile path. What the poke delivers is
-  decided downstream: the reconciler compares the refreshed projection against its remembered
-  detail tuple and emits `environment.updated` on a difference ([events.md](events.md), D166); a
-  pull that changes nothing emits nothing.
+  decided downstream: each stream's gate compares the refreshed projection against the last one it
+  published and pushes a frame on a difference ([events.md](events.md), D166); a pull that changes
+  nothing pushes nothing.
 - **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
   stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is
   unconditional, even when no subscriber task exists, so an env that went unreachable before ever
@@ -75,5 +75,5 @@ check and the `call_soon_threadsafe` itself. The watch runs on daemon threads th
 [nothing joins](../state/watch.md), so a poke can still arrive after shutdown; a change nobody is
 left to schedule is a no-op, not an error.
 
-Every collaborator (stream source, emit sink, the blocking resolve, sleep, backoff) is
+Every collaborator (stream source, the notification forward, the blocking resolve, sleep, backoff) is
 injected, so the whole subsystem runs in tests with no network and no live event loop.

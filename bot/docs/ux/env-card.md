@@ -143,8 +143,8 @@ Three gates, and the first is a different kind from samba's:
 3. **`dns_name` is populated** — a blank host would print a command that goes nowhere.
 
 The **Open** button is on gate 1 alone, so the card shows the button and the target together or
-neither, and both move on the one sshd field the detail-re-render trigger tracks
-([events.md](../../../controller/docs/surfaces/events.md)). Gates 2 and 3 are the line's own: the
+neither, and both move on the same projected sshd fields, which the change gate compares like any
+other ([events.md](../../../controller/docs/surfaces/events.md)). Gates 2 and 3 are the line's own: the
 `running` gate is also what keeps the error branch's
 [length budget](length-budgets.md) free of it.
 
@@ -172,9 +172,10 @@ the **raw Kubernetes token** the controller read off the pod (`OOMKilled`, `Evic
 rendered as-is: it is a fact about the pod rather than a producer's curated prose, and it is the word
 the operator would search for. The exit code is appended only when the pod reported one — an
 involuntary termination need not carry one. The reason is escaped and clamped like every other free
-string off the wire ([length-budgets.md](length-budgets.md)), the contract bounding neither field, and
-a snapshot with no reason — or no `pod` at all, which is what a stopped env projects — renders the
-bare word rather than nothing.
+string off the wire ([length-budgets.md](length-budgets.md)), the contract bounding neither field. The
+renderer degrades to the bare word for a projection with no reason — or no `pod` at all, which is what
+a stopped env projects — though the broadcast path never reaches that branch: a restart is announced
+only when a reason is there to announce ([../runtime/fleet-view.md](../runtime/fleet-view.md)).
 
 It carries exactly **one** control, `Open`, routing to that env's detail with the env id inline —
 `agent_notification`'s shape, not the issues notification's. The hazard that keeps an env-nav button
@@ -182,5 +183,6 @@ off the issues notification is real here too: a tap re-points the env's tracking
 (latest wins per chat), so the env's later lifecycle edits land on the broadcast rather than on the
 original card. It is **accepted** here rather than avoided, exactly as it already is on every agent
 ping — a message the operator tapped to see the env is a reasonable place for that env's card to
-live. When it is posted, and why it is never gated on the reason being present, are in
-[../runtime/event-rendering.md](../runtime/event-rendering.md).
+live. When it is posted is in
+[../runtime/event-rendering.md](../runtime/event-rendering.md); what makes an observed restart
+announceable at all is [../runtime/fleet-view.md](../runtime/fleet-view.md).

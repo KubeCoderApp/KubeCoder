@@ -133,5 +133,6 @@ round-trip's byte-equality — so a worker-closure change costs extra steps:
   fixture sets.
 
 The inverse matters too: models and enum values **outside** the closure — most of `controller_api.py`,
-controller-only `EnvStatus` and `EventType` values — never touch the gate. Inside it a union is a
+including the fleet stream's `EnvironmentGone` and `AgentNotification`, and controller-only
+`EnvStatus` values — never touch the gate. Inside it a union is a
 build failure, which is why the SSE notification forward and the headless session events are flat.

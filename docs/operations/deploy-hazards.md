@@ -53,15 +53,14 @@ be running ([deploy-operations.md](deploy-operations.md)).
 
 The controller, the bot and the MCP adapter are separate Deployments that roll on independent
 timelines, so for the length of a handover the two halves of a contract are not the same build
-([change-discipline.md](../conventions/change-discipline.md)). **Adding a required field to the
-controller↔bot event contract — or removing one — is therefore a sequencing hazard in both
-directions**: the payload one side sends is a shape the other rejects. It is an observed failure
-shape, not a theoretical one — a required-field add has produced a bot that could not validate the
-controller payload it was handed, followed by a burst of `POST /callbacks → 400 malformed event`
-for as long as the two halves were out of step.
+([change-discipline.md](../conventions/change-discipline.md)). **Adding a required field to a shared
+wire model — or removing one — is therefore a sequencing hazard in both directions**: the models are
+`extra="forbid"`, so the payload one side sends is a shape the other rejects. It is an observed
+failure shape, not a theoretical one — a required-field add has produced a bot that could not
+validate the controller payload it was handed, for as long as the two halves were out of step.
 
 The contract is **not** relaxed to close it: no optional-with-default on a wire field, D170 stands.
-Two things make the window survivable instead.
+Three things make the window survivable instead.
 
 - **Neither side outlives its own handover.** The controller and the bot both roll under `Recreate`,
   and both pod templates re-stamp the `deployment` annotation on every render, so a deploy
@@ -72,13 +71,16 @@ Two things make the window survivable instead.
   the next section rather than this one. The controller container's `startupProbe` budget bounds
   how long a merely slow boot keeps the pod out of the Service
   ([controller-pod-containers.md](../platform/controller-pod-containers.md)).
-- **Delivery stops paying the retry ladder for it.** A `4xx` other than `408`/`429` drops the
-  envelope on the first response, and that is what keeps the window cheap: delivery otherwise
-  retries until it lands, so the first rejected envelope would hold the queue for its full 30-minute
-  age limit and the burst behind it would age out unsent
-  ([events.md](../../controller/docs/surfaces/events.md)). The drop is loud, and per D024 the bot
-  reconciles on demand — when the operator taps `Envs` or types `/ls` — so an envelope lost in the
-  window leaves a stale card until that env's next event.
+- **A frame the client cannot read is skipped, not fatal.** The bot's fleet subscription drops a
+  frame whose payload fails validation, logs it, and keeps the stream
+  ([fleet-subscription.md](../../bot/docs/runtime/fleet-subscription.md)) — so a skewed `Environment`
+  costs the cards it could not render, never the connection.
+- **Every failure on that subscription is a reconnect.** A new bot dialling a controller that does
+  not yet serve the route takes a `4xx` and re-dials at the bounded backoff; an old bot with no
+  subscriber simply hears nothing. Both halves close themselves the moment the second Deployment
+  lands, and the reconnect's own `GET /environments` is what reconciles whatever moved meanwhile. In
+  between, per D024, the operator's `Envs` or `/ls` still fetches current truth, so a frame lost in
+  the window leaves a stale card and nothing worse.
 
 ## The two repos deploy independently — a half-deploy takes the stage down
 

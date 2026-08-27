@@ -3,7 +3,7 @@
 Every model inherits one of two bases, chosen by which side of the wire it lives on. The base fixes
 the JSON key casing, so it also decides whether a field needs an explicit alias.
 
-## `CamelModel` — every HTTP and event model
+## `CamelModel` — every HTTP model
 
 `_base.py`. `model_config` sets `alias_generator=to_camel`, `populate_by_name=True`, and
 `extra="forbid"`. Fields are declared **snake_case**, parse from either form, and serialize

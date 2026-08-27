@@ -13,14 +13,16 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 
 | File                             | Covers                                                                     |
 | -------------------------------- | -------------------------------------------------------------------------- |
-| `test_dispatcher.py`             | Operator-visible behaviour end to end: commands, taps, conversations, auth, event rendering. The largest suite by far. |
+| `test_dispatcher.py`             | Operator-visible behaviour end to end: commands, taps, conversations, auth, frame rendering. The largest suite by far. |
 | `test_render.py`                 | The pure `render.py` functions — text, keyboards, callback data, budgets. No transport. |
 | `test_controller_client.py`      | The surface-① client's request shaping and error mapping against `httpx.MockTransport`. |
 | `test_controller_app_crossapp.py`| The same client against the **real controller app** in-process (below).     |
 | `test_issue_detail_budgets_crossapp.py` | Every `EnvIssue.detail` the **real controller producers** write, against the render budgets that clamp them (below). |
-| `test_callbacks.py`              | The `POST /callbacks` sink through FastAPI's `TestClient`: auth, de-dup, ack-fast, background render. |
+| `test_stream.py`                 | `FleetSubscriber` — the connect sequence, frame parsing and dispatch, and the reconnect on every failure shape. |
+| `test_fleet.py`                  | `FleetView` — the silent replacing seed, the arrival words, and the restart gate's outcomes. |
+| `test_startup.py`                | The lifespan through FastAPI's `TestClient`: what boot starts and stops, and that nothing inbound answers but the probes. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
-| `test_state.py`                  | `BotState` — latest-wins env and list message tracking with their mutual exclusion, de-dup, LRU eviction. |
+| `test_state.py`                  | `BotState` — latest-wins env and list message tracking with their mutual exclusion. |
 | `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
@@ -33,14 +35,17 @@ traceable requirement is the one deleted by mistake later.
 
 ## Where a change gets its test
 
-- **Operator-visible behaviour** — a command, a tap, an event → a `Driver` test in
+- **Operator-visible behaviour** — a command, a tap, a pushed frame → a `Driver` test in
   `test_dispatcher.py` asserting the resulting Telegram payload.
 - **Pure rendering** → a `test_render.py` test on the `RenderedMessage`.
 - **A new or changed controller call** → a `test_controller_client.py` case for its shaping *and* a
   `test_controller_app_crossapp.py` case for its route.
 - **A new `EnvIssue` producer in the controller, or a reword of one's `detail`** → a case in
   `test_issue_detail_budgets_crossapp.py` (below). A producer added without one fails that suite.
-- **Auth, config, state, health** → the matching focused module.
+- **What a change *means* to the operator** — a header word, whether something announces at all →
+  `test_fleet.py`, where the decision is taken, rather than through a render.
+- **The transport under the frames** — a new frame kind, a reconnect condition → `test_stream.py`.
+- **Auth, config, state, health, boot** → the matching focused module.
 
 A feature without a test is incomplete.
 

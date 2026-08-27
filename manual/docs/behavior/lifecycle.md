@@ -156,7 +156,7 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   It does not run the other way: a recovery environment reads `running` and carries an error, because
   nothing you wrote is in effect.
 - a **warning** is everything else. The environment is *running*, but something about it is not
-  right: leftover repository copies sitting on disk (when an environment *starts* with
+  right: leftover repository copies sitting on disk (when an environment *comes up* with
   copies left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
@@ -220,11 +220,13 @@ of such a failure are in KubeCoder's own logs rather than on your card, because 
 nothing you could do anything about.
 
 **A pod that restarted on its own is neither an error nor a warning.** When an environment's pod
-restarts without being asked to — an out-of-memory kill, say — and comes back up, KubeCoder sends
-you a message in Telegram naming the reason Kubernetes gave, with an **Open** button onto that
-environment's card ([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
-It is a moment rather than a standing problem: it is reported once, when it happens, and nothing
-about it is left on the card afterwards.
+restarts without being asked to — an out-of-memory kill, say — and comes back up with a reason
+Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with an **Open**
+button onto that environment's card
+([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
+It is a moment rather than a standing problem: it is reported once, when the bot sees it happen, and
+nothing about it is left on the card afterwards. A restart with no recorded reason, and one that
+happened while the bot was away, both pass without a message.
 
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
 turns on where the entry came from rather than on how serious it is.

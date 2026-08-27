@@ -53,8 +53,8 @@ are declared before their parameterised siblings**: `/sessions/cwds` and the who
 ## The status-code contract
 
 The mutating lifecycle operations are **asynchronous**: they validate in the request path, schedule
-the work, and answer immediately. The terminal outcome arrives as a surface-② event
-([events.md](../surfaces/events.md)) and is always observable by polling the environment.
+the work, and answer immediately. The terminal outcome reaches a subscribed client as a pushed state
+frame ([events.md](../surfaces/events.md)) and is always observable by polling the environment.
 
 - **`create`, `delete`, `reset` and `restart` answer a fixed `202`** with the environment in its
   pending state; `create` also sets `Location: /environments/{envId}`. `restart` has no
@@ -70,9 +70,11 @@ the work, and answer immediately. The terminal outcome arrives as a surface-② 
 - **A command that runs and fails is not an HTTP error.** `POST .../projects/{verb}` answers `200`
   with `ok=false`; non-2xx is reserved for the controller failing to *run* the command.
 
-Two responses stream. The headless response passthrough relays the worker's SSE; the
-[pushed environment state](../surfaces/env-state-stream.md) is the controller's own. Both verify
-before the first byte — the passthrough its upstream status, the pushed state that the env projects
-at all — so a failure is still a problem+json rather than a `200` empty stream, and both keep their
-frames flowing only because the controller pod's nginx sidecar sets `proxy_buffering off`
+Three responses stream. The headless response passthrough relays the worker's SSE; the
+[per-env pushed state](../surfaces/env-state-stream.md) and the
+[fleet stream](../surfaces/fleet-stream.md) are the controller's own. The first two verify before the
+first byte — the passthrough its upstream status, the per-env state that the env projects at all —
+so a failure is still a problem+json rather than a `200` empty stream. The fleet stream has nothing
+to verify: it looks nothing up and opens carrying nothing, so attaching cannot fail. All three keep
+their frames flowing only because the controller pod's nginx sidecar sets `proxy_buffering off`
 ([controller-ingress.md](../../../docs/platform/controller-ingress.md)).
