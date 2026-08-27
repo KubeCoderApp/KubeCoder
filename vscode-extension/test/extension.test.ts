@@ -1,7 +1,5 @@
-'use strict';
-
-// Wiring coverage over extension.js (slice 131, R4). The real activate() runs against
-// the fake VS Code host and real localhost servers (test/support/harness.js), so what
+// Wiring coverage over extension.ts (slice 131, R4). The real activate() runs against
+// the fake VS Code host and real localhost servers (test/support/harness.ts), so what
 // is asserted here is what the extension WIRED — what it registered, what it asked the
 // host for, what it disposed, and which branch each failure took.
 //
@@ -10,16 +8,31 @@
 // a task panel outlives its command — all of that stays in docs/live-verification.md
 // and none of it is reachable from here.
 
-const { test } = require('node:test');
-const assert = require('node:assert');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { withHarness, environmentBody, waitFor, sleep, TOKEN } = require('./support/harness');
-const { TaskScope, TaskPanelKind, TaskRevealKind } = require('./support/fake-vscode');
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { TerminalOptions } from 'vscode';
+import type { EnvIssue, SessionView } from '../contracts/contracts';
+import type { AsReceived } from '../lib/plan';
+import { withHarness, environmentBody, waitFor, sleep, TOKEN } from './support/harness';
+import type { EnvironmentFixture, Harness, ScriptedResponse } from './support/harness';
+import { TaskScope, TaskPanelKind, TaskRevealKind } from './support/fake-vscode';
+import type { FakeStatusBarItem, FakeTerminal, ScriptedAnswer } from './support/fake-vscode';
+
+// What the registration assertions read off the manifest: the id of a contributed entry,
+// which is the half of the manifest contract this file compares against. The other half —
+// the titles — is commands.test.ts's, and each file names what it reads.
+interface ExtensionManifest {
+  contributes: { commands: Array<{ command: string }> };
+}
+
 // The manifest is read from the SOURCE tree: the suite runs from the compiled mirror
-// under out/, so it sits two levels up rather than one (tsconfig.json).
-const manifest = require('../../package.json');
+// under out/, so it sits two levels up rather than one (tsconfig.json). It is required
+// rather than imported because that path resolves from the emitted file, not from this
+// one.
+const manifest: ExtensionManifest = require('../../package.json');
 
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 const STOP_COMMAND = 'kubecoder.stopEnvironment';
@@ -27,7 +40,7 @@ const RESTART_COMMAND = 'kubecoder.restartEnvironment';
 const SPINNER_TEXT = '$(sync~spin) KubeCoder: restarting';
 
 // One warning, so the item's warning presentation is a single stable string.
-const ISSUES = [
+const ISSUES: EnvIssue[] = [
   { severity: 'warning', title: 'catalog service "postgres" is not in the catalog' },
 ];
 const WARNING_TEXT = '$(warning) KubeCoder: 1 warning';
@@ -36,13 +49,17 @@ const WARNING_TEXT = '$(warning) KubeCoder: 1 warning';
 // different, non-empty list is the only shape under which the item's rebuild is
 // observable at all: an unchanged list rewrites the text that is already standing,
 // and an empty one retires the item without rebuilding anything.
-const MORE_ISSUES = [
+const MORE_ISSUES: EnvIssue[] = [
   { severity: 'error', title: 'secret "openbao/app/api-key" is not resolvable' },
   ...ISSUES,
 ];
 const MORE_TEXT = '$(error) KubeCoder: 1 error and 1 warning';
 
-function runningSession(name, cwd) {
+// A live entry as the worker's list carries it, typed AS RECEIVED: this fixture writes
+// what goes on the wire, and what the reader does with it is lib/plan.ts's guards' to
+// decide — the declaration is what the fields are named after, not a promise about the
+// value.
+function runningSession(name: string, cwd: string): AsReceived<SessionView> {
   return { name, cwd, state: 'running', mode: 'interactive' };
 }
 
@@ -53,7 +70,7 @@ const TITLE_CONTEXT_KEY = 'kubecoder.rootName';
 const ENV_NAME_CONTEXT_KEY = 'kubecoder.environmentName';
 
 // Every value the title's context key was set to, in order — the window's render trail.
-function titleValues(harness) {
+function titleValues(harness: Harness): unknown[] {
   return harness.host.executedCommands
     .filter((entry) => entry.command === 'setContext' && entry.args[0] === TITLE_CONTEXT_KEY)
     .map((entry) => entry.args[1]);
@@ -61,22 +78,48 @@ function titleValues(harness) {
 
 // Every value the ${kubecoderEnvironmentName} context key was set to, in order — the
 // same render trail as titleValues, for the name-alone variable (slice 174, R2).
-function environmentNameValues(harness) {
+function environmentNameValues(harness: Harness): unknown[] {
   return harness.host.executedCommands
     .filter((entry) => entry.command === 'setContext' && entry.args[0] === ENV_NAME_CONTEXT_KEY)
     .map((entry) => entry.args[1]);
 }
 
-function titled(label) {
+function titled(label: string): string {
   return label + ' [KubeCoder: ' + ENV_ID + ']';
 }
 
 // A directory carrying the name file the way the worker leaves it, for the harness to
 // seed the title's first paint from.
-function seedEnvNameDir(name) {
+function seedEnvNameDir(name: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-seed-'));
   fs.writeFileSync(path.join(dir, 'env-name'), name + '\n');
   return dir;
+}
+
+// The warning item, which the host hands back only once something has stood one up. The
+// accessor is nullable because the item genuinely may not exist yet; every read below is
+// of one the test has just waited for, and saying so here makes an unexpectedly absent
+// item a failed assertion rather than a TypeError.
+function standing(item: FakeStatusBarItem | null): FakeStatusBarItem {
+  assert.ok(item);
+  return item;
+}
+
+// The item's background colour. It is unset for the setup spinner — asserted as such in
+// its own tests — so the reads that expect a colour say so.
+function backgroundId(item: FakeStatusBarItem): string {
+  assert.ok(item.backgroundColor);
+  return item.backgroundColor.id;
+}
+
+// A panel's OWN env block, which is what carries the injected identity (slice 131, R2)
+// and what the window-wide collection must never be handed. TerminalOptions.env is
+// optional; a panel this extension opened without one is a mis-wiring, not a read that
+// answers undefined.
+function panelEnv(terminal: FakeTerminal): NonNullable<TerminalOptions['env']> {
+  const env = terminal.creationOptions.env;
+  assert.ok(env);
+  return env;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +294,7 @@ test('the title is seeded from the env-name file and then lives on the pushed re
   }
 });
 
-// The seed's own read, pinned at the source: the directory extension.js hands `readEnvName`
+// The seed's own read, pinned at the source: the directory extension.ts hands `readEnvName`
 // is the pod's production one, recorded by the harness before it redirects the read at a
 // path the test owns. Without this the redirect would bypass the production path rather
 // than stand in for it, and a seed pointed anywhere else would stay green. One entry is
@@ -349,7 +392,7 @@ test('teardown disposes what activation created and stops the SSE consumer', asy
 
     assert.strictEqual(harness.worker.eventRequests.length, dialsAtTeardown);
     assert.strictEqual(harness.host.outputChannels[0].disposed, true);
-    assert.strictEqual(harness.host.item.disposed, true);
+    assert.strictEqual(standing(harness.host.item).disposed, true);
     assert.ok(harness.host.commandRegistrations.every((entry) => entry.disposed));
   });
 });
@@ -363,7 +406,7 @@ test('the reads are wired to the worker localhost surface', async () => {
     await harness.activate();
     await harness.settle();
 
-    // The harness redirects the port; these are the values extension.js passed, so
+    // The harness redirects the port; these are the values extension.ts passed, so
     // the production endpoint is pinned rather than bypassed.
     assert.deepStrictEqual(harness.sessionOptions[0], {
       host: '127.0.0.1',
@@ -403,14 +446,18 @@ test('the restore opens one panel per live session and a re-run opens no second'
     await waitFor(() => harness.host.liveTerminals.length === 2);
 
     const [first, second] = harness.host.liveTerminals;
-    assert.strictEqual(first.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, 'claude');
+    assert.strictEqual(panelEnv(first).KUBECODER_VSCODE_SESSION_NAME, 'claude');
     assert.strictEqual(first.creationOptions.shellPath, 'kc');
     assert.deepStrictEqual(first.creationOptions.shellArgs, ['session', 'attach', 'claude']);
     assert.strictEqual(first.creationOptions.isTransient, true);
-    assert.strictEqual(first.creationOptions.iconPath.id, 'sparkle');
+    // iconPath is a union of the three icon kinds the API takes; the id is the
+    // ThemeIcon half's, which is the kind a session panel is opened with.
+    const icon = first.creationOptions.iconPath;
+    assert.ok(icon && 'id' in icon);
+    assert.strictEqual(icon.id, 'sparkle');
     // show(!takeFocus): the first panel takes focus, the rest do not.
     assert.deepStrictEqual(first.shown, [false]);
-    assert.strictEqual(second.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
+    assert.strictEqual(panelEnv(second).KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
     assert.deepStrictEqual(second.shown, [true]);
     // Nothing is typed into a session panel — the attach is the panel's own process.
     assert.deepStrictEqual(first.sentText, []);
@@ -477,7 +524,7 @@ test('an open-session signal opens here, is routed away, or dedupes', async () =
     await waitFor(() => harness.host.liveTerminals.length === 2);
     assert.deepStrictEqual(
       harness.host.liveTerminals.map(
-        (terminal) => terminal.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME
+        (terminal) => panelEnv(terminal).KUBECODER_VSCODE_SESSION_NAME
       ),
       ['from-telegram', 'second']
     );
@@ -529,11 +576,11 @@ test('the snapshot on connect stands the item up and fires the notification once
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
 
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.command, WARNINGS_COMMAND);
     assert.strictEqual(item.name, 'KubeCoder Environment');
-    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+    assert.strictEqual(backgroundId(item), 'statusBarItem.warningBackground');
     assert.strictEqual(item.shown, 1);
     assert.strictEqual(harness.host.notifications.length, 1);
     assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Restart']);
@@ -561,9 +608,20 @@ test("the notification's Restart button reaches the restart flow", async () => {
 // The refusal branches are one per class the restart route answers with, and each one
 // asserts the pod survived it the only way this layer can see: the surface still
 // standing on the issues the snapshot carried.
-const ACCEPTED = { status: 202, body: environmentBody(ISSUES) };
+const ACCEPTED: ScriptedResponse = { status: 202, body: environmentBody(ISSUES) };
 
-const RESTART_FLOW_BRANCHES = [
+// One branch of the flow: the answers scripted for it, and what it must leave behind.
+// `restartResponses` and `error` are carried only by the branches that have them.
+interface RestartFlowBranch {
+  label: string;
+  modalResponses: ScriptedAnswer[];
+  restartResponses?: ScriptedResponse[];
+  restarts: number;
+  errors: number;
+  error?: string;
+}
+
+const RESTART_FLOW_BRANCHES: RestartFlowBranch[] = [
   {
     label: 'a dismissed dialog issues nothing',
     modalResponses: [undefined],
@@ -643,7 +701,7 @@ for (const branch of RESTART_FLOW_BRANCHES) {
 
         await harness.activate();
         await waitFor(() => harness.host.item !== null);
-        const item = harness.host.item;
+        const item = standing(harness.host.item);
 
         await harness.host.runCommand(WARNINGS_COMMAND);
 
@@ -731,7 +789,7 @@ test('the item ends the flow on the state the restart pushed', async () => {
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
       assert.strictEqual(item.text, MORE_TEXT);
 
       await harness.host.runCommand(WARNINGS_COMMAND);
@@ -739,7 +797,7 @@ test('the item ends the flow on the state the restart pushed', async () => {
       assert.strictEqual(item.disposed, false);
       assert.strictEqual(item.text, WARNING_TEXT);
       assert.strictEqual(item.tooltip, 'Warning: ' + ISSUES[0].title);
-      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+      assert.strictEqual(backgroundId(item), 'statusBarItem.warningBackground');
     }
   );
 });
@@ -761,7 +819,7 @@ test('a frame landing inside the flow leaves the spinner standing, and lands whe
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       const flow = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
@@ -799,7 +857,7 @@ test('a frame landing inside the flow renders the title while the spinner still 
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       const flow = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
@@ -831,7 +889,7 @@ test('a frame clearing the list inside the flow retires the item without failing
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       const flow = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
@@ -861,7 +919,7 @@ test('a Restart press during a running flow joins it and opens no second dialog'
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       const first = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
@@ -898,7 +956,7 @@ test('a retired item cannot be resurrected by a later Restart press', async () =
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
       await harness.host.runCommand(WARNINGS_COMMAND);
-      assert.strictEqual(harness.host.item.disposed, true);
+      assert.strictEqual(standing(harness.host.item).disposed, true);
 
       // The startup notification may still be on screen; its button must find the
       // surface gone rather than rebuild it.
@@ -916,7 +974,7 @@ test('a retired item cannot be resurrected by a later Restart press', async () =
 
 // The controller's recovery entry: one error whose detail carries the refusal verbatim.
 const REFUSAL = "manifest failed validation: tools.0.name: 'dev' is reserved";
-const RECOVERY_ISSUES = [
+const RECOVERY_ISSUES: EnvIssue[] = [
   {
     severity: 'error',
     title: 'The environment is in recovery mode',
@@ -931,7 +989,7 @@ const RECOVERY_ISSUES = [
 ];
 const RECOVERY_TEXT = '$(error) KubeCoder: Recovery mode';
 
-function recoveryEnvironment() {
+function recoveryEnvironment(): EnvironmentFixture {
   return environmentBody(RECOVERY_ISSUES, 'recovery');
 }
 
@@ -940,9 +998,10 @@ test('a recovery env stands the surface up saying so, refusal and all', async ()
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
 
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
     assert.strictEqual(item.text, RECOVERY_TEXT);
-    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.errorBackground');
+    assert.strictEqual(backgroundId(item), 'statusBarItem.errorBackground');
+    assert.ok(item.tooltip);
     assert.ok(item.tooltip.includes(REFUSAL), item.tooltip);
 
     // The one-shot notification carries the controller's entry verbatim — the whole
@@ -974,7 +1033,7 @@ test('the dev fixes the file and restarts a recovery env back to normal from the
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       await harness.host.runCommand(WARNINGS_COMMAND);
 
@@ -983,7 +1042,9 @@ test('the dev fixes the file and restarts a recovery env back to normal from the
         harness.host.modals[0].message,
         'Environment "Test Repo" is in recovery mode and reports 1 error.'
       );
-      assert.ok(harness.host.modals[0].detail.includes(REFUSAL), harness.host.modals[0].detail);
+      const detail = harness.host.modals[0].detail;
+      assert.ok(detail);
+      assert.ok(detail.includes(REFUSAL), detail);
       assert.deepStrictEqual(harness.host.modals[0].buttons, ['Restart']);
       assert.strictEqual(harness.host.modals.length, 1);
 
@@ -1022,7 +1083,7 @@ test('a re-refused fix leaves the recovery surface standing and names the refusa
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       await harness.host.runCommand(WARNINGS_COMMAND);
 
@@ -1047,7 +1108,7 @@ test('a re-refused fix leaves the recovery surface standing and names the refusa
 
 // The entry the controller files when a step of the advisory setup sequence failed, as
 // this extension reads it back off the pushed state.
-const SETUP_ISSUES = [
+const SETUP_ISSUES: EnvIssue[] = [
   {
     severity: 'warning',
     title: "The environment's setup failed",
@@ -1071,11 +1132,11 @@ test('an entry landing while the window is attached stands the surface up from n
     harness.pushEnvState(environmentBody(SETUP_ISSUES));
     await waitFor(() => harness.host.item !== null);
 
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
     assert.strictEqual(item.text, WARNING_TEXT);
     assert.strictEqual(item.command, WARNINGS_COMMAND);
     assert.strictEqual(item.name, 'KubeCoder Environment');
-    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+    assert.strictEqual(backgroundId(item), 'statusBarItem.warningBackground');
     assert.strictEqual(item.shown, 1);
     assert.strictEqual(
       item.tooltip,
@@ -1099,14 +1160,14 @@ test('a later frame rebuilds a standing surface rather than doubling it', async 
   await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
     assert.strictEqual(item.text, WARNING_TEXT);
 
     harness.pushEnvState(environmentBody(MORE_ISSUES));
     await waitFor(() => item.text === MORE_TEXT);
 
     assert.strictEqual(item.disposed, false);
-    assert.strictEqual(item.backgroundColor.id, 'statusBarItem.errorBackground');
+    assert.strictEqual(backgroundId(item), 'statusBarItem.errorBackground');
     assert.strictEqual(harness.host.statusBarItems.length, 1);
     assert.strictEqual(harness.host.notifications.length, 1);
     assert.strictEqual(
@@ -1122,9 +1183,10 @@ test('a later frame carrying no issues retires the standing item', async () => {
   await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
+    const item = standing(harness.host.item);
 
     harness.pushEnvState(environmentBody([]));
-    await waitFor(() => harness.host.item.disposed === true);
+    await waitFor(() => item.disposed === true);
     assert.strictEqual(harness.host.statusBarItems.length, 1);
   });
 });
@@ -1148,7 +1210,7 @@ test('a surface stood up again after retirement reuses its one command registrat
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
       await harness.host.runCommand(WARNINGS_COMMAND);
-      assert.strictEqual(harness.host.item.disposed, true);
+      assert.strictEqual(standing(harness.host.item).disposed, true);
 
       harness.pushEnvState(environmentBody(SETUP_ISSUES));
       await waitFor(() => harness.host.statusBarItems.length === 2);
@@ -1174,7 +1236,7 @@ test('a dropped stream keeps the standing surface and re-dials for a fresh snaps
   await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
 
     harness.endStateStreams();
     await waitFor(() => harness.controller.stateRequests.length >= 2, 3000);
@@ -1193,7 +1255,7 @@ test('a frame that is not an environment changes nothing on screen', async () =>
   await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
 
     harness.pushEnvFrame('{"envId":"kubecodertestrepo-a1b2c3","status":"running"}');
     await waitFor(() =>
@@ -1243,7 +1305,7 @@ test('a window attaching mid-setup stands the spinner up off the snapshot alone'
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
 
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
       assert.strictEqual(item.text, SETUP_TEXT);
       assert.strictEqual(item.tooltip, 'KubeCoder setup in progress');
       assert.strictEqual(item.backgroundColor, undefined);
@@ -1262,7 +1324,7 @@ test('setup finishing on an environment reporting nothing retires the item', asy
     async (harness) => {
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       harness.pushEnvState(environmentBody([]));
       await waitFor(() => item.disposed === true);
@@ -1288,7 +1350,7 @@ test('the setup spinner opens no dialog and sends no restart', async () => {
 
       assert.strictEqual(harness.host.modals.length, 0);
       assert.deepStrictEqual(harness.controller.restartRequests, []);
-      assert.strictEqual(harness.host.item.text, SETUP_TEXT);
+      assert.strictEqual(standing(harness.host.item).text, SETUP_TEXT);
     }
   );
 });
@@ -1302,14 +1364,14 @@ test('an entry landing under the spinner takes the item over and announces itsel
     async (harness) => {
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
       assert.strictEqual(item.text, SETUP_TEXT);
 
       harness.pushEnvState(environmentBody(SETUP_ISSUES, 'normal', true));
       await waitFor(() => item.text === WARNING_TEXT);
 
       assert.strictEqual(item.disposed, false);
-      assert.strictEqual(item.backgroundColor.id, 'statusBarItem.warningBackground');
+      assert.strictEqual(backgroundId(item), 'statusBarItem.warningBackground');
       assert.strictEqual(harness.host.statusBarItems.length, 1);
       assert.strictEqual(harness.host.notifications.length, 1);
       assert.deepStrictEqual(harness.host.notifications[0].buttons, ['Restart']);
@@ -1333,7 +1395,7 @@ test('a list emptying under a running setup falls back to the spinner, flow reti
       harness.host.modalResponses = ['Restart'];
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
       assert.strictEqual(item.text, WARNING_TEXT);
 
       harness.pushEnvState(environmentBody([], 'normal', true));
@@ -1364,7 +1426,7 @@ test('a setup-running frame inside the restart flow lands only when the flow end
 
       await harness.activate();
       await waitFor(() => harness.host.item !== null);
-      const item = harness.host.item;
+      const item = standing(harness.host.item);
 
       const flow = harness.host.runCommand(WARNINGS_COMMAND);
       await waitFor(() => harness.controller.restartRequests.length === 1);
@@ -1410,11 +1472,11 @@ test('Start Claude Session launches its command as the panel own process', async
 
     // The launch id rides this panel's OWN env block (slice 131, R2) and is minted per
     // press, because it identifies one panel rather than the window.
-    const launchId = terminal.creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID;
+    const launchId = panelEnv(terminal).KUBECODER_VSCODE_LAUNCH_ID;
     assert.ok(launchId, 'the panel must carry a launch id');
     await harness.host.runCommand('kubecoder.startSession');
     assert.notStrictEqual(
-      harness.host.liveTerminals[1].creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID,
+      panelEnv(harness.host.liveTerminals[1]).KUBECODER_VSCODE_LAUNCH_ID,
       launchId
     );
 
@@ -1439,10 +1501,12 @@ test('a session started from the palette is recorded against its panel', async (
 
     await harness.host.runCommand('kubecoder.startSession');
     const panel = harness.host.liveTerminals[0];
-    const launchId = panel.creationOptions.env.KUBECODER_VSCODE_LAUNCH_ID;
+    const launchId = panelEnv(panel).KUBECODER_VSCODE_LAUNCH_ID;
+    // The frame below carries this id back, so the read has to have found one.
+    assert.ok(launchId);
     // The panel carries no session name: the picker inside it decides which session it
     // lands on, which is the whole reason the identity has to come back on a frame.
-    assert.strictEqual(panel.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME, undefined);
+    assert.strictEqual(panelEnv(panel).KUBECODER_VSCODE_SESSION_NAME, undefined);
 
     harness.pushSignal({
       name: 'claude-7',
@@ -1472,7 +1536,7 @@ test('a session started from the palette is recorded against its panel', async (
     await harness.host.runCommand('kubecoder.restoreSessions');
     assert.deepStrictEqual(
       harness.host.liveTerminals.map(
-        (terminal) => terminal.creationOptions.env.KUBECODER_VSCODE_SESSION_NAME
+        (terminal) => panelEnv(terminal).KUBECODER_VSCODE_SESSION_NAME
       ),
       ['claude-7']
     );
@@ -1496,7 +1560,7 @@ test('a frame carrying a launch id this window did not mint opens as any other',
     await waitFor(() => harness.host.liveTerminals.length === 1);
 
     assert.strictEqual(
-      harness.host.liveTerminals[0].creationOptions.env.KUBECODER_VSCODE_SESSION_NAME,
+      panelEnv(harness.host.liveTerminals[0]).KUBECODER_VSCODE_SESSION_NAME,
       'another-window'
     );
     assert.strictEqual(harness.host.logMatching('recorded against launched panel').length, 0);
@@ -1633,7 +1697,7 @@ test('accepting the absent-manifest offer writes the starter file and opens it',
 
 // The Stop entry (slice 152, R4/R5). The modal is where the confirmation lives, so the
 // wiring claim is that nothing is issued until the button is pressed. The dialog's copy
-// is pinned in commands.test.js; the display name it carries is the pushed record's own
+// is pinned in commands.test.ts; the display name it carries is the pushed record's own
 // (slice 173, R2).
 test('Stop asks first, and a cancelled dialog stops nothing', async () => {
   await withHarness({}, async (harness) => {
@@ -1746,7 +1810,7 @@ test('Stop on an unconfigured pod reports the missing variable and asks nothing'
 
 // The Restart entry (slice 174, R1). Stop's twin at this surface: the wiring claim is
 // that nothing is issued until the button is pressed. The dialog's copy is pinned in
-// commands.test.js; the display name it carries is the pushed record's own, as Stop's is
+// commands.test.ts; the display name it carries is the pushed record's own, as Stop's is
 // (slice 173, R2).
 test('Restart asks first, and a cancelled dialog restarts nothing', async () => {
   await withHarness({}, async (harness) => {
@@ -1894,7 +1958,7 @@ test('a palette Restart leaves the warning surface exactly as it stands', async 
   await withHarness({ environment: environmentBody(ISSUES) }, async (harness) => {
     await harness.activate();
     await waitFor(() => harness.host.item !== null);
-    const item = harness.host.item;
+    const item = standing(harness.host.item);
     assert.strictEqual(item.text, WARNING_TEXT);
 
     harness.host.modalResponses = ['Restart'];
@@ -1922,13 +1986,13 @@ test('the viewer reporter is wired to the worker localhost surface', async () =>
     await harness.activate();
     await harness.settle();
 
-    // The harness redirects the port; these are the values extension.js passed.
+    // The harness redirects the port; these are the values extension.ts passed.
     const options = harness.viewerOptions[0];
     assert.strictEqual(options.host, '127.0.0.1');
     assert.strictEqual(options.port, 44556);
     assert.strictEqual(options.path, '/local/viewers');
     assert.strictEqual(options.timeoutMs, 1500);
-    // The ruled 5s heartbeat is lib/viewers.js's own, not a second home for it here.
+    // The ruled 5s heartbeat is lib/viewers.ts's own, not a second home for it here.
     assert.strictEqual(options.intervalMs, undefined);
 
     // Activation reports at once rather than one heartbeat late. This window has no
@@ -1991,7 +2055,7 @@ test('a panel whose pid never answers does not silence the window', async () => 
     await waitFor(() => harness.worker.viewerReports.some((r) => r.pids.includes(live.pid)));
 
     const seen = harness.worker.viewerReports.length;
-    harness.host.nextProcessId = new Promise(() => {});
+    harness.host.nextProcessId = new Promise<number | undefined>(() => {});
     await harness.host.runCommand('kubecoder.startSession');
     // Bounded by the reporter's own 1500ms read timeout, which is the wiring under test.
     await waitFor(() => harness.worker.viewerReports.length > seen, 5000);
