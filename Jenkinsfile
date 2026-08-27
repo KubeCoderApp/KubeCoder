@@ -56,10 +56,11 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
                 // The TypeScript half of the same gate (slice 186): compile the just-emitted
                 // declarations under vscode-extension/contracts/ with `tsc --noEmit`, so
-                // regeneration and compile-proof go red together, before any image is built. This
-                // stage installs the extension's devDependencies itself; the `Test + package
-                // vscode-extension` stage below runs its suite install-free on purpose and
-                // installs only when it packages.
+                // regeneration and compile-proof go red together, before any image is built. The
+                // `npm ci` below is also what puts `tsc` in the pod workspace for the `Test +
+                // package vscode-extension` stage, which compiles the subproject before it tests
+                // and installs nothing of its own until it packages — so this stage has to keep
+                // running first.
                 sh 'npm --prefix vscode-extension ci'
                 sh 'npm --prefix vscode-extension run typecheck'
             }
@@ -98,11 +99,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // (WK-06). The staged vsix is gitignored but rides into the kaniko context (working tree, not
         // git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is produced, so
         // the image COPY never ships an empty extension.
-        // The extension's own suite gates the packaging (BLD-01): `node --test` over
-        // test/*.test.js, exercising the vscode-free lib/ modules the extension is factored
-        // into. It runs BEFORE package-extension.sh — which is also what installs
-        // node_modules — because the suite needs none: the tests import node: built-ins and
-        // ../lib only, so a red suite fails here without paying for an npm ci first.
+        // The extension's own suite gates the packaging (BLD-01), and what it gates is the shipped
+        // artifact: `npm test` runs `pretest` → `tsc -p .`, then `node --test out/test/*.test.js`
+        // over the same compiled tree package.json's `main` names and the vsix carries. It runs
+        // BEFORE package-extension.sh, so a compile error or a red test fails without first paying
+        // for that script's own npm ci. The suite is not install-free: `tsc` comes from the npm ci
+        // the `Contracts drift gate` stage above ran into this pod workspace, which every container
+        // in the pod shares.
         stage('Test + package vscode-extension') {
             container('node') {
                 sh 'npm --prefix vscode-extension test'

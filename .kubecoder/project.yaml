@@ -68,18 +68,21 @@ projects:
   vscode-extension:
     description: >-
       The VS Code session-restore extension, shipped as the sole file of its own
-      scratch ship image (kubecoder-vsix). `node --test` over the vscode-free lib/
-      modules; no transpile, no bundle.
-    # `npm ci` is what puts `tsc` in place for the second test step below. The
-    # extension declared no `setup:` until then, because node_modules appears as a side
-    # effect of `build:` (worker/scripts/package-extension.sh installs to package) —
-    # which is not a gate `test:` may lean on.
+      scratch ship image (kubecoder-vsix). TypeScript throughout, compiled by `tsc`
+      under `strict` into out/ — a tree mirroring the sources — and `node --test`
+      runs that compiled suite. No bundler.
+    # `npm ci` is what puts `tsc` in place, and both test steps below need it. It has to be
+    # its own `setup:`: node_modules otherwise appears only as a side effect of `build:`
+    # (worker/scripts/package-extension.sh installs in order to package), which is not a
+    # gate `test:` may lean on.
     setup: cexec frontend npm ci
-    # The second step is the contracts drift gate's TypeScript half (slice 186) — the
-    # same check the Jenkinsfile's `Contracts drift gate` stage runs: `tsc --noEmit`
-    # over the committed wire-contract declarations the codegen emits into
-    # contracts/, proving the emitted artifact is valid TypeScript. Only that file is
-    # in the tsconfig's input; the extension's own JavaScript stays untypechecked.
+    # The first step compiles the subproject (`pretest` → `tsc -p .`) and then runs the
+    # compiled tests out of out/, so what the suite exercises is the tree the vsix carries.
+    # The second is the contracts drift gate's TypeScript half (slice 186) — the same check
+    # the Jenkinsfile's `Contracts drift gate` stage runs: `tsc --noEmit` over the committed
+    # wire-contract declarations the codegen emits into contracts/. Its tsconfig has that one
+    # file as its whole input and loads no @types, so it proves the emitted artifact stands
+    # alone, not merely that it compiles as something the extension imports.
     test:
       - cexec frontend npm test
       - cexec frontend npm run typecheck
