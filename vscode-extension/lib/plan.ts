@@ -27,7 +27,7 @@ import type { OpenSessionSignal } from './events';
 // below take this rather than the declaration, which is what keeps them the check
 // instead of leaving the type to stand in for one. Derived from the declaration and
 // restating no field: a contract rename breaks the compile here too.
-type AsReceived<T> = { [K in keyof T]?: unknown };
+export type AsReceived<T> = { [K in keyof T]?: unknown };
 
 // What isWellFormed establishes, and the only two members any guard here reads. Both
 // shapes this module decides over carry them under the same names with the same declared

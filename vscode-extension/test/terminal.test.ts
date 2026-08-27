@@ -1,24 +1,32 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { Terminal } from 'vscode';
+import type { PanelDescriptor } from '../lib/plan';
+import {
   buildTerminalOptions,
   sessionNameOfTerminal,
   SESSION_NAME_ENV_VAR,
-} = require('../lib/terminal');
+} from '../lib/terminal';
+
+// The one place a stand-in meets the declared parameter type. `sessionNameOfTerminal`
+// takes the host's Terminal; every fixture here is the two members the guard reads and
+// nothing else, and the degenerate pins below hand it even less — which is exactly what
+// they assert. Widening the module's own signature would drop what they prove.
+function asTerminal(stub: unknown): Terminal {
+  return stub as Terminal;
+}
 
 // A live Terminal as the guard sees it: only `creationOptions` and `name` are read.
 // `name` is set to something OTHER than the session name in most fixtures below, so
 // a guard that regressed to reading the title would fail rather than pass by luck.
-function terminal(creationOptions, name) {
-  return { name: name === undefined ? 'some tab title' : name, creationOptions };
+function terminal(creationOptions?: unknown, name?: string): Terminal {
+  return asTerminal({ name: name === undefined ? 'some tab title' : name, creationOptions });
 }
 
-// A panel descriptor as produced by lib/plan.js (plain data, no vscode). The argv is
-// derived from the (possibly overridden) name the way lib/plan.js derives it, so a
+// A panel descriptor as produced by lib/plan.ts (plain data, no vscode). The argv is
+// derived from the (possibly overridden) name the way lib/plan.ts derives it, so a
 // fixture cannot drift into a name/argv pair the planner would never emit.
-function panel(overrides) {
+function panel(overrides: Partial<PanelDescriptor> = {}): PanelDescriptor {
   const base = Object.assign(
     { name: 'claude', cwd: '/work/proj', takeFocus: true },
     overrides
@@ -48,9 +56,10 @@ test('passes cwd, the launch fields, and iconPath through unchanged', () => {
   // tab exists to show (R5). The name reaches the terminal as the injected identity
   // instead, which is what the guards read.
   assert.strictEqual('name' in options, false);
+  assert.ok(options.env);
   assert.strictEqual(options.env.KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
   // The icon value is handed through by reference — it is constructed on the
-  // extension.js side (the only module allowed to import `vscode`).
+  // extension.ts side (the only module allowed to import `vscode`).
   assert.strictEqual(options.iconPath, icon);
 });
 
@@ -69,7 +78,7 @@ test('produces exactly the expected options shape, carrying the dedup identity',
   // `name` is deliberately absent: it is what pinned a static tab title and suppressed
   // Claude Code's OSC title (R5). `shellPath`/`shellArgs` carry the attach, so the
   // panel's process IS the attach — nothing is sent into a shell, and the descriptor's
-  // `takeFocus` stays on the extension.js side as a show() argument rather than
+  // `takeFocus` stays on the extension.ts side as a show() argument rather than
   // becoming a terminal option. This exact-shape assertion is what proves all of it.
   assert.deepStrictEqual(options, {
     cwd: '/work/x',
@@ -100,6 +109,7 @@ test('reads the session name back off a terminal whose title has changed', () =>
 test('round-trips every builder-injected session name through the reader', () => {
   for (const name of ['claude', 'claude-2', 'claude-10']) {
     const options = buildTerminalOptions(panel({ name }), { id: 'sparkle' });
+    assert.ok(options.env);
     assert.strictEqual(options.env[SESSION_NAME_ENV_VAR], name);
     assert.strictEqual(sessionNameOfTerminal(terminal(options)), name);
   }
@@ -119,8 +129,8 @@ test('reports no session name for a terminal this extension did not create', () 
   assert.strictEqual(sessionNameOfTerminal(terminal({ pty: {} })), '');
   // Degenerate inputs never throw.
   assert.strictEqual(sessionNameOfTerminal(undefined), '');
-  assert.strictEqual(sessionNameOfTerminal(null), '');
-  assert.strictEqual(sessionNameOfTerminal({}), '');
+  assert.strictEqual(sessionNameOfTerminal(asTerminal(null)), '');
+  assert.strictEqual(sessionNameOfTerminal(asTerminal({})), '');
 });
 
 // A non-string value reads as absent rather than being coerced. Coercing would let a

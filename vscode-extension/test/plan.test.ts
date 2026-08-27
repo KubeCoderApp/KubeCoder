@@ -1,28 +1,41 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { SessionView } from '../contracts/contracts';
+import type { AsReceived, PanelDescriptor } from '../lib/plan';
+import {
   planRestore,
   planOpen,
   folderOwns,
   isHeadless,
   acceptsSignal,
   isOwnLaunch,
-} = require('../lib/plan');
+} from '../lib/plan';
+
+// The fixtures are typed AS RECEIVED, the shape the guards themselves take: their whole
+// job is to hand the planner values the wire cannot promise — a `name` that is absent,
+// empty or not a string, a `mode` nobody has heard of — and each of those is an
+// assertion about what the module does with them, not an accident of untyped code.
+type SessionFixture = AsReceived<SessionView>;
+
+// planOpen answers a descriptor or null, and the null answers below are asserted as
+// such. This is where the reads that follow a descriptor say so to the compiler.
+function openedPanel(panel: PanelDescriptor | null): PanelDescriptor {
+  assert.ok(panel);
+  return panel;
+}
 
 // The fixture carries `mode: 'interactive'` because the worker's list is cross-kind
 // and `mode` is REQUIRED on every view — a fixture without it does not model the
 // wire shape. The mode-absent fallback is asserted deliberately in its own test
 // below, not leant on to keep these green.
-function session(overrides) {
+function session(overrides: SessionFixture = {}): SessionFixture {
   return Object.assign(
     { name: 'claude', state: 'running', mode: 'interactive', cwd: '/work/proj' },
     overrides
   );
 }
 
-function headless(overrides) {
+function headless(overrides: SessionFixture = {}): SessionFixture {
   return session(Object.assign({ mode: 'headless' }, overrides));
 }
 
@@ -108,7 +121,7 @@ test('orders panels numeric-aware (claude < claude-2 < claude-10)', () => {
 
 // TS-01-08 — already-open dedupe. The third argument is the list of session names
 // the already-open panels are ATTACHED to (read off their injected env by the
-// caller), not their tab titles — see lib/terminal.js.
+// caller), not their tab titles — see lib/terminal.ts.
 test('skips a session already carried by an open panel', () => {
   const sessions = [
     session({ name: 'open-one', cwd: '/work/a' }),
@@ -210,7 +223,7 @@ test('carries the session name as its own argv element, never a command string',
   }
   assert.notStrictEqual(panels[0].shellArgs, panels[1].shellArgs);
 
-  const opened = planOpen({ name: 'claude-10', cwd: '/work/proj' }, []);
+  const opened = openedPanel(planOpen({ name: 'claude-10', cwd: '/work/proj' }, []));
   assert.deepStrictEqual(opened.shellArgs, ['session', 'attach', 'claude-10']);
   assert.strictEqual('command' in opened, false);
 });
@@ -379,11 +392,11 @@ test('planOpen returns null when the session is already carried by an open panel
     null
   );
   // A different open session does not block it.
-  const panel = planOpen({ name: 'claude', cwd: '/work/proj' }, ['other']);
+  const panel = openedPanel(planOpen({ name: 'claude', cwd: '/work/proj' }, ['other']));
   assert.strictEqual(panel.name, 'claude');
   // Nor does an empty list — the state a window is in when every open terminal is
   // one the extension did not create and the caller filtered them all out.
-  assert.strictEqual(planOpen({ name: 'claude', cwd: '/work/proj' }, []).name, 'claude');
+  assert.strictEqual(openedPanel(planOpen({ name: 'claude', cwd: '/work/proj' }, [])).name, 'claude');
 });
 
 // TS-01-14 — NO folder scoping (C4): planOpen takes only (signal, openNames), so a
@@ -404,7 +417,7 @@ test('planOpen does not apply workspace-folder scoping', () => {
 // TS-01-15 — takeFocus is false even for the first/only signal (no index-0
 // exception on the SSE path, unlike restore).
 test('planOpen never takes focus, even for the first/only signal', () => {
-  const first = planOpen({ name: 'first', cwd: '/work/first' }, []);
+  const first = openedPanel(planOpen({ name: 'first', cwd: '/work/first' }, []));
   assert.strictEqual(first.takeFocus, false);
 });
 
@@ -447,10 +460,12 @@ test('acceptsSignal implements the match-or-empty predicate', () => {
 // TS-01-17 — a signal with no window id opens in this window even though it has a
 // minted id. This is the bot / non-VS-Code path and must not regress.
 test('planOpen opens a signal that carries no window id', () => {
-  const panel = planOpen({ name: 'from-bot', cwd: '/work/b' }, [], 'win-a');
+  const panel = openedPanel(planOpen({ name: 'from-bot', cwd: '/work/b' }, [], 'win-a'));
   assert.strictEqual(panel.name, 'from-bot');
 
-  const empty = planOpen({ name: 'empty-id', cwd: '/work/b', windowId: '' }, [], 'win-a');
+  const empty = openedPanel(
+    planOpen({ name: 'empty-id', cwd: '/work/b', windowId: '' }, [], 'win-a')
+  );
   assert.strictEqual(empty.name, 'empty-id');
 });
 
@@ -474,10 +489,10 @@ test('planOpen opens a matching window id and skips a differing one', () => {
 // Fail-open: a window whose mint/injection failed opening too much is the pre-R1
 // behaviour, while one opening nothing is a silent total regression of restore.
 test('planOpen opens every signal when this window has no minted id', () => {
-  const panel = planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, [], '');
+  const panel = openedPanel(planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, [], ''));
   assert.strictEqual(panel.name, 'any');
 
-  const undef = planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, []);
+  const undef = openedPanel(planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, []));
   assert.strictEqual(undef.name, 'any');
 });
 
@@ -508,10 +523,8 @@ test('planOpen composes the window-id check with well-formedness and dedup', () 
   );
 
   // Addressed here, not open, well-formed -> the descriptor.
-  const panel = planOpen(
-    { name: 'claude', cwd: '/work/p', windowId: 'win-a' },
-    ['other'],
-    'win-a'
+  const panel = openedPanel(
+    planOpen({ name: 'claude', cwd: '/work/p', windowId: 'win-a' }, ['other'], 'win-a')
   );
   assert.strictEqual(panel.name, 'claude');
 });
@@ -582,5 +595,5 @@ test('isOwnLaunch ignores the window id the frame carries', () => {
   assert.strictEqual(isOwnLaunch(base, ['launch-1']), true);
   // And planOpen still decides that same frame the way it decides every other, so a
   // window holding no such id opens a panel on it exactly as it does today.
-  assert.strictEqual(planOpen({ ...base, windowId: 'win-a' }, [], 'win-a').name, 'claude');
+  assert.strictEqual(openedPanel(planOpen({ ...base, windowId: 'win-a' }, [], 'win-a')).name, 'claude');
 });

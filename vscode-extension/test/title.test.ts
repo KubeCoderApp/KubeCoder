@@ -1,8 +1,6 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const { composeWindowTitle, composeEnvironmentName } = require('../lib/title');
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import { composeWindowTitle, composeEnvironmentName } from '../lib/title';
 
 const ENV_ID = 'pvginkel-iotsupport-123456';
 const FOLDER_NAME = 'IoTSupport';
