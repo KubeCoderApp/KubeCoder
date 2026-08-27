@@ -123,10 +123,11 @@ its handler is a log read: the extension writes `running kc project info in <pri
 **KubeCoder Session Restore** output channel immediately before it hands the task over, so that line
 with no terminal is the host declining a `TaskScope.Workspace` task with no workspace behind it —
 what the fake host's unconditional `executeTask` cannot show — and no line at all is the entry, not
-the scope. The channel is written to disk in the pod too, at
-`~/.vscode-server/data/logs/<newest>/exthost*/output_logging_*/*KubeCoder Session Restore.log`, which
-doubles as this check's own witness that the emptied window kept its remote connection: no fresh
-directory there means no extension host started and nothing about the scope was tested.
+the scope. The channel is written to disk in the pod too — but not under the newest
+`data/logs/<timestamp>/`, which is as often a CLI or agent-host session carrying no `exthost*` at all
+(seven of this pod's ten are, and the agent-host directory lands seconds *after* the window's). Take
+the newest match across all of them:
+`ls -t ~/.vscode-server/data/logs/*/exthost*/output_logging_*/*'KubeCoder Session Restore.log' | head -1`.
 
 ## The window title
 
