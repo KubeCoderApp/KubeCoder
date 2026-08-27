@@ -63,6 +63,24 @@ Everything downstream of `createTerminal` belongs to the host. Five things are o
       nothing about the other one, and what it would hide is a verb that does nothing visible at
       all.
 
+**The never-trusted window** is the half of that last bullet the pod cannot hand you: workspace trust
+belongs to the **local** VS Code, keyed on the folder URI, and none of it is in the env pod. The
+pod's `~/.vscode-server` carries the server half only — `cli/servers/Stable-<commit>/server/out/vs/`
+holds `base`, `platform` and a `workbench/` of `api` and `contrib`, the extension host, with no
+workbench UI under it — and its `data/` records no trust decision anywhere: `data/User/globalStorage/`
+holds per-extension storage and no `state.vscdb`, and the one settings file the pod owns,
+`data/Machine/settings.json` (a symlink into `~/.vscode-server-shared/`), carries the `window.title`
+template and nothing else. So the state is **made, not cleared**: create a directory the local VS Code
+has never opened — `mkdir ~/trust-probe` in a pod shell is enough — then **File → Open Folder…** onto
+it in the attached window and answer **No, I don't trust the authors**, leaving the *trust the authors
+of all files in the parent folder* box unticked. The window comes back in Restricted Mode, which the
+status bar names and **Workspaces: Manage Workspace Trust** both confirms and undoes; where no prompt
+appears at all, that same editor is where the already-trusted ancestor shows, or trust switched off in
+the client's own settings. Which folder is open does not move the check — these verbs run in the env's
+primary repo from `env.json`, never in `workspaceFolders[0]`
+([palette-commands.md](palette-commands.md)) — and a verb that does nothing visible is read the way
+the no-folder check below reads one.
+
 ## The `kc project` palette commands
 
 The routing, the guard set, the reports and the starter manifest's text are all pinned under
@@ -96,6 +114,19 @@ re-run and press the button, and the created file must open in the editor at tha
 some other directory — its output must be there, whole, in a terminal of that verb's own. Run it
 twice and then run **Build Project**: the second *Info* reuses the first's terminal, *Build* does
 not.
+
+**The no-folder check:** in the attached window, **File → Close Folder** — the window stays on the pod
+with nothing open — then run **KubeCoder: Project Info**, ungated so no missing manifest can
+stop it short. Its terminal must come up with the report in it. Nothing appearing is this residual
+resolving the other way rather than a mystery, and telling that apart from an entry that never reached
+its handler is a log read: the extension writes `running kc project info in <primary repo>` to its
+**KubeCoder Session Restore** output channel immediately before it hands the task over, so that line
+with no terminal is the host declining a `TaskScope.Workspace` task with no workspace behind it —
+what the fake host's unconditional `executeTask` cannot show — and no line at all is the entry, not
+the scope. The channel is written to disk in the pod too, at
+`~/.vscode-server/data/logs/<newest>/exthost*/output_logging_*/*KubeCoder Session Restore.log`, which
+doubles as this check's own witness that the emptied window kept its remote connection: no fresh
+directory there means no extension host started and nothing about the scope was tested.
 
 ## The window title
 
