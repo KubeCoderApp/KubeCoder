@@ -1,30 +1,42 @@
-'use strict';
-
-// Unit coverage over lib/viewers.js (slice 108): the viewer-presence reporter's payload,
+// Unit coverage over lib/viewers.ts (slice 108): the viewer-presence reporter's payload,
 // its heartbeat, its disposal, and every failure path it has to survive. Real localhost
 // servers on ephemeral ports, the fixture pattern the rest of the suite uses.
 
-const { test } = require('node:test');
-const assert = require('node:assert');
-const http = require('node:http');
-const {
-  startViewerReporter,
-  viewerPids,
-  panelPid,
-  DEFAULT_INTERVAL_MS,
-} = require('../lib/viewers');
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { startViewerReporter, viewerPids, panelPid, DEFAULT_INTERVAL_MS } from '../lib/viewers';
+import type { ViewerPanel, ViewerReport } from '../lib/viewers';
+
+// A server one test owns: the ephemeral port it bound, and the shutdown that lets the
+// process exit.
+interface StartedServer {
+  port: number;
+  close(): Promise<void>;
+}
+
+// What one recorded request keeps — the three reads the wire-shape assertions make off
+// the request the reporter sent. Not a wire shape: the payload is ViewerReport, below.
+interface RecordedRequest {
+  method: string | undefined;
+  url: string | undefined;
+  headers: http.IncomingHttpHeaders;
+}
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler. Mirrors
 // test/sessions.test.ts's startServer.
-function startServer(handler) {
-  return new Promise((resolve) => {
+function startServer(handler: http.RequestListener): Promise<StartedServer> {
+  return new Promise<StartedServer>((resolve) => {
     const server = http.createServer(handler);
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
+      // A listening TCP server's address() is an AddressInfo; the union in the platform
+      // types is the Unix-socket half of the same call.
+      const { port } = server.address() as AddressInfo;
       resolve({
         port,
         close: () =>
-          new Promise((res) => {
+          new Promise<void>((res) => {
             server.closeAllConnections();
             server.close(() => res());
           }),
@@ -33,8 +45,13 @@ function startServer(handler) {
   });
 }
 
-// A server that records every viewer report and answers the worker's 204.
-function startViewerServer(reports, requests) {
+// A server that records every viewer report and answers the worker's 204. A recorded
+// report is typed as ViewerReport because lib/viewers.ts is the sole writer of that
+// shape, and what these tests assert is that it wrote it.
+function startViewerServer(
+  reports: ViewerReport[],
+  requests: RecordedRequest[]
+): Promise<StartedServer> {
   return startServer((req, res) => {
     let raw = '';
     req.setEncoding('utf8');
@@ -50,10 +67,10 @@ function startViewerServer(reports, requests) {
   });
 }
 
-function waitFor(predicate, timeoutMs) {
+function waitFor(predicate: () => boolean, timeoutMs?: number): Promise<void> {
   const deadline = Date.now() + (timeoutMs || 1000);
-  return new Promise((resolve, reject) => {
-    const tick = () => {
+  return new Promise<void>((resolve, reject) => {
+    const tick = (): void => {
       if (predicate()) {
         resolve();
       } else if (Date.now() > deadline) {
@@ -66,27 +83,35 @@ function waitFor(predicate, timeoutMs) {
   });
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-// One collect() entry, the shape extension.js hands over per open panel: the panel's
+// One collect() entry, the shape extension.ts hands over per open panel: the panel's
 // identity — compared across reports, the terminal object in production — and a call of
 // its `Terminal.processId`.
-function panel(key, read) {
+function panel(key: unknown, read: () => unknown): ViewerPanel {
   return { key, read };
 }
 
 // The common case: a panel whose pid is already known. A fresh entry object per report,
-// as extension.js builds one, so the reporter's reuse can only come off the key.
-function pidPanel(pid) {
+// as extension.ts builds one, so the reporter's reuse can only come off the key.
+function pidPanel(pid: number): ViewerPanel {
   return panel('panel-' + pid, () => Promise.resolve(pid));
 }
 
-// A thenable that never settles and counts the reactions attached to it. The leak this
-// counter pins is the count growing with the window's uptime rather than with its panels.
-function neverSettles() {
-  const thenable = {
+// A thenable that never settles and counts the reactions attached to it. `then` takes no
+// handler and answers nothing, which is what "never settles" means here — the reactions
+// it is handed are simply kept. The leak this counter pins is the count growing with the
+// window's uptime rather than with its panels.
+interface CountingThenable {
+  reactions: number;
+  then(): void;
+}
+
+function neverSettles(): CountingThenable {
+  // The annotation is what lets `then` read the binding it is being assigned to.
+  const thenable: CountingThenable = {
     reactions: 0,
     then() {
       thenable.reactions++;
@@ -95,12 +120,28 @@ function neverSettles() {
   return thenable;
 }
 
+// The resolve a test captured out of a promise's executor. `new Promise` runs its
+// executor synchronously, so the binding is assigned before the next statement — but a
+// binding assigned in a callback is invisible to the compiler's flow analysis, so the
+// narrowing is stated as an assertion here.
+function announcer(resolve: ((pid: number) => void) | null): (pid: number) => void {
+  assert.ok(resolve, 'the promise executor must have handed over its resolve');
+  return resolve;
+}
+
 // Capture console.warn so a deliberate failure path does not pollute the test output, and
 // so the "did it name the cause" half of quiet-failure logging is assertable.
-function captureWarn() {
-  const lines = [];
+interface WarnCapture {
+  lines: string[];
+  restore(): void;
+}
+
+function captureWarn(): WarnCapture {
+  const lines: string[] = [];
   const original = console.warn;
-  console.warn = (line) => lines.push(String(line));
+  console.warn = (line: unknown): void => {
+    lines.push(String(line));
+  };
   return {
     lines,
     restore() {
@@ -127,8 +168,8 @@ test('the default heartbeat is 5s — six reports inside the worker grace window
 
 // The wire shape: POST {"pids":[…]} and no credential.
 test('posts the collected pids as {pids:[…]} carrying no bearer token', async () => {
-  const reports = [];
-  const requests = [];
+  const reports: ViewerReport[] = [];
+  const requests: RecordedRequest[] = [];
   const srv = await startViewerServer(reports, requests);
   const reporter = startViewerReporter({
     host: '127.0.0.1',
@@ -154,7 +195,7 @@ test('posts the collected pids as {pids:[…]} carrying no bearer token', async 
 // A window with no panels open still reports; an empty snapshot claims
 // nothing rather than saying nothing.
 test('reports an empty pid set when the window has no panels open', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const reporter = startViewerReporter({
     host: '127.0.0.1',
@@ -173,9 +214,9 @@ test('reports an empty pid set when the window has no panels open', async () => 
 
 // The heartbeat: reports keep coming, and each one re-reads the panel set.
 test('the heartbeat re-collects and re-posts on every tick', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
-  const sets = [[4102], [4102, 4103], [4103]];
+  const sets: number[][] = [[4102], [4102, 4103], [4103]];
   let call = 0;
   const reporter = startViewerReporter({
     host: '127.0.0.1',
@@ -199,9 +240,9 @@ test('the heartbeat re-collects and re-posts on every tick', async () => {
 
 // report() is the open/close path: it posts now, without waiting a tick.
 test('report() posts immediately, off the heartbeat', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
-  let pids = [4102];
+  let pids: number[] = [4102];
   const reporter = startViewerReporter({
     host: '127.0.0.1',
     port: srv.port,
@@ -228,15 +269,15 @@ test('report() posts immediately, off the heartbeat', async () => {
 // test releases it. Releasing after stop() drives the parked report into report()'s
 // post-read `stopped` check, which is where a straggler has to be swallowed.
 test('stop() halts the heartbeat and makes a later report a no-op', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const intervalMs = 20;
   let collects = 0;
   let parking = true;
-  const parked = [];
-  const collect = () => {
+  const parked: Array<() => void> = [];
+  const collect = (): Promise<ViewerPanel[]> => {
     collects++;
-    return new Promise((resolve) => {
+    return new Promise<ViewerPanel[]>((resolve) => {
       const release = () => resolve([pidPanel(4102)]);
       if (parking) {
         parked.push(release);
@@ -382,7 +423,7 @@ test('a stalled worker times out and names the timeout', async () => {
 // between clears the memo, so the same cause returning is named again rather than
 // swallowed by the once-per-cause rule.
 test('a failing collect posts nothing, names the cause and survives', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   let fail = true;
@@ -415,7 +456,7 @@ test('a failing collect posts nothing, names the cause and survives', async () =
 // process never reported a pid — a launch that failed — posted NOTHING at all, and six
 // such heartbeats are a reap of every live panel in the window.
 test('a panel whose pid never answers drops out; the rest of the window still reports', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   const reporter = startViewerReporter({
@@ -445,7 +486,7 @@ test('a panel whose pid never answers drops out; the rest of the window still re
 // it, so subscribing per heartbeat piled them up for the window's lifetime — ~10.8 MiB a
 // day in a window left open for weeks.
 test('a panel whose pid never settles is subscribed once, whatever the report count', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   // The same thenable on every read, as `Terminal.processId` is for a given panel.
@@ -472,7 +513,7 @@ test('a panel whose pid never settles is subscribed once, whatever the report co
 // The other half of that bound: what the reporter holds is exactly the panels the latest
 // collect() named, so a closed panel's read is released with it.
 test('a panel that closes takes its read with it', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   let reads = 0;
   let open = true;
@@ -509,11 +550,11 @@ test('a panel that closes takes its read with it', async () => {
 // give up on the panel. A panel left permanently unclaimed is a phantom the worker's
 // reaper detaches — a worse fault than the wait it saves.
 test('a pid that arrives after a report gave up is claimed by the next report', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
-  let announce;
-  const late = new Promise((resolve) => {
+  let announce: ((pid: number) => void) | null = null;
+  const late = new Promise<number>((resolve) => {
     announce = resolve;
   });
   const reporter = startViewerReporter({
@@ -526,7 +567,7 @@ test('a pid that arrives after a report gave up is claimed by the next report', 
   try {
     await waitFor(() => reports.length >= 1);
     assert.deepStrictEqual(reports[0], { pids: [] });
-    announce(4102);
+    announcer(announce)(4102);
     await waitFor(() => reports.some((report) => report.pids.includes(4102)));
   } finally {
     reporter.stop();
@@ -537,7 +578,7 @@ test('a pid that arrives after a report gave up is claimed by the next report', 
 
 // Same isolation for the read that fails fast rather than hanging.
 test('a panel whose pid read rejects drops out of the report', async () => {
-  const reports = [];
+  const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   const reporter = startViewerReporter({

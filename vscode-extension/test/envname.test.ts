@@ -1,20 +1,18 @@
-'use strict';
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { readEnvName, ENV_NAME_DIR, ENV_NAME_FILE } from '../lib/envname';
 
-const { test } = require('node:test');
-const assert = require('node:assert');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { readEnvName, ENV_NAME_DIR, ENV_NAME_FILE } = require('../lib/envname');
-
-function tempDir() {
+function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-envname-'));
 }
 
 // Write the name the way the worker does — tmp-then-rename with a trailing newline
 // (worker/internal/envname/envname.go:31-36) — so the read is exercised against the file
 // the writer actually leaves behind.
-function writeEnvName(dir, name) {
+function writeEnvName(dir: string, name: string): void {
   const target = path.join(dir, ENV_NAME_FILE);
   const tmp = target + '.tmp';
   fs.writeFileSync(tmp, name + '\n');
@@ -23,10 +21,12 @@ function writeEnvName(dir, name) {
 
 // Capture console.warn so a deliberate failure path does not pollute the test output, and
 // so the "did it log the cause" half of quiet-failure logging is assertable.
-function captureWarn(fn) {
-  const lines = [];
+function captureWarn(fn: () => void): string[] {
+  const lines: string[] = [];
   const original = console.warn;
-  console.warn = (line) => lines.push(String(line));
+  console.warn = (line: unknown): void => {
+    lines.push(String(line));
+  };
   try {
     fn();
   } finally {

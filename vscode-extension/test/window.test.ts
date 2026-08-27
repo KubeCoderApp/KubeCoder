@@ -1,8 +1,6 @@
-'use strict';
-
-const { test } = require('node:test');
-const assert = require('node:assert');
-const { mintWindowId, mintLaunchId, declaredEventsPath } = require('../lib/window');
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import { mintWindowId, mintLaunchId, declaredEventsPath } from '../lib/window';
 
 const EVENTS_PATH = '/local/sessions/events';
 
