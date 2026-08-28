@@ -45,6 +45,26 @@ class AgentNotification(CamelModel):
     message: str  # the verbatim agent text (may carry Telegram HTML markup)
 
 
+class PendingClientEnrollment(CamelModel):
+    """The fleet stream's enrollment frame (`event: enrollment`): a machine holding no credential
+    asked to be enrolled under `name`, and the request is parked waiting for an operator's answer.
+
+    Everything the approve/deny prompt renders, so answering needs no follow-up fetch: the id the
+    answer is addressed by, the name asked for, the code the operator compares against the asking
+    machine's screen, and whether that name already holds a record — approving replaces it, and the
+    prompt says so. No credential rides this frame: the mint happens on approval and the credential
+    reaches the asking machine's own poll, once (D224).
+    """
+
+    request_id: str
+    name: str
+    verification_code: str
+    # True when the name already holds a store record, which approving drops. Every subscriber of
+    # the stream sees this frame and authorization on surface ① is flat, so it discloses nothing a
+    # subscriber could not already read from `GET /clients`.
+    replaces_existing: bool
+
+
 class ClientSource(StrEnum):
     """Where a named client's credential comes from, which is what says whether it can be revoked
     over this API. A `static` client is chart-provisioned — an OpenBao leaf arriving as

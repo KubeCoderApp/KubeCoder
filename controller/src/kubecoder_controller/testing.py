@@ -903,6 +903,9 @@ def make_context(
     # recording subclass instead (``fleet_hub=``), and gets exactly what the wired reconciler
     # publishes through the composed hook.
     fleet_stream_hub = fleet_hub or FleetStreamHub(NotificationCursorStore(metadata_store.root))
+    # 187 — IDENTICAL to the production root (context.py), and assigned on the injected recording
+    # hub too, so a test that records the stream sees the same connect seed a real client gets.
+    fleet_stream_hub.pending_enrollments = pending_enrollments.pending
     reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — the poison-record repair's own publish, IDENTICAL to the production root (context.py).
     metadata_store.on_quarantine = reconciler.publish_repaired

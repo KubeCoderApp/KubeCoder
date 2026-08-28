@@ -51,6 +51,7 @@ from kubecoder_contracts import (
     ManifestTool,
     McpToolDefinition,
     NotificationKind,
+    PendingClientEnrollment,
     PodInfo,
     Port,
     PortType,
@@ -2757,7 +2758,7 @@ def test_session_log_response_round_trips_and_empty_is_valid() -> None:
     assert SessionLogResponse.model_validate({"lines": []}).lines == []
 
 
-# --- the fleet stream's two non-Environment frame payloads (slice 182) -------------------
+# --- the fleet stream's non-Environment frame payloads (slices 182, 187) -----------------
 
 
 def test_agent_notification_round_trips_camel_case() -> None:
@@ -2791,6 +2792,45 @@ def test_environment_gone_round_trips_and_is_the_whole_payload() -> None:
 def test_environment_gone_rejects_extra_key() -> None:
     with pytest.raises(ValidationError):
         EnvironmentGone.model_validate({"envId": "env-1", "repo": "pvginkel/x"})
+
+
+def test_pending_client_enrollment_round_trips_camel_case() -> None:
+    parked = PendingClientEnrollment(
+        request_id="MjE4NmY", name="laptop", verification_code="401337", replaces_existing=True
+    )
+    wire = parked.model_dump(by_alias=True)
+    assert wire == {
+        "requestId": "MjE4NmY",
+        "name": "laptop",
+        "verificationCode": "401337",
+        "replacesExisting": True,
+    }
+    assert PendingClientEnrollment.model_validate(wire) == parked
+
+
+def test_pending_client_enrollment_carries_the_whole_prompt_and_no_credential() -> None:
+    # The frame renders the approve/deny prompt with no follow-up fetch, so every field the prompt
+    # shows is here — and the credential is not: it is minted on approval and reaches the asking
+    # machine's own poll, once.
+    assert set(PendingClientEnrollment.model_fields) == {
+        "request_id",
+        "name",
+        "verification_code",
+        "replaces_existing",
+    }
+
+
+def test_pending_client_enrollment_rejects_extra_key() -> None:
+    with pytest.raises(ValidationError):
+        PendingClientEnrollment.model_validate(
+            {
+                "requestId": "MjE4NmY",
+                "name": "laptop",
+                "verificationCode": "401337",
+                "replacesExisting": False,
+                "credential": "leaked",
+            }
+        )
 
 
 # --- TS-02: worker→controller SSE notification forward -----------------------------------

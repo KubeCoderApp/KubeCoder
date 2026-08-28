@@ -2,8 +2,9 @@
 
 The route-level assertions live in ``test_api.py`` and the feed's in ``test_events.py``; the
 policies that only exist a layer down — nothing on connect, one subscription carrying every env,
-coalescing per env, the departure frame, and the notification channel's opposite policy (identified,
-ordered, replayed from a controller-held cursor) — are here.
+coalescing per env, the departure frame, the notification channel's opposite policy (identified,
+ordered, replayed from a controller-held cursor) and the enrollment channel's third one (not
+env-keyed, seeded on connect from what is still parked) — are here.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from kubecoder_contracts import (
     SshdCapability,
     Storage,
 )
+from kubecoder_controller.client_credentials import IssuedCredential
+from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 
@@ -434,5 +437,129 @@ def test_each_client_holds_its_own_position(tmp_path: Path) -> None:
         cursors = NotificationCursorStore(tmp_path)
         assert cursors.read(BOT) == 1
         assert cursors.read("mcp") is None
+
+    asyncio.run(scenario())
+
+
+# --- the enrollment channel and its connect seed (slice 187) -----------------------------
+
+
+def _enrolling_hub(
+    tmp_path: Path, enrollments: PendingEnrollments, *, keepalive_seconds: float = 5.0
+) -> FleetStreamHub:
+    """The hub as both composition roots wire it (context.py, testing.py): the connect seed reads
+    the same pending set the enrollment routes park into."""
+    hub = _hub(tmp_path, keepalive_seconds=keepalive_seconds)
+    hub.pending_enrollments = enrollments.pending
+    return hub
+
+
+def _minted(name: str) -> IssuedCredential:
+    return IssuedCredential(name=name, credential="tok-" + name, replaced=False)
+
+
+def test_an_enrollment_announcement_reaches_every_subscriber_unidentified(tmp_path: Path) -> None:
+    # Ruled: every /stream subscriber sees enrollment frames and only the bot acts on one, so there
+    # is no per-client filtering to assert around. Unidentified like the state frames — the connect
+    # seed, not an `id:` and a cursor, is what makes a reconnect whole.
+    pending = PendingEnrollments()
+
+    async def scenario() -> None:
+        hub = _enrolling_hub(tmp_path, pending)
+        bot, mcp = await hub.open(BOT), await hub.open("mcp")
+        request = pending.park("laptop", replaces_existing=True)
+        hub.publish_enrollment(request)
+
+        for stream in (bot, mcp):
+            frame = await anext(stream)
+            assert _kind(frame) == "enrollment"
+            assert b"\nid: " not in frame
+            assert _payload(frame) == {
+                "requestId": request.request_id,
+                "name": "laptop",
+                "verificationCode": request.verification_code,
+                "replacesExisting": True,
+            }
+        await bot.aclose()
+        await mcp.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_subscriber_attaching_mid_window_is_handed_what_is_still_parked(tmp_path: Path) -> None:
+    # V17, the whole reason this channel is seeded rather than replayed: the bot reconnects on its
+    # own backoff and keeps no cursor, so a request announced into a disconnected bot would strand
+    # — the operator sees no prompt and the machine polls until the TTL with nothing saying why.
+    pending = PendingEnrollments()
+
+    async def scenario() -> None:
+        hub = _enrolling_hub(tmp_path, pending)
+        first = pending.park("laptop", replaces_existing=False)
+        second = pending.park("desktop", replaces_existing=False)
+
+        stream = await hub.open(BOT)
+        seeded = [_payload(await anext(stream)) for _ in range(2)]
+        assert {frame["requestId"] for frame in seeded} == {first.request_id, second.request_id}
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_the_connect_seed_and_a_publish_of_the_same_request_are_one_frame(tmp_path: Path) -> None:
+    # The slot is keyed by request id, which is what makes the race between a park and a connect
+    # harmless: the snapshot is read after the subscriber is registered, so a request landing
+    # between the two is written twice and sent once.
+    pending = PendingEnrollments()
+
+    async def scenario() -> None:
+        hub = _enrolling_hub(tmp_path, pending)
+        request = pending.park("laptop", replaces_existing=False)
+        stream = await hub.open(BOT)
+        hub.publish_enrollment(request)
+
+        assert _payload(await anext(stream))["requestId"] == request.request_id
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_request_already_answered_is_not_seeded(tmp_path: Path) -> None:
+    # What a connecting subscriber is owed is what is still ANSWERABLE. An approved or denied
+    # request is not, so a reconnect raises no second prompt for a settled one — and a denial is
+    # held to its TTL for the asking machine's poll, which must not put it back on this stream.
+    pending = PendingEnrollments()
+
+    async def scenario() -> None:
+        hub = _enrolling_hub(tmp_path, pending)
+        approved = pending.park("approved-one", replaces_existing=False)
+        denied = pending.park("denied-one", replaces_existing=False)
+        still_open = pending.park("open-one", replaces_existing=False)
+        assert pending.approve(approved.request_id, _minted) is not None
+        assert pending.deny(denied.request_id) is not None
+
+        stream = await hub.open(BOT)
+        assert _payload(await anext(stream))["requestId"] == still_open.request_id
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_request_past_its_ttl_is_not_seeded(tmp_path: Path) -> None:
+    # The seed is the pending set's own view, so the TTL that stops a request being answerable is
+    # the same one that stops it being announced — no second expiry rule lives in the hub.
+    now = [1000.0]
+    pending = PendingEnrollments(ttl_seconds=60.0, clock=lambda: now[0])
+
+    async def scenario() -> None:
+        hub = _enrolling_hub(tmp_path, pending)
+        pending.park("laptop", replaces_existing=False)
+        now[0] += 61.0
+
+        stream = await hub.open(BOT)
+        assert await _quiet(stream)
+        await stream.aclose()
 
     asyncio.run(scenario())

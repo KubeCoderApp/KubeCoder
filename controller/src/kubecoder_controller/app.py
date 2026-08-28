@@ -257,12 +257,15 @@ def create_app(context: ControllerContext) -> FastAPI:
     ) -> StreamingResponse:
         # 182 — the fleet-wide client stream: one subscription carrying the controller's projection
         # of EVERY env, as an `event: state` frame per change and an `event: gone` frame per
-        # departure. It opens carrying nothing — the client's own `GET /environments` is its
+        # departure. It opens carrying no env snapshot — the client's own `GET /environments` is its
         # reconcile — so unlike the per-env stream there is no snapshot to pick and no 404 arm. The
         # frames come from the reconciler's chokepoint via the hub, so this route observes nothing
         # itself. Operator-only: an env-scoped principal has no business reading the whole fleet,
         # and the guard refused one before this ran — so the principal here is always the named
         # client whose notification cursor the hub keys by.
+        # 187 — the same subscription carries `event: enrollment`, and that one IS seeded on
+        # connect, from whatever is still parked: a bot reconnecting inside a request's window has
+        # to end up able to answer it, and nothing else would ever tell it.
         frames = await context.fleet_stream_hub.open(principal.name)
         return StreamingResponse(frames, media_type="text/event-stream")
 
@@ -767,6 +770,9 @@ def create_app(context: ControllerContext) -> FastAPI:
             raise ProblemException(
                 409, ProblemType.conflict, "too many pending enrollment requests", detail=str(exc)
             ) from exc
+        # The operator's prompt is downstream of this frame, and only of it: the bot renders
+        # approve/deny from what the announcement carries, with no follow-up fetch.
+        context.fleet_stream_hub.publish_enrollment(request)
         logger.info("parked an enrollment request for client %s", request.name)
         return ClientEnrollmentTicket(
             request_id=request.request_id,

@@ -163,6 +163,22 @@ class PendingEnrollments:
             parked.state = EnrollmentState.denied
             return parked.request
 
+    def pending(self) -> tuple[EnrollmentRequest, ...]:
+        """Every request still waiting for an answer, the expired pruned off first.
+
+        A subscriber attaching to the fleet stream is handed this set, so a bot that reconnects
+        inside a request's window can still answer it rather than leaving the operator with no
+        prompt (V17). An approved or denied request is not in it: what is already settled is not
+        announced again.
+        """
+        with self._lock:
+            self._prune()
+            return tuple(
+                parked.request
+                for parked in self._parked.values()
+                if parked.state is EnrollmentState.pending
+            )
+
     def collect(self, request_id: str) -> EnrollmentOutcome:
         """The poll. An approved request answers with its credential and is burnt in the same
         breath, so a second poll — and every other read of every other surface — answers ``gone``

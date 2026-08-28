@@ -169,6 +169,10 @@ def build_context(
     # reconcile). The same subscription carries the notification channel, whose per-client position
     # is durable — hence the share, beside the repo MRU rather than in a ConfigMap (D046/D061).
     fleet_stream_hub = FleetStreamHub(NotificationCursorStore(metadata_store.root))
+    # 187 — the enrollment announcement's connect seed. Assigned rather than constructed in,
+    # because the pending set is composed above this hub; unwired, a reconnecting subscriber would
+    # be told nothing about a request still waiting for its answer.
+    fleet_stream_hub.pending_enrollments = enrollments.pending
     reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what pushes the
     # repaired projection: the reads that most often meet one reconcile nothing afterwards, so

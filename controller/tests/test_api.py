@@ -2520,3 +2520,58 @@ def test_no_log_line_carries_an_enrolled_credential(
     assert credential_digest(credential).hex() not in logged
     assert ticket["requestId"] not in logged
     assert "laptop" in logged  # the lifecycle IS audited — by name, which is the loggable half
+
+
+def test_a_parked_enrollment_is_announced_on_the_fleet_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V10/V21 at the route level: parking a request puts an `event: enrollment` frame on the one
+    # subscription the bot already holds — everything the approve/deny prompt renders, so answering
+    # it needs no follow-up fetch. Driven through the wired composition root, which is where the
+    # route's publish is hung.
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+    client = TestClient(built.app)
+    parked: dict[str, Any] = {}
+
+    def park_a_request() -> None:
+        parked.update(_enroll(client, "laptop"))
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, on_open=park_a_request)
+    )
+
+    assert status == 200
+    head, _, payload = frames[0].partition(b"\ndata: ")
+    assert head == b"event: enrollment"
+    assert json.loads(payload) == {
+        "requestId": parked["requestId"],
+        "name": "laptop",
+        "verificationCode": parked["verificationCode"],
+        "replacesExisting": False,
+    }
+
+
+def test_a_client_attaching_while_a_request_is_parked_is_handed_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: the bot reconnects on its own backoff and keeps no cursor, so a request announced while
+    # it was away would strand — no prompt for the operator, and the machine polling until the TTL.
+    # This pins the seed at the COMPOSED root: the hub reads the same pending set the route parks
+    # into, and a hub nobody wired that onto would answer this connect with nothing.
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+    client = TestClient(built.app)
+    ticket = _enroll(client, "laptop")
+
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH))
+
+    assert status == 200
+    payload = json.loads(frames[0].partition(b"\ndata: ")[2])
+    assert payload["requestId"] == ticket["requestId"]
+
+    # Answered, it is settled: the next attach is owed nothing, so no second prompt is raised.
+    deny = client.post(f"/clients/enrollments/{ticket['requestId']}/deny", headers=AUTH)
+    assert deny.status_code == 204
+    _status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, on_open=lambda: _enroll(client, "desktop"))
+    )
+    assert json.loads(frames[0].partition(b"\ndata: ")[2])["name"] == "desktop"

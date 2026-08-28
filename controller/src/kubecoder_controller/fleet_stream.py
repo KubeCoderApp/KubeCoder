@@ -14,9 +14,10 @@ env change?" chokepoint — and neither observes anything itself.
 The policies this stream runs under, which are the wire contract's
 (``KubeCoderSpecs/api/controller-api.md``):
 
-- **Nothing on connect.** A subscriber that has just attached is sent no snapshot; the client's own
-  ``GET /environments`` is its reconcile. Subscribing before fetching loses no change: frames carry
-  full state and are idempotent, so a frame and a fetch converge in either order.
+- **Nothing on connect.** A subscriber that has just attached is sent no *environment* snapshot;
+  the client's own ``GET /environments`` is its reconcile. Subscribing before fetching loses no
+  change: frames carry full state and are idempotent, so a frame and a fetch converge in either
+  order.
 - **Coalescing, latest-wins, per env.** A subscriber holds one pending value per env, not a queue,
   so a client that stops draining is caught up rather than backfilled — which is what keeps
   :meth:`publish` (called under the reconciler's lock) independent of whether anyone is reading.
@@ -37,6 +38,22 @@ a human. They are identified, ordered and replayable, held in a bounded in-memor
   cursor that has fallen off the bounded log's back all connect and are handed what is still there.
 - **The log is in-memory**, so a controller restart loses entries no client had pulled yet — the
   accepted durability boundary of this channel.
+
+A third kind rides the same subscription — **enrollment frames** (``event: enrollment``, slice 187):
+a machine holding no credential posted an unauthenticated request for one, and the operator's
+approve/deny prompt is what answers it. Its policy is neither of the other two's:
+
+- **Not env-keyed, coalesced by request id.** The announcement is about a client rather than an
+  environment, so it holds no slot in the per-env map; each subscriber gets a slot of its own keyed
+  by request id, which is what makes the connect seed and a concurrent publish of the same request
+  one frame instead of two.
+- **Seeded on connect from the pending set** (:attr:`FleetStreamHub.pending_enrollments`) rather
+  than replayed from a log. A request is answerable only inside its TTL, so what a subscriber is
+  owed on attaching is exactly what is *still* parked — and handing it that is what keeps a bot's
+  reconnect from stranding a request the operator would otherwise never see a prompt for.
+- **Every subscriber gets every announcement**, and only the bot acts on one. Authorization on
+  surface ① is flat, so the frame discloses nothing a subscriber could not already fetch; no
+  per-client filtering is built.
 """
 
 from __future__ import annotations
@@ -45,9 +62,16 @@ import asyncio
 import logging
 import threading
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Sequence
 
-from kubecoder_contracts import AgentNotification, Environment, EnvironmentGone
+from kubecoder_contracts import (
+    AgentNotification,
+    Environment,
+    EnvironmentGone,
+    PendingClientEnrollment,
+)
+
+from .client_enrollment import EnrollmentRequest
 
 # The same 20s the per-env stream keepalives at, for the same reason (the pod's nginx read timeout
 # on `location /`) — one definition, so the two streams cannot drift apart under one ingress.
@@ -88,6 +112,25 @@ def _notification_frame(entry_id: int, note: AgentNotification) -> bytes:
     )
 
 
+def _enrollment_frame(request: EnrollmentRequest) -> bytes:
+    """One SSE frame announcing a parked enrollment request — everything the operator's prompt
+    renders, and no credential: the mint happens on approval and its result goes to the asking
+    machine's poll."""
+    payload = PendingClientEnrollment(
+        request_id=request.request_id,
+        name=request.name,
+        verification_code=request.verification_code,
+        replaces_existing=request.replaces_existing,
+    ).model_dump_json(by_alias=True)
+    return b"event: enrollment\ndata: " + payload.encode() + b"\n\n"
+
+
+def _no_pending_enrollments() -> Sequence[EnrollmentRequest]:
+    """The default :attr:`FleetStreamHub.pending_enrollments` — a hub nobody wired a pending set
+    onto seeds a connecting subscriber with nothing."""
+    return ()
+
+
 class _Subscriber:
     """One attached client: its per-env coalescing slots, its position in the notification log, and
     the loop-bound event that wakes its generator.
@@ -100,15 +143,19 @@ class _Subscriber:
     Notifications get no slot: they are ordered rather than coalescing, so the subscriber reads the
     hub's shared log from ``cursor`` — the last id it has been sent — and that same field is what is
     persisted under ``client``.
+
+    ``enrollments`` is the third channel's slot, coalescing by request id the way ``pending`` does
+    by env-id: an announcement is about a client and carries no env, so it cannot share that map.
     """
 
-    __slots__ = ("client", "cursor", "loop", "pending", "wake")
+    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "wake")
 
     def __init__(self, loop: asyncio.AbstractEventLoop, client: str, cursor: int) -> None:
         self.loop = loop
         self.client = client
         self.cursor = cursor
         self.pending: dict[str, Environment | None] = {}
+        self.enrollments: dict[str, EnrollmentRequest] = {}
         self.wake = asyncio.Event()
 
 
@@ -134,6 +181,12 @@ class FleetStreamHub:
         # and restart at 1 with it, which is the case a persisted cursor has to degrade through.
         self._log: deque[tuple[int, AgentNotification]] = deque(maxlen=log_limit)
         self._last_id = 0
+        # What is parked in the enrollment set right now, wired at composition (context.py,
+        # testing.py) because the pending set outranks this hub in construction order. A subscriber
+        # attaching is seeded from it, which is the whole of the no-stranding guarantee.
+        self.pending_enrollments: Callable[[], Sequence[EnrollmentRequest]] = (
+            _no_pending_enrollments
+        )
 
     # --- the reconciler's side ----------------------------------------------------------
 
@@ -181,16 +234,30 @@ class FleetStreamHub:
         for sub in subs:
             self._wake(sub)
 
+    def publish_enrollment(self, request: EnrollmentRequest) -> None:
+        """Announce one parked enrollment request to every subscriber.
+
+        Called from the enrollment route's own thread rather than the reconciler, and O(1) like
+        :meth:`publish`: one slot write per subscriber and a thread-safe wake. The slot is keyed by
+        request id, so a request the connect seed already put there is sent once.
+        """
+        with self._lock:
+            subs = list(self._subs)
+            for sub in subs:
+                sub.enrollments[request.request_id] = request
+        for sub in subs:
+            self._wake(sub)
+
     # --- the route's side ---------------------------------------------------------------
 
     async def open(self, client: str) -> AsyncIterator[bytes]:
         """Attach ``client`` as a subscriber and return its SSE byte stream.
 
-        Attaching cannot fail: this stream opens with no snapshot, so there is no projection to pick
-        and no env to be unknown, and the persisted cursor is read for its position rather than for
-        permission — every unusable value degrades to the head of the log. Registration happens here
-        rather than on the generator's first step, so every projection published from the moment the
-        route answers reaches this subscriber."""
+        Attaching cannot fail: this stream opens with no env snapshot, so there is no projection to
+        pick and no env to be unknown, and the persisted cursor is read for its position rather than
+        for permission — every unusable value degrades to the head of the log. Registration happens
+        here rather than on the generator's first step, so every projection published from the
+        moment the route answers reaches this subscriber."""
         persisted = await asyncio.to_thread(self._cursors.read, client)
         loop = asyncio.get_running_loop()
         with self._lock:
@@ -201,9 +268,16 @@ class FleetStreamHub:
             sub = _Subscriber(loop, client, cursor)
             self._subs.add(sub)
             replay = bool(self._log) and self._log[-1][0] > cursor
-        if replay:
+        # Read AFTER registration, so a request parked between the two reaches this subscriber
+        # through its slot as well as through this snapshot — same request id, so one frame.
+        seed = self.pending_enrollments()
+        if seed:
+            with self._lock:
+                for request in seed:
+                    sub.enrollments[request.request_id] = request
+        if replay or seed:
             # Nothing else will wake this subscriber if no further frame is ever published, and what
-            # it missed is owed to it now.
+            # it missed — or is still owed an answer on — is owed to it now.
             sub.wake.set()
         return self._frames(sub)
 
@@ -224,9 +298,12 @@ class FleetStreamHub:
                 sub.wake.clear()
                 with self._lock:
                     drained, sub.pending = sub.pending, {}
+                    announced, sub.enrollments = sub.enrollments, {}
                     missed = [entry for entry in self._log if entry[0] > sub.cursor]
                 for env_id, env in drained.items():
                     yield _state_frame(env) if env is not None else _gone_frame(env_id)
+                for request in announced.values():
+                    yield _enrollment_frame(request)
                 if missed:
                     # The cursor records what this client has been SENT, and it is advanced before
                     # the frames go out: a client that dies mid-flight loses that entry rather than

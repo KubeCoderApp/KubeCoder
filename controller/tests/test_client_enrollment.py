@@ -1,5 +1,6 @@
-"""The parked enrollment requests (187, R4): the TTL, the cap, the single-use poll, and the
-four outcomes a client tells apart. The routes over this store live in ``test_api.py``."""
+"""The parked enrollment requests (187, R4): the TTL, the cap, the single-use poll, the four
+outcomes a client tells apart, and the snapshot a connecting stream subscriber is seeded from. The
+routes over this store live in ``test_api.py``."""
 
 from __future__ import annotations
 
@@ -161,3 +162,25 @@ def test_the_cap_refuses_the_new_request_rather_than_evicting_one() -> None:
     # And the bound is not permanent: the TTL clears the set, so room returns without a restart.
     clock.advance(ENROLLMENT_TTL_SECONDS + 1)
     assert pending.park("phone", replaces_existing=False).name == "phone"
+
+
+def test_the_pending_snapshot_holds_exactly_what_is_still_answerable() -> None:
+    # The fleet stream's connect seed reads this, so what it returns IS what a reconnecting bot is
+    # asked to answer: an approved, denied or expired request is settled and must not raise a
+    # second prompt, while a request nobody has touched must survive being read.
+    clock = _Clock()
+    pending = PendingEnrollments(clock=clock)
+    issue, _minted = _issuer()
+    approved = pending.park("approved-one", replaces_existing=False)
+    denied = pending.park("denied-one", replaces_existing=True)
+    waiting = pending.park("waiting-one", replaces_existing=False)
+    pending.approve(approved.request_id, issue)
+    pending.deny(denied.request_id)
+
+    assert pending.pending() == (waiting,)
+    # Reading it settles nothing: the snapshot is not a poll, so the request stays answerable.
+    assert pending.pending() == (waiting,)
+    assert pending.collect(waiting.request_id).state is EnrollmentState.pending
+
+    clock.advance(ENROLLMENT_TTL_SECONDS + 1)
+    assert pending.pending() == ()
