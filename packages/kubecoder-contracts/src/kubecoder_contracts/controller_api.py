@@ -45,6 +45,42 @@ class AgentNotification(CamelModel):
     message: str  # the verbatim agent text (may carry Telegram HTML markup)
 
 
+class ClientSource(StrEnum):
+    """Where a named client's credential comes from, which is what says whether it can be revoked
+    over this API. A `static` client is chart-provisioned — an OpenBao leaf arriving as
+    `KUBECODER_CLIENT_TOKEN_<NAME>` — and is revoked by dropping that chart entry and redeploying;
+    a `minted` one is a record in the controller's durable store and is revoked by
+    `DELETE /clients/{name}`.
+    """
+
+    static = "static"
+    minted = "minted"
+
+
+class ClientItem(CamelModel):
+    """One named client of surface ①, as `GET /clients` lists it. Every named client appears,
+    both halves; `source` is what tells them apart, so a caller never infers it from the name."""
+
+    name: str
+    source: ClientSource
+
+
+class MintClientCredentialRequest(CamelModel):
+    name: str  # the client's stable name; the controller normalises it (trimmed, lowercased)
+
+
+class MintedClientCredential(CamelModel):
+    """`POST /clients` — the one and only sighting of a minted credential. The store keeps its
+    digest and nothing else, so no later read of any surface returns it again (D224).
+    """
+
+    name: str  # the normalised name the record is stored under, which may differ from the request
+    credential: str
+    # True when the name already held a record. That credential stopped working the moment this one
+    # was minted, so the caller is told rather than left to discover it.
+    replaced: bool
+
+
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
 

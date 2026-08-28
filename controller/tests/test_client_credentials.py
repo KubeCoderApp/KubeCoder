@@ -14,8 +14,10 @@ import pytest
 
 from kubecoder_controller.auth import ClientPrincipal
 from kubecoder_controller.client_credentials import (
+    CLIENT_NAME_MAX_LENGTH,
     ClientCredentialStore,
     ClientNameRefused,
+    validate_client_name,
 )
 
 STATIC = ("bot", "mcp")
@@ -233,3 +235,45 @@ def test_a_minted_credential_is_opaque_and_unguessable(tmp_path: Path) -> None:
     assert first.credential != second.credential
     assert "laptop" not in first.credential
     assert len(first.credential) >= 32
+
+
+@pytest.mark.parametrize(
+    "requested,stored",
+    [
+        ("laptop", "laptop"),
+        ("MacBook", "macbook"),  # judged in the spelling it would be stored under, not refused
+        ("  desktop  ", "desktop"),
+        ("pvginkel.laptop-2", "pvginkel.laptop-2"),
+        ("l" * CLIENT_NAME_MAX_LENGTH, "l" * CLIENT_NAME_MAX_LENGTH),
+    ],
+)
+def test_validate_client_name_returns_the_canonical_spelling(requested: str, stored: str) -> None:
+    assert validate_client_name(requested) == stored
+
+
+@pytest.mark.parametrize(
+    "requested",
+    [
+        "",
+        "   ",
+        "-laptop",  # must start with a letter or a digit
+        ".laptop",
+        "my laptop",
+        "lap/top",  # a name rides a URL path segment on the revoke route
+        "lap\ntop",  # interior whitespace; surrounding whitespace is normalised away
+        "<b>laptop</b>",  # names reach Telegram prompts
+        "l" * (CLIENT_NAME_MAX_LENGTH + 1),
+    ],
+)
+def test_validate_client_name_refuses_what_the_wire_must_not_carry(requested: str) -> None:
+    with pytest.raises(ClientNameRefused):
+        validate_client_name(requested)
+
+
+def test_validate_client_name_does_not_judge_a_static_name(tmp_path: Path) -> None:
+    # The two checks are separate on purpose: this one is about the name's FORM, and the store owns
+    # the static-name refusal (which the enrollment route asks for by `is_static` before parking a
+    # request, and the mint route learns from `issue`).
+    assert validate_client_name("Bot") == "bot"
+    with pytest.raises(ClientNameRefused):
+        _store(tmp_path).issue("Bot")

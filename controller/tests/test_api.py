@@ -26,6 +26,7 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 from kubecoder_controller.app import create_app
+from kubecoder_controller.auth import credential_digest
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
@@ -2114,3 +2115,206 @@ def test_ep01_no_dead_weight_is_200(
     # nothing. The env came back with nothing reported and nothing left to act on.
     assert resp.json()["cleanupPending"] is False
     assert resp.json()["issues"] == []
+
+
+# --- the named-client credential lifecycle (187) -----------------------------------------
+
+
+def _clients_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[TestClient, ControllerContext]:
+    # No env and no repo fetcher: these routes read the two client halves and nothing else.
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    return TestClient(create_app(context)), context
+
+
+def test_mint_returns_the_credential_exactly_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07/V03: the mint route stores a hash and hands the credential back on that one response.
+    # It resolves as an unrestricted named client from then on (V04), and no later read of any
+    # surface — the list route, the store's own record set — carries it again.
+    client, context = _clients_client(config, settings, metadata_store)
+
+    resp = client.post("/clients", headers=AUTH, json={"name": "laptop"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["name"] == "laptop" and body["replaced"] is False
+    credential = body["credential"]
+    minted = {"Authorization": f"Bearer {credential}"}
+    assert client.get("/environments", headers=minted).status_code == 200
+    listed = client.get("/clients", headers=AUTH)
+    assert credential not in listed.text
+    assert credential not in context.client_credentials.path.read_text()
+
+
+def test_mint_normalises_the_requested_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The record is stored under the canonical spelling, and the response says which — so a caller
+    # that asked for `MacBook` knows the name to revoke it by later.
+    client, _ = _clients_client(config, settings, metadata_store)
+
+    resp = client.post("/clients", headers=AUTH, json={"name": "  MacBook  "})
+
+    assert resp.status_code == 200 and resp.json()["name"] == "macbook"
+    assert client.delete("/clients/macbook", headers=AUTH).status_code == 204
+
+
+def test_minting_an_existing_name_replaces_the_record_and_says_so(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V18: the mint route is the second door into the store and it replaces exactly as an approved
+    # re-enrolment does — one record per name, the displaced credential dead immediately, and the
+    # caller told rather than left to find out.
+    client, _ = _clients_client(config, settings, metadata_store)
+    first = client.post("/clients", headers=AUTH, json={"name": "laptop"}).json()
+
+    second = client.post("/clients", headers=AUTH, json={"name": "laptop"})
+
+    assert second.status_code == 200 and second.json()["replaced"] is True
+    old = {"Authorization": f"Bearer {first['credential']}"}
+    new = {"Authorization": f"Bearer {second.json()['credential']}"}
+    assert client.get("/environments", headers=old).status_code == 401
+    assert client.get("/environments", headers=new).status_code == 200
+    names = [item["name"] for item in client.get("/clients", headers=AUTH).json()["items"]]
+    assert names.count("laptop") == 1
+
+
+@pytest.mark.parametrize("requested", ["bot", "BOT", " Bot "])
+def test_mint_refuses_a_chart_provisioned_name(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    requested: str,
+) -> None:
+    # V19: those names key durable per-client state, so the store never holds a second record under
+    # one. The comparison is the registry's normalisation, not `==` — `BOT` collides with the
+    # static `bot` for a human and must collide here too.
+    client, context = _clients_client(config, settings, metadata_store)
+
+    resp = client.post("/clients", headers=AUTH, json={"name": requested})
+
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+    assert context.client_credentials.names == ()
+    assert client.get("/environments", headers=AUTH).status_code == 200  # `bot` still resolves
+
+
+@pytest.mark.parametrize("requested", ["", "   ", "-laptop", "my laptop", "lap/top", "l" * 41])
+def test_mint_refuses_a_name_the_wire_check_rejects(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    requested: str,
+) -> None:
+    # The wire-level charset/length check the store does not make. A name reaches Telegram prompts,
+    # log lines and the share's JSON, so it is checked rather than trusted.
+    client, context = _clients_client(config, settings, metadata_store)
+
+    resp = client.post("/clients", headers=AUTH, json={"name": requested})
+
+    assert resp.status_code == 422
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "validation-error"
+    assert context.client_credentials.names == ()
+
+
+def test_list_clients_covers_both_halves_and_says_which_is_which(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V08: every named client, the two chart-provisioned ones included, each carrying the `source`
+    # that says whether it is revocable here — the bot's clients screen must not guess from a name.
+    client, _ = _clients_client(config, settings, metadata_store)
+    client.post("/clients", headers=AUTH, json={"name": "laptop"})
+
+    resp = client.get("/clients", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "items": [
+            {"name": "bot", "source": "static"},
+            {"name": "laptop", "source": "minted"},
+            {"name": "mcp", "source": "static"},
+        ]
+    }
+
+
+def test_revoke_takes_effect_on_the_next_request(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V26/V05: immediate, no controller restart — one app, one process. The credential worked on
+    # the request before the revoke and fails on the one after it.
+    client, _ = _clients_client(config, settings, metadata_store)
+    credential = client.post("/clients", headers=AUTH, json={"name": "laptop"}).json()["credential"]
+    minted = {"Authorization": f"Bearer {credential}"}
+    assert client.get("/environments", headers=minted).status_code == 200
+
+    assert client.delete("/clients/laptop", headers=AUTH).status_code == 204
+
+    assert client.get("/environments", headers=minted).status_code == 401
+    names = [item["name"] for item in client.get("/clients", headers=AUTH).json()["items"]]
+    assert names == ["bot", "mcp"]
+
+
+def test_revoke_refuses_a_chart_provisioned_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V26: refused rather than silently doing nothing — a 204 here would read as a revocation that
+    # took, while the chart-provisioned credential kept working. 182b's restart-to-revoke stands.
+    client, _ = _clients_client(config, settings, metadata_store)
+
+    resp = client.delete("/clients/bot", headers=AUTH)
+
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+    assert client.get("/environments", headers=AUTH).status_code == 200
+
+
+def test_revoke_an_unheld_name_is_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _ = _clients_client(config, settings, metadata_store)
+
+    resp = client.delete("/clients/ghost", headers=AUTH)
+
+    assert resp.status_code == 404
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "not-found"
+
+
+def test_the_client_routes_are_operator_guarded(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04: every one of them is `operator_only`, so an absent or unknown bearer is a 401 — nothing
+    # in the credential lifecycle is reachable without one.
+    client, _ = _clients_client(config, settings, metadata_store)
+    wrong = {"Authorization": "Bearer wrong"}
+
+    for headers in ({}, wrong):
+        assert client.get("/clients", headers=headers).status_code == 401
+        assert client.post("/clients", headers=headers, json={"name": "x"}).status_code == 401
+        assert client.delete("/clients/x", headers=headers).status_code == 401
+
+
+def test_no_log_line_carries_a_minted_credential(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The line the registry holds: a name is loggable, a credential and its digest are not. Capture
+    # the whole controller logger tree at DEBUG so a line added anywhere under it is covered.
+    client, context = _clients_client(config, settings, metadata_store)
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller"):
+        body = client.post("/clients", headers=AUTH, json={"name": "laptop"}).json()
+        client.delete("/clients/laptop", headers=AUTH)
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert body["credential"] not in logged
+    assert credential_digest(body["credential"]).hex() not in logged
+    assert "laptop" in logged  # the lifecycle IS audited — by name, which is the loggable half

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 import threading
 from collections.abc import Iterable
@@ -61,8 +62,37 @@ CREDENTIALS_FILENAME = "client-credentials.json"
 CREDENTIAL_ENTROPY_BYTES = 32
 
 
+# What a client name may be on the wire. A name is per-machine and proposed by whoever is asking
+# for the credential (an enrolling client, or an operator calling the mint route), so it is checked
+# rather than trusted: it is rendered into Telegram prompts, log lines and the share's JSON, and it
+# keys the fleet stream's notification cursor. The form is the one the static half already has —
+# the lowercased `KUBECODER_CLIENT_TOKEN_<NAME>` suffix — so both halves of the set read alike.
+CLIENT_NAME_MAX_LENGTH = 40
+CLIENT_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]*")
+CLIENT_NAME_RULE = (
+    f"a client name is 1-{CLIENT_NAME_MAX_LENGTH} characters of lowercase letters, digits, "
+    "'.', '_' or '-', starting with a letter or a digit"
+)
+
+
 class ClientNameRefused(ValueError):
-    """A name the store will not hold a record under: blank, or a static client's."""
+    """A name no record will be held under: blank, a static client's, or one the wire-level check
+    refuses."""
+
+
+def validate_client_name(name: str) -> str:
+    """``name`` in the store's canonical spelling, or :class:`ClientNameRefused`.
+
+    The **wire-level** check the store itself does not make — the store refuses only a blank name
+    and a static client's, because those are the two a caller cannot fix by asking differently.
+    Normalisation runs first, so a name is judged in the spelling it would be stored under and
+    ``MacBook`` is accepted as ``macbook`` rather than refused for its case."""
+    client = normalize_client_name(name)
+    if not client:
+        raise ClientNameRefused("a client name must not be blank")
+    if len(client) > CLIENT_NAME_MAX_LENGTH or not CLIENT_NAME_PATTERN.fullmatch(client):
+        raise ClientNameRefused(CLIENT_NAME_RULE)
+    return client
 
 
 @dataclass(frozen=True)

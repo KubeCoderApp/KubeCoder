@@ -33,12 +33,16 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
+    ClientItem,
+    ClientSource,
     CreateEnvironmentRequest,
     Environment,
     EnvStatus,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ListResponse,
+    MintClientCredentialRequest,
+    MintedClientCredential,
     ProblemType,
     ProfileItem,
     ProjectCommandRequest,
@@ -65,6 +69,7 @@ from .auth import (
     current_principal,
     make_self_action_guard,
 )
+from .client_credentials import ClientNameRefused, validate_client_name
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import (
@@ -644,6 +649,79 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get("/capacity", response_model=CapacityView, dependencies=operator_only)
     async def capacity() -> CapacityView:
         return await anyio.to_thread.run_sync(context.capacity.capacity)
+
+    # --- clients (the named-client credential lifecycle, 187) ---------------------------
+    # Surface ①'s named clients come in two halves, and both are listed here: the chart-provisioned
+    # static ones (`KUBECODER_CLIENT_TOKEN_<NAME>`, revoked by dropping the chart entry and
+    # redeploying) and the minted ones in the durable store, which this section mints and revokes.
+    # `operator_only` because authorization on surface ① is flat (D224) — every named client is
+    # unrestricted, so any of them may mint and revoke.
+
+    def _refuse_chart_provisioned(exc: ClientNameRefused) -> ProblemException:
+        # The name passed `_client_name` before the store saw it, so blank and malformed are
+        # already answered: a refusal reaching here is the static-name one.
+        return ProblemException(
+            409,
+            ProblemType.conflict,
+            "that client is chart-provisioned",
+            detail=str(exc),
+        )
+
+    def _client_name(name: str) -> str:
+        try:
+            return validate_client_name(name)
+        except ClientNameRefused as exc:
+            raise ProblemException(
+                422, ProblemType.validation_error, "invalid client name", detail=str(exc)
+            ) from exc
+
+    @app.get("/clients", response_model=ListResponse[ClientItem], dependencies=operator_only)
+    def list_clients() -> ListResponse[ClientItem]:
+        # Both halves in one order, each saying which it is, because only a minted record is
+        # revocable here. A name cannot appear twice: the store drops a record a static client
+        # shadows when it opens (`ClientCredentialStore.__init__`).
+        items = [
+            ClientItem(name=name, source=ClientSource.static)
+            for name in context.settings.clients.names
+        ] + [
+            ClientItem(name=name, source=ClientSource.minted)
+            for name in context.client_credentials.names
+        ]
+        return ListResponse[ClientItem](items=sorted(items, key=lambda item: item.name))
+
+    @app.post("/clients", response_model=MintedClientCredential, dependencies=operator_only)
+    async def mint_client_credential(body: MintClientCredentialRequest) -> MintedClientCredential:
+        # The credential is on the wire here and nowhere else, ever — the store keeps its digest,
+        # so nothing can return it a second time (D224). Nothing logs it either.
+        name = _client_name(body.name)
+        try:
+            issued = await anyio.to_thread.run_sync(context.client_credentials.issue, name)
+        except ClientNameRefused as exc:
+            raise _refuse_chart_provisioned(exc) from exc
+        logger.info(
+            "minted a surface ① credential for client %s (replaced an existing record: %s)",
+            issued.name,
+            issued.replaced,
+        )
+        return MintedClientCredential(
+            name=issued.name, credential=issued.credential, replaced=issued.replaced
+        )
+
+    @app.delete("/clients/{name}", status_code=204, dependencies=operator_only)
+    async def revoke_client_credential(name: str) -> Response:
+        # Immediate, with no restart: the record leaves the set `resolve` scans before this
+        # returns, so the revoked credential fails the very next request.
+        client = _client_name(name)
+        try:
+            revoked = await anyio.to_thread.run_sync(context.client_credentials.revoke, client)
+        except ClientNameRefused as exc:
+            raise _refuse_chart_provisioned(exc) from exc
+        if not revoked:
+            raise ProblemException(
+                404, ProblemType.not_found, f"no minted credential for client {client!r}"
+            )
+        logger.info("revoked the surface ① credential for client %s", client)
+        return Response(status_code=204)
 
     # --- catalog (read-only, UNAUTHENTICATED) ------------------------------------------
     # The in-pod-facing config.yaml-authoring view (D182). No auth dependency: 200 with no bearer
