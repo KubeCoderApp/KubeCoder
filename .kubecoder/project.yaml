@@ -91,6 +91,26 @@ projects:
     # worker/build/extension.vsix — where vscode-extension/Dockerfile expects it.
     build: cexec frontend ../worker/scripts/package-extension.sh
 
+  vscode-desktop:
+    description: >-
+      The desktop VS Code extension (slice 181): the environment fleet in its own
+      Activity Bar panel, running UI-side in the operator's local VS Code. A second,
+      separate extension from vscode-extension/ and not a mode of it — TypeScript
+      compiled by `tsc` under `strict` into out/, a tree mirroring the sources, and
+      `node --test` over that compiled suite. No bundler, no npm workspace.
+    # Explicit even though it matches the default, because R46 rules it: a component's cwd
+    # otherwise defaults to a same-named subfolder and there is deliberately no `path`
+    # synonym, so the only alternative would be growing the vscode-extension component's
+    # verbs — which would run them in the in-pod project's directory.
+    cwd: vscode-desktop
+    # Its own `npm ci`, from its own lockfile: this subproject shares no node_modules with
+    # vscode-extension, and `npm test` needs `tsc` from it.
+    setup: cexec frontend npm ci
+    # Compiles the subproject (`pretest` → `tsc -p .`) and runs the compiled tests out of
+    # out/, so what the suite exercises is the tree the vsix will carry.
+    test: cexec frontend npm test
+    build: cexec frontend npm run compile
+
   manual:
     description: >-
       The operator manual (MkDocs Material, served at /help/). `mkdocs build

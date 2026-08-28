@@ -114,6 +114,18 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
+        // The desktop (UI-side) extension, slice 181: a second, separate Node subproject with its
+        // own lockfile and its own node_modules. It installs its own devDependencies here — no
+        // earlier stage has, since the `Contracts drift gate` stage's npm ci is scoped to
+        // vscode-extension. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the
+        // compiled tree, the same gate `kc project test --project vscode-desktop` runs.
+        stage('Test vscode-desktop') {
+            container('node') {
+                sh 'npm --prefix vscode-desktop ci'
+                sh 'npm --prefix vscode-desktop test'
+            }
+        }
+
         // Build + test the whole Go worker module (not just the generated contracts package):
         // the worker is now a native static Go binary, so CI must format-check, build, vet and
         // test every package under worker/ before the image is built. gofmt -l lists offending

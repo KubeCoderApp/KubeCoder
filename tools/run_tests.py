@@ -23,6 +23,9 @@ GATES = [
     ("vscode-extension",
      [sys.executable, str(REPO_ROOT / "vscode-extension/tools/run_tests.py")],
      REPO_ROOT),
+    ("vscode-desktop",
+     [sys.executable, str(REPO_ROOT / "vscode-desktop/tools/run_tests.py")],
+     REPO_ROOT),
 ]
 
 

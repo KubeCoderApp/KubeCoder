@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- outer hexagon -->
+  <path d="M12 2 20.66 7v10L12 22 3.34 17V7z"/>
+  <!-- nodes -->
+  <circle cx="12" cy="2" r="1.75" fill="currentColor" stroke="none"/>
+  <circle cx="3.34" cy="17" r="1.75" fill="currentColor" stroke="none"/>
+  <circle cx="20.66" cy="17" r="1.75" fill="currentColor" stroke="none"/>
+  <!-- isometric cube -->
+  <path d="M12 6.5 16.76 9.25v5.5L12 17.5 7.24 14.75v-5.5z"/>
+  <path d="M7.24 9.25 12 12l4.76-2.75M12 12v5.5"/>
+</svg>

@@ -1,0 +1,13 @@
+# The vsix carries the compiled tree under out/ plus media/, and nothing else: sources are
+# excluded, and so are the compiled tests.
+*.js
+*.ts
+lib/**
+test/**
+out/test/**
+tsconfig.json
+tools/run_tests.py
+.gitignore
+.vscodeignore
+package-lock.json
+**/*.vsix

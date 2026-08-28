@@ -1,6 +1,7 @@
 .git/
 **/.venv/
 vscode-extension/node_modules/
+vscode-desktop/node_modules/
 **/__pycache__/
 **/*.py[cod]
 **/.pytest_cache/

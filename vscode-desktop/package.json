@@ -1,0 +1,65 @@
+{
+  "publisher": "kubecoder",
+  "name": "kubecoder-desktop",
+  "displayName": "KubeCoder",
+  "description": "The KubeCoder environment fleet in its own Activity Bar panel, live while the window is open.",
+  "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pvginkel/KubeCoder.git",
+    "directory": "vscode-desktop"
+  },
+  "engines": {
+    "vscode": "^1.125.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kubecoderDesktop",
+          "title": "KubeCoder",
+          "icon": "media/kubecoder-activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "kubecoderDesktop": [
+        {
+          "id": "kubecoderDesktop.environments",
+          "name": "Environments"
+        },
+        {
+          "id": "kubecoderDesktop.capacity",
+          "name": "Capacity"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "pretest": "npm run compile",
+    "test": "node --test out/test/*.test.js",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "~24.13",
+    "@types/vscode": "~1.125",
+    "typescript": "~5.9.3"
+  }
+}
