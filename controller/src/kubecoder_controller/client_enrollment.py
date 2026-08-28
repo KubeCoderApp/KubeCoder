@@ -34,8 +34,10 @@ from .client_credentials import IssuedCredential
 # short enough that an unattended prompt does not stay live.
 ENROLLMENT_TTL_SECONDS = 300.0
 
-# How many requests may be parked at once, answered and expired ones included. Reaching it refuses
-# the newest arrival; nothing already parked is displaced.
+# How many requests may be parked at once, answered ones included: an approved request holds its
+# slot until it is collected, a denied one until its TTL runs out. Expired requests do not count —
+# every entry point prunes before it counts. Reaching the cap refuses the newest arrival; nothing
+# already parked is displaced.
 ENROLLMENT_CAPACITY = 16
 
 # Bytes fed to ``secrets.token_urlsafe`` for a request id, which renders them as 22 characters.

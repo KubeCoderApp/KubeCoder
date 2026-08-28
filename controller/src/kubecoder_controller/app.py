@@ -1,7 +1,9 @@
 """FastAPI application factory for the controller REST API (surface ①).
 
-Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
-capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
+Every route is declared here against a :class:`~kubecoder_controller.context.ControllerContext` —
+the environment reads and mutations, repo discovery, profiles, capacity, the tunnel proxy, the
+client-credential lifecycle, the catalog and the health probes.
+
 This module declares eight unauthenticated routes — the two k8s probes (``/healthz``,
 ``/readyz``), the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
 ``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), the in-pod-facing catalog
@@ -12,8 +14,7 @@ credential); every other route declared here requires the surface ① bearer tok
 one enumeration of the open set in this module: the routes themselves point back at it rather than
 each naming the others.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
-overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface. The
-mutating endpoints (create/stop/start/delete + the tunnel proxy) land in 3b.
+overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface.
 
 The sync ``kubernetes`` client and the disk reads are blocking, so they run off the event
 loop via ``anyio.to_thread`` (the controller is otherwise async FastAPI + uvicorn).

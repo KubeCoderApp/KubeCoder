@@ -5,11 +5,11 @@ This is **not** a Telegram handler — it is driven by the fleet subscription
 below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
 :meth:`EventRenderer.handle_gone`, ``notification`` to
 :meth:`EventRenderer.handle_notification` and ``enrollment`` to
-:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. It edits the
-env's tracked message(s) in place, or broadcasts a fresh message to the allow-listed chats for an
-env it hasn't rendered yet (created out-of-band, or seen post-restart) — R4/R7. A state frame
-carries the whole environment and is idempotent, so a redelivered one renders the same card and
-there is nothing to de-duplicate.
+:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. The three
+env-keyed kinds edit that env's tracked message(s) in place, or broadcast a fresh message to the
+allow-listed chats for an env the bot hasn't rendered yet (created out-of-band, or seen
+post-restart) — R4/R7. A state frame carries the whole environment and is idempotent, so a
+redelivered one renders the same card and there is nothing to de-duplicate.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
