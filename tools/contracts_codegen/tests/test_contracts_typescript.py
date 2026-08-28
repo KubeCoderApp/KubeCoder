@@ -26,31 +26,50 @@ from tools.contracts_codegen.__main__ import (
 )
 from tools.contracts_codegen.typescript import render_declarations
 
-# The full transitive closure of TS_ROOT_MODELS — the ruling's five roots, unpruned. NOT scoped to
-# the members the extension reads today: `Environment`'s controller-side companions (EnvIssue,
-# Capabilities, Storage, …) come along by construction and cost nothing but file size.
+# The full transitive closure of TS_ROOT_MODELS, unpruned. NOT scoped to the members either
+# extension reads today: `Environment`'s controller-side companions (EnvIssue, Capabilities,
+# Storage, …) come along by construction and cost nothing but file size. One projection serves
+# both consumers, so a shape only the desktop extension reads is declared in the in-pod artifact
+# too — that is the trade the single root tuple makes.
 EXPECTED_TS_DEFS = {
     "Capabilities",
+    "CapacityEnvironment",
+    "CapacityView",
     "ClaudeCodeCapability",
+    "ClientEnrollmentStatus",
+    "ClientEnrollmentTicket",
     "CodeTunnelCapability",
+    "CreateEnvironmentRequest",
     "Endpoints",
+    "EnrollClientRequest",
+    "EnrollmentState",
     "EnvIssue",
     "EnvMode",
     "EnvStatus",
     "Environment",
+    "EnvironmentGone",
     "ExposedPort",
     "GithubCapability",
     "GithubLevel",
     "InstructionSection",
     "IssueSeverity",
+    "ListResponse_Environment_",
+    "ListResponse_RepoItem_",
+    "ListResponse_ScoredRepoItem_",
     "PodInfo",
     "Port",
     "PortType",
     "Problem",
+    "RenameEnvironmentRequest",
+    "RepoItem",
     "SambaCapability",
+    "ScoredRepoItem",
     "ServiceStatus",
+    "SessionCwdsResponse",
     "SessionListResponse",
     "SessionMode",
+    "SessionOpResult",
+    "SessionStartRequest",
     "SessionState",
     "SessionView",
     "SetupStatus",
@@ -60,6 +79,7 @@ EXPECTED_TS_DEFS = {
     "SshdState",
     "Storage",
     "TunnelState",
+    "TunnelStatus",
     "WorkerClaudeCode",
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
@@ -93,23 +113,62 @@ def blocks(declarations: str) -> dict[str, str]:
 # --- the root set and its closure --------------------------------------------------------
 
 
-def test_roots_are_the_five_and_not_the_worker_subset() -> None:
-    # The projection carries its OWN roots tuple: `Environment` is controller-side and outside the
-    # worker's ROOT_MODELS, and the worker's input/SSE bodies are not read-side extension shapes.
+def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
+    # The projection carries its OWN roots tuple, and ONE of them for both consumers: the in-pod
+    # extension's session/env-config shapes and the desktop extension's surface-① shapes are roots
+    # of the same closure. The generic list envelope is rooted per element type — pydantic names
+    # each parameterization on its own, which is where `ListResponse_Environment_` comes from.
     assert [model.__name__ for model in TS_ROOT_MODELS] == [
+        "ListResponse[Environment]",
+        "ListResponse[RepoItem]",
+        "ListResponse[ScoredRepoItem]",
+        "Environment",
+        "EnvironmentGone",
+        "CreateEnvironmentRequest",
+        "RenameEnvironmentRequest",
+        "CapacityView",
+        "TunnelStatus",
         "SessionListResponse",
         "SessionView",
+        "SessionStartRequest",
+        "SessionOpResult",
+        "SessionCwdsResponse",
+        "EnrollClientRequest",
+        "ClientEnrollmentTicket",
+        "ClientEnrollmentStatus",
         "Problem",
         "WorkerEnvConfig",
-        "Environment",
     ]
-    assert set(TS_ROOT_MODELS) - set(ROOT_MODELS) == {
-        model for model in TS_ROOT_MODELS if model.__name__ == "Environment"
-    }
+    # Everything the worker subset does not carry is controller-side — surface ① shapes no worker
+    # route ever serves, which is why this tuple cannot be derived from ROOT_MODELS.
+    assert sorted(model.__name__ for model in set(TS_ROOT_MODELS) - set(ROOT_MODELS)) == [
+        "CapacityView",
+        "ClientEnrollmentStatus",
+        "ClientEnrollmentTicket",
+        "CreateEnvironmentRequest",
+        "EnrollClientRequest",
+        "Environment",
+        "EnvironmentGone",
+        "ListResponse[Environment]",
+        "ListResponse[RepoItem]",
+        "ListResponse[ScoredRepoItem]",
+        "RenameEnvironmentRequest",
+    ]
 
 
 def test_projection_declares_the_full_closure_exactly_once(blocks: dict[str, str]) -> None:
     assert set(blocks) == EXPECTED_TS_DEFS
+
+
+def test_the_generic_list_envelope_projects_once_per_element_type(blocks: dict[str, str]) -> None:
+    # `ListResponse[T]` is the one generic in the closure, and surface ① returns it for three
+    # element types. Pydantic names each parameterization on its own, so each lands as its own def
+    # carrying a typed `items` — nothing here is a hand-written `{ items: T[] }` at a call site.
+    assert blocks["ListResponse_Environment_"].endswith(
+        "export interface ListResponse_Environment_ {\n  items?: Environment[];\n}"
+    )
+    assert "  items?: RepoItem[];" in blocks["ListResponse_RepoItem_"]
+    assert "  items?: ScoredRepoItem[];" in blocks["ListResponse_ScoredRepoItem_"]
 
 
 def test_projection_excludes_the_worker_only_and_go_only_defs(

@@ -34,9 +34,10 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         // Contracts drift gate (slice 001, D067): the committed worker Go contracts package
         // (schema + golden fixtures + generated .go) is a derived projection of the Python
-        // kubecoder_contracts, as are the committed TypeScript declarations under
-        // vscode-extension/contracts/ that the same emitter run writes (slice 186). Re-emit the
-        // Python artifacts in place, then re-run the pinned Go generator TO A TEMP PATH and diff it
+        // kubecoder_contracts, as are the committed TypeScript declarations the same emitter run
+        // writes into each of its two consumers, vscode-extension/contracts/ and
+        // vscode-desktop/contracts/ (slice 186, slice 181). Re-emit the Python artifacts in place,
+        // then re-run the pinned Go generator TO A TEMP PATH and diff it
         // against the committed contracts_gen.go — the committed file is never overwritten, so
         // nothing needs staging and `diff`'s exit code is the whole signal (#421). Composing the two
         // steps is what makes this transitive: the Go generator reads the freshly emitted schema, so
@@ -54,15 +55,18 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Contracts drift gate') {
             container('modern-app-dev') {
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
-                // The TypeScript half of the same gate (slice 186): compile the just-emitted
-                // declarations under vscode-extension/contracts/ with `tsc --noEmit`, so
-                // regeneration and compile-proof go red together, before any image is built. The
-                // `npm ci` below is also what puts `tsc` in the pod workspace for the `Test +
-                // package vscode-extension` stage, which compiles the subproject before it tests
-                // and installs nothing of its own until it packages — so this stage has to keep
-                // running first.
+                // The TypeScript half of the same gate (slice 186, slice 181): compile the
+                // just-emitted declarations with `tsc --noEmit` in BOTH consumers, so regeneration
+                // and compile-proof go red together, before any image is built. Each subproject
+                // has its own lockfile and its own node_modules and shares neither. The two
+                // `npm ci` runs are also what put `tsc` in the pod workspace for the `Test +
+                // package vscode-extension` and `Test vscode-desktop` stages, which compile before
+                // they test and install nothing of their own — so this stage has to keep running
+                // first.
                 sh 'npm --prefix vscode-extension ci'
                 sh 'npm --prefix vscode-extension run typecheck'
+                sh 'npm --prefix vscode-desktop ci'
+                sh 'npm --prefix vscode-desktop run typecheck'
             }
             container('golang') {
                 dir('worker') {
@@ -115,13 +119,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         }
 
         // The desktop (UI-side) extension, slice 181: a second, separate Node subproject with its
-        // own lockfile and its own node_modules. It installs its own devDependencies here — no
-        // earlier stage has, since the `Contracts drift gate` stage's npm ci is scoped to
-        // vscode-extension. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the
-        // compiled tree, the same gate `kc project test --project vscode-desktop` runs.
+        // own lockfile and its own node_modules. Its devDependencies come from the `npm ci` the
+        // `Contracts drift gate` stage above ran into this pod workspace, which every container in
+        // the pod shares. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the compiled
+        // tree; the drift gate already ran this component's `typecheck`, so together the two
+        // stages are the gate `kc project test --project vscode-desktop` runs.
         stage('Test vscode-desktop') {
             container('node') {
-                sh 'npm --prefix vscode-desktop ci'
                 sh 'npm --prefix vscode-desktop test'
             }
         }

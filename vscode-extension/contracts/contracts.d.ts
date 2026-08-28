@@ -16,8 +16,48 @@ export interface Capabilities {
   sshd: SshdCapability;
 }
 
+export interface CapacityEnvironment {
+  envId: string;
+  status: EnvStatus;
+  committedMemory: string;
+  usedMemory?: string | null;
+}
+
+export interface CapacityView {
+  node: string;
+  allocatableMemory: string;
+  usedMemory?: string | null;
+  committedMemory: string;
+  runningEnvironments: number;
+  maxEnvironments?: number | null;
+  environments?: CapacityEnvironment[];
+}
+
 export interface ClaudeCodeCapability {
   sessionState?: SessionState | null;
+}
+
+/**
+ * `GET /clients/enrollments/{requestId}` — the poll. The read that answers `approved` carries
+ * the credential and burns the request, so a second poll answers `gone` and no surface returns
+ * that credential again (D224).
+ */
+export interface ClientEnrollmentStatus {
+  state: EnrollmentState;
+  name?: string | null;
+  credential?: string | null;
+}
+
+/**
+ * What the asking machine holds while it waits: the id it polls by and the code it displays.
+ *
+ * It says nothing about the client set — whether the name already holds a record is the
+ * operator's to see in the prompt, not an unauthenticated caller's to read back out of this.
+ */
+export interface ClientEnrollmentTicket {
+  requestId: string;
+  verificationCode: string;
+  name: string;
 }
 
 /**
@@ -36,10 +76,30 @@ export interface CodeTunnelCapability {
   url?: string | null;
 }
 
+export interface CreateEnvironmentRequest {
+  repo: string;
+}
+
 export interface Endpoints {
   dnsName: string;
   loadBalancerIP?: string | null;
 }
+
+/**
+ * `POST /clients/enrollments` — a machine holding no credential asking for one, under the
+ * name it proposes for itself. Unauthenticated, and it mints nothing: an operator approves every
+ * credential, in a prompt carrying the ticket's verification code.
+ */
+export interface EnrollClientRequest {
+  name: string;
+}
+
+/**
+ * The four outcomes a polling client tells apart. `gone` is one answer for three histories —
+ * expired, already collected, never held — so an id that never existed is indistinguishable from
+ * one that has been spent.
+ */
+export type EnrollmentState = "pending" | "approved" | "denied" | "gone";
 
 /**
  * One entry in the environment's single error/warning channel (D165).
@@ -113,6 +173,16 @@ export interface Environment {
   updatedAt: string;
 }
 
+/**
+ * The fleet stream's departure frame (`event: gone`): the env behind `envId` no longer exists.
+ *
+ * The whole payload — no name, no repo, no last state. A client of that stream holds the env's
+ * last-known state, so it already has everything a departure would otherwise have to restate.
+ */
+export interface EnvironmentGone {
+  envId: string;
+}
+
 export interface ExposedPort {
   port: number;
   type: PortType;
@@ -147,6 +217,18 @@ export interface InstructionSection {
  */
 export type IssueSeverity = "error" | "warning";
 
+export interface ListResponse_Environment_ {
+  items?: Environment[];
+}
+
+export interface ListResponse_RepoItem_ {
+  items?: RepoItem[];
+}
+
+export interface ListResponse_ScoredRepoItem_ {
+  items?: ScoredRepoItem[];
+}
+
 export interface PodInfo {
   phase: string;
   ready: boolean;
@@ -177,6 +259,18 @@ export interface Problem {
   [key: string]: unknown;
 }
 
+export interface RenameEnvironmentRequest {
+  name: string;
+}
+
+export interface RepoItem {
+  repo: string;
+  namespace: string;
+  name: string;
+  description?: string | null;
+  lastActivityAt?: string | null;
+}
+
 /**
  * Whether env pods carry the Samba `/work` sidecar (D170; the switch itself is D139).
  *
@@ -192,10 +286,30 @@ export interface SambaCapability {
   enabled: boolean;
 }
 
+export interface ScoredRepoItem {
+  repo: string;
+  namespace: string;
+  name: string;
+  description?: string | null;
+  lastActivityAt?: string | null;
+  distance: number;
+}
+
 export interface ServiceStatus {
   name: string;
   state: string;
   exposedPorts?: ExposedPort[];
+}
+
+/**
+ * The launch-cwd candidate list — ordered ``/work``-relative path strings (D087).
+ *
+ * Each entry is a candidate launch directory in the D087 display form (e.g.
+ * ``DesignAssistant``, ``DesignAssistant/docs``). Returned by the worker's surface-③ +
+ * localhost candidate endpoints and proxied by the controller on surface ①.
+ */
+export interface SessionCwdsResponse {
+  cwds?: string[];
 }
 
 /**
@@ -214,6 +328,27 @@ export interface SessionListResponse {
  * non-Go-zero-default guard; both projections set it explicitly.
  */
 export type SessionMode = "interactive" | "headless";
+
+/**
+ * The result of ``start`` — the affected session's identity (D4).
+ */
+export interface SessionOpResult {
+  name: string;
+  state: SessionState;
+  sessionId: string;
+}
+
+/**
+ * The optional create-op input — the operator's chosen launch cwd (D104 amends D4).
+ *
+ * ``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single
+ * rule (D091) and records as the session's cwd (D081). Absent ⇒ today's cwd-less behaviour
+ * (launch in the env's configured cwd). ``cwd`` ONLY — the worker-local localhost create
+ * body's ``suppressEmit`` is localhost-only and is rejected here by ``extra="forbid"``.
+ */
+export interface SessionStartRequest {
+  cwd?: string | null;
+}
 
 /**
  * Live session liveness derived by the worker from registry ⨝ live tmux (D2).
@@ -291,6 +426,14 @@ export interface Storage {
 }
 
 export type TunnelState = "inactive" | "starting" | "login_required" | "active";
+
+export interface TunnelStatus {
+  state: TunnelState;
+  url?: string | null;
+  verificationUri?: string | null;
+  userCode?: string | null;
+  expiresAt?: string | null;
+}
 
 export interface WorkerClaudeCode {
   autoStart?: boolean;

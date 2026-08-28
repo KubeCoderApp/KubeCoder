@@ -106,9 +106,16 @@ projects:
     # Its own `npm ci`, from its own lockfile: this subproject shares no node_modules with
     # vscode-extension, and `npm test` needs `tsc` from it.
     setup: cexec frontend npm ci
-    # Compiles the subproject (`pretest` → `tsc -p .`) and runs the compiled tests out of
-    # out/, so what the suite exercises is the tree the vsix will carry.
-    test: cexec frontend npm test
+    # The first step compiles the subproject (`pretest` → `tsc -p .`) and runs the compiled tests
+    # out of out/, so what the suite exercises is the tree the vsix will carry. The second is this
+    # consumer's half of the contracts drift gate (slice 181): `tsc --noEmit` over the committed
+    # declarations the codegen emits into contracts/ — the same file the in-pod extension gets,
+    # byte for byte. Its tsconfig has that one file as its whole input and loads no @types, so it
+    # proves the emitted artifact stands alone here too; the root gate's drift tests prove the two
+    # committed copies match the emission, not that either compiles.
+    test:
+      - cexec frontend npm test
+      - cexec frontend npm run typecheck
     build: cexec frontend npm run compile
 
   manual:

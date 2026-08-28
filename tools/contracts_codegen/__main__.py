@@ -9,9 +9,10 @@ drift gate re-runs this emitter + the generator and fails the build on any diff,
 Go side can never drift from the Python source of truth.
 
 One run also writes the SECOND projection (slice 186): the committed TypeScript declarations
-the VS Code extension consumes, under ``vscode-extension/contracts/``. That path shares only
-the serialization view — its own roots (``TS_ROOT_MODELS``), no normalization, no intermediate
-schema, no third-party generator, and no ``node_modules``. See ``typescript.py``.
+the two VS Code extensions consume — ONE projection, emitted byte-identically into each directory
+``default_typescript_output_dirs()`` names (slice 181). That path shares only the serialization
+view — its own roots (``TS_ROOT_MODELS``), no normalization, no intermediate schema, no
+third-party generator, and no ``node_modules``. See ``typescript.py``.
 
 The schema is a NORMALIZED PROJECTION, not a verbatim ``model_json_schema`` dump (D067):
 ``ProblemType`` is merged in (it is unreachable transitively because ``Problem.type`` is
@@ -39,13 +40,20 @@ from pydantic.json_schema import models_json_schema
 
 from kubecoder_contracts import (
     AgentNotificationForward,
+    CapacityView,
     ClaudeCodeStatus,
+    ClientEnrollmentStatus,
+    ClientEnrollmentTicket,
+    CreateEnvironmentRequest,
+    EnrollClientRequest,
     Environment,
+    EnvironmentGone,
     GithubLevel,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
     InstructionSection,
+    ListResponse,
     LogEvent,
     NotificationKind,
     Problem,
@@ -56,8 +64,11 @@ from kubecoder_contracts import (
     ProjectView,
     ReadyStep,
     ReadyzReport,
+    RenameEnvironmentRequest,
+    RepoItem,
     ResultEvent,
     RuntimeState,
+    ScoredRepoItem,
     SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
@@ -124,16 +135,34 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
 # The root the generator walks from; a top-level `$ref` makes go-jsonschema emit every def.
 SCHEMA_ROOT_REF = "#/$defs/WorkerStatus"
 
-# The extension-facing roots whose closure defines the TypeScript projection (slice 186).
-# Deliberately NOT ROOT_MODELS: `Environment` is controller-side and outside the worker subset,
-# and this projection is the full transitive closure of these five, unpruned — the members the
-# extension happens to read today are not what scopes it.
+# The extension-facing roots whose closure defines the TypeScript projection (slice 186), read by
+# BOTH consumers: one projection, emitted byte-identically into every directory
+# `default_typescript_output_dirs()` names (slice 181). Deliberately NOT ROOT_MODELS —
+# `Environment` and the rest of surface ① are controller-side and outside the worker subset — and
+# the closure is the full transitive one, unpruned: the members either extension happens to read
+# today are not what scopes it. The desktop extension is what carries the controller-side half
+# here — the `items` envelopes it fetches through, the fleet stream's departure frame, capacity,
+# repo discovery, the tunnel status, the session bodies and the enrollment handshake.
 TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
+    ListResponse[Environment],
+    ListResponse[RepoItem],
+    ListResponse[ScoredRepoItem],
+    Environment,
+    EnvironmentGone,
+    CreateEnvironmentRequest,
+    RenameEnvironmentRequest,
+    CapacityView,
+    TunnelStatus,
     SessionListResponse,
     SessionView,
+    SessionStartRequest,
+    SessionOpResult,
+    SessionCwdsResponse,
+    EnrollClientRequest,
+    ClientEnrollmentTicket,
+    ClientEnrollmentStatus,
     Problem,
     WorkerEnvConfig,
-    Environment,
 )
 
 # Fully-populated instances of every worker contract MODEL type (enums need no fixture).
@@ -735,17 +764,23 @@ def default_output_dir() -> Path:
     return _repo_root() / "worker" / "internal" / "contracts"
 
 
-def default_typescript_output_dir() -> Path:
-    """The committed TypeScript declarations dir, resolved relative to this file.
+def default_typescript_output_dirs() -> tuple[Path, ...]:
+    """The committed TypeScript declarations dirs — one per consumer, relative to this file.
 
-    Outside the extension's sources on purpose, so the layout its TypeScript conversion lands
-    is free to change without moving this artifact."""
-    return _repo_root() / "vscode-extension" / "contracts"
+    Both extensions read the SAME projection, so each directory receives the same bytes: a shape
+    either one needs is a root of `TS_ROOT_MODELS`, never a per-consumer artifact. Each sits
+    outside its extension's sources on purpose, so the layout its TypeScript conversion lands is
+    free to change without moving the artifact."""
+    return (
+        _repo_root() / "vscode-extension" / "contracts",
+        _repo_root() / "vscode-desktop" / "contracts",
+    )
 
 
 def main() -> int:
     write_artifacts(default_output_dir())
-    write_typescript_artifacts(default_typescript_output_dir())
+    for typescript_output_dir in default_typescript_output_dirs():
+        write_typescript_artifacts(typescript_output_dir)
     return 0
 
 

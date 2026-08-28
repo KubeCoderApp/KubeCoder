@@ -55,6 +55,7 @@
     "compile": "tsc -p .",
     "pretest": "npm run compile",
     "test": "node --test out/test/*.test.js",
+    "typecheck": "tsc --noEmit -p contracts/tsconfig.json",
     "vscode:prepublish": "npm run compile"
   },
   "devDependencies": {

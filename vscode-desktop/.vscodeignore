@@ -6,6 +6,7 @@ lib/**
 test/**
 out/test/**
 tsconfig.json
+contracts/**
 tools/run_tests.py
 .gitignore
 .vscodeignore

@@ -6,11 +6,14 @@ worker-closure model never runs that, so the drift survives until the push bounc
 re-emits into a tmpdir and compares against the committed `worker/internal/contracts/`, in the
 root pytest run that agent already does.
 
-The emitter's SECOND projection — the TypeScript declarations under `vscode-extension/contracts/`
-(slice 186) — is mirrored here too, and byte-compared rather than checked structurally: those
-declarations are emitted directly by this repo's own renderer, so there is no third-party
-generator this suite cannot run. Proving the emitted file is valid TypeScript is a separate `tsc`
-step in the same gate, not this suite's job.
+The emitter's SECOND projection — the TypeScript declarations (slice 186) — is mirrored here too,
+and byte-compared rather than checked structurally: those declarations are emitted directly by this
+repo's own renderer, so there is no third-party generator this suite cannot run. That projection has
+TWO committed consumers since slice 181 (the in-pod extension and the desktop one), so its half of
+this mirror enumerates `default_typescript_output_dirs()` rather than naming a directory: a consumer
+the emitter writes and nobody asserts would drift silently while this suite stayed green. Proving an
+emitted file is valid TypeScript is a separate `tsc` step per consumer in the same gate, not this
+suite's job.
 
 This suite does not reproduce the CI gate on its own. `contracts_gen.go` comes from the pinned
 `go-jsonschema@v0.22.0`, which this suite cannot run, so that file is checked HERE for FIELD
@@ -30,13 +33,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tools.contracts_codegen.__main__ import (
     build_schema,
     default_output_dir,
-    default_typescript_output_dir,
+    default_typescript_output_dirs,
     write_artifacts,
     write_typescript_artifacts,
 )
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Named on every failure: the mirror covers one of the recipe's two commands, so pointing at the
 # Python step alone would walk the reader into a green suite over a stale contracts_gen.go (V05).
@@ -355,13 +362,33 @@ def test_projection_drift_flags_a_struct_tag_no_schema_field_claims() -> None:
 # --- V04 / V05: the byte gate over the TypeScript projection ------------------------------
 
 
-def test_committed_typescript_declarations_match_a_fresh_emission(tmp_path: Path) -> None:
+# Every test below that reads a committed TypeScript directory runs once per consumer, so a
+# consumer added to the emitter is covered by construction rather than by remembering to assert it.
+_TS_CONSUMERS = pytest.mark.parametrize(
+    "committed_dir", default_typescript_output_dirs(), ids=lambda path: path.parent.name
+)
+
+
+def test_the_typescript_consumers_are_the_two_committed_extension_directories() -> None:
+    # The other direction from the parametrization above: a consumer DROPPED from the tuple stops
+    # being emitted and stops being asserted in one move, leaving a stale committed artifact no
+    # test reads. Both halves are one projection — the same bytes in each directory — so this pins
+    # which directories that projection owns.
+    consumers = [
+        path.relative_to(_REPO_ROOT).as_posix() for path in default_typescript_output_dirs()
+    ]
+    assert consumers == ["vscode-extension/contracts", "vscode-desktop/contracts"]
+
+
+@_TS_CONSUMERS
+def test_committed_typescript_declarations_match_a_fresh_emission(
+    tmp_path: Path, committed_dir: Path
+) -> None:
     # V04/V05: the TypeScript half of the mirror. The committed declarations are byte-identical to
     # a fresh emission, with nothing committed the emitter no longer produces — so a projected
     # model edited without a regen reds in the root pytest run, where the model was edited, rather
     # than on the push. A byte-compare is the whole check here: no third-party generator stands
     # between the renderer and the artifact, so nothing is left for a structural fallback.
-    committed_dir = default_typescript_output_dir()
     assert committed_dir.is_dir(), f"{committed_dir} is missing.\n{_TS_REGEN_HINT}"
     changed, missing, surplus = _artifact_drift(
         _fresh_emission(tmp_path / "emitted", write_typescript_artifacts),
@@ -373,13 +400,16 @@ def test_committed_typescript_declarations_match_a_fresh_emission(tmp_path: Path
     )
 
 
-def test_emitting_typescript_leaves_the_committed_declarations_untouched(tmp_path: Path) -> None:
+@_TS_CONSUMERS
+def test_emitting_typescript_leaves_the_committed_declarations_untouched(
+    tmp_path: Path, committed_dir: Path
+) -> None:
     # V05: write_typescript_artifacts honours its output_dir seam, so the mirror can never silently
-    # repair the drift it exists to report. Only main() writes to default_typescript_output_dir().
-    # Compared over the whole committed directory, hand-maintained neighbours included.
-    before = _collect_all_files(default_typescript_output_dir())
+    # repair the drift it exists to report. Only main() writes to a consumer directory. Compared
+    # over the whole committed directory, hand-maintained neighbours included.
+    before = _collect_all_files(committed_dir)
     write_typescript_artifacts(tmp_path)
-    assert _collect_all_files(default_typescript_output_dir()) == before
+    assert _collect_all_files(committed_dir) == before
 
 
 def test_absent_committed_typescript_directory_reports_the_declarations_missing(
@@ -395,10 +425,14 @@ def test_absent_committed_typescript_directory_reports_the_declarations_missing(
     assert surplus == []
 
 
-def test_typescript_drift_flags_a_changed_declarations_file(tmp_path: Path) -> None:
+@_TS_CONSUMERS
+def test_typescript_drift_flags_a_changed_declarations_file(
+    tmp_path: Path, committed_dir: Path
+) -> None:
     # V05: the everyday shape — a projected model edited without a regen, so the committed
-    # declarations no longer match the emission.
-    doctored = _committed_copy(tmp_path / "committed", default_typescript_output_dir())
+    # declarations no longer match the emission. Per consumer: one stale copy reds on its own,
+    # which is what keeps a regen that reached only one directory from passing.
+    doctored = _committed_copy(tmp_path / "committed", committed_dir)
     (doctored / "contracts.d.ts").write_bytes(b"export interface Stale {}\n")
     changed, missing, surplus = _artifact_drift(
         _fresh_emission(tmp_path / "emitted", write_typescript_artifacts),
@@ -408,13 +442,14 @@ def test_typescript_drift_flags_a_changed_declarations_file(tmp_path: Path) -> N
     assert (missing, surplus) == ([], [])
 
 
+@_TS_CONSUMERS
 def test_typescript_drift_flags_a_declarations_file_the_emitter_no_longer_produces(
-    tmp_path: Path,
+    tmp_path: Path, committed_dir: Path
 ) -> None:
     # V05: the other direction, and what the committed side's glob scoping buys — a stale second
     # declarations file reads as surplus, while the hand-maintained neighbours that share that
     # directory do not.
-    doctored = _committed_copy(tmp_path / "committed", default_typescript_output_dir())
+    doctored = _committed_copy(tmp_path / "committed", committed_dir)
     (doctored / "legacy.d.ts").write_bytes(b"export interface Legacy {}\n")
     (doctored / "tsconfig.json").write_bytes(b"{}\n")
     changed, missing, surplus = _artifact_drift(
