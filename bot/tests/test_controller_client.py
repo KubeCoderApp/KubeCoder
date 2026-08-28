@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
-from kubecoder_contracts import EnvStatus
+from kubecoder_contracts import ClientSource, EnvStatus
 
 
 def _client(handler) -> ControllerClient:
@@ -569,3 +569,78 @@ def test_open_stream_raises_on_a_refused_bearer() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(read())
+
+
+# --- clients (187) ----------------------------------------------------------------------
+
+
+def test_list_clients_gets_and_unwraps_envelope() -> None:  # 187 V08
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {"name": "bot", "source": "static"},
+                    {"name": "vscode-laptop", "source": "minted"},
+                ]
+            },
+        )
+
+    clients = asyncio.run(_client(handler).list_clients())
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/clients"
+    assert seen["auth"] == "Bearer api-token"
+    assert [(c.name, c.source) for c in clients] == [
+        ("bot", ClientSource.static),
+        ("vscode-laptop", ClientSource.minted),
+    ]
+
+
+def test_revoke_client_deletes_named_path_returns_none() -> None:  # 187 V26
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(204)
+
+    assert asyncio.run(_client(handler).revoke_client("vscode-laptop")) is None
+    assert seen["method"] == "DELETE"
+    assert seen["url"] == "http://controller:8080/clients/vscode-laptop"
+    assert seen["auth"] == "Bearer api-token"
+
+
+def test_revoke_client_404_and_409_raise_not_swallowed() -> None:  # 187 V26
+    """Unlike delete_environment, a 404 here is a real refusal: the store holds no record under
+    that name, so the screen the operator tapped no longer describes it. The 409 (a
+    chart-provisioned client, which keeps restart-to-revoke) raises the same way."""
+
+    def gone(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404, json={"type": "not-found", "title": "No such client", "status": 404}
+        )
+
+    try:
+        asyncio.run(_client(gone).revoke_client("vscode-laptop"))
+        raise AssertionError("expected ControllerError — revoke_client must not swallow 404")
+    except ControllerError as exc:
+        assert exc.status == 404
+
+    def chart(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "conflict", "title": "that client is chart-provisioned", "status": 409},
+        )
+
+    try:
+        asyncio.run(_client(chart).revoke_client("bot"))
+        raise AssertionError("expected ControllerError — a static client is refused")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "conflict"

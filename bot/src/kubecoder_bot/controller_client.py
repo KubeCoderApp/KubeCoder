@@ -20,9 +20,11 @@ import httpx
 
 from kubecoder_contracts import (
     CapacityView,
+    ClientItem,
     CreateEnvironmentRequest,
     Environment,
     EnvStatus,
+    ListResponse,
     Problem,
     RenameEnvironmentRequest,
     RepoItem,
@@ -244,6 +246,27 @@ class ControllerClient:
     async def search_repos(self, q: str) -> list[ScoredRepoItem]:
         resp = await self._request("GET", "/repos", params={"q": q})
         return [ScoredRepoItem.model_validate(item) for item in resp.json()["items"]]
+
+    # --- clients (the named holders of a surface-① credential) --------------------------
+    #
+    # Two calls, deliberately: list and revoke. There is no mint call here and there must not be —
+    # a minted credential is displayable exactly once (D224), so a bot control that minted one
+    # would write it into Telegram history. Minting is route-only (187).
+
+    async def list_clients(self) -> list[ClientItem]:
+        """Every named client of surface ① — chart-provisioned and store-minted alike — each
+        carrying the ``source`` that says which it is. Unwraps the envelope to a plain list
+        (mirrors :meth:`list_sessions`)."""
+        resp = await self._request("GET", "/clients")
+        return ListResponse[ClientItem].model_validate(resp.json()).items
+
+    async def revoke_client(self, name: str) -> None:
+        """Revoke a minted client's credential: the record leaves the store, so the credential
+        fails the very next request. A ``204`` with no body. Deliberately **not** the
+        404-is-success case :meth:`delete_environment` carries — a name with no record (404) and a
+        chart-provisioned one (409) both raise ``ControllerError`` and render as refusals, because
+        either means the screen the operator tapped no longer describes the store."""
+        await self._request("DELETE", f"/clients/{name}")
 
     # --- capacity ----------------------------------------------------------------------
 

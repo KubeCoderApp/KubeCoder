@@ -30,6 +30,8 @@ from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
 from kubecoder_contracts import (
     CapacityView,
+    ClientItem,
+    ClientSource,
     Environment,
     EnvIssue,
     EnvMode,
@@ -90,6 +92,15 @@ CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename 
 # Deliberately NOT CB_ENV: env-detail nav on this message would re-track the detail card onto the
 # notification and orphan the real one.
 CB_CLEANUP = "cln"  # cln:<envId> — remove all of the env's dead-weight repo copies
+# The clients screen (187). A named client is not scoped by an env — there is none to derive a
+# token from — and its name is proposed by the enrolling machine, so it is neither bounded enough
+# to ride inline nor addressable by ``envtok``: the three verbs that address ONE client carry a
+# per-render GENERATION token plus an index into the list that render stashed, the /create picker's
+# form (D146 form 3). The list verb itself addresses nothing and carries no arg at all.
+CB_CLIENTS = "cl"  # cl — the clients list (bodyless: the whole named set, nothing to address)
+CB_CLIENT = "cld"  # cld:<gentoken>:<index> — one client's detail (render-only, by stash index)
+CB_CLIENT_REVOKE = "clrv"  # clrv:<gentoken>:<index> — ask to confirm a revoke
+CB_CLIENT_REVOKE_OK = "clrvok"  # clrvok:<gentoken>:<index> — confirmed revoke
 CB_NOP = "nop"
 
 
@@ -1504,6 +1515,81 @@ def restart_confirm(env_id: str, label: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
+# --- clients (the named holders of a surface-① credential) -------------------------------
+
+
+def clients_view(clients: list[ClientItem], *, token: str) -> RenderedMessage:
+    """The clients list: one tappable row per named client of surface ①, opening its detail. Both
+    halves are listed — chart-provisioned and store-minted alike — because the screen answers
+    "which names exist", and a name absent from it would read as one nothing holds.
+
+    The row says its ``source`` in the wire's own word beside the name, the way an env row says its
+    status: which clients this screen can revoke is a fact about them, not about the keyboard, so
+    it is legible before the operator taps.
+
+    Each row addresses its client by INDEX into this exact list under the render's generation
+    ``token`` — the handler stashes the list under it — so a tap resolves the client the operator
+    SAW, and a tap carrying a superseded generation misses instead of resolving its index against a
+    rewritten list (D146). The name never rides in the callback_data: it is proposed by the
+    enrolling machine and is not bounded by anything Telegram's 64 bytes can hold."""
+    refresh = button("Refresh", cb(CB_CLIENTS))
+    if not clients:
+        return RenderedMessage("<b>No clients</b>\nNo client holds a credential.", [[refresh]])
+    rows = [
+        [button(f"{c.name} · {c.source.value}", cb2(CB_CLIENT, token, str(i)))]
+        for i, c in enumerate(clients)
+    ]
+    rows.append([refresh])
+    return RenderedMessage(f"<b>Clients</b> ({len(clients)})", rows)
+
+
+def client_detail(token: str, index: str, client: ClientItem) -> RenderedMessage:
+    """One client's detail, opened from a clients-list row: where its credential comes from and
+    what that means for revoking it, then « Back to the list. Render-only — the client is the
+    stashed row itself.
+
+    Only a **minted** client carries the Revoke control: a static one's credential is deployed with
+    the chart, so the controller refuses to revoke it (409) and the screen says how it *is* revoked
+    rather than offering a control that cannot work. The keyboard and the copy therefore say the
+    same thing, which is what stops a missing button from reading as an omission."""
+    back = button("« Back", cb(CB_CLIENTS))
+    if client.source is ClientSource.minted:
+        text = (
+            f"<b>{esc(client.name)}</b> — minted\n"
+            "Its credential is a record in the controller's store, and revoking it here takes "
+            "effect on the next request."
+        )
+        rows = [[button("Revoke", cb2(CB_CLIENT_REVOKE, token, index)), back]]
+    else:
+        text = (
+            f"<b>{esc(client.name)}</b> — static\n"
+            "Its credential is provisioned by the chart, so it can't be revoked from here: drop "
+            "its entry from the chart values and redeploy."
+        )
+        rows = [[back]]
+    return RenderedMessage(text, rows)
+
+
+def client_revoke_confirm(token: str, index: str, name: str) -> RenderedMessage:
+    """Confirm revoking a minted client's credential (its ``name`` is resolved from the stash for
+    display). The copy names what the operator loses — the credential stops working at once, and
+    the machine holding it has to enrol again to get another — because revoking is destructive and
+    there is nothing to restore. Both controls carry the same ``<gentoken>:<index>`` addressing as
+    the detail this is raised from, so the affirmative revokes the client the operator saw and the
+    « Back returns to **that client's detail** (D146)."""
+    text = (
+        f"Revoke the credential for <b>{esc(name)}</b>?\n"
+        "It stops working on the next request; the machine holding it has to enrol again."
+    )
+    buttons = [
+        [
+            button("Yes, revoke", cb2(CB_CLIENT_REVOKE_OK, token, index)),
+            button("« Back", cb2(CB_CLIENT, token, index)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
+
+
 # --- capacity ---------------------------------------------------------------------------
 
 # k8s memory quantities reach the bot in mixed units (Ki / Mi / Gi / a bare byte count) straight
@@ -1698,7 +1784,10 @@ def view_expired() -> RenderedMessage:
     longer recover the env id. The tap therefore degrades to a **non-env-specific** recovery — a
     terminal line + an Envs control back to the env list — and NEVER acts (it can't act on the
     wrong env because it resolves to no env at all). This is the accepted 64-byte-fit tradeoff,
-    consistent with the bot's stale-tap-recovery posture (R4)."""
+    consistent with the bot's stale-tap-recovery posture (R4).
+
+    The clients screen (187) shares this terminal for the same reason: its buttons carry a
+    per-render generation token, which addresses no env either, so a miss resolves to nothing."""
     return RenderedMessage(
         "That view has expired — open Envs to continue.",
         [[button("Envs", cb(CB_MENU, "ls"))]],

@@ -18,6 +18,7 @@ import pytest
 from kubecoder_bot import events, fleet, handlers, render, typing_indicator
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
+    ClientSource,
     Environment,
     EnvStatus,
     PodInfo,
@@ -34,12 +35,14 @@ from .conftest import (
     FakeController,
     RecordingRequest,
     admission_error,
+    client_gone_error,
     controller_down_error,
     dead_weight_issue,
     drive,
     env_issue,
     failed_setup_env,
     invalid_config_error,
+    make_client,
     make_env,
     make_session,
     make_settings,
@@ -3905,5 +3908,149 @@ def test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard(controller, mon
         await d.message("/ls")  # update 2 — a fresh, slow operator action
 
         assert d.rec.of("sendChatAction"), "the guard stayed set and disabled the indicator"
+
+    drive(controller, body)
+
+
+# --- the clients screen (187): list, and revoke behind a confirm -------------------------
+
+
+def _clients_token(d) -> str:
+    """The generation token the last-rendered clients list addressed its rows with — read off the
+    first ``cld:`` button. It is a random per-render value (D146 form 3), so a test reads what the
+    render actually minted rather than reconstructing it."""
+    for data in d.rec.last_callback_data():
+        verb, _, rest = data.partition(":")
+        if verb == render.CB_CLIENT:
+            return rest.partition(":")[0]
+    raise AssertionError(f"no clients-list row in {d.rec.last_callback_data()}")
+
+
+def test_clients_command_lists_every_named_client(controller) -> None:  # 187 V08
+    # /clients is the screen's entry point and it lists BOTH halves — the chart-provisioned static
+    # clients and the store-minted ones — each row saying which it is and opening its detail.
+    controller.clients = [
+        make_client("bot", source=ClientSource.static),
+        make_client("vscode-laptop"),
+    ]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        assert ("list_clients",) in controller.calls
+        assert d.rec.last_button_text()[:2] == ["bot · static", "vscode-laptop · minted"]
+
+    drive(controller, body)
+
+
+def test_client_row_opens_its_detail_with_no_second_fetch(controller) -> None:  # 187 V08
+    # The detail is render-only: the client is the stashed row itself (name and source both), so
+    # opening it makes no controller call — surface ① has no per-client GET to make.
+    controller.clients = [make_client("vscode-laptop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        await d.tap(cb2(render.CB_CLIENT, token, "0"), message_id=80)
+        assert [c for c in controller.calls if c[0] == "list_clients"] == [("list_clients",)]
+        assert "vscode-laptop" in d.rec.last_text()
+        assert cb2(render.CB_CLIENT_REVOKE, token, "0") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_client_revoke_confirms_first_then_revokes_and_relists(controller) -> None:  # 187 V08/V26
+    # The two-verb confirm pair: the trigger renders the dialog and calls nothing; the affirmative
+    # revokes the client by name and lands the operator back on a freshly fetched list, from which
+    # the revoked client is gone.
+    controller.clients = [make_client("vscode-laptop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        await d.tap(cb2(render.CB_CLIENT_REVOKE, token, "0"), message_id=80)
+        assert "Revoke the credential for <b>vscode-laptop</b>?" in d.rec.last_text()
+        assert not any(c[0] == "revoke_client" for c in controller.calls)  # confirm only
+        controller.clients = []  # the store no longer holds it
+        await d.tap(cb2(render.CB_CLIENT_REVOKE_OK, token, "0"), message_id=80)
+        assert ("revoke_client", "vscode-laptop") in controller.calls
+        assert "No clients" in d.rec.last_text()  # the re-fetched list, not the confirm
+
+    drive(controller, body)
+
+
+def test_client_revoke_resolves_the_stash_not_a_fresh_reorder(controller) -> None:  # D146
+    # The stash captures the list the operator SAW: whatever a fresh GET would now put at that row
+    # — a credential minted or revoked elsewhere reorders it — the index still resolves to the
+    # client the operator tapped, so the revoke hits the right name.
+    controller.clients = [make_client("laptop"), make_client("desktop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        controller.clients = [make_client("desktop"), make_client("laptop")]  # moved under it
+        await d.tap(cb2(render.CB_CLIENT_REVOKE_OK, token, "0"), message_id=80)
+        assert ("revoke_client", "laptop") in controller.calls
+        assert not any(c == ("revoke_client", "desktop") for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_client_superseded_generation_recovers_never_acts(controller) -> None:  # D146 form 3
+    # Each list render replaces the stash wholesale, so a confirm left on screen under an older
+    # generation MISSES rather than resolving its index against the newer list — the hazard the
+    # per-render token exists to close, since a name absent from the newer list would otherwise be
+    # revoked in place of one that is.
+    controller.clients = [make_client("laptop"), make_client("desktop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        stale = _clients_token(d)
+        controller.clients = [make_client("desktop")]
+        await d.message("/clients")  # a newer generation supersedes it
+        await d.tap(cb2(render.CB_CLIENT_REVOKE_OK, stale, "0"), message_id=80)
+        assert not any(c[0] == "revoke_client" for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_client_negative_index_never_wraps_around(controller) -> None:  # D146 bounds check
+    # A negative index is never emitted by a real button, but Python wraps it to the LAST element —
+    # so an out-of-band "-1" would revoke the last client in the list. The explicit bounds check
+    # degrades instead.
+    controller.clients = [make_client("laptop"), make_client("desktop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        await d.tap(cb2(render.CB_CLIENT_REVOKE_OK, token, "-1"), message_id=80)
+        assert not any(c[0] == "revoke_client" for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_client_revoke_refusal_renders_inline(controller) -> None:  # TD-07 / 187 V26
+    # A record already gone (404 — revoked from another chat, or replaced by a re-enrolment) is a
+    # refusal, not a silent success: it renders inline through the shared path, leaving the screen
+    # the operator tapped in place.
+    controller.clients = [make_client("vscode-laptop")]
+    controller.raise_on["revoke_client"] = client_gone_error()
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        await d.tap(cb2(render.CB_CLIENT_REVOKE_OK, token, "0"), message_id=80)
+        assert "No such client" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_clients_command_refusal_renders_inline(controller) -> None:  # TD-07
+    controller.raise_on["list_clients"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        assert "Controller unreachable" in d.rec.last_text()
 
     drive(controller, body)

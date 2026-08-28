@@ -26,6 +26,7 @@ import httpx
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
 from kubecoder_contracts import (
+    ClientSource,
     EnvStatus,
     RepoItem,
     SessionCwdsResponse,
@@ -303,6 +304,31 @@ def test_stop_session_round_trip(tmp_path: Path) -> None:
     built.context.session_service.stop = _stop
     assert _drive(built, lambda c: c.stop_session(ENV_ID, "claude-2")) is None  # 204 → None
     assert seen["name"] == "claude-2"
+
+
+# --- clients (187) ----------------------------------------------------------------------
+
+
+def test_list_clients_round_trip(tmp_path: Path) -> None:
+    # Both halves come back over the real route: the two chart-provisioned clients the sample
+    # settings carry, plus the record minted into the store — each saying which it is, which is
+    # what the clients screen offers or withholds its Revoke on.
+    built = build_controller_app(root=tmp_path)
+    built.context.client_credentials.issue("vscode-laptop")
+    clients = _drive(built, lambda c: c.list_clients())
+    assert ("bot", ClientSource.static) in [(c.name, c.source) for c in clients]
+    assert ("vscode-laptop", ClientSource.minted) in [(c.name, c.source) for c in clients]
+
+
+def test_revoke_client_round_trip(tmp_path: Path) -> None:
+    # DELETE /clients/{name} → 204 with no body, and the record is gone from the store — the
+    # revocation the screen's confirm performs, taking effect with no controller restart.
+    built = build_controller_app(root=tmp_path)
+    built.context.client_credentials.issue("vscode-laptop")
+    codes: list[int] = []
+    assert _drive(built, lambda c: c.revoke_client("vscode-laptop"), statuses=codes) is None
+    assert codes == [204]
+    assert "vscode-laptop" not in built.context.client_credentials.names
 
 
 # --- repos + capacity -------------------------------------------------------------------

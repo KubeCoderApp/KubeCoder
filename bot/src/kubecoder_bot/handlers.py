@@ -16,7 +16,7 @@ Topology (registered by :func:`register_handlers`):
   ``AWAITING_NAME`` rename free-text capture; ``/start`` or ``/help`` exits either back to the
   intro. A mid-rename ``Create`` tap is a reentry of the same conversation's Create entry_point
   (no cross-conversation handoff).
-- **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``.
+- **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``, ``/clients``.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
 - **Idle text** — any non-command text outside the conversation re-dumps the intro (R1).
@@ -52,7 +52,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import SessionView, TunnelState
+from kubecoder_contracts import ClientItem, SessionView, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -94,6 +94,15 @@ _SETTINGS = "settings"
 # can return to (recents vs fuzzy matches) — so it moves in lockstep with the candidates.
 _CANDIDATES = "candidates"
 _RECENTS_TITLE = "<b>Recent repos</b>"
+# chat_data key: the clients screen's rendered list — a single-entry
+# ``{gentoken: list[ClientItem]}`` stash with the same generation semantics as the /create picker
+# above, and for the same reason: a named client has no env to scope a token by, and its NAME is
+# proposed by the enrolling machine, so neither D146 form that keys on an env applies (form 3,
+# `docs/runtime/callback-data.md`). Each list render replaces this wholesale, so only the screen the
+# operator is looking at resolves — a revoke confirm left on screen under an older generation misses
+# and recovers instead of resolving its index against a rewritten list and revoking a different
+# client's credential.
+_CLIENT_STASH = "client_stash"
 # chat_data keys for the rename capture: the target env_id (NEVER the name — a name can be 64 chars,
 # so only the bounded env_id is stashed, BT-05) and the message_id of the prompt itself — the
 # tapped path edits the env card into it, the typed path consumes it into a button-less line (D173).
@@ -487,6 +496,18 @@ async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await _refuse(context, chat_id, exc)
 
 
+@with_typing
+async def cmd_clients(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The clients screen's only entry point (187): which named clients hold a surface-① credential,
+    and the way to revoke a minted one. A typed command like ``/capacity`` rather than an action-bar
+    label — credential administration is rare and the bar is the three everyday actions (BT-01)."""
+    chat_id = update.effective_chat.id
+    try:
+        await _show_clients(context, chat_id)
+    except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
+        await _refuse(context, chat_id, exc)
+
+
 # --- action-bar (reply-keyboard) routing (BT-02) ----------------------------------------
 
 
@@ -731,6 +752,17 @@ async def _dispatch_callback(
         await _lifecycle(context, chat_id, message_id, arg, controller.restart_environment)
     elif verb == render.CB_CLEANUP:  # arg is the env_id (inline, single-arg verb)
         await _cleanup_repos(context, chat_id, message_id, arg)
+    elif verb == render.CB_CLIENTS:  # bodyless — the whole named set, nothing to address
+        await _show_clients(context, chat_id, message_id)
+    elif verb == render.CB_CLIENT:  # render only — the client comes off the stash, no call
+        token, _, idx_str = arg.partition(":")
+        await _client_detail(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_CLIENT_REVOKE:  # confirm only — no controller call
+        token, _, idx_str = arg.partition(":")
+        await _client_revoke_confirm(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_CLIENT_REVOKE_OK:
+        token, _, idx_str = arg.partition(":")
+        await _client_revoke(context, chat_id, message_id, token, idx_str)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -1070,6 +1102,94 @@ async def _show_capacity(
     await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
 
 
+# --- clients (the named holders of a surface-① credential, 187) --------------------------
+
+
+def _stash_clients(context: ContextTypes.DEFAULT_TYPE, clients: list[ClientItem]) -> str:
+    """Stash the clients list under a FRESH generation token, REPLACING any earlier one, and return
+    the token the render addresses its rows with. Wholesale replacement (the /create picker's
+    retention, not the env stashes' LRU) is what makes a superseded screen's tap miss: only the
+    current generation is ever present, so a revoke confirm left on screen after a newer list
+    rendered recovers instead of resolving its index against the newer list (D146)."""
+    token = secrets.token_hex(_GENTOKEN_BYTES)
+    context.chat_data[_CLIENT_STASH] = {token: list(clients)}
+    return token
+
+
+async def _show_clients(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
+) -> None:
+    """Open / refresh the clients list and stash the exact list rendered. This is where a client's
+    ``<gentoken>:<index>`` is MINTED — the detail, the confirm and the revoke all inherit it rather
+    than re-listing, so a tap always resolves the client the operator saw, never a row a mint or a
+    revoke elsewhere shifted under the index between render and tap."""
+    clients = await _controller(context).list_clients()
+    token = _stash_clients(context, clients)
+    await send_or_edit(context.bot, chat_id, render.clients_view(clients, token=token), message_id)
+
+
+def _client_ref(context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str) -> ClientItem | None:
+    """Resolve a client tap off the generation-keyed stash — the single resolver behind every
+    ``<gentoken>:<index>`` client verb (detail, confirm, revoke). ``None`` on a token **miss**
+    (superseded generation / bot restart) and on an out-of-range index alike: unlike the env
+    stashes there is no env to degrade *within*, so both recover to the same terminal and act on
+    nothing. The bounds check is explicit (``0 <= i < len``), never a bare ``IndexError``: Python
+    wraps a negative index to the last element, so a never-legitimately-emitted ``-1`` would
+    otherwise revoke the last client in the list instead of degrading."""
+    stash = context.chat_data.get(_CLIENT_STASH)
+    clients = stash.get(token) if isinstance(stash, dict) else None
+    if clients is None:
+        return None
+    try:
+        i = int(idx_str)
+    except ValueError:
+        return None
+    return clients[i] if 0 <= i < len(clients) else None
+
+
+async def _client_detail(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """Tap a clients-list row → render that client's detail in place. Render-only: the client is
+    the stashed row itself, name and source both, and surface ① has no per-client GET."""
+    client = _client_ref(context, token, idx_str)
+    if client is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    await send_or_edit(
+        context.bot, chat_id, render.client_detail(token, idx_str, client), message_id
+    )
+
+
+async def _client_revoke_confirm(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """Render the revoke confirm in place (no controller call), naming the exact client off the
+    stash and carrying the same addressing forward so the affirmative resolves the row the operator
+    saw. Only a minted client's detail offers the control that reaches here."""
+    client = _client_ref(context, token, idx_str)
+    if client is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    confirm = render.client_revoke_confirm(token, idx_str, client.name)
+    await send_or_edit(context.bot, chat_id, confirm, message_id)
+
+
+async def _client_revoke(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """The confirmed Revoke: resolve the exact client off the stash, revoke its credential by name,
+    then re-render the list from a fresh fetch — the revoked client is gone from it, so the list is
+    the screen the operator lands on. A refusal (404 gone, 409 chart-provisioned) propagates to the
+    dispatcher's ``_refuse`` and renders inline, leaving the screen put."""
+    client = _client_ref(context, token, idx_str)
+    if client is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    await _controller(context).revoke_client(client.name)
+    await _show_clients(context, chat_id, message_id)
+
+
 # --- last-resort error handler (R1) -----------------------------------------------------
 
 
@@ -1168,6 +1288,7 @@ def register_handlers(application) -> None:
     application.add_handler(CommandHandler(["start", "help"], show_intro))
     application.add_handler(CommandHandler("ls", cmd_ls))
     application.add_handler(CommandHandler("capacity", cmd_capacity))
+    application.add_handler(CommandHandler("clients", cmd_clients))
     # The idle action-bar hub taps (Envs/Capacity) — registered before the idle-text catch-all so
     # the labels route to their hub action rather than re-dumping the intro. Create from idle is
     # handled by the conversation entry_point above.

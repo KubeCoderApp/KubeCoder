@@ -47,6 +47,8 @@ from kubecoder_contracts import (
     AgentNotification,
     Capabilities,
     ClaudeCodeCapability,
+    ClientItem,
+    ClientSource,
     CodeTunnelCapability,
     Endpoints,
     Environment,
@@ -549,6 +551,10 @@ def make_session(
     )
 
 
+def make_client(name: str = "vscode-laptop", *, source: ClientSource = ClientSource.minted):
+    return ClientItem(name=name, source=source)
+
+
 def admission_error() -> ControllerError:
     problem = Problem(
         type="admission-blocked",
@@ -600,6 +606,19 @@ def repo_cleanup_conflict_error() -> ControllerError:
     return ControllerError(409, problem)
 
 
+def client_gone_error() -> ControllerError:
+    """The ``404`` ``DELETE /clients/{name}`` answers when the store holds no record under the
+    name — the credential was already revoked or replaced elsewhere, so the row the operator
+    tapped no longer describes the store (187)."""
+    problem = Problem(
+        type="not-found",
+        title="No such client",
+        status=404,
+        detail="no minted credential for client 'vscode-laptop'",
+    )
+    return ControllerError(404, problem)
+
+
 def invalid_config_error() -> ControllerError:
     """The refusal restart answers on a faulty ``.kubecoder/config.yaml`` — a 422 whose TITLE and
     DETAIL together are the composition error, which is what the dev reads while the old pod is
@@ -640,6 +659,9 @@ class FakeController:
         self.sessions: list[SessionView] = []
         self.cwds: list[str] = []
         self.session_op: SessionOpResult | None = None
+        # The named surface-① clients GET /clients answers with — both halves, each saying which
+        # it is, since only a minted record is revocable (187).
+        self.clients: list[ClientItem] = []
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
@@ -783,6 +805,17 @@ class FakeController:
             raise self.raise_on["cleanup_repo"]
         assert self.cleanup_returns is not None
         return self.cleanup_returns
+
+    async def list_clients(self) -> list[ClientItem]:
+        self._guard("list_clients")
+        return list(self.clients)
+
+    async def revoke_client(self, name: str) -> None:
+        # The real route answers 204 and invents nothing, so neither does this: what the screen
+        # shows next comes from the re-list the handler makes afterwards.
+        self._record(("revoke_client", name))
+        if "revoke_client" in self.raise_on:
+            raise self.raise_on["revoke_client"]
 
     async def capacity(self) -> Any:
         self._guard("capacity")

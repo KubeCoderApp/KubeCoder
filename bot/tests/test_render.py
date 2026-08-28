@@ -9,6 +9,7 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     CapacityEnvironment,
     CapacityView,
+    ClientSource,
     Endpoints,
     Environment,
     EnvMode,
@@ -31,6 +32,7 @@ from kubecoder_contracts import (
 from .conftest import (
     dead_weight_issue,
     env_issue,
+    make_client,
     make_env,
     make_session,
     ready_env,
@@ -3436,3 +3438,87 @@ def test_refusal_suppression_is_internal_only_not_type_blind() -> None:  # slice
 
 def test_esc_escapes_html() -> None:
     assert render.esc("<b>&") == "&lt;b&gt;&amp;"
+
+
+# --- clients (187) ----------------------------------------------------------------------
+
+
+def test_clients_view_rows_carry_name_and_source_opening_the_detail() -> None:  # 187 V08
+    # One row per named client, both halves listed, each row saying which it is beside the name —
+    # the way an env row says its status — and opening that client's detail addressed
+    # <gentoken>:<index>. Refresh re-lists.
+    clients = [
+        make_client("bot", source=ClientSource.static),
+        make_client("vscode-laptop"),
+    ]
+    msg = render.clients_view(clients, token="ab12cd34")
+    assert msg.text == "<b>Clients</b> (2)"
+    assert _flat_text(msg)[:2] == ["bot · static", "vscode-laptop · minted"]
+    data = _flat_data(msg)
+    assert data[:2] == [
+        cb2(render.CB_CLIENT, "ab12cd34", "0"),
+        cb2(render.CB_CLIENT, "ab12cd34", "1"),
+    ]
+    assert cb(render.CB_CLIENTS) in data  # Refresh
+
+
+def test_client_callback_data_never_carries_the_name() -> None:  # 187 P4 / D146 form 3
+    # The name is proposed by the enrolling machine and bounded by nothing Telegram's 64 bytes can
+    # hold, so it rides the STASH, never the callback_data — at a 40-char name (the controller's
+    # own maximum) every button is still addressed by index and stays inside the cap.
+    name = "m" * 40
+    msg = render.clients_view([make_client(name)], token="ab12cd34")
+    detail = render.client_detail("ab12cd34", "0", make_client(name))
+    confirm = render.client_revoke_confirm("ab12cd34", "0", name)
+    data = _flat_data(msg) + _flat_data(detail) + _flat_data(confirm)
+    assert not any(name in d for d in data)
+    assert all(len(d.encode("utf-8")) <= render.CALLBACK_DATA_MAX for d in data)
+
+
+def test_clients_view_empty_offers_only_refresh() -> None:
+    msg = render.clients_view([], token="ab12cd34")
+    assert "No clients" in msg.text
+    assert _flat_data(msg) == [cb(render.CB_CLIENTS)]
+
+
+def test_client_detail_minted_offers_revoke() -> None:  # 187 V08
+    msg = render.client_detail("ab12cd34", "1", make_client("vscode-laptop"))
+    assert "<b>vscode-laptop</b> — minted" in msg.text
+    assert _flat_text(msg) == ["Revoke", "« Back"]
+    assert _flat_data(msg) == [
+        cb2(render.CB_CLIENT_REVOKE, "ab12cd34", "1"),
+        cb(render.CB_CLIENTS),
+    ]
+
+
+def test_client_detail_static_says_how_instead_of_offering_revoke() -> None:  # 187 V08 / R1
+    # A chart-provisioned client keeps 182b's restart-to-revoke, which this API cannot perform —
+    # so the screen states how it IS revoked rather than offering a control that would 409. The
+    # copy is what stops the missing button from reading as an omission.
+    msg = render.client_detail("ab12cd34", "0", make_client("bot", source=ClientSource.static))
+    assert "chart" in msg.text and "redeploy" in msg.text
+    assert _flat_data(msg) == [cb(render.CB_CLIENTS)]
+    assert not any(d.startswith(render.CB_CLIENT_REVOKE + ":") for d in _flat_data(msg))
+
+
+def test_client_revoke_confirm_names_the_client_and_backs_to_its_detail() -> None:  # 187 V08
+    # The affirmative follows the `Yes, <verb>` pattern (docs/ux/confirmations.md), the copy names
+    # what is lost, and both controls carry the detail's own <gentoken>:<index> so the confirmed
+    # revoke resolves the row the operator saw and « Back returns to THAT client's detail.
+    msg = render.client_revoke_confirm("ab12cd34", "1", "vscode-laptop")
+    assert "Revoke the credential for <b>vscode-laptop</b>?" in msg.text
+    assert "next request" in msg.text
+    assert _flat_text(msg) == ["Yes, revoke", "« Back"]
+    assert _flat_data(msg) == [
+        cb2(render.CB_CLIENT_REVOKE_OK, "ab12cd34", "1"),
+        cb2(render.CB_CLIENT, "ab12cd34", "1"),
+    ]
+
+
+def test_client_name_is_escaped_in_the_body_not_in_the_row_label() -> None:
+    # Body copy is parse_mode=HTML and button text is plain, the split every other renderer keeps.
+    detail = render.client_detail("ab12cd34", "0", make_client("a&b"))
+    assert "a&amp;b" in detail.text
+    assert _flat_text(render.clients_view([make_client("a&b")], token="ab12cd34"))[0] == (
+        "a&b · minted"
+    )
