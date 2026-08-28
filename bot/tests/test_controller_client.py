@@ -644,3 +644,64 @@ def test_revoke_client_404_and_409_raise_not_swallowed() -> None:  # 187 V26
     except ControllerError as exc:
         assert exc.status == 409
         assert exc.problem.type == "conflict"
+
+
+# --- client enrollment (187) --------------------------------------------------------------
+
+# A 22-character request id — what ``secrets.token_urlsafe(16)`` produces, the width the controller
+# mints and the bot's approve/deny buttons carry inline.
+REQUEST_ID = "Jx7q2fL0aQ9vBn3wRt8sYz"
+
+
+def test_approve_and_deny_post_the_guarded_answer_routes() -> None:  # 187 V11
+    def answered(method_name: str) -> dict:
+        seen: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["method"] = request.method
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("authorization")
+            return httpx.Response(204)
+
+        assert asyncio.run(getattr(_client(handler), method_name)(REQUEST_ID)) is True
+        return seen
+
+    for method_name, segment in (("approve_enrollment", "approve"), ("deny_enrollment", "deny")):
+        seen = answered(method_name)
+        assert seen["method"] == "POST"
+        assert seen["url"] == f"http://controller:8080/clients/enrollments/{REQUEST_ID}/{segment}"
+        assert seen["auth"] == "Bearer api-token"  # the answer routes are operator-guarded
+
+
+def test_answering_a_request_no_longer_pending_is_false_not_an_error() -> None:  # 187 V11
+    """The one status this client translates instead of raising: a 404 means the controller no
+    longer holds the request pending — answered from another chat's copy of the same broadcast, or
+    expired past its TTL — which is a terminal outcome of the flow, not a refusal to render."""
+
+    def gone(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={
+                "type": "not-found",
+                "title": "that enrollment request is no longer pending",
+                "status": 404,
+            },
+        )
+
+    assert asyncio.run(_client(gone).approve_enrollment(REQUEST_ID)) is False
+    assert asyncio.run(_client(gone).deny_enrollment(REQUEST_ID)) is False
+
+
+def test_any_other_enrollment_answer_failure_still_raises() -> None:  # 187 V11
+    # Only the 404 is translated: a controller that refuses or breaks must still reach the
+    # dispatcher's inline refusal, leaving the prompt's controls in place to retry from.
+    def broken(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503, json={"type": "internal", "title": "upstream unavailable", "status": 503}
+        )
+
+    try:
+        asyncio.run(_client(broken).approve_enrollment(REQUEST_ID))
+        raise AssertionError("expected ControllerError — only a 404 is translated")
+    except ControllerError as exc:
+        assert exc.status == 503

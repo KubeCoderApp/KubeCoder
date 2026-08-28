@@ -33,6 +33,7 @@ from .conftest import (
     dead_weight_issue,
     env_issue,
     make_client,
+    make_enrollment,
     make_env,
     make_session,
     ready_env,
@@ -3522,3 +3523,59 @@ def test_client_name_is_escaped_in_the_body_not_in_the_row_label() -> None:
     assert _flat_text(render.clients_view([make_client("a&b")], token="ab12cd34"))[0] == (
         "a&b · minted"
     )
+
+
+# --- client enrollment: the approve/deny prompt (187) ------------------------------------
+
+
+def test_enrollment_prompt_carries_the_code_and_both_answers() -> None:  # 187 V11
+    # The verification code is the whole point of the message — it is what the operator compares
+    # against the screen of the machine asking — and both answers address the request id INLINE
+    # (form 1), so the prompt survives the bot restart that would drop a stash.
+    request = make_enrollment("vscode-laptop", verification_code="418293")
+    msg = render.enrollment_prompt(request)
+    assert "<b>vscode-laptop</b>" in msg.text
+    assert "418293" in msg.text
+    assert _flat_text(msg) == ["Approve", "Deny"]
+    assert _flat_data(msg) == [
+        cb(render.CB_ENROLL_OK, request.request_id),
+        cb(render.CB_ENROLL_NO, request.request_id),
+    ]
+
+
+def test_enrollment_prompt_says_a_re_enrolment_replaces_the_old_credential() -> None:  # 187 V18
+    # There is no second confirm in front of approving, so the prompt IS the gate: a name that
+    # already holds a record has to say that approving kills the old credential, and a name that
+    # does not must not say it.
+    replacing = render.enrollment_prompt(make_enrollment(replaces_existing=True))
+    assert "already holds a credential" in replacing.text
+    assert "stops working immediately" in replacing.text
+    assert "already holds a credential" not in render.enrollment_prompt(make_enrollment()).text
+
+
+def test_enrollment_prompt_fits_the_callback_budget_at_a_max_name() -> None:  # 187 V15/R8
+    # R8's wire-contract fact, asserted where it bites: the id rides inline, so its width is what
+    # the 64-byte cap is spent on. The name — up to the controller's 40 characters — never touches
+    # the callback_data, so no name can make a prompt unrenderable.
+    request = make_enrollment("m" * 40, request_id="Jx7q2fL0aQ9vBn3wRt8sYz")
+    data = _flat_data(render.enrollment_prompt(request))
+    assert all(len(d.encode("utf-8")) <= render.CALLBACK_DATA_MAX for d in data)
+    assert not any("m" * 40 in d for d in data)
+
+
+def test_enrollment_name_is_escaped_in_the_body() -> None:
+    assert "a&amp;b" in render.enrollment_prompt(make_enrollment("a&b")).text
+
+
+def test_enrollment_terminals_carry_no_controls() -> None:  # 187 V11
+    # All three terminals are button-less: the request is resolved (or was already), so a control
+    # left on the message would only invite a tap that changes nothing.
+    for msg in (
+        render.enrollment_approved(),
+        render.enrollment_denied(),
+        render.enrollment_closed(),
+    ):
+        assert msg.buttons == []
+    assert "approved" in render.enrollment_approved().text
+    assert "denied" in render.enrollment_denied().text
+    assert "already answered" in render.enrollment_closed().text

@@ -268,6 +268,38 @@ class ControllerClient:
         either means the screen the operator tapped no longer describes the store."""
         await self._request("DELETE", f"/clients/{name}")
 
+    # --- client enrollment: the operator's answer (187) ---------------------------------
+    #
+    # The bot answers a parked enrollment request and does nothing else with it. The credential the
+    # approval mints never comes back here — it waits for the asking machine's own unauthenticated
+    # poll, which burns it — so nothing in this section can put a credential into Telegram history,
+    # and the status route is deliberately absent: a bot poll would burn that one handoff.
+
+    async def _answer_enrollment(self, request_id: str, answer: str) -> bool:
+        """POST one of the two guarded answer routes. ``True`` when this call resolved the request;
+        ``False`` on the ``404`` the controller answers once it no longer holds it as pending —
+        answered from another chat's copy of the same broadcast prompt, or expired past its TTL.
+        That is a terminal outcome of the flow, not a refusal to render inline, so it is translated
+        here rather than raised (the shape :meth:`delete_environment` uses for an already-gone env).
+        Every other status raises."""
+        try:
+            await self._request("POST", f"/clients/enrollments/{request_id}/{answer}")
+        except ControllerError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        return True
+
+    async def approve_enrollment(self, request_id: str) -> bool:
+        """Approve a parked enrollment request: the controller mints the credential for the name
+        the request carries and stores its hash, replacing any record that name already held."""
+        return await self._answer_enrollment(request_id, "approve")
+
+    async def deny_enrollment(self, request_id: str) -> bool:
+        """Deny a parked enrollment request. Nothing is minted, and the client learns ``denied``
+        rather than ``gone`` on its next poll."""
+        return await self._answer_enrollment(request_id, "deny")
+
     # --- capacity ----------------------------------------------------------------------
 
     async def capacity(self) -> CapacityView:

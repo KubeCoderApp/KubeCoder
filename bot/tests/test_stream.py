@@ -20,7 +20,9 @@ from .conftest import (
     FakeStream,
     controller_down_error,
     drive,
+    enrollment_frame_lines,
     gone_frame_lines,
+    make_enrollment,
     make_env,
     notification_frame_lines,
     ready_env,
@@ -90,6 +92,37 @@ def test_a_notification_frame_broadcasts_and_its_id_is_ignored(controller) -> No
         sends = d.rec.of("sendMessage")
         assert len(sends) == 1
         assert "Build <b>done</b>" in sends[0]["text"]
+
+    drive(controller, body)
+
+
+def test_an_enrollment_frame_reaches_its_own_handler(controller) -> None:  # 187 V10/V28
+    # The fourth frame kind, and the one the dispatch ladder's shape used to endanger: it names no
+    # env, so the bare `else` that once ended `_deliver` would have handed it to the NOTIFICATION
+    # handler — misrouted, not ignored, and no gate in this repo type-checks that. What proves the
+    # explicit branch is the prompt: only `handle_enrollment` renders the code and the two answers.
+    async def body(d) -> None:
+        request = make_enrollment("vscode-laptop", verification_code="418293")
+        await _consume(d, FakeStream(enrollment_frame_lines(request)))
+        sends = d.rec.of("sendMessage")
+        assert [p["chat_id"] for p in sends] == [CHAT_ID]
+        assert "vscode-laptop" in sends[0]["text"]
+        assert "418293" in sends[0]["text"]
+        assert d.rec.last_button_text() == ["Approve", "Deny"]
+
+    drive(controller, body)
+
+
+def test_a_reconnect_re_announces_a_still_pending_request(controller) -> None:  # 187 V17
+    # The controller seeds every still-pending request on connect, so a reconnect announces one the
+    # bot already posted. A second prompt for the same request id is the designed outcome — the
+    # operator gets a live prompt back after a restart — and both copies address the same id.
+    async def body(d) -> None:
+        lines = enrollment_frame_lines(make_enrollment())
+        await _consume(d, FakeStream(lines, lines), stop_after=2)
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 2
+        assert sends[0]["reply_markup"] == sends[1]["reply_markup"]
 
     drive(controller, body)
 

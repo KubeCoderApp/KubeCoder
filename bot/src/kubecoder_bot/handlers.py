@@ -763,6 +763,24 @@ async def _dispatch_callback(
     elif verb == render.CB_CLIENT_REVOKE_OK:
         token, _, idx_str = arg.partition(":")
         await _client_revoke(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_ENROLL_OK:  # arg is the request id (inline, no stash — D146 form 1)
+        await _enrollment_answer(
+            context,
+            chat_id,
+            message_id,
+            arg,
+            answer=controller.approve_enrollment,
+            resolved=render.enrollment_approved(),
+        )
+    elif verb == render.CB_ENROLL_NO:
+        await _enrollment_answer(
+            context,
+            chat_id,
+            message_id,
+            arg,
+            answer=controller.deny_enrollment,
+            resolved=render.enrollment_denied(),
+        )
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -1188,6 +1206,33 @@ async def _client_revoke(
         return
     await _controller(context).revoke_client(client.name)
     await _show_clients(context, chat_id, message_id)
+
+
+# --- client enrollment: answering the prompt (187) ---------------------------------------
+
+
+async def _enrollment_answer(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    request_id: str,
+    *,
+    answer,
+    resolved: render.RenderedMessage,
+) -> None:
+    """Answer one enrollment prompt — Approve or Deny — and edit that prompt into a **button-less**
+    terminal, so the message the operator tapped states what happened and cannot be tapped again.
+
+    The request id rides the ``callback_data`` inline (D146 form 1), so nothing is resolved from
+    ``chat_data`` here: the prompt is an unsolicited broadcast that outlives a bot restart, which
+    drops the in-memory stash while the request is still inside its TTL and still answerable. A
+    request the controller no longer holds pending — the second chat's copy of the same broadcast,
+    or one that expired — is a terminal outcome rather than a refusal, so ``answer`` reports it as
+    ``False`` and the prompt says so. Anything else (the controller down) propagates to the
+    dispatcher's ``_refuse``, which leaves this prompt's controls in place to retry from."""
+    answered = await answer(request_id)
+    terminal = resolved if answered else render.enrollment_closed()
+    await send_or_edit(context.bot, chat_id, terminal, message_id)
 
 
 # --- last-resort error handler (R1) -----------------------------------------------------

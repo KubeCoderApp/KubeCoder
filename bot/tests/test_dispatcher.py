@@ -43,6 +43,7 @@ from .conftest import (
     failed_setup_env,
     invalid_config_error,
     make_client,
+    make_enrollment,
     make_env,
     make_session,
     make_settings,
@@ -4073,3 +4074,94 @@ def test_clients_command_refusal_renders_inline(controller) -> None:  # TD-07
         assert "Controller unreachable" in d.rec.last_text()
 
     drive(controller, body)
+
+
+# --- client enrollment (187): answering the broadcast prompt ------------------------------
+
+_REQUEST_ID = "Jx7q2fL0aQ9vBn3wRt8sYz"
+
+
+def test_enrollment_approve_calls_the_route_and_terminates_the_prompt(controller) -> None:  # V11
+    # The prompt is answered with NOTHING in chat_data: the request id rides the callback_data
+    # inline (form 1), which is what lets a prompt broadcast before a bot restart still be answered
+    # after one. The tapped message becomes a button-less terminal, so it cannot be answered twice.
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        assert controller.calls == [("approve_enrollment", _REQUEST_ID)]
+        edits = d.rec.of("editMessageText")
+        assert [p["message_id"] for p in edits] == [80]
+        assert "Enrollment approved" in d.rec.last_text()
+        assert d.rec.last_callback_data() == []
+
+    drive(controller, body)
+
+
+def test_enrollment_deny_calls_the_deny_route_and_mints_nothing(controller) -> None:  # V11
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENROLL_NO, _REQUEST_ID), message_id=80)
+        assert controller.calls == [("deny_enrollment", _REQUEST_ID)]
+        assert "Enrollment denied" in d.rec.last_text()
+        assert d.rec.last_callback_data() == []
+
+    drive(controller, body)
+
+
+def test_answering_a_request_the_controller_no_longer_holds_says_so(controller) -> None:  # V11
+    # The prompt is broadcast to every allow-listed chat and re-announced on every reconnect, so a
+    # request answered once leaves live copies of its prompt on screen. Tapping one of those — like
+    # tapping a request that expired — is a 404 the client reports as unresolved: a terminal state
+    # the operator is TOLD about, never a silent no-op and never a second credential.
+    controller.resolved_enrollments = {_REQUEST_ID}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        assert controller.calls == [("approve_enrollment", _REQUEST_ID)]
+        assert "Enrollment closed" in d.rec.last_text()
+        assert "already answered" in d.rec.last_text()
+        assert d.rec.last_callback_data() == []
+
+    drive(controller, body)
+
+
+def test_a_second_answer_of_the_same_request_never_mints_again(controller) -> None:  # V11/V18
+    # The two prompts a reconnect leaves on screen, answered in turn: the first resolves, the
+    # second is told the request is closed. The route is called both times — the controller is the
+    # one arbiter of what is still pending — but only the first one resolves it.
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        assert "Enrollment approved" in d.rec.last_text()
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=81)
+        assert controller.calls == [("approve_enrollment", _REQUEST_ID)] * 2
+        assert "Enrollment closed" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_enrollment_answer_refusal_renders_inline_and_leaves_the_prompt(controller) -> None:  # V11
+    # A refusal that is NOT "no longer pending" — here the controller unreachable — renders inline
+    # through the shared path and leaves the prompt's controls in place, so the operator retries
+    # the answer from the message they are already looking at rather than losing the request.
+    controller.raise_on["approve_enrollment"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        assert "Controller unreachable" in d.rec.last_text()
+        assert d.rec.of("editMessageText") == []
+
+    drive(controller, body)
+
+
+def test_an_enrollment_frame_broadcasts_the_prompt_to_every_allowed_chat(controller) -> None:  # V21
+    # The prompt is an unsolicited, UNTRACKED broadcast on the issues-notification path: every
+    # allow-listed chat gets its own copy, and none of them is adopted as an env card — the frame
+    # names no env, so there is nothing for a later state frame to edit into this message.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
+        sends = d.rec.of("sendMessage")
+        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        assert all("Approve" in str(p["reply_markup"]) for p in sends)
+        assert d.state.messages_for("vscode-laptop") == []
+
+    drive(controller, body, settings=settings)

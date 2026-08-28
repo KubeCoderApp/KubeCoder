@@ -1,14 +1,15 @@
 """Rendering the controller's pushed environment state to Telegram.
 
 This is **not** a Telegram handler — it is driven by the fleet subscription
-(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the three entry points
+(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the four entry points
 below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
-:meth:`EventRenderer.handle_gone` and ``notification`` to
-:meth:`EventRenderer.handle_notification`. It edits the env's tracked
-message(s) in place, or broadcasts a fresh message to the allow-listed chats for an env it hasn't
-rendered yet (created out-of-band, or seen post-restart) — R4/R7. A state frame carries the whole
-environment and is idempotent, so a redelivered one renders the same card and there is nothing to
-de-duplicate.
+:meth:`EventRenderer.handle_gone`, ``notification`` to
+:meth:`EventRenderer.handle_notification` and ``enrollment`` to
+:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. It edits the
+env's tracked message(s) in place, or broadcasts a fresh message to the allow-listed chats for an
+env it hasn't rendered yet (created out-of-band, or seen post-restart) — R4/R7. A state frame
+carries the whole environment and is idempotent, so a redelivered one renders the same card and
+there is nothing to de-duplicate.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
@@ -28,7 +29,7 @@ import logging
 from telegram.error import BadRequest
 from telegram.ext import Application
 
-from kubecoder_contracts import AgentNotification, Environment
+from kubecoder_contracts import AgentNotification, Environment, PendingClientEnrollment
 
 from . import render
 from .config import Settings
@@ -47,7 +48,7 @@ class EventRenderer:
     (:meth:`seed`), since a frame carries one env while the decisions taken here are made against
     all of them.
 
-    The three entry points are driven from the subscription's single task, one frame at a time and
+    The four entry points are driven from the subscription's single task, one frame at a time and
     in arrival order: that is why nothing here serializes per env. The concurrency that remains is
     a Telegram handler rendering beside them — a separate task — which is what
     ``BotState.list_lock`` covers."""
@@ -127,6 +128,22 @@ class EventRenderer:
         env = self._fleet.environment(note.env_id)
         label = render.display_label_or(env.name if env else None, note.env_id)
         await self._broadcast_notification(note.env_id, label, note.message)
+
+    async def handle_enrollment(self, request: PendingClientEnrollment) -> None:
+        """Render one ``enrollment`` frame — a machine holding no credential asking to be enrolled
+        — as the operator's approve/deny prompt, broadcast standalone to every allow-listed chat
+        (187, R4 step 3).
+
+        The one frame kind that names no env: it touches neither the fleet nor the env list, and
+        the prompt is deliberately UNTRACKED, like the issues and restart broadcasts — an
+        enrollment prompt is not an env card and must never be adopted as one.
+
+        The controller re-announces every still-pending request on each connect, so a reconnect
+        posts a **fresh** prompt for a request already on screen and a request answered between
+        the publish and a slow drain is announced too. Both are by design: every copy of the prompt
+        addresses the same request id, and whichever is answered second is told the request is
+        closed."""
+        await self._broadcast_fresh(render.enrollment_prompt(request))
 
     async def _refresh_env_list(self) -> None:
         """Re-render every chat's tracked env-list message from the fleet the bot holds, so the

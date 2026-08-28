@@ -31,7 +31,12 @@ from contextlib import AbstractAsyncContextManager
 import httpx
 from pydantic import ValidationError
 
-from kubecoder_contracts import AgentNotification, Environment, EnvironmentGone
+from kubecoder_contracts import (
+    AgentNotification,
+    Environment,
+    EnvironmentGone,
+    PendingClientEnrollment,
+)
 
 from .events import EventRenderer
 
@@ -44,11 +49,17 @@ STOP_JOIN_TIMEOUT_SECONDS = 5.0
 # A stream source: an async context manager yielding the stream's SSE text lines.
 StreamSource = Callable[[], AbstractAsyncContextManager[AsyncIterator[str]]]
 
+# Every frame kind this build understands. The union is declared ONCE and used by both the map and
+# :meth:`FleetSubscriber._parse`, so adding a kind widens both at the same keystroke rather than
+# leaving one of them quietly claiming the older, narrower set.
+Frame = Environment | EnvironmentGone | AgentNotification | PendingClientEnrollment
+
 # The wire's ``event:`` field → the model its ``data:`` carries.
-_FRAME_MODELS: dict[str, type[Environment] | type[EnvironmentGone] | type[AgentNotification]] = {
+_FRAME_MODELS: dict[str, type[Frame]] = {
     "state": Environment,
     "gone": EnvironmentGone,
     "notification": AgentNotification,
+    "enrollment": PendingClientEnrollment,
 }
 
 
@@ -168,7 +179,11 @@ class FleetSubscriber:
 
     async def _deliver(self, name: str | None, data: list[str]) -> None:
         """Hand one complete frame to the renderer. A frame kind this build does not know, and one
-        whose payload does not validate, are skipped without dropping the stream."""
+        whose payload does not validate, are skipped without dropping the stream.
+
+        Every member of :data:`Frame` has its **own** branch and the ladder ends without a
+        fallthrough: a kind added to :data:`_FRAME_MODELS` without a branch here reaches no handler
+        at all, rather than being handed to the last arm's."""
         if name is None or not data:
             return
         frame = self._parse(name, "\n".join(data))
@@ -178,11 +193,13 @@ class FleetSubscriber:
             await self._events.handle_state(frame)
         elif isinstance(frame, EnvironmentGone):
             await self._events.handle_gone(frame.env_id)
-        else:
+        elif isinstance(frame, AgentNotification):
             await self._events.handle_notification(frame)
+        elif isinstance(frame, PendingClientEnrollment):
+            await self._events.handle_enrollment(frame)
 
     @staticmethod
-    def _parse(name: str, raw: str) -> Environment | EnvironmentGone | AgentNotification | None:
+    def _parse(name: str, raw: str) -> Frame | None:
         model = _FRAME_MODELS.get(name)
         if model is None:
             logger.warning("ignoring unknown fleet-stream frame kind %r", name)

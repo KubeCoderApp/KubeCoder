@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     EnvMode,
     EnvStatus,
     IssueSeverity,
+    PendingClientEnrollment,
     Problem,
     ProblemType,
     RepoItem,
@@ -101,6 +102,14 @@ CB_CLIENTS = "cl"  # cl — the clients list (bodyless: the whole named set, not
 CB_CLIENT = "cld"  # cld:<gentoken>:<index> — one client's detail (render-only, by stash index)
 CB_CLIENT_REVOKE = "clrv"  # clrv:<gentoken>:<index> — ask to confirm a revoke
 CB_CLIENT_REVOKE_OK = "clrvok"  # clrvok:<gentoken>:<index> — confirmed revoke
+# The enrollment prompt's two answers (187). Unlike the clients screen above, these carry the
+# enrollment request id INLINE (D146 form 1): the prompt is an unsolicited broadcast that can sit on
+# screen across a bot restart, which drops the in-memory ``chat_data`` a stash lives in — and a
+# stash miss degrades to :func:`view_expired`, stranding a request the operator is looking at and
+# can still answer. The id is bounded by the wire contract (22 chars), so ``<verb>:<id>`` is ~28
+# bytes of the 64 available.
+CB_ENROLL_OK = "enrok"  # enrok:<requestId> — approve the enrollment (the controller mints)
+CB_ENROLL_NO = "enrno"  # enrno:<requestId> — deny it (nothing is minted)
 CB_NOP = "nop"
 
 
@@ -1588,6 +1597,76 @@ def client_revoke_confirm(token: str, index: str, name: str) -> RenderedMessage:
         ]
     ]
     return RenderedMessage(text, buttons)
+
+
+# --- client enrollment: the approve/deny prompt (187) ------------------------------------
+#
+# The three terminals below name no client, because the prompt's controls carry the request id and
+# nothing else (form 1) and both answer routes are a bodyless 204 — there is no name to render from.
+# None is needed: the tapped prompt is edited in place, so which request resolved is the message the
+# operator tapped.
+
+
+def enrollment_prompt(request: PendingClientEnrollment) -> RenderedMessage:
+    """The approve/deny prompt for one parked enrollment request (R4 step 3), broadcast fresh and
+    untracked to every allow-listed chat by the stream's ``enrollment`` frame.
+
+    Everything it renders rides the frame, so answering needs no follow-up fetch. The
+    **verification code** is the point of the message: the machine asking displays the same code, so
+    comparing the two is what binds the credential to the machine actually in front of the operator
+    rather than to whichever LAN caller reached the unauthenticated request route. A name that
+    already holds a record says so — approving replaces it and the old credential stops working at
+    once — because this prompt is the only gate in front of that (there is no second confirm).
+
+    No credential is on this message and none ever will be: the mint happens on approval and the
+    credential reaches the asking machine's own poll, once (D224), so nothing here is written into
+    Telegram history."""
+    lines = [
+        "<b>Enrollment request</b>",
+        f"<b>{esc(request.name)}</b> is asking for a surface ① credential.",
+        f"Code: <b>{esc(request.verification_code)}</b>",
+    ]
+    if request.replaces_existing:
+        lines.append(
+            "That name already holds a credential — approving mints a new one and the old one "
+            "stops working immediately."
+        )
+    lines.append("Approve only if that code is on the screen of the machine asking.")
+    rows = [
+        [
+            button("Approve", cb(CB_ENROLL_OK, request.request_id)),
+            button("Deny", cb(CB_ENROLL_NO, request.request_id)),
+        ]
+    ]
+    return RenderedMessage("\n".join(lines), rows)
+
+
+def enrollment_approved() -> RenderedMessage:
+    """The terminal an approved prompt becomes. Button-less: the request is resolved, and a control
+    left on it would only earn the closed line below."""
+    return RenderedMessage(
+        "<b>Enrollment approved</b>\nThe credential is minted; the machine asking collects it on "
+        "its next poll, once."
+    )
+
+
+def enrollment_denied() -> RenderedMessage:
+    """The terminal a denied prompt becomes. Nothing was minted, and the copy says the correction
+    path — denying is how a wrong name is fixed, since the prompt cannot rename it."""
+    return RenderedMessage(
+        "<b>Enrollment denied</b>\nNothing was minted. The machine can ask again under another "
+        "name."
+    )
+
+
+def enrollment_closed() -> RenderedMessage:
+    """The terminal for an answer the controller no longer holds a pending request for: it was
+    answered from another chat's copy of this broadcast, or it expired past its TTL. Stated rather
+    than swallowed, so a second tap tells the operator what happened instead of doing nothing."""
+    return RenderedMessage(
+        "<b>Enrollment closed</b>\nThat request was already answered, or it expired. Nothing "
+        "changed."
+    )
 
 
 # --- capacity ---------------------------------------------------------------------------

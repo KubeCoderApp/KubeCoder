@@ -331,6 +331,29 @@ def test_revoke_client_round_trip(tmp_path: Path) -> None:
     assert "vscode-laptop" not in built.context.client_credentials.names
 
 
+def test_approve_enrollment_round_trip(tmp_path: Path) -> None:
+    # The guarded approval over the real route: it mints the credential for the parked request's
+    # name, so the store holds the record afterwards — and answering the same request again finds
+    # it no longer pending, which the client reports as False rather than raising.
+    built = build_controller_app(root=tmp_path)
+    request = built.context.enrollments.park("vscode-laptop", replaces_existing=False)
+    codes: list[int] = []
+    approved = _drive(built, lambda c: c.approve_enrollment(request.request_id), statuses=codes)
+    assert approved is True
+    assert codes == [204]
+    assert "vscode-laptop" in built.context.client_credentials.names
+    assert _drive(built, lambda c: c.approve_enrollment(request.request_id)) is False
+
+
+def test_deny_enrollment_round_trip(tmp_path: Path) -> None:
+    # The other answer: the request is resolved and nothing is minted.
+    built = build_controller_app(root=tmp_path)
+    request = built.context.enrollments.park("vscode-laptop", replaces_existing=False)
+    assert _drive(built, lambda c: c.deny_enrollment(request.request_id)) is True
+    assert "vscode-laptop" not in built.context.client_credentials.names
+    assert _drive(built, lambda c: c.deny_enrollment(request.request_id)) is False
+
+
 # --- repos + capacity -------------------------------------------------------------------
 
 

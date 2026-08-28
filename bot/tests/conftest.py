@@ -59,6 +59,7 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     IssueSeverity,
+    PendingClientEnrollment,
     PodInfo,
     Port,
     PortType,
@@ -555,6 +556,24 @@ def make_client(name: str = "vscode-laptop", *, source: ClientSource = ClientSou
     return ClientItem(name=name, source=source)
 
 
+def make_enrollment(
+    name: str = "vscode-laptop",
+    *,
+    request_id: str = "Jx7q2fL0aQ9vBn3wRt8sYz",
+    verification_code: str = "418293",
+    replaces_existing: bool = False,
+) -> PendingClientEnrollment:
+    """One parked enrollment request as the ``enrollment`` frame carries it (187). The default
+    ``request_id`` is 22 characters — what ``secrets.token_urlsafe(16)`` produces, the controller's
+    own width — so a test addressing a button with it exercises the real callback_data size."""
+    return PendingClientEnrollment(
+        request_id=request_id,
+        name=name,
+        verification_code=verification_code,
+        replaces_existing=replaces_existing,
+    )
+
+
 def admission_error() -> ControllerError:
     problem = Problem(
         type="admission-blocked",
@@ -662,6 +681,10 @@ class FakeController:
         # The named surface-① clients GET /clients answers with — both halves, each saying which
         # it is, since only a minted record is revocable (187).
         self.clients: list[ClientItem] = []
+        # The enrollment request ids that have already been answered. The real approve/deny routes
+        # resolve a request exactly once and answer 404 after — so the fake burns each id it
+        # resolves, and a test seeds this to model a request answered elsewhere or expired (187).
+        self.resolved_enrollments: set[str] = set()
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
@@ -817,6 +840,27 @@ class FakeController:
         if "revoke_client" in self.raise_on:
             raise self.raise_on["revoke_client"]
 
+    async def approve_enrollment(self, request_id: str) -> bool:
+        self._record(("approve_enrollment", request_id))
+        if "approve_enrollment" in self.raise_on:
+            raise self.raise_on["approve_enrollment"]
+        return self._resolve_enrollment(request_id)
+
+    async def deny_enrollment(self, request_id: str) -> bool:
+        self._record(("deny_enrollment", request_id))
+        if "deny_enrollment" in self.raise_on:
+            raise self.raise_on["deny_enrollment"]
+        return self._resolve_enrollment(request_id)
+
+    def _resolve_enrollment(self, request_id: str) -> bool:
+        """One answer per request: the real client reports the route's 404 as ``False`` once the
+        controller no longer holds the request pending, so the fake burns the id it resolves and
+        every later answer of it reports the same."""
+        if request_id in self.resolved_enrollments:
+            return False
+        self.resolved_enrollments.add(request_id)
+        return True
+
     async def capacity(self) -> Any:
         self._guard("capacity")
         return self.capacity_view
@@ -882,6 +926,11 @@ def gone_frame_lines(env_id: str) -> list[str]:
 def notification_frame_lines(env_id: str, message: str, *, frame_id: int = 1) -> list[str]:
     payload = AgentNotification(env_id=env_id, message=message).model_dump_json(by_alias=True)
     return sse_frame("notification", payload, frame_id=frame_id)
+
+
+def enrollment_frame_lines(request: PendingClientEnrollment) -> list[str]:
+    """The ``enrollment`` frame — the one kind carrying no env and no ``id:`` (187)."""
+    return sse_frame("enrollment", request.model_dump_json(by_alias=True))
 
 
 def make_app_context(
