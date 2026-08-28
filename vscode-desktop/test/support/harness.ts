@@ -67,6 +67,10 @@ export interface FakeController {
 export interface HarnessOptions {
   // Seeded into the window's secret storage before activation, by SecretStorage key.
   secrets?: Record<string, string>;
+  // Holds activation's SecretStorage read in flight until `host.releaseSecretRead()`. The
+  // harness then returns with nothing published yet, so a test can drive the window that read
+  // leaves open.
+  holdSecretRead?: boolean;
   // Settings by full id. `kubecoderDesktop.controllerUrl` defaults to the fake controller.
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
@@ -135,6 +139,12 @@ export function waitFor(predicate: () => boolean, description: string): Promise<
   });
 }
 
+// Yields until everything already pending has run: an awaited `setImmediate` fires after the
+// microtask queue is drained, and the fake host answers in microtasks throughout.
+export function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   const controllerAnswer = (options && options.controller) || { status: 200, body: { items: [] } };
   const requests: SeenRequest[] = [];
@@ -165,6 +175,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   };
   const host = createHost({
     secrets: options && options.secrets,
+    holdSecretRead: options && options.holdSecretRead,
     settings,
     inputBoxAnswers: options && options.inputBoxAnswers,
   });
@@ -173,11 +184,13 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   extension.activate(context);
 
   // Activation's SecretStorage read decides the panel's first state, and every test asserts
-  // against a settled one.
-  await waitFor(
-    () => host.contexts.some((entry) => entry.key === CREDENTIAL_STATE_CONTEXT_KEY),
-    'activation to publish the credential state'
-  );
+  // against a settled one — except a test that holds the read open on purpose.
+  if (!(options && options.holdSecretRead)) {
+    await waitFor(
+      () => host.contexts.some((entry) => entry.key === CREDENTIAL_STATE_CONTEXT_KEY),
+      'activation to publish the credential state'
+    );
+  }
 
   let closed = false;
   return {

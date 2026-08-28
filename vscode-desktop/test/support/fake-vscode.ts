@@ -47,6 +47,11 @@ export interface FakeHost {
   // The window's secret storage, as it stands. Asserting on this is asserting on what the
   // extension put in front of the host, which is the whole of what it stores.
   secrets: Map<string, string>;
+  // The gate `secrets.get` answers behind, and the call that opens it. Seeded closed
+  // (`holdSecretRead`) it holds activation's credential read in flight — the window both palette
+  // commands are registered inside, and the one a locked keychain leaves open.
+  secretRead: Promise<void>;
+  releaseSecretRead(): void;
 }
 
 // The subset of SecretStorage the extension touches. The real one carries an `onDidChange` this
@@ -65,11 +70,24 @@ export interface FakeExtensionContext {
 
 export interface FakeHostSeed {
   secrets?: Record<string, string>;
+  // Leaves the `secrets.get` gate closed, so activation's read stays in flight until
+  // `releaseSecretRead`.
+  holdSecretRead?: boolean;
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
 }
 
 export function createHost(seed?: FakeHostSeed): FakeHost {
+  // A Promise executor runs synchronously, so `open` is `resolve` from the next statement on;
+  // the initializer is what the compiler needs to see an assignment it cannot follow.
+  let open: () => void = () => undefined;
+  const secretRead = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  if (!(seed && seed.holdSecretRead)) {
+    open();
+  }
+
   return {
     treeViews: [],
     commands: [],
@@ -79,6 +97,8 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     warnings: [],
     settings: new Map(Object.entries((seed && seed.settings) || {})),
     secrets: new Map(Object.entries((seed && seed.secrets) || {})),
+    secretRead,
+    releaseSecretRead: open,
   };
 }
 
@@ -87,7 +107,11 @@ export function createContext(host: FakeHost): FakeExtensionContext {
     subscriptions: [],
     secrets: {
       get(key: string): Promise<string | undefined> {
-        return Promise.resolve(host.secrets.get(key));
+        // The value as it stands when the read is ISSUED, answered when the gate opens: a read
+        // in flight carries what storage held when it was asked, not what a write that landed
+        // meanwhile put there.
+        const value = host.secrets.get(key);
+        return host.secretRead.then(() => value);
       },
       store(key: string, value: string): Promise<void> {
         host.secrets.set(key, value);

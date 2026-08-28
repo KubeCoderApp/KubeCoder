@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import { startHarness } from './support/harness';
+import { settle, startHarness } from './support/harness';
 import { publishedContext } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
@@ -195,6 +195,46 @@ test('clearing the credential returns the panel to its first-run state', async (
   const harness = await startHarness({ secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL } });
   try {
     await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// Activation's SecretStorage read is asynchronous and both palette commands are registered before
+// it lands, so a command can run and finish inside that window — a locked keychain, which blocks
+// the first read on an unlock prompt, is what makes the window long. What the operator did in it
+// is the newer fact, and the landing read must not overwrite it.
+test('a credential entered while activation is still reading storage is the one that stands', async () => {
+  const harness = await startHarness({ holdSecretRead: true, inputBoxAnswers: [CREDENTIAL] });
+  try {
+    const entering = harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+    harness.host.releaseSecretRead();
+    await entering;
+    await settle();
+
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The other face: a credential cleared inside that window stays cleared. The read carries what
+// storage held when it was issued, so a landing read is the way the dropped credential comes back
+// — on the wire as well as on the panel.
+test('a credential cleared while activation is still reading storage stays cleared', async () => {
+  const harness = await startHarness({
+    holdSecretRead: true,
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+  });
+  try {
+    const clearing = harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+    harness.host.releaseSecretRead();
+    await clearing;
+    await settle();
 
     assert.deepStrictEqual([...harness.host.secrets.keys()], []);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');

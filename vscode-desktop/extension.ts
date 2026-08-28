@@ -46,12 +46,19 @@ class EmptyTree implements vscode.TreeDataProvider<never> {
 class ControllerAccess {
   private credential: string | undefined;
   private refused = false;
+  // Activation's SecretStorage read, in flight. Everything that touches the credential waits on
+  // it first: both palette commands are registered before it lands, and a keychain that is
+  // locked rather than merely slow holds it open on an unlock prompt. A command that ran inside
+  // that window without waiting would be undone by the read it raced — an entered credential the
+  // panel then reports as absent, a cleared one the window goes on presenting.
+  private readonly loaded: Promise<void>;
 
-  constructor(private readonly secrets: vscode.SecretStorage) {}
+  constructor(private readonly secrets: vscode.SecretStorage) {
+    this.loaded = this.load();
+  }
 
-  // Reads the stored credential and publishes the state it implies. Activation starts this and
-  // does not wait on it.
-  async load(): Promise<void> {
+  // Reads the stored credential and publishes the state it implies.
+  private async load(): Promise<void> {
     this.credential = await readCredential(this.secrets);
     await this.publish();
   }
@@ -62,6 +69,7 @@ class ControllerAccess {
   async call<T>(
     send: (config: ControllerConfig) => Promise<ControllerOutcome<T>>
   ): Promise<ControllerOutcome<T>> {
+    await this.loaded;
     const read = this.read();
     if (read.outcome !== 'ok') {
       return { outcome: 'failed', reason: read.reason };
@@ -87,6 +95,9 @@ class ControllerAccess {
       return;
     }
 
+    // Waited on here rather than before the box, so a locked keychain delays the write and not
+    // the prompt: what the operator just entered is the newer fact and lands on top of the read.
+    await this.loaded;
     await writeCredential(this.secrets, credential);
     this.credential = credential;
     this.refused = false;
@@ -108,6 +119,7 @@ class ControllerAccess {
   // first-run state. A minted credential is displayable once, so what is dropped here is gone:
   // the way back is a new one.
   async clearCredential(): Promise<void> {
+    await this.loaded;
     await deleteCredential(this.secrets);
     this.credential = undefined;
     this.refused = false;
@@ -148,13 +160,12 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   }
 
+  // Constructing this starts the SecretStorage read: activation must neither block the host nor
+  // throw, so the panel renders whatever the key says once the read lands, and the commands
+  // registered below wait on it rather than racing it.
   const access = new ControllerAccess(context.secrets);
   context.subscriptions.push(
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential())
   );
-
-  // Reading SecretStorage is asynchronous and activation must neither block the host nor throw,
-  // so the read is started here and the panel renders whatever the key says once it lands.
-  void access.load();
 }
