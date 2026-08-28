@@ -838,6 +838,7 @@ def make_context(
     reclaim_client: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.client_credentials import ClientCredentialStore
     from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.env_state_stream import EnvStateHub
@@ -880,6 +881,9 @@ def make_context(
         seed_secret_catalog(core, name=settings.catalog_secret_name)
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
+    # 187 — the minted-credential store on the share, wired exactly as the production root
+    # (context.py): a test that mints or revokes drives the real store over its tmp share.
+    client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage)
     store = EnvironmentStore(
@@ -1051,6 +1055,7 @@ def make_context(
         config=config,
         k8s=k8s,
         metadata_store=metadata_store,
+        client_credentials=client_credentials,
         cache=cache,
         worker_status_cache=worker_status_cache,
         store=store,

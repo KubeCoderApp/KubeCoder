@@ -908,3 +908,81 @@ def test_registry_skips_a_client_whose_credential_is_empty() -> None:
     registry = ClientRegistry({"bot": "", "mcp": "mcp-credential"})
     assert registry.names == ("mcp",)
     assert registry.resolve("") is None
+
+
+# --- slice 187: the minted half of the named-client set, live and revocable ---------------
+
+
+def test_a_minted_credential_is_unrestricted_and_resolves_to_its_own_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04: authorization is flat, and it is flat across BOTH halves — a credential the controller
+    # minted for a laptop authorizes every operator-guarded route exactly as a chart-provisioned
+    # client's does, and reaches a handler under its own stable name.
+    from fastapi.testclient import TestClient
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    issued = context.client_credentials.issue("laptop")
+    client = TestClient(_app_with_whoami(context))
+    assert client.get("/probe/whoami", headers=_bearer(issued.credential)).json() == {
+        "name": "laptop"
+    }
+    assert client.get("/environments", headers=_bearer(issued.credential)).status_code == 200
+
+
+def test_minting_and_revoking_take_effect_on_the_next_request_with_no_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05: the registry was a build-once-at-startup snapshot; the minted half is not. One app, one
+    # process — a record added resolves on the next request and a record removed stops resolving,
+    # with no controller restart and no rebuilt app.
+    from fastapi.testclient import TestClient
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    client = TestClient(create_app(context))
+    issued = context.client_credentials.issue("laptop")
+    assert client.get("/environments", headers=_bearer(issued.credential)).status_code == 200
+    assert context.client_credentials.revoke("laptop") is True
+    assert client.get("/environments", headers=_bearer(issued.credential)).status_code == 401
+    # The static clients are untouched by a revocation in the other half.
+    assert client.get("/environments", headers=BOT).status_code == 200
+
+
+def test_both_halves_resolve_and_neither_depends_on_the_other(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: the store layers over the env-var seeding rather than subsuming it. A controller with no
+    # static client registered still resolves a minted credential, and a controller with an empty
+    # store still resolves its static ones (the 182b tests above).
+    from fastapi.testclient import TestClient
+
+    context = make_context(
+        config, _with_clients(settings, {}), metadata_store, core_v1=FakeCoreV1()
+    )
+    issued = context.client_credentials.issue("laptop")
+    client = TestClient(create_app(context))
+    assert client.get("/environments", headers=BOT).status_code == 401
+    assert client.get("/environments", headers=_bearer(issued.credential)).status_code == 200
+
+
+def test_the_guard_scans_both_halves_even_when_the_static_one_matched(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: the no-early-break property holds BETWEEN the halves too — returning as soon as the
+    # static registry matched would let the time taken narrow a bearer down to a chart-provisioned
+    # client. Both halves are consulted on every resolve.
+    from fastapi.testclient import TestClient
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    store = context.client_credentials
+    scanned: list[str] = []
+    real = store.resolve
+
+    def _spy(credential: str) -> Any:
+        scanned.append(credential)
+        return real(credential)
+
+    store.resolve = _spy  # type: ignore[method-assign]
+    client = TestClient(create_app(context))
+    assert client.get("/environments", headers=BOT).status_code == 200
+    assert scanned == ["test-token"]

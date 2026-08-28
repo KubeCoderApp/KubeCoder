@@ -62,7 +62,7 @@ from kubecoder_contracts import (
     is_valid_env_var_name,
 )
 
-from .auth import ClientRegistry
+from .auth import ClientRegistry, normalize_client_name
 
 logger = logging.getLogger(__name__)
 
@@ -941,7 +941,7 @@ def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
     as ``""``, and registering it would admit an empty bearer. The value is otherwise carried
     verbatim — a credential is opaque, so nothing trims or parses it."""
     credentials = {
-        name.removeprefix(CLIENT_TOKEN_ENV_PREFIX).lower(): value
+        normalize_client_name(name.removeprefix(CLIENT_TOKEN_ENV_PREFIX)): value
         for name, value in environ.items()
         if name.startswith(CLIENT_TOKEN_ENV_PREFIX) and value.strip()
     }

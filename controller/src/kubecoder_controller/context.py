@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from .capacity import CapacityService
+from .client_credentials import ClientCredentialStore
 from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
@@ -67,6 +68,11 @@ class ControllerContext:
     config: ControllerConfig
     k8s: K8sClient
     metadata_store: MetadataStore
+    # 187 — the durable store of minted client credentials, the second half of the named-client set
+    # the guard resolves a bearer against (the first is the chart-provisioned ``settings.clients``).
+    # It hangs off the context rather than the frozen Settings because minting and revoking are
+    # live: a record added resolves on the next request and a removed one stops, with no restart.
+    client_credentials: ClientCredentialStore
     cache: LiveCache
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
@@ -128,6 +134,10 @@ def build_context(
     # instance shared by both so the projection reads exactly what the SSE path writes (D044).
     worker_status_cache = WorkerStatusCache()
     metadata_store = MetadataStore(Path(config.storage.zfs_mount_path))
+    # 187 — the minted half of the named-client set, on the share beside the notification cursors.
+    # Seeded with the static names so a chart value added for a name the store already holds drops
+    # the shadowed record here rather than leaving the resolver two matches to arbitrate.
+    client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
     storage = StorageManager(config)
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
@@ -332,6 +342,7 @@ def build_context(
         config=config,
         k8s=k8s,
         metadata_store=metadata_store,
+        client_credentials=client_credentials,
         cache=cache,
         worker_status_cache=worker_status_cache,
         store=store,

@@ -2,13 +2,16 @@
 
 Surface ① resolves a presented bearer to a **principal** and authorizes per route (D102):
 
-- **Client principal** — the bearer is the opaque credential of one of the **named clients**
-  (:class:`ClientRegistry`, built from the ``KUBECODER_CLIENT_TOKEN_<NAME>`` vars the pod carries).
-  Nothing parses a credential: the registry holds a digest and the client's stable **name**, and
-  resolution digests the presented bearer once and constant-time-compares it against each stored
-  digest. A controller with **no** client registered rejects every client bearer (no "open when
-  unset" fallback). Every named client is unrestricted — the authorization model is flat, exactly
-  as the single shared token was.
+- **Client principal** — the bearer is the opaque credential of one of the **named clients**, held
+  in two halves that both resolve: the **static** :class:`ClientRegistry`, built from the
+  ``KUBECODER_CLIENT_TOKEN_<NAME>`` vars the chart provisions, and the durable
+  :class:`~kubecoder_controller.client_credentials.ClientCredentialStore` of credentials the
+  controller minted itself. Nothing parses a credential: either half holds a digest and the
+  client's stable **name**, and resolution digests the presented bearer once and
+  constant-time-compares it against each stored digest. A controller with **no** client registered
+  and an empty store rejects every client bearer (no "open when unset" fallback). Every named
+  client is unrestricted — the authorization model is flat, exactly as the single shared token
+  was.
 - **Env-scoped principal** — a per-env **self-action token** ``"<env-id>.<secret>"`` minted on first
   create, reused across later bring-ups rather than rotated (D128), and stored under the
   ``{env_id}-control`` Secret's ``selfActionToken`` key (distinct from the control token — the
@@ -107,12 +110,33 @@ class EnvPrincipal:
 Principal = ClientPrincipal | EnvPrincipal
 
 
-def _credential_digest(credential: str) -> bytes:
+# The width of a stored digest. The durable credential store reads records back off the share and
+# a truncated digest there is a record nothing can ever match, so it checks the width against this.
+CREDENTIAL_DIGEST_BYTES = hashlib.sha256().digest_size
+
+
+def credential_digest(credential: str) -> bytes:
+    """The stored form of a credential: its SHA-256 digest. One-way — the only operation the
+    controller ever performs on a stored credential is a constant-time compare against the digest
+    of a presented one, so nothing anywhere reads a credential back out."""
     return hashlib.sha256(credential.encode("utf-8")).digest()
 
 
+def normalize_client_name(name: str) -> str:
+    """A client name in its one canonical spelling — the spelling the static half has always been
+    registered under, the lowercased ``KUBECODER_CLIENT_TOKEN_<NAME>`` suffix
+    (:func:`~kubecoder_controller.config._load_client_registry`). ``Bot`` and ``bot`` are therefore
+    one client, and every collision, replace and revoke comparison in the credential lifecycle
+    spells a name through here rather than comparing raw strings. Surrounding whitespace cannot
+    reach the static half — an env-var suffix carries none — so it is stripped here too, leaving a
+    wire-supplied name no padding trick for dodging a collision."""
+    return name.strip().lower()
+
+
 class ClientRegistry:
-    """The named clients surface ① knows, each held as ``(name, digest)``.
+    """The **chart-provisioned** named clients, each held as ``(name, digest)`` — the static half of
+    the set the guard resolves against, beside the durable
+    :class:`~kubecoder_controller.client_credentials.ClientCredentialStore` of minted ones.
 
     A credential is **opaque** — nothing parses one — and the registry never keeps it in a form
     anything can read back: a record holds the credential's SHA-256 digest beside the client's
@@ -126,7 +150,7 @@ class ClientRegistry:
 
     def __init__(self, credentials: Mapping[str, str]) -> None:
         self._records = tuple(
-            (name, _credential_digest(credential))
+            (name, credential_digest(credential))
             for name, credential in sorted(credentials.items())
             if credential
         )
@@ -141,7 +165,7 @@ class ClientRegistry:
         """The client principal whose credential is ``token``, or ``None``. An empty registry
         resolves nothing, which is what makes a controller with no client configured deny every
         client bearer rather than open surface ①."""
-        presented = _credential_digest(token)
+        presented = credential_digest(token)
         matched: str | None = None
         for name, stored in self._records:
             if secrets.compare_digest(presented, stored):
@@ -274,9 +298,15 @@ def make_self_action_guard(
                 )
 
             # Client principal — a named client, resolved by constant-time digest compare against
-            # the registry. Unrestricted: authorizes every route, exactly as the single shared
-            # token did. An empty registry resolves nothing, so "none configured" denies.
-            client = context.settings.clients.resolve(token)
+            # BOTH halves of the named-client set: the chart-provisioned static registry and the
+            # durable store of minted credentials. Unrestricted: authorizes every route, exactly as
+            # the single shared token did. An empty registry over an empty store resolves nothing,
+            # so "none configured" denies. Both halves are scanned on EVERY resolve — no early
+            # return between them, so the time taken never narrows down which half matched. A name
+            # is never in both: startup drops a store record a static client shadows.
+            static = context.settings.clients.resolve(token)
+            minted = context.client_credentials.resolve(token)
+            client = static or minted
             if client is not None:
                 request.state.principal = client
                 return
