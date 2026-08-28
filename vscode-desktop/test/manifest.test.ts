@@ -13,17 +13,22 @@ import {
   DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  ENVIRONMENT_ROW_CONTEXT,
   KILL_ENVIRONMENT_COMMAND_ID,
+  NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
+  SESSION_ROW_CONTEXT,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   VIEW_CONTAINER_ID,
   environmentRowWhen,
 } from '../lib/views';
+import { environmentContextValue } from '../lib/env-actions';
+import type { EnvStatus, Environment } from '../contracts/contracts';
 
 // What these assertions read off each manifest. Only the members compared below are named: a
 // manifest carries more, and naming what is not read would invite an assertion that drifts.
@@ -387,4 +392,109 @@ test('every inline verb carries an icon and no overflow verb does', () => {
       entry.command + (inline ? ' has no icon for its button' : ' carries an unrenderable icon')
     );
   }
+});
+
+// The join between the two halves of R16's mechanism. Which buttons a row carries is a match the
+// HOST performs: each menu entry's `when` against the row's own `contextValue`. The clause is
+// written in views.ts and copied into the manifest; the value is emitted by env-actions.ts. Every
+// assertion above pins one half to itself, so a builder that goes wrong writes the same wrong
+// clause into the manifest and into the comparison. The match below is read off the manifest's
+// RAW string and run against the value a row really emits, which is the one place the two can be
+// seen to disagree.
+function matchesRow(when: string, view: string, contextValue: string): boolean {
+  const clause = /^view == ([\w.]+) && viewItem =~ \/(.+)\/$/.exec(when);
+  assert.ok(clause !== null, 'unrecognised when clause: ' + when);
+  return clause[1] === view && new RegExp(clause[2]).test(contextValue);
+}
+
+function buttonsOn(view: string, contextValue: string): string[] {
+  return manifest.contributes.menus['view/item/context']
+    .filter((entry) => matchesRow(entry.when || '', view, contextValue))
+    .map((entry) => entry.command);
+}
+
+function environment(overrides: Partial<Environment> = {}): Environment {
+  return {
+    envId: 'env-a',
+    repo: 'pvginkel/KubeCoder',
+    profile: 'default',
+    status: 'running',
+    mode: 'normal',
+    setupRunning: false,
+    capabilities: {
+      claudeCode: {},
+      codeTunnel: { enabled: false },
+      github: { level: 'rw' },
+      samba: { enabled: true },
+      sshd: { enabled: false },
+    },
+    endpoints: { dnsName: 'env-a.home' },
+    memoryLimit: '8Gi',
+    storage: { envFolder: '/envs/env-a' },
+    createdAt: '2026-08-01T09:00:00Z',
+    updatedAt: '2026-08-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+// The overflow is ungated: all four verbs on every status, R16 read literally, with the
+// controller's refusal relayed. So every environment row ends with these four.
+const OVERFLOW = [
+  RESTART_ENVIRONMENT_COMMAND_ID,
+  RESET_ENVIRONMENT_COMMAND_ID,
+  DELETE_ENVIRONMENT_COMMAND_ID,
+  RENAME_ENVIRONMENT_COMMAND_ID,
+];
+
+// The button set the host lands on, per status — attachments/row-actions.md's table, written out
+// rather than derived, so a change to the mapping has to be made here too.
+test('the manifest matches a row value into the button set that status calls for', () => {
+  const rows: Array<{ status: EnvStatus; slot: string[] }> = [
+    { status: 'running', slot: [STOP_ENVIRONMENT_COMMAND_ID, OPEN_ENVIRONMENT_FILES_COMMAND_ID] },
+    { status: 'stopped', slot: [START_ENVIRONMENT_COMMAND_ID] },
+    { status: 'error', slot: [RETRY_ENVIRONMENT_COMMAND_ID, KILL_ENVIRONMENT_COMMAND_ID] },
+    { status: 'provisioning', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
+    { status: 'starting', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
+    { status: 'stopping', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
+    { status: 'deleting', slot: [] },
+  ];
+
+  for (const row of rows) {
+    const contextValue = environmentContextValue(environment({ status: row.status }));
+    assert.deepStrictEqual(
+      buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
+      [...row.slot, ...OVERFLOW],
+      row.status + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
+    );
+  }
+});
+
+// The Samba folder is the one button off the status: it rides the share's three gates, so a
+// running environment whose deployment composes no Samba loses it and keeps the rest.
+test('a row with no share is matched by every clause but the Samba one', () => {
+  const contextValue = environmentContextValue(
+    environment({ capabilities: { ...environment().capabilities, samba: { enabled: false } } })
+  );
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue), [
+    STOP_ENVIRONMENT_COMMAND_ID,
+    ...OVERFLOW,
+  ]);
+});
+
+// The `\b` boundaries, matched rather than read: a clause that lost them would take `start` out
+// of a row carrying only `restart`. No row emits that value today — the overflow's verbs carry no
+// token — which is what makes it the probe for the phases that add tokens of their own.
+test('no clause matches a token inside a longer word', () => {
+  assert.deepStrictEqual(
+    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'),
+    OVERFLOW
+  );
+});
+
+// The other two row kinds and the other view. An environment's buttons may reach neither the
+// session rows under it nor the notice one, and none of them belongs to the capacity panel.
+test('no environment button reaches another row kind or the capacity view', () => {
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, NOTICE_ROW_CONTEXT), []);
+  assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, environmentContextValue(environment())), []);
 });
